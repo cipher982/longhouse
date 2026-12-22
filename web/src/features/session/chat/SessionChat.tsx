@@ -915,7 +915,9 @@ export function SessionChat({
   const handleEndGoal = useCallback(
     async (text: string) => {
       if (isComposerDisabled || isSendBlocked || isSubmitting) return;
-      await handleManagedLocalSend(text, primaryIntent);
+      await handleManagedLocalSend(text, primaryIntent, [], {
+        ignoreComposerConfig: true,
+      });
     },
     [handleManagedLocalSend, isComposerDisabled, isSendBlocked, isSubmitting, primaryIntent],
   );

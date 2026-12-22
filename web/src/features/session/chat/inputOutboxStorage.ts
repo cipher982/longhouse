@@ -58,6 +58,8 @@ export interface ManagedSendOptions {
   replacementClientRequestId?: string;
   model?: string | null;
   effort?: string | null;
+  /** Ignore unsent composer model/effort selections (for control actions like End goal). */
+  ignoreComposerConfig?: boolean;
   onPersisted?: () => void;
 }
 
