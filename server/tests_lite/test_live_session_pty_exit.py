@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import os
 import signal
 import sys
@@ -235,6 +236,9 @@ def test_reader_thread_start_failure_rolls_back_owned_pty_resources(tmp_path: Pa
     recording = tmp_path / "terminal.tty"
     reader_owners = []
     launched_processes = []
+    # Earlier tests in this worker leave unclosed SQLite handles that only the
+    # collector closes; do that now so it cannot happen between the two counts.
+    gc.collect()
     baseline = len(os.listdir("/dev/fd"))
     original_popen = live_session_toolkit.subprocess.Popen
 
