@@ -499,7 +499,9 @@ fn read_process_command(
     }
     let bytes = buffer.strip_suffix(&[0]).unwrap_or(buffer);
     let mut command = String::with_capacity(bytes.len());
-    for (index, argument) in bytes.split(|byte| *byte == 0).enumerate() {
+    // A newline inside an argument also becomes a space, as `ps` prints it: a
+    // command is one line whichever way it was read.
+    for (index, argument) in bytes.split(|byte| matches!(*byte, 0 | b'\n')).enumerate() {
         if index != 0 {
             command.push(' ');
         }
@@ -642,5 +644,36 @@ mod tests {
         })
         .is_none());
         assert!(!visited);
+    }
+
+    #[test]
+    fn a_newline_in_an_argument_reads_as_a_space_like_ps() {
+        // The shell blocks in `read` until its stdin closes. Its first byte
+        // proves exec finished: until then /proc can show an empty cmdline.
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "echo; read line\nexit 0"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = [0_u8; 1];
+        std::io::Read::read_exact(child.stdout.as_mut().unwrap(), &mut ready).unwrap();
+        let pid = child.id().to_string();
+        let command = read_process_command(
+            &mut PathBuf::from("/proc").join(&pid),
+            &mut Vec::new(),
+            "sh",
+            'S',
+        );
+        let ps = std::process::Command::new("ps")
+            .args(["-ww", "-o", "command=", "-p", &pid])
+            .output();
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert_eq!(command.as_deref(), Some("sh -c echo; read line exit 0"));
+        assert_eq!(
+            command.unwrap(),
+            String::from_utf8_lossy(&ps.unwrap().stdout).trim()
+        );
     }
 }

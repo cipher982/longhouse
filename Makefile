@@ -469,10 +469,7 @@ test-engine: test-engine-omp-helm ## Rust engine tests (~20s; TEST=filter runs o
 	@# completion-summary grep existed to catch.
 	@# The projection-failure proof (test-engine-projection-failure) spends ~30s
 	@# waiting on a real daemon, nearly idle, so it runs beside the suite; both
-	@# report, and either failing fails the target. One physical line on purpose:
-	@# a backslash-continued recipe hands sh a command with newlines in it, and
-	@# process_identity's procfs-versus-ps test, running meanwhile, finds ps
-	@# printing that shell's command differently from /proc.
+	@# report, and either failing fails the target.
 	@uv run --no-project python scripts/tests/daemon-projection-failure.test.py --engine "$$( $(CARGO_ARTIFACT) --profile $(ENGINE_TEST_PROFILE) --bin longhouse-engine )" & proof=$$!; status=0; $(CARGO_ENGINE) nextest run --manifest-path engine/Cargo.toml --cargo-profile $(ENGINE_TEST_PROFILE) -p longhouse-core --lib --tests && $(CARGO_ENGINE) test --manifest-path engine/Cargo.toml --profile $(ENGINE_TEST_PROFILE) -p longhouse-core --doc && $(CARGO_ENGINE) nextest run --manifest-path engine/Cargo.toml --cargo-profile $(ENGINE_TEST_PROFILE) $(ENGINE_TEST_FEATURES) -p longhouse-engine --bins --tests || status=$$?; wait $$proof || { proof_status=$$?; echo "daemon projection-failure proof failed ($$proof_status)" >&2; status=$$proof_status; }; exit $$status
 else
 test-engine: test-engine-single ## Rust engine tests (~20s; TEST=filter runs one)
