@@ -1,8 +1,16 @@
 import { randomUUID } from "crypto";
-import type { APIRequestContext } from "@playwright/test";
+import type { APIRequestContext, Page } from "@playwright/test";
 import { WebSocket } from "ws";
 import { test, expect } from "../fixtures";
 import { resetDatabase } from "../test-utils";
+
+type MachineCommand = {
+  type: "command";
+  command_id: string;
+  session_id: string;
+  command_type: string;
+  payload: Record<string, unknown>;
+};
 
 async function enrollMachine(
   request: APIRequestContext,
@@ -21,9 +29,24 @@ async function connectCatalogMachine(
   workerId: string,
   deviceId: string,
   token: string,
-): Promise<{ close: () => Promise<void> }> {
+): Promise<{ commands: MachineCommand[]; close: () => Promise<void> }> {
   const url = `${backendUrl.replace(/^http/, "ws")}/api/agents/control/ws?worker=${encodeURIComponent(workerId)}`;
   const socket = new WebSocket(url, { headers: { "X-Agents-Token": token } });
+  const commands: MachineCommand[] = [];
+
+  socket.on("message", (data) => {
+    const message = JSON.parse(data.toString());
+    if (message.type !== "command") return;
+    commands.push(message as MachineCommand);
+    socket.send(
+      JSON.stringify({
+        type: "command_result",
+        command_id: message.command_id,
+        ok: true,
+        result: { accepted: true },
+      }),
+    );
+  });
 
   await new Promise<void>((resolve, reject) => {
     const timeout = setTimeout(
@@ -121,6 +144,7 @@ async function connectCatalogMachine(
   });
 
   return {
+    commands,
     close: async () => {
       if (socket.readyState === WebSocket.CLOSED) return;
       await new Promise<void>((resolve) => {
@@ -133,6 +157,34 @@ async function connectCatalogMachine(
       });
     },
   };
+}
+
+async function readSession(request: APIRequestContext, sessionId: string) {
+  const response = await request.get(`/api/timeline/sessions/${sessionId}`);
+  expect(response.ok(), await response.text()).toBe(true);
+  return response.json();
+}
+
+// A picker change is local until Send, so Send is what carries it to the
+// server and on to the machine.
+async function sendTurn(
+  page: Page,
+  machine: { commands: MachineCommand[] },
+  sessionId: string,
+): Promise<Record<string, unknown>> {
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: "Model" })).toBeHidden();
+  const composer = page.getByRole("textbox", { name: "Next instruction" });
+  await composer.fill("go");
+  await composer.press("Enter");
+  const turnStart = () =>
+    machine.commands.find(
+      (command) =>
+        command.command_type === "session.turn.start" &&
+        command.session_id === sessionId,
+    );
+  await expect.poll(() => turnStart()?.session_id).toBe(sessionId);
+  return turnStart()!.payload;
 }
 
 test.describe("Model, route, and reasoning controls", () => {
@@ -161,6 +213,12 @@ test.describe("Model, route, and reasoning controls", () => {
     // connection pool. SSE fan-out still crosses both browser clients.
     const tab2Context = await browser.newContext();
     const tab2 = await tab2Context.newPage();
+    const configWrites: string[] = [];
+    page.on("request", (req) => {
+      if (req.method() === "PATCH" && req.url().endsWith("/config")) {
+        configWrites.push(req.url());
+      }
+    });
 
     try {
       await expect
@@ -192,7 +250,7 @@ test.describe("Model, route, and reasoning controls", () => {
       await expect(modelChip.locator("summary")).toContainText("gemini-4-hydrogen");
       await expect(modelChip.locator("summary")).toContainText("xhigh");
 
-      // Open a second tab on the same session to verify live SSE fan-out on PATCH /config.
+      // Open a second tab on the same session to verify live SSE fan-out of a sent pick.
       await tab2.goto(`/timeline/${agy.session_id}`);
       await expect(tab2.getByTestId("session-model-select").locator("summary")).toContainText(
         "gemini-4-hydrogen",
@@ -207,42 +265,30 @@ test.describe("Model, route, and reasoning controls", () => {
       const reasoning = page.getByTestId("session-effort");
       await expect(reasoning).toBeVisible();
 
-      // Switch to gemini-4-neon, then medium in the reasoning control; verify PATCH /config
-      // fans out live to Tab 2 over SSE and persists across reload.
+      // Switch to gemini-4-neon, then medium in the reasoning control. The pick stays in
+      // this composer until Send, which fans it out to Tab 2 over SSE and persists it.
       const neonRow = modelDialog.locator(".model-chip__option", {
         hasText: "gemini-4-neon",
       });
       await expect(neonRow).toBeVisible();
-      const modelPatch = page.waitForResponse(
-        (res) =>
-          res.url().includes(`/sessions/${agy.session_id}/config`) &&
-          res.request().method() === "PATCH" &&
-          res.status() === 200,
-      );
       await neonRow.locator(".model-chip__option-main").click();
-      await modelPatch;
       // Modal stays open so reasoning can be adjusted immediately (matches iOS).
       await expect(modelDialog).toBeVisible();
       await expect(modelChip.locator("summary")).toContainText("gemini-4-neon");
       const effortSlider = reasoning.getByRole("slider", { name: /Reasoning effort for/ });
       await expect(effortSlider).toBeVisible();
-      const effortPatch = page.waitForResponse(
-        (res) =>
-          res.url().includes(`/sessions/${agy.session_id}/config`) &&
-          res.request().method() === "PATCH" &&
-          res.status() === 200,
-      );
       await reasoning.getByRole("button", { name: "medium", exact: true }).click();
-      await effortPatch;
       await expect(effortSlider).toHaveAttribute("aria-valuetext", "medium");
       await expect(
         reasoning.getByRole("button", { name: "medium", exact: true }),
       ).toHaveAttribute("aria-pressed", "true");
       await expect(modelChip.locator("summary")).toContainText("medium");
-      await expect(tab2.getByTestId("session-model-select").locator("summary")).toContainText(
-        "gemini-4-neon",
+      expect((await readSession(request, agy.session_id)).selected_model).toBe(
+        "gemini-4-hydrogen-xhigh",
       );
-      await expect(tab2.getByTestId("session-model-select").locator("summary")).toContainText("medium");
+      await expect(tab2.getByTestId("session-model-select").locator("summary")).toContainText(
+        "gemini-4-hydrogen",
+      );
 
       // Pin gemini-4-neon and verify the pin persists across reload via user preferences.
       const pinPut = page.waitForResponse(
@@ -256,6 +302,14 @@ test.describe("Model, route, and reasoning controls", () => {
       });
       await pinNeonRow.locator(".model-chip__option-pin").click();
       await pinPut;
+
+      expect((await sendTurn(page, machine, agy.session_id)).model).toBe(
+        "gemini-4-neon-medium",
+      );
+      await expect(tab2.getByTestId("session-model-select").locator("summary")).toContainText(
+        "gemini-4-neon",
+      );
+      await expect(tab2.getByTestId("session-model-select").locator("summary")).toContainText("medium");
 
       await page.reload();
       await expect(
@@ -305,18 +359,13 @@ test.describe("Model, route, and reasoning controls", () => {
         ompDialog.getByRole("option", { name: /global\.openai\.gpt-6\.2-sol/ }),
       ).toBeVisible();
 
-      // Clear pinned effort back to CLI default via the reasoning control and verify persistence across reload.
+      // Clear pinned effort back to CLI default via the reasoning control, Send, and verify persistence across reload.
       // Because OMP's machine config names default effort "high", the capsule displays "high" while the
       // server clears selected_effort to null and marks Default active in the picker.
       const ompReasoning = page.getByTestId("session-effort");
-      const clearPatchPromise = page.waitForResponse(
-        (res) =>
-          res.url().includes(`/sessions/${omp.session_id}/config`) &&
-          res.request().method() === "PATCH" &&
-          res.status() === 200,
-      );
       await ompReasoning.getByRole("button", { name: "Default" }).click();
-      await clearPatchPromise;
+      expect((await readSession(request, omp.session_id)).selected_effort).toBe("xhigh");
+      expect((await sendTurn(page, machine, omp.session_id)).effort).toBeUndefined();
 
       await page.reload();
       const reloadedOmp = await (
@@ -349,14 +398,9 @@ test.describe("Model, route, and reasoning controls", () => {
       const claudeModel = page.getByTestId("session-model-select");
       await expect(claudeModel.locator("summary")).toContainText("max");
       await claudeModel.locator("summary").click();
-      const claudeClearPatch = page.waitForResponse(
-        (res) =>
-          res.url().includes(`/sessions/${claude.session_id}/config`) &&
-          res.request().method() === "PATCH" &&
-          res.status() === 200,
-      );
       await page.getByTestId("session-effort").getByRole("button", { name: "Default" }).click();
-      await claudeClearPatch;
+      expect((await readSession(request, claude.session_id)).selected_effort).toBe("max");
+      expect((await sendTurn(page, machine, claude.session_id)).effort).toBeUndefined();
 
       await page.reload();
       const reloadedClaude = await (
@@ -366,6 +410,7 @@ test.describe("Model, route, and reasoning controls", () => {
       await expect(
         page.getByTestId("session-model-select").locator("summary"),
       ).toContainText("default");
+      expect(configWrites).toEqual([]);
     } finally {
       await tab2Context.close();
       await machine.close();
