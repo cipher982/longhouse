@@ -234,9 +234,11 @@ jobs:
               echo "Stable macOS releases require Developer ID signing credentials." >&2
               exit 1
             fi
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "signing_mode=adhoc" >> "$GITHUB_OUTPUT"
-            echo "codesign_identity=-" >> "$GITHUB_OUTPUT"
+            {
+              echo "enabled=false"
+              echo "signing_mode=adhoc"
+              echo "codesign_identity=-"
+            } >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -280,10 +282,12 @@ jobs:
           fi
           rm -f "$CERT_PATH" "$G2_CERT_PATH"
 
-          echo "enabled=true" >> "$GITHUB_OUTPUT"
-          echo "signing_mode=developer-id" >> "$GITHUB_OUTPUT"
-          echo "codesign_identity=$MACOS_SIGNING_IDENTITY" >> "$GITHUB_OUTPUT"
-          echo "keychain_path=$KEYCHAIN_PATH" >> "$GITHUB_OUTPUT"
+          {
+            echo "enabled=true"
+            echo "signing_mode=developer-id"
+            echo "codesign_identity=$MACOS_SIGNING_IDENTITY"
+            echo "keychain_path=$KEYCHAIN_PATH"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Configure notarytool profile
         id: macos_notary
@@ -419,10 +423,8 @@ jobs:
           NOTARY_PROFILE: ${{ steps.macos_notary.outputs.profile }}
           LONGHOUSE_NOTARY_WAIT_TIMEOUT: ${{ env.LONGHOUSE_NOTARY_WAIT_TIMEOUT }}
         run: |
-          VERSION="${RELEASE_TAG#v}"
           AMBIENT_APP_PATH="$RUNNER_TEMP/macos-app-bundles/Longhouse.app"
           DESKTOP_RUNTIME_ARCHIVE="binaries/Longhouse-macos-arm64.zip"
-          PUBLIC_DMG_ARCHIVE="binaries/Longhouse-macos-arm64.dmg"
 
           if [[ "$RELEASE_TIER" == "stable" && ( "$NOTARY_ENABLED" != "true" || -z "${NOTARY_PROFILE:-}" ) ]]; then
             echo "Stable macOS releases require notarization." >&2
@@ -746,7 +748,7 @@ jobs:
               exit 1
             fi
           done
-          sha256sum * > "$RUNNER_TEMP/manifest"
+          sha256sum -- * > "$RUNNER_TEMP/manifest"
           mv "$RUNNER_TEMP/manifest" local-runtime-checksums.txt
           cat local-runtime-checksums.txt
 
