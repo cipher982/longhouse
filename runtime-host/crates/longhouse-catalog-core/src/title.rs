@@ -1,14 +1,65 @@
 //! Pure session-title candidate filtering rules.
 
+use crate::transcript::content::strip_noise;
 use crate::RESUME_SEED_TOKEN;
 use serde_json::{json, Value};
 
 const MAX_TITLE_CHARS: usize = 64;
 
+// Keep automation attribution on the message. The opening tag by itself
+// used to become the title of every session a machine started. A preview
+// can be truncated before the closing tag or contain only the opening tag.
+fn title_content(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.starts_with("<automated source=\"") {
+        let Some((_, body)) = trimmed.split_once("\">") else {
+            return "";
+        };
+        let body = body.trim();
+        return body.strip_suffix("</automated>").unwrap_or(body).trim();
+    }
+    raw
+}
+
+/// Both the first workspace read and streamed updates serve the same title.
+pub fn resolve_timeline_title(
+    anchor_title: Option<&str>,
+    summary_title: Option<&str>,
+    first_user_message: Option<&str>,
+    project: Option<&str>,
+) -> (String, &'static str, &'static str) {
+    for candidate in [anchor_title, summary_title].into_iter().flatten() {
+        let t = title_content(candidate);
+        if !t.is_empty() {
+            return (t.to_string(), "ai", "ready");
+        }
+    }
+    if let Some(msg) = first_user_message {
+        let cleaned = strip_noise(title_content(msg));
+        let first_line = cleaned.lines().next().unwrap_or("").trim();
+        let trimmed = if first_line.chars().count() > 100 {
+            let cut: String = first_line.chars().take(97).collect();
+            format!("{}...", cut.trim_end())
+        } else {
+            first_line.to_string()
+        };
+        if !trimmed.is_empty() {
+            return (trimmed, "prompt", "pending");
+        }
+    }
+    (
+        project
+            .map(|p| format!("{p} session"))
+            .unwrap_or_else(|| "Untitled session".to_string()),
+        "project",
+        "awaiting_input",
+    )
+}
+
 /// Mirrors `zerg.provider_contract.session_title.sanitize_title` (simplified pure-Rust regex-free
 /// sanitizer for fenced code, markdown links/images, URLs, tags, and word/char caps).
 pub fn sanitize_title(text: Option<&str>, max_words: usize) -> Option<String> {
-    let raw = text?;
+    let raw = title_content(text?);
     if raw.is_empty() {
         return None;
     }
@@ -199,6 +250,24 @@ pub fn project_title_candidates(rows: Vec<TitleCandidateRow>) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automated_message_titles_use_the_request_even_with_a_stale_tag_as_anchor() {
+        let tag = r#"<automated source="test-runner">"#;
+        let prompt = format!("{tag}\nCheck the latest run\n</automated>");
+        assert_eq!(
+            sanitize_title(Some(&prompt), 6).as_deref(),
+            Some("Check the latest run")
+        );
+        assert_eq!(sanitize_title(Some(tag), 6), None);
+        let (title, source, _) = resolve_timeline_title(Some(tag), Some(tag), Some(&prompt), None);
+        assert_eq!(title, "Check the latest run");
+        assert_eq!(source, "prompt");
+        assert_eq!(
+            resolve_timeline_title(Some("My title"), None, Some(&prompt), None).0,
+            "My title"
+        );
+    }
 
     #[test]
     fn filters_resume_seed_and_blank_previews() {

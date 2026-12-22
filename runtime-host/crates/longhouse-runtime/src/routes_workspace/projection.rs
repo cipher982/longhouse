@@ -15,7 +15,8 @@ use sha2::{Digest, Sha256};
 use crate::control_channel::ConnectedMachine;
 use crate::http_util::{bool_field, i64_field, json_err, str_field};
 use crate::routes_session_chat::{attachments_supported, provider_supports_steer};
-use crate::transcript_render::{project_usage_latest, strip_noise};
+use crate::transcript_render::project_usage_latest;
+use longhouse_catalog_core::title::resolve_timeline_title;
 use crate::AppState;
 
 use super::machines::derive_machine_health;
@@ -1370,39 +1371,8 @@ pub(super) fn build_session_response_json(
         .or_else(|| str_field(catalog, "first_user_message"))
         .or_else(|| str_field(&resolved.legacy_facts, "console_prompt_preview"));
 
-    let (timeline_title, title_source, title_state) = if let Some(t) = anchor_title {
-        (t.to_string(), "ai", "ready")
-    } else if let Some(t) = summary_title {
-        (t.to_string(), "ai", "ready")
-    } else if let Some(msg) = first_user_message {
-        let cleaned = strip_noise(msg);
-        let first_line = cleaned.lines().next().unwrap_or("").trim();
-        let trimmed = if first_line.chars().count() > 100 {
-            let cut: String = first_line.chars().take(97).collect();
-            format!("{}...", cut.trim_end())
-        } else {
-            first_line.to_string()
-        };
-        if !trimmed.is_empty() {
-            (trimmed, "prompt", "pending")
-        } else {
-            (
-                project
-                    .map(|p| format!("{p} session"))
-                    .unwrap_or_else(|| "Untitled session".to_string()),
-                "project",
-                "awaiting_input",
-            )
-        }
-    } else {
-        (
-            project
-                .map(|p| format!("{p} session"))
-                .unwrap_or_else(|| "Untitled session".to_string()),
-            "project",
-            "awaiting_input",
-        )
-    };
+    let (timeline_title, title_source, title_state) =
+        resolve_timeline_title(anchor_title, summary_title, first_user_message, project);
 
     let summary_status = if summary.is_some() {
         "ready"

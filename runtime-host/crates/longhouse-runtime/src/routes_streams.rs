@@ -71,7 +71,7 @@ use crate::routes_workspace::projection::{
     hex_encode, inject_console_control_facts, project_session_hud_json, timeline_card,
     workspace_revision_for_state, workspace_transcript_revision,
 };
-use crate::transcript_render::strip_noise;
+use longhouse_catalog_core::title::resolve_timeline_title;
 use crate::AppState;
 
 // ---------------------------------------------------------------------------
@@ -873,40 +873,6 @@ fn extract_first_user_message<'a>(card: &'a Value, catalog: &'a Value) -> Option
         .or_else(|| str_field(catalog, "first_user_message_preview"))
         .or_else(|| str_field(card, "first_user_message"))
         .or_else(|| str_field(catalog, "first_user_message"))
-}
-
-fn resolve_timeline_title(
-    anchor_title: Option<&str>,
-    summary_title: Option<&str>,
-    first_user_message: Option<&str>,
-    project: Option<&str>,
-) -> (String, &'static str, &'static str) {
-    if let Some(t) = anchor_title {
-        return (t.to_string(), "ai", "ready");
-    }
-    if let Some(t) = summary_title {
-        return (t.to_string(), "ai", "ready");
-    }
-    if let Some(msg) = first_user_message {
-        let cleaned = strip_noise(msg);
-        let first_line = cleaned.lines().next().unwrap_or("").trim();
-        let trimmed = if first_line.chars().count() > 100 {
-            let cut: String = first_line.chars().take(97).collect();
-            format!("{}...", cut.trim_end())
-        } else {
-            first_line.to_string()
-        };
-        if !trimmed.is_empty() {
-            return (trimmed, "prompt", "pending");
-        }
-    }
-    (
-        project
-            .map(|p| format!("{p} session"))
-            .unwrap_or_else(|| "Untitled session".to_string()),
-        "project",
-        "awaiting_input",
-    )
 }
 
 fn project_pause_request_display(pending_interaction: Option<&Value>) -> Value {
