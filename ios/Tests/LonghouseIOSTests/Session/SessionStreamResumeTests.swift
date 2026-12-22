@@ -357,23 +357,29 @@ struct SessionStreamResumeTests {
         await model.start(sessionId: "session-1", appState: appState)
         await waitForItemIds(model, ["event:10"])
         recorder.emitConnected()
-        await api.delayTailResponses(nanoseconds: 150_000_000)
+        await api.holdTailResponses()
         let baseline = await api.tailRequestCount()
 
-        // A catalog commit fans out as several frames within milliseconds.
-        for seq in 1...6 {
+        // A catalog commit fans out as several frames within milliseconds. The
+        // first starts a read, and the read is held until the model has taken
+        // every other frame. A timed delay cannot promise that: on a loaded
+        // runner the frames outlast it, land during the follow-up, and earn a
+        // second follow-up, which is correct and is not the case under test.
+        recorder.emitChanged(latestEventId: 11, pubsubSeq: 701)
+        await waitForTailRequests(api, atLeast: baseline + 1)
+        for seq in 2...6 {
             recorder.emitChanged(latestEventId: 10 + seq, pubsubSeq: 700 + seq)
         }
+        await waitForPubsubSeq(model, 706)
+        #expect(model.lastPubsubSeq == 706, "the burst must land while the first read is held")
+        await api.releaseTailResponses()
 
-        // One refresh was in flight when the burst arrived; the burst marked
-        // it dirty once, and exactly one follow-up ran when it landed. Wait
-        // for that follow-up rather than a fixed budget: a loaded CI runner
-        // finishes the in-flight refresh later than a laptop does, and the
-        // bound that matters is the ceiling, not the wall clock.
-        await waitForTailRequests(api, atLeast: baseline + 1)
+        // The burst marked the in-flight refresh dirty once, so exactly one
+        // follow-up runs when it lands.
+        await waitForTailRequests(api, atLeast: baseline + 2)
         try? await Task.sleep(nanoseconds: 300_000_000)
         let requests = await api.tailRequestCount() - baseline
-        #expect(requests >= 1 && requests <= 2, "expected 1-2 coalesced tail reads, got \(requests)")
+        #expect(requests == 2, "expected 2 coalesced tail reads, got \(requests)")
 
         // The refresh the burst joined must release its handle when it lands.
         // If it does not, the wake loop joins a completed task, never suspends,
@@ -390,9 +396,9 @@ struct SessionStreamResumeTests {
         // And a later wake must still get through, rather than joining the
         // handle the burst already retired.
         recorder.emitChanged(latestEventId: 99, pubsubSeq: 999)
-        await waitForTailRequests(api, atLeast: baseline + 2)
+        await waitForTailRequests(api, atLeast: baseline + 3)
         #expect(
-            await api.tailRequestCount() >= baseline + 2,
+            await api.tailRequestCount() >= baseline + 3,
             "a wake after the burst must still be able to refresh"
         )
         model.stop()
@@ -657,6 +663,14 @@ struct SessionStreamResumeTests {
         }
     }
 
+    private func waitForPubsubSeq(_ model: SessionViewModel, _ seq: Int) async {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: waitBudget)
+        while clock.now < deadline, model.lastPubsubSeq != seq {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+
     private func waitForTailRequests(_ api: FakeStreamResumeClient, atLeast count: Int) async {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: waitBudget)
@@ -869,6 +883,20 @@ private actor FakeStreamResumeClient: SessionWorkspaceClient {
         tailDelayNanoseconds = nanoseconds
     }
 
+    private var holdsTailResponses = false
+    private var heldTailResponses: [CheckedContinuation<Void, Never>] = []
+
+    /// Keep every tail read in flight until `releaseTailResponses()`.
+    func holdTailResponses() {
+        holdsTailResponses = true
+    }
+
+    func releaseTailResponses() {
+        holdsTailResponses = false
+        for held in heldTailResponses { held.resume() }
+        heldTailResponses = []
+    }
+
     func failNextTailRequests(_ count: Int) {
         tailFailuresRemaining += max(0, count)
     }
@@ -892,6 +920,9 @@ private actor FakeStreamResumeClient: SessionWorkspaceClient {
         }
         if tailDelayNanoseconds > 0 {
             try? await Task.sleep(nanoseconds: tailDelayNanoseconds)
+        }
+        if holdsTailResponses {
+            await withCheckedContinuation { heldTailResponses.append($0) }
         }
         let workspace = nextWorkspace()
         return SessionMobileTailResponse(
