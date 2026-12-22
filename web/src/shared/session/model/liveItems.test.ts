@@ -224,6 +224,12 @@ describe("a live call from a provider that saves within seconds", () => {
     expect(early.map((item) => item.event?.tool_call_id ?? item.event?.content_text)).toEqual(["Check the build.", "Checking the build.", "live"]);
   });
 
+  it("stays finished when only its start is saved", () => {
+    const held = holdLive([], call("live", "make check", 5, "completed"));
+    expect(unsavedLive(held, [prompt, savedCall("live", "make check", 5)], "claude")).toHaveLength(1);
+    expect(unsavedLive(held, [prompt, savedCall("live", "make check", 5, "completed")], "claude")).toHaveLength(0);
+  });
+
   it("stops running when the agent did", () => {
     const held = holdLive([], call("live", "make check", 5));
     const state = (stoppedAt: number) => withLive([prompt], held, "s", { stoppedAt })[1].event?.tool_call_state;

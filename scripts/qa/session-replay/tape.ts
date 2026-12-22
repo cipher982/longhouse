@@ -88,6 +88,8 @@ export interface Tape {
    * The host speaks transcript revisions as a Runtime Host does: every page and wake carries one, and an ingest wake
    * carries the rows its commit added (rows on the wake) instead of a pushed delta.
    */
+  /** Rows commit out of order; the host still serves them in the order they happened. */
+  outOfOrder?: boolean;
   revisions?: boolean;
 }
 

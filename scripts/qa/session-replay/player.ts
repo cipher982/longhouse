@@ -398,8 +398,9 @@ export class Player {
       const at = list.findIndex((held) => held.event?.id === item.event?.id);
       if (at >= 0) list[at] = item;
       else {
-        // The host serves rows in the order they happened, whatever order they were committed in.
-        const before = list.findIndex((held) => held.event && item.event && Date.parse(held.event.timestamp) > Date.parse(item.event.timestamp));
+        const before = this.tape.outOfOrder
+          ? list.findIndex((held) => held.event && item.event && Date.parse(held.event.timestamp) > Date.parse(item.event.timestamp))
+          : -1;
         list.splice(before < 0 ? list.length : before, 0, item);
       }
       served.push(structuredClone(item));

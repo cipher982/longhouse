@@ -66,7 +66,7 @@ export const FAULTS: Record<string, (tape: Tape) => Tape> = {
   /** Commit lag seen on the same session: 8 to 58 s behind the provider. */
   late_rows: (tape) => ({ ...tape, steps: mapIngest(tape, (step, _i, at) => [{ at: at + 900, step }]) }),
   /** Rows commit in pairs, the second before the first. */
-  reordered: (tape) => ({ ...tape, steps: mapIngest(tape, (step, i, at) => [{ at: i % 2 === 0 ? at + 220 : at, step }]) }),
+  reordered: (tape) => ({ ...tape, outOfOrder: true, steps: mapIngest(tape, (step, i, at) => [{ at: i % 2 === 0 ? at + 220 : at, step }]) }),
   /** A resent batch: every commit arrives twice. */
   duplicate: (tape) => ({ ...tape, steps: mapIngest(tape, (step, _i, at) => [{ at, step }, { at: at + 90, step }]) }),
   /**

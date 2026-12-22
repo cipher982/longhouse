@@ -163,6 +163,8 @@ export function holdLive(
 interface Saved {
   /** Calls saved in full. A provisional start OMP saves mid-turn says less than the live call, so it is not one. */
   callIds: Set<string>;
+  /** Saved calls with no result yet: behind a live call that finished. */
+  runningIds: Set<string>;
   calls: Array<{ at: number; text: string; runsScript: boolean }>;
   /** The newest thing the agent said or thought. Calls and results do not count: a parallel call can finish while another runs. */
   newestAgentAt: number;
@@ -176,7 +178,7 @@ interface Saved {
 }
 
 function readSaved(items: readonly AgentSessionProjectionItem[]): Saved {
-  const saved: Saved = { callIds: new Set(), calls: [], newestAgentAt: 0, newestAgentRowAt: 0, userAts: [], replies: [], thoughts: [] };
+  const saved: Saved = { callIds: new Set(), runningIds: new Set(), calls: [], newestAgentAt: 0, newestAgentRowAt: 0, userAts: [], replies: [], thoughts: [] };
   for (const { event } of items) {
     if (!event || isLivePreviewEvent(event)) continue;
     const stamp = at(event.timestamp);
@@ -187,6 +189,7 @@ function readSaved(items: readonly AgentSessionProjectionItem[]): Saved {
     if (event.role === "assistant" || isReasoningEvent(event)) saved.newestAgentRowAt = Math.max(saved.newestAgentRowAt, stamp);
     if (event.tool_name) {
       if (event.tool_call_id && event.item?.kind !== "tool_start") saved.callIds.add(event.tool_call_id);
+      if (event.tool_call_id && event.tool_call_state === "running") saved.runningIds.add(event.tool_call_id);
       if (event.role === "assistant") saved.calls.push({ at: stamp, text: callText(event), runsScript: event.tool_name === "exec" && event.tool_call_state === "running" });
       continue;
     }
@@ -249,7 +252,11 @@ function drawn(item: Preview, saved: Saved, sameCallIds: boolean): boolean {
   const nextUser = saved.userAts.find((userAt) => userAt > stamp);
   if (nextUser !== undefined && saved.newestAgentRowAt > nextUser) return true;
   // Rows can commit out of order, so what the agent said next does not stand for the call: `withLive` draws the call above it.
-  if (isCall(item)) return saved.callIds.has(item.tool_call_id ?? "") || (!sameCallIds && callCovered(item, saved));
+  if (isCall(item)) {
+    const id = item.tool_call_id ?? "";
+    if (saved.callIds.has(id)) return !(FINAL.has(item.tool_call_state ?? "") && saved.runningIds.has(id));
+    return !sameCallIds && callCovered(item, saved);
+  }
   if (saved.newestAgentAt > stamp) return true;
   // A thought: its saved row in this turn, by its words, whatever the saved row's time.
   const opening = squash(stripLegacyReasoningPrefix(item.text ?? "")).slice(0, 40);

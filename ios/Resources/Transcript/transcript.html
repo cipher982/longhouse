@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-r4Fuv2zS991L819g67su0p4Khq8DEOnZca2ktoMdEn0='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-7H777Q+4BbxBTv2JvJXghKnQrXRc9EMrQVI/BW+nqJs='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -10395,6 +10395,7 @@ summary:has(> .run-dot) {
 	function readSaved(items) {
 		const saved = {
 			callIds: /* @__PURE__ */ new Set(),
+			runningIds: /* @__PURE__ */ new Set(),
 			calls: [],
 			newestAgentAt: 0,
 			newestAgentRowAt: 0,
@@ -10412,6 +10413,7 @@ summary:has(> .run-dot) {
 			if (event.role === "assistant" || isReasoningEvent(event)) saved.newestAgentRowAt = Math.max(saved.newestAgentRowAt, stamp);
 			if (event.tool_name) {
 				if (event.tool_call_id && event.item?.kind !== "tool_start") saved.callIds.add(event.tool_call_id);
+				if (event.tool_call_id && event.tool_call_state === "running") saved.runningIds.add(event.tool_call_id);
 				if (event.role === "assistant") saved.calls.push({
 					at: stamp,
 					text: callText(event),
@@ -10470,7 +10472,11 @@ summary:has(> .run-dot) {
 		if (kind === "reply") return replyDrawn(item, saved);
 		const nextUser = saved.userAts.find((userAt) => userAt > stamp);
 		if (nextUser !== void 0 && saved.newestAgentRowAt > nextUser) return true;
-		if (isCall(item)) return saved.callIds.has(item.tool_call_id ?? "") || !sameCallIds && callCovered(item, saved);
+		if (isCall(item)) {
+			const id = item.tool_call_id ?? "";
+			if (saved.callIds.has(id)) return !(FINAL.has(item.tool_call_state ?? "") && saved.runningIds.has(id));
+			return !sameCallIds && callCovered(item, saved);
+		}
 		if (saved.newestAgentAt > stamp) return true;
 		const opening = squash(stripLegacyReasoningPrefix(item.text ?? "")).slice(0, 40);
 		const turnStart = saved.userAts.filter((userAt) => userAt <= stamp).at(-1) ?? 0;
