@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import Layout from "../Layout";
@@ -54,6 +54,21 @@ function renderLayout() {
 }
 
 describe("Layout mobile navigation", () => {
+  it("opens billing from the mobile menu on hosted workspaces", async () => {
+    authMocks.useAuth.mockReturnValue({
+      user: { email: "owner@example.com", display_name: "Owner", role: "ADMIN" },
+      logout: vi.fn(),
+    });
+    authMocks.useAuthMethods.mockReturnValue({ data: { sso_url: "https://longhouse.ai/" } });
+    const user = userEvent.setup();
+    renderLayout();
+    await user.click(screen.getByRole("button", { name: "Open menu" }));
+    const menu = within(screen.getByLabelText("Mobile navigation"));
+    expect(menu.getByRole("link", { name: "Plan and billing" })).toHaveAttribute(
+      "href", "https://longhouse.ai/dashboard?manage=1",
+    );
+  });
+
   it("treats the mobile nav as a modal sheet with a dismissible scrim", async () => {
     authMocks.useAuth.mockReturnValue({
       user: {
@@ -85,6 +100,7 @@ describe("Layout mobile navigation", () => {
 
     expect(drawer).toHaveAttribute("aria-hidden", "false");
     expect(drawer).toHaveClass("open");
+    expect(within(drawer).queryByRole("link", { name: "Plan and billing" })).not.toBeInTheDocument();
     expect(scrim).toHaveClass("visible");
 
     if (!scrim) {

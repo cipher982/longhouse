@@ -126,6 +126,7 @@ function WelcomeHeader({
   const userInitials = getUserInitials(user);
 
   const controlPlaneBase = authMethods?.sso_url ? authMethods.sso_url.replace(/\/+$/, "") : null;
+  const billingUrl = controlPlaneBase ? `${controlPlaneBase}/dashboard?manage=1` : null;
 
   const controlPlaneLogoutUrl = (returnTo: string): string | null => {
     if (!controlPlaneBase) return null;
@@ -268,8 +269,8 @@ function WelcomeHeader({
               dashboard; manage=1 keeps it from sending an account that has a
               running Longhouse straight back here.
             */}
-            {controlPlaneBase && (
-              <a className="user-menu-item" href={`${controlPlaneBase}/dashboard?manage=1`}>
+            {billingUrl && (
+              <a className="user-menu-item" href={billingUrl}>
                 Plan and billing
               </a>
             )}
@@ -345,6 +346,11 @@ function WelcomeHeader({
               )}
             </div>
           </div>
+          {billingUrl && (
+            <a className="mobile-nav-logout" href={billingUrl} onClick={closeMobileNav}>
+              Plan and billing
+            </a>
+          )}
           <a className="mobile-nav-logout" href={IOS_TESTFLIGHT_URL} target="_blank" rel="noreferrer" onClick={closeMobileNav}>
             Get the iPhone app
           </a>
