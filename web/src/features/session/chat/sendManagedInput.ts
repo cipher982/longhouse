@@ -97,20 +97,32 @@ export async function sendManagedLocalInput(
 
   const clientRequestId =
     options.existingClientRequestId ?? newClientRequestId();
-  const model =
-    Object.prototype.hasOwnProperty.call(options, "model")
-      ? options.model
+  // A same-ID resend replays the original request's exact payload (and must
+  // match the server's idempotency digest); never pick up an unsent change
+  // from the live composer picker.
+  const isSameIdResend = Boolean(options.existingClientRequestId);
+  const hasExplicitModelOption = Object.prototype.hasOwnProperty.call(
+    options,
+    "model",
+  );
+  const model = hasExplicitModelOption
+    ? options.model
+    : isSameIdResend
+      ? undefined
       : selectedModel.trim() || null;
   const includeModel =
-    Object.prototype.hasOwnProperty.call(options, "model") ||
-    selectedModelExplicit;
-  const effort =
-    Object.prototype.hasOwnProperty.call(options, "effort")
-      ? options.effort
+    hasExplicitModelOption || (!isSameIdResend && selectedModelExplicit);
+  const hasExplicitEffortOption = Object.prototype.hasOwnProperty.call(
+    options,
+    "effort",
+  );
+  const effort = hasExplicitEffortOption
+    ? options.effort
+    : isSameIdResend
+      ? undefined
       : selectedEffort?.trim().toLowerCase() || null;
   const includeEffort =
-    Object.prototype.hasOwnProperty.call(options, "effort") ||
-    selectedEffortExplicit;
+    hasExplicitEffortOption || (!isSameIdResend && selectedEffortExplicit);
   // A new send's row appears in the same frame the composer clears; the
   // storage write follows. If the write fails, the row goes and the
   // caller puts the draft back.

@@ -6754,4 +6754,93 @@ describe("SessionChat composer status", () => {
       expect(screen.getByTestId("session-model-select").querySelector("summary")).toHaveTextContent("default");
     });
   });
+
+  it("does not leak an unsent effort or model pick into an automatic same-ID resend", async () => {
+    const postedInputs: Array<Record<string, unknown>> = [];
+    let attempt = 0;
+    requestMock.mockImplementation((path: string, init?: RequestInit) => {
+      if (String(path).endsWith("/lock")) return Promise.resolve({ locked: false, fork_available: false });
+      if (String(path).endsWith("/machines/workbench/models")) {
+        return Promise.resolve({
+          device_id: "workbench",
+          providers: [
+            {
+              provider: "claude",
+              multi_provider: false,
+              default: null,
+              default_efforts: ["low", "medium", "high"],
+              default_effort: null,
+              models: [
+                {
+                  source: "machine",
+                  device_id: "workbench",
+                  last_used_at: null,
+                  model: "opus",
+                  label: "opus",
+                  efforts: ["low", "medium", "high"],
+                  default_effort: null,
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (String(path).endsWith("/input") && init?.method === "POST") {
+        const parsed = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
+        postedInputs.push(parsed);
+        attempt += 1;
+        if (attempt === 1) {
+          return Promise.reject(Object.assign(new Error("Service Unavailable"), { status: 503 }));
+        }
+        return Promise.resolve({
+          outcome: "sent",
+          client_request_id: parsed.client_request_id,
+          intent: parsed.intent ?? "auto",
+          queued: [],
+        });
+      }
+      if (String(path).includes("/inputs?")) {
+        return Promise.resolve([]);
+      }
+      return Promise.reject(new Error(`Unexpected request: ${path}`));
+    });
+
+    const user = userEvent.setup();
+    renderSessionChat({
+      chatMode: "managed_local",
+      session: makeSession({
+        id: "sess-resend-no-leak",
+        device_id: "workbench",
+        provider: "claude",
+        selected_model: "opus",
+        selected_effort: "high",
+        session_state: makeSessionStateFacts({ access: "live_control", mode: "console" }),
+      }),
+    });
+
+    // Send "first" without touching the picker: first POST fails 503 and schedules a same-ID resend.
+    await user.type(screen.getByLabelText("Next instruction"), "first");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(postedInputs).toHaveLength(1));
+    expect(postedInputs[0]).not.toHaveProperty("model");
+    expect(postedInputs[0]).not.toHaveProperty("effort");
+
+    // Pick effort "low" while the automatic resend is pending, without clicking Send.
+    const picker = (await screen.findByTestId("session-model-select")) as HTMLDetailsElement;
+    await user.click(picker.querySelector("summary")!);
+    const reasoning = await screen.findByTestId("session-effort");
+    await user.click(within(reasoning).getByRole("button", { name: "low" }));
+
+    // Automatic resend fires with the SAME client_request_id and must NOT carry the unsent "low" pick.
+    await waitFor(() => expect(postedInputs).toHaveLength(2), { timeout: 5000 });
+    expect(postedInputs[1].client_request_id).toBe(postedInputs[0].client_request_id);
+    expect(postedInputs[1]).not.toHaveProperty("model");
+    expect(postedInputs[1]).not.toHaveProperty("effort");
+
+    // A subsequent explicit Send DOES carry the chosen effort "low".
+    await user.type(screen.getByLabelText("Next instruction"), "second");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(postedInputs).toHaveLength(3));
+    expect(postedInputs[2].effort).toBe("low");
+  });
 });

@@ -774,8 +774,10 @@ struct SessionView: View {
                         sessionId: sessionId,
                         appState: appState,
                         intent: SessionComposerControlState.primaryIntent,
-                        model: composerEffectiveSendModel,
-                        effort: composerEffectiveSendEffort,
+                        model: nil,
+                        effort: nil,
+                        modelSpecified: false,
+                        effortSpecified: false,
                         attachments: []
                     )
                 } : nil
@@ -1132,6 +1134,8 @@ struct SessionView: View {
             continuationErrorMessage: viewModel.continuationErrorMessage,
             onSelectContinuationTarget: { target in
                 viewModel.selectContinuationTarget(target)
+                composerModelChoiceVersion += 1
+                composerEffortChoiceVersion += 1
                 if target.isOrigin {
                     composerModelWasChosen = false
                     composerEffortWasChosen = false
@@ -1148,6 +1152,8 @@ struct SessionView: View {
             },
             onResetContinuationTarget: {
                 viewModel.resetContinuationTarget()
+                composerModelChoiceVersion += 1
+                composerEffortChoiceVersion += 1
                 composerModelWasChosen = false
                 composerEffortWasChosen = false
                 synchronizeComposerModelFromSessionIfUnchosen()
@@ -1356,6 +1362,8 @@ struct SessionView: View {
         ForEach(viewModel.otherAvailableContinuationTargets) { target in
             Button {
                 viewModel.selectContinuationTarget(target)
+                composerModelChoiceVersion += 1
+                composerEffortChoiceVersion += 1
                 composerModel = nil
                 composerModelWasChosen = true
                 composerEffort = nil
@@ -1484,10 +1492,10 @@ struct SessionView: View {
                     includeEffort: sentEffortSpecified,
                     effort: sentEffort
                 )
-                if sentModelSpecified && composerModelChoiceVersion == sentModelVersion {
+                if composerModelChoiceVersion == sentModelVersion {
                     composerModelWasChosen = false
                 }
-                if sentEffortSpecified && composerEffortChoiceVersion == sentEffortVersion {
+                if composerEffortChoiceVersion == sentEffortVersion {
                     composerEffortWasChosen = false
                 }
             }

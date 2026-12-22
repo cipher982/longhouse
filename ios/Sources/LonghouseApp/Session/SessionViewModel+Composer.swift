@@ -757,6 +757,8 @@ extension SessionViewModel {
             intent: SessionInputIntent.followUp.rawValue,
             model: pending.model,
             effort: pending.effort,
+            modelSpecified: pending.includesModel,
+            effortSpecified: pending.includesEffort,
             attachments: pending.composerAttachments(),
             replacingClientRequestId: clientRequestId
         )
