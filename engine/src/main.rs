@@ -818,7 +818,7 @@ enum Commands {
     OpencodeCoordination,
     #[command(hide = true)]
     ManagedChannel {
-        #[arg(value_parser = ["pi", "omp", "antigravity"])]
+        #[arg(value_parser = ["pi", "omp", "antigravity", "claude"])]
         provider: String,
         native: Option<String>,
     },
@@ -2561,6 +2561,18 @@ fn main() -> anyhow::Result<()> {
         Commands::ManagedChannel { provider, native } => {
             use conversation_lock::ExecutionOwner;
             let home = config::get_longhouse_home()?;
+            if provider == "claude" {
+                // A mod may only learn its live socket. The permission token
+                // stays inside the engine. This lookup can never rotate an id.
+                let id = native.as_deref().context("missing Claude conversation")?;
+                let owner = ExecutionOwner::for_callback(&home, "claude", id)
+                    .context("no matching Claude process")?;
+                println!(
+                    "{}",
+                    serde_json::json!({"liveSocket": owner.channel["liveSocket"]})
+                );
+                return Ok(());
+            }
             let native = if provider == "antigravity" {
                 let input: serde_json::Value = serde_json::from_reader(std::io::stdin().lock())?;
                 Some(

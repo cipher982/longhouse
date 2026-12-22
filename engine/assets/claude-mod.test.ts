@@ -54,7 +54,7 @@ async function loadMod(
       get: async (name: string) =>
         ({
           LONGHOUSE_OWNER_INPUT_ENGINE: "/opt/longhouse-engine",
-          LONGHOUSE_CLAUDE_LIVE_SOCKET: options.liveSocket,
+          LONGHOUSE_CLAUDE_LIVE_SOCKET: "/wrong/inherited.sock",
         })[name],
     },
     http: {
@@ -86,6 +86,10 @@ async function loadMod(
       },
       run: async (argv: string[], init?: { stdin?: string }) => {
         runs.push(init?.stdin ? [...argv, `stdin=${init.stdin}`] : argv);
+        if (argv[1] === "managed-channel") {
+          const socket = options.liveSocket;
+          return { exitCode: socket ? 0 : 1, stdout: JSON.stringify({ liveSocket: socket }), stderr: "" };
+        }
         const exitCode = argv[2] === "claim" ? (options.claimExit ?? 0) : 0;
         return { exitCode, stdout: "", stderr: "" };
       },
@@ -214,7 +218,8 @@ describe("Longhouse Claude mod", () => {
     const mod = await loadMod([line({ kind: "ready" })]);
     await mod.fire("session.start");
     await mod.settle();
-    expect(mod.runs[0].slice(0, 6)).toEqual([
+    const watch = mod.runs.find((argv) => argv[2] === "watch")!;
+    expect(watch.slice(0, 6)).toEqual([
       "/opt/longhouse-engine",
       "claude-owner-input",
       "watch",
@@ -223,7 +228,7 @@ describe("Longhouse Claude mod", () => {
       "--instance",
     ]);
     // Each copy of the module names itself, so a reload drops what the last copy held.
-    expect(mod.runs[0][6]).toMatch(/^[a-z0-9]+-[a-z0-9]+$/);
+    expect(watch[6]).toMatch(/^[a-z0-9]+-[a-z0-9]+$/);
   });
 
   it("claims an owner message, submits it as the user's words, and records its turn", async () => {
@@ -685,6 +690,7 @@ describe("Longhouse Claude mod: live reply text", () => {
     const mod = await loadMod([]);
     await mod.fire("session.start");
     await mod.settle();
+    expect(mod.runs).toContainEqual(["/opt/longhouse-engine", "managed-channel", "claude", "provider-1"]);
     const chunks = [text(0, "hi")];
     expect(await mod.step({ turnId: "t1", index: 0, model: "m", messageCount: 1 }, chunks)).toEqual(chunks);
     await mod.fire("turn.complete", { turnId: "t1" });

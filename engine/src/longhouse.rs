@@ -641,10 +641,6 @@ struct BridgeState {
     terminal_dedupe_key: Option<String>,
 }
 
-/// The variable the Claude mod reads for the live-text relay's socket
-/// (`engine/src/claude_helm_live.rs`).
-const CLAUDE_LIVE_SOCKET_ENV: &str = "LONGHOUSE_CLAUDE_LIVE_SOCKET";
-
 /// `longhouse-engine claude-live-relay`, run beside Claude Helm for the
 /// session's life. It ends when this handle closes its standard input, which
 /// also happens if this process dies.
@@ -3042,9 +3038,6 @@ fn launch_managed_claude(args: ClaudeLaunchArgs) -> anyhow::Result<()> {
     } else {
         None
     };
-    if let Some(relay) = &live_relay {
-        identity_env.push((CLAUDE_LIVE_SOCKET_ENV, relay.socket.as_str()));
-    }
     ManagedIdentity::new(ManagedProvider::Claude).apply(&mut command, &identity_env);
     let contract_path = claude_contract_path(&session_id)?;
     let retained_contract_existed = contract_path.is_file();
@@ -3071,7 +3064,10 @@ fn launch_managed_claude(args: ClaudeLaunchArgs) -> anyhow::Result<()> {
         conversation_lock.publish_channel(
             &run_id,
             pid,
-            serde_json::json!({"hook_token":hook_token}),
+            serde_json::json!({
+                "hook_token": hook_token,
+                "liveSocket": live_relay.as_ref().map(|relay| relay.socket.as_str()),
+            }),
         )?;
         let provider_alive = degraded_provider_alive_for_spawn.clone();
         if let Some(alive) = provider_alive.as_ref() {

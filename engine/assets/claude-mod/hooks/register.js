@@ -482,9 +482,8 @@ function watch($, quickRestarts) {
 // Runs inside the person's Claude process, in the path of every streamed
 // piece, so each piece costs one string append and nothing else: the pieces are
 // passed on unchanged and unawaited, nothing here throws into Claude, and
-// every failure ends in silence. The launcher listens on a Unix socket named by
-// LONGHOUSE_CLAUDE_LIVE_SOCKET; without it (or after repeated refusals) the
-// mod forwards nothing.
+// every failure ends in silence. Only the process that owns this conversation
+// can look up the launcher's Unix socket. A nested Claude has no preview here.
 
 // A new send waits this long after the last one began to finish, so a fast
 // model costs about ten posts a second, not one per token.
@@ -590,10 +589,14 @@ export function register(on) {
     engine = await $.env.get('LONGHOUSE_OWNER_INPUT_ENGINE')
     sessionId = await $.session.id()
     if (engine && sessionId) watch($, 0)
+    liveSocket = undefined
     try {
-      const socket = await $.env.get('LONGHOUSE_CLAUDE_LIVE_SOCKET')
-      if (socket) {
-        liveSocket = socket
+      if (engine && sessionId) {
+        const channel = await $.process.run([engine, 'managed-channel', 'claude', sessionId])
+        if (channel.exitCode === 0) {
+          const socket = JSON.parse(channel.stdout).liveSocket
+          if (socket) liveSocket = socket
+        }
       }
     } catch (error) {
       $.ui.log('longhouse: live text unavailable: ' + String(error), { to: 'debug' })

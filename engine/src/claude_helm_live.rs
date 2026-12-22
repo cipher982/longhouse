@@ -28,10 +28,6 @@ use serde::Deserialize;
 pub const TRANSPORT: &str = "claude_helm_channel";
 /// `progress_kind` of the preview events.
 pub const PROGRESS_KIND: &str = "claude_helm_stream";
-/// The mod reads the relay's socket path from this variable.
-#[allow(dead_code)]
-pub const SOCKET_ENV: &str = "LONGHOUSE_CLAUDE_LIVE_SOCKET";
-
 /// One forwarded entry: reply text, thinking, or the start of a tool call, of
 /// step `step` of turn `turn`, or `done` when the turn ended. An entry with no
 /// `kind` is reply text, which is all an older mod sends.
