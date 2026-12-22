@@ -6,8 +6,9 @@
 //! stdout still goes to the run's file, which the live and recovered monitors
 //! tail, so a command's `response` frame is read back from there.
 
-use crate::console_lifecycle::{ConsoleInput, InputFuture};
+use crate::console_lifecycle::{ConsoleInput, ConsoleInvocation, InputFuture};
 use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
@@ -19,6 +20,7 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 pub const RPC_STDIN: &str = "stdin.fifo";
+pub const APPLIED_SETTINGS_FILE: &str = "applied-settings.json";
 /// `get_state`'s request id: its `sessionId` confirms the native session,
 /// because RPC mode prints no session header.
 pub const RPC_IDENTITY_ID: &str = "longhouse-identity";
@@ -607,6 +609,289 @@ pub fn find_response(stdout_path: &Path, start: u64, id: &str) -> Option<Value> 
         }
     }
     None
+}
+
+/// Find a Claude `control_response` matching `request_id` written to
+/// `stdout_path` at or after `start`.
+pub fn find_claude_control_response(
+    stdout_path: &Path,
+    start: u64,
+    request_id: &str,
+) -> Option<Value> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = File::open(stdout_path).ok()?;
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail).ok()?;
+    for line in tail
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+    {
+        let Ok(value) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        if value.get("type").and_then(Value::as_str) == Some("control_response")
+            && value
+                .get("response")
+                .and_then(|resp| resp.get("request_id"))
+                .and_then(Value::as_str)
+                == Some(request_id)
+        {
+            return Some(value);
+        }
+    }
+    None
+}
+
+/// Outcome of an in-process provider control/RPC request (such as `set_model`,
+/// `set_thinking_level`, or `apply_flag_settings`).
+#[derive(Debug, Clone)]
+pub enum RpcControlError {
+    /// The provider explicitly answered with an error: its previous setting
+    /// was NOT changed.
+    Rejected(String),
+    /// The request failed to write, timed out, or the process exited before
+    /// answering: the live provider setting is now uncertain.
+    Uncertain(String),
+}
+
+impl std::fmt::Display for RpcControlError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Rejected(msg) | Self::Uncertain(msg) => f.write_str(msg),
+        }
+    }
+}
+
+/// Write a Pi/OMP RPC command with a fresh `id` to `fifo` and wait for its
+/// matching `type == "response"` frame in `stdout_path`.
+pub async fn send_rpc_command(
+    fifo: &Path,
+    stdout_path: &Path,
+    invocation: &ConsoleInvocation,
+    command_type: &str,
+    mut command: Value,
+    timeout: Duration,
+) -> std::result::Result<Value, RpcControlError> {
+    let request_id = format!("longhouse-{command_type}-{}", Uuid::new_v4());
+    let start = std::fs::metadata(stdout_path)
+        .map(|meta| meta.len())
+        .unwrap_or(0);
+    if let Some(obj) = command.as_object_mut() {
+        obj.insert("id".to_string(), Value::String(request_id.clone()));
+        obj.insert("type".to_string(), Value::String(command_type.to_string()));
+    }
+    if let Err(error) = write_command(fifo, &command).await {
+        return Err(RpcControlError::Uncertain(format!(
+            "writing {command_type} RPC command: {error}"
+        )));
+    }
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        if let Some(response) = find_response(stdout_path, start, &request_id) {
+            if response.get("success").and_then(Value::as_bool) == Some(true) {
+                return Ok(response.get("data").cloned().unwrap_or(Value::Null));
+            }
+            let message = response
+                .get("error")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or("provider rejected RPC command")
+                .to_string();
+            return Err(RpcControlError::Rejected(format!(
+                "provider rejected {command_type}: {message}"
+            )));
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(RpcControlError::Uncertain(format!(
+                "timed out waiting for {command_type} RPC confirmation"
+            )));
+        }
+        tokio::select! {
+            _ = invocation.wait_stopped() => {
+                // One final check in case the response landed right before exit.
+                if let Some(response) = find_response(stdout_path, start, &request_id) {
+                    if response.get("success").and_then(Value::as_bool) == Some(true) {
+                        return Ok(response.get("data").cloned().unwrap_or(Value::Null));
+                    }
+                    let message = response
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .unwrap_or("provider rejected RPC command")
+                        .to_string();
+                    return Err(RpcControlError::Rejected(format!(
+                        "provider rejected {command_type}: {message}"
+                    )));
+                }
+                return Err(RpcControlError::Uncertain(format!(
+                    "provider process exited before {command_type} settled"
+                )));
+            }
+            _ = tokio::time::sleep(Duration::from_millis(25)) => {}
+        }
+    }
+}
+
+/// Write a Claude `control_request` to `fifo` and wait for its matching
+/// `control_response` frame in `stdout_path`.
+pub async fn send_claude_control_request(
+    fifo: &Path,
+    stdout_path: &Path,
+    invocation: &ConsoleInvocation,
+    subtype: &str,
+    request: Value,
+    timeout: Duration,
+) -> std::result::Result<Value, RpcControlError> {
+    let request_id = Uuid::new_v4().to_string();
+    let start = std::fs::metadata(stdout_path)
+        .map(|meta| meta.len())
+        .unwrap_or(0);
+    let envelope = json!({
+        "type": "control_request",
+        "request_id": request_id,
+        "request": request,
+    });
+    if let Err(error) = write_command(fifo, &envelope).await {
+        return Err(RpcControlError::Uncertain(format!(
+            "writing Claude {subtype} control_request: {error}"
+        )));
+    }
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        if let Some(frame) = find_claude_control_response(stdout_path, start, &request_id) {
+            return parse_claude_control_response(&frame, subtype);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(RpcControlError::Uncertain(format!(
+                "timed out waiting for Claude {subtype} confirmation"
+            )));
+        }
+        tokio::select! {
+            _ = invocation.wait_stopped() => {
+                if let Some(frame) = find_claude_control_response(stdout_path, start, &request_id) {
+                    return parse_claude_control_response(&frame, subtype);
+                }
+                return Err(RpcControlError::Uncertain(format!(
+                    "Claude Console process exited before {subtype} settled"
+                )));
+            }
+            _ = tokio::time::sleep(Duration::from_millis(25)) => {}
+        }
+    }
+}
+
+fn parse_claude_control_response(
+    frame: &Value,
+    subtype: &str,
+) -> std::result::Result<Value, RpcControlError> {
+    let Some(response) = frame.get("response").and_then(Value::as_object) else {
+        return Err(RpcControlError::Uncertain(format!(
+            "Claude {subtype} control_response was malformed"
+        )));
+    };
+    if response.get("subtype").and_then(Value::as_str) == Some("success") {
+        Ok(response.get("response").cloned().unwrap_or(Value::Null))
+    } else {
+        let message = response
+            .get("error")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("Claude rejected control_request")
+            .to_string();
+        Err(RpcControlError::Rejected(format!(
+            "Claude rejected {subtype}: {message}"
+        )))
+    }
+}
+
+/// What Longhouse currently knows to be applied on a long-lived Console
+/// provider process (Claude, OMP, Codex).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", content = "value", rename_all = "snake_case")]
+pub enum AppliedSetting {
+    Known(Option<String>),
+    #[default]
+    Unknown,
+}
+
+/// Durable, launch-scoped record (`<run_dir>/applied-settings.json`) of the
+/// live provider process's active model and reasoning effort.
+///
+/// Write protocol:
+/// 1. At spawn, write `Known(initial_model)` and `Known(initial_effort)`.
+/// 2. Before sending any live switch RPC, write `Unknown` for the field being
+///    changed so a crash or daemon restart mid-switch never assumes the old
+///    value is still active.
+/// 3. On explicit confirmation, write `Known(new_value)`.
+/// 4. On explicit provider rejection (proving the switch did not happen),
+///    restore the previous `Known(prev_value)`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppliedSettings {
+    #[serde(default)]
+    pub model: AppliedSetting,
+    #[serde(default)]
+    pub effort: AppliedSetting,
+    /// Optional concrete default `(model, effort)` reported by the provider at
+    /// launch (for example OMP `get_state` or Codex `thread/start`), used when
+    /// a later turn resets from an explicit override back to Default (`None`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_default_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_default_effort: Option<String>,
+}
+
+impl AppliedSettings {
+    pub fn initial(model: Option<String>, effort: Option<String>) -> Self {
+        Self {
+            model: AppliedSetting::Known(model),
+            effort: AppliedSetting::Known(effort),
+            initial_default_model: None,
+            initial_default_effort: None,
+        }
+    }
+
+    pub fn path_in(run_dir: &Path) -> PathBuf {
+        run_dir.join(APPLIED_SETTINGS_FILE)
+    }
+
+    /// Load the durable settings file from `run_dir`.
+    ///
+    /// Returns `Ok(None)` when the file does not exist yet (e.g. a process
+    /// started before this file existed), and `Err` / `AppliedSettings::default()`
+    /// (both `Unknown`) if the file exists but cannot be read or parsed.
+    pub fn load_or_fallback(
+        run_dir: &Path,
+        fallback_if_missing: impl FnOnce() -> AppliedSettings,
+    ) -> Self {
+        let path = Self::path_in(run_dir);
+        match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+            Err(error) if error.kind() == ErrorKind::NotFound => fallback_if_missing(),
+            Err(_) => Self::default(),
+        }
+    }
+
+    pub fn save(&self, run_dir: &Path) -> Result<()> {
+        let path = Self::path_in(run_dir);
+        let tmp = run_dir.join(format!(".{APPLIED_SETTINGS_FILE}.{}.tmp", Uuid::new_v4()));
+        let bytes = serde_json::to_vec_pretty(self)?;
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&tmp)
+            .with_context(|| format!("creating {}", tmp.display()))?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, &path)
+            .with_context(|| format!("renaming {} to {}", tmp.display(), path.display()))?;
+        Ok(())
+    }
 }
 
 /// A Pi-family stream event, reduced to what the Runtime Host reads.

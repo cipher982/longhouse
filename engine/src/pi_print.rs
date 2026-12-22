@@ -217,10 +217,47 @@ pub async fn start_pi_print_turn(config: PiPrintRunConfig) -> Result<PiPrintRunS
     let stderr_file = private_output_file(&stderr_path)?;
     let runtime_events_outbox_dir = crate::config::get_agent_runtime_events_outbox_dir()?;
 
+    let mut effective_model = config.model.clone();
+    let mut effective_effort = config.effort.clone();
+    // Pi cold `--session <file>` restores the session file's last
+    // `model_change` / `thinking_level_change` when `--model` / `--thinking`
+    // are omitted. When the user requests Default (`None`) on a resume,
+    // explicitly pass Pi's configured default so the session resets cleanly.
+    if target.session_file.is_some()
+        && (effective_model
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+            || effective_effort
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty())
+    {
+        let (default_model, default_effort) = crate::provider_models::configured_default("pi");
+        if effective_model
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
+            effective_model = default_model;
+        }
+        if effective_effort
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
+            effective_effort = default_effort;
+        }
+    }
+
     let args = build_pi_args(
         config.provider.as_deref(),
-        config.model.as_deref(),
-        config.effort.as_deref(),
+        effective_model.as_deref(),
+        effective_effort.as_deref(),
         &target,
     );
     // RPC mode reads commands from stdin. Pi opens this FIFO read-write itself,
@@ -560,54 +597,18 @@ pub async fn recover_pi_print_turns(
                         continue;
                     }
                 };
-                let (pid, _) = invocation.process_identity();
-                let mut conversation_lock = match crate::config::get_longhouse_home().and_then(
-                    |home| {
-                        crate::conversation_lock::ConversationLock::adopt_recovered(
-                            &home,
-                            "pi",
-                            &claim.session_id,
-                            Some(&provider_thread_id),
-                            pid,
-                        )
-                    },
+                if let Err(error) = crate::console_lifecycle::adopt_recovered_invocation(
+                    "pi",
+                    &claim,
+                    Some(&provider_thread_id),
+                    &invocation,
+                    inventory.as_ref(),
+                    local_db_path.as_deref(),
+                    None,
                 ) {
-                    Ok(lock) => lock,
-                    Err(error) => {
-                        tracing::warn!(%error, run_id = %claim.run_id, "Cannot re-acquire Pi conversation lock during recovery");
-                        continue;
-                    }
-                };
-                conversation_lock.ending_when(
-                    crate::console_lifecycle::conversation_lock_ending_probe(
-                        claim.run_id.clone(),
-                        launch_id.to_string(),
-                    ),
-                );
-                if let Err(error) = crate::console_lifecycle::register(invocation.clone()) {
-                    tracing::warn!(%error, run_id = %claim.run_id, "Cannot register recovered Pi Console invocation");
+                    tracing::warn!(%error, run_id = %claim.run_id, "Cannot adopt recovered Pi Console ownership");
                     continue;
                 }
-                let main_pid_alive = inventory
-                    .as_ref()
-                    .and_then(|facts| facts.get(&pid))
-                    .is_some_and(|fact| {
-                        claim
-                            .process_start_time
-                            .as_deref()
-                            .is_none_or(|expected| fact.lstart == expected)
-                    });
-                if main_pid_alive {
-                    if let Err(error) = conversation_lock.publish_owner(&claim.run_id, pid) {
-                        tracing::warn!(%error, run_id = %claim.run_id, "Cannot re-publish Pi owner during recovery");
-                    }
-                }
-                invocation.hold_conversation_lock(conversation_lock);
-                crate::console_lifecycle::clear_stale_unmanaged_binding(
-                    local_db_path.as_deref(),
-                    "pi",
-                    pid,
-                );
                 #[cfg(test)]
                 let test_monitor_launch_id = launch_id.to_string();
                 let monitor_task = tokio::spawn(async move {
@@ -3090,6 +3091,38 @@ if args[:2] == ["--mode", "rpc"]:
                     .iter()
                     .any(|slot| slot.session_id == session_id));
             });
+        });
+    }
+
+    #[test]
+    fn pi_resume_with_none_model_or_effort_uses_configured_default_to_override_session_history() {
+        let _guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let pi_dir = temp.path().join("pi-agent");
+        std::fs::create_dir_all(&pi_dir).unwrap();
+        std::fs::write(
+            pi_dir.join("settings.json"),
+            r#"{"defaultProvider":"anthropic","defaultModel":"claude-opus-5-5","defaultThinkingLevel":"medium"}"#,
+        )
+        .unwrap();
+        temp_env::with_var("PI_CODING_AGENT_DIR", Some(&pi_dir), || {
+            let (default_model, default_effort) = crate::provider_models::configured_default("pi");
+            assert_eq!(default_model.as_deref(), Some("anthropic/claude-opus-5-5"));
+            assert_eq!(default_effort.as_deref(), Some("medium"));
+            let target = crate::pi_session::PiSessionTarget {
+                provider_thread_id: "native-1".to_string(),
+                session_dir: temp.path().join("sessions"),
+                session_file: Some(temp.path().join("sessions/existing.jsonl")),
+            };
+            let args = build_pi_args(
+                None,
+                default_model.as_deref(),
+                default_effort.as_deref(),
+                &target,
+            );
+            assert!(args.windows(2).any(|w| w == ["--provider", "anthropic"]));
+            assert!(args.windows(2).any(|w| w == ["--model", "claude-opus-5-5"]));
+            assert!(args.windows(2).any(|w| w == ["--thinking", "medium"]));
         });
     }
 }

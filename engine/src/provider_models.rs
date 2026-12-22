@@ -268,6 +268,22 @@ const READERS: &[Reader] = &[
 
 type Fingerprint = Vec<(PathBuf, Option<(SystemTime, u64)>)>;
 
+/// What a fresh launch of `provider` on this machine would use when Longhouse
+/// sends no explicit model or effort, read directly from the provider CLI's own
+/// config files (`~/.claude/settings.json`, `~/.codex/config.toml`,
+/// `~/.omp/agent/config.yml`, `~/.pi/agent/settings.json`).
+pub fn configured_default(provider: &str) -> (Option<String>, Option<String>) {
+    let roots = Roots::from_env();
+    let Some(reader) = READERS.iter().find(|reader| reader.provider == provider) else {
+        return (None, None);
+    };
+    let models = (reader.read)(&roots);
+    match models.default {
+        Some(default) => (default.model, default.effort),
+        None => (None, None),
+    }
+}
+
 /// Last result per provider, keyed by its input files' paths, mtime, and size:
 /// the capabilities refresh runs every minute, and the OpenCode and Codex caches
 /// are megabytes of JSON that rarely change. Bounded to `READERS.len()` entries.

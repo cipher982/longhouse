@@ -4,12 +4,12 @@
 //! while Claude reports pending background work and resumes on user input or
 //! a provider-originated wake.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -17,13 +17,13 @@ use chrono::Utc;
 use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::process::Child;
-use tokio::sync::oneshot;
 
 use crate::console_adapter::{read_growth, stderr_tail, ClaimLiveness};
 use crate::console_lifecycle::{
     ConsoleInput, ConsoleInvocation, IdleOutcome, IdleSignal, InvocationCloseReason,
     InvocationState, PendingItem, TurnBinding, TurnOrigin,
 };
+use crate::console_rpc::{AppliedSetting, AppliedSettings, RpcControlError};
 use crate::console_sink::{ConsoleProvider, ConsoleRun};
 use crate::managed_identity::ManagedIdentity;
 use crate::managed_identity_contract::ManagedProvider;
@@ -44,124 +44,16 @@ const CLAUDE_CONTROL_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// Makes `claude` emit `system/session_state_changed` on its stream-json output.
 const CLAUDE_SESSION_STATE_EVENTS_ENV: &str = "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum AppliedSetting {
-    Known(Option<String>),
-    Unknown,
-}
-
-#[derive(Clone, Debug)]
-struct ClaudeAppliedSettings {
-    model: AppliedSetting,
-    effort: AppliedSetting,
-}
-
-static APPLIED_SETTINGS: LazyLock<Mutex<HashMap<String, ClaudeAppliedSettings>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-fn applied_settings_for(launch_id: &str, argv: &[String]) -> ClaudeAppliedSettings {
-    APPLIED_SETTINGS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .entry(launch_id.to_string())
-        .or_insert_with(|| ClaudeAppliedSettings {
-            model: AppliedSetting::Known(argv_flag_value(argv, "--model")),
-            effort: AppliedSetting::Known(argv_flag_value(argv, "--effort")),
-        })
-        .clone()
-}
-
-fn update_applied_model(launch_id: &str, argv: &[String], next: AppliedSetting) {
-    let mut map = APPLIED_SETTINGS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let entry = map
-        .entry(launch_id.to_string())
-        .or_insert_with(|| ClaudeAppliedSettings {
-            model: AppliedSetting::Known(argv_flag_value(argv, "--model")),
-            effort: AppliedSetting::Known(argv_flag_value(argv, "--effort")),
-        });
-    entry.model = next;
-}
-
-fn update_applied_effort(launch_id: &str, argv: &[String], next: AppliedSetting) {
-    let mut map = APPLIED_SETTINGS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let entry = map
-        .entry(launch_id.to_string())
-        .or_insert_with(|| ClaudeAppliedSettings {
-            model: AppliedSetting::Known(argv_flag_value(argv, "--model")),
-            effort: AppliedSetting::Known(argv_flag_value(argv, "--effort")),
-        });
-    entry.effort = next;
-}
-
-fn clear_applied_settings(launch_id: &str) {
-    APPLIED_SETTINGS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .remove(launch_id);
-}
-
-enum ControlRequestError {
-    Rejected(String),
-    Uncertain(String),
-}
-
-static CONTROL_REQUESTS: LazyLock<Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-struct PendingControlRequestGuard {
-    request_id: String,
-}
-
-impl Drop for PendingControlRequestGuard {
-    fn drop(&mut self) {
-        CONTROL_REQUESTS
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove(&self.request_id);
-    }
-}
-
-fn resolve_control_response(event: &Value) -> bool {
-    if event.get("type").and_then(Value::as_str) != Some("control_response") {
-        return false;
-    }
-    let Some(response) = event.get("response").and_then(Value::as_object) else {
-        return true;
-    };
-    let Some(request_id) = response.get("request_id").and_then(Value::as_str) else {
-        return true;
-    };
-    let sender = CONTROL_REQUESTS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .remove(request_id);
-    if let Some(tx) = sender {
-        let subtype = response.get("subtype").and_then(Value::as_str);
-        if subtype == Some("success") {
-            let _ = tx.send(Ok(response.get("response").cloned().unwrap_or(Value::Null)));
-        } else {
-            let error = response
-                .get("error")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .unwrap_or("Claude rejected control_request")
-                .to_string();
-            let _ = tx.send(Err(error));
-        }
-    }
-    true
+fn is_control_response(event: &Value) -> bool {
+    event.get("type").and_then(Value::as_str) == Some("control_response")
 }
 
 /// Real Claude emits a synthetic `isReplay` user row carrying
 /// `local_command_run: {"command": "model", ...}` right before `control_response`
 /// for `set_model`. Other slash commands (such as `/compact`) rely on their own
-/// `local_command_run` replay row to acknowledge user input, so filter only
-/// `"model"` here.
+/// `local_command_run` replay row to acknowledge user input, and user-typed
+/// `/model <arg>` emits an `assistant` row (not a `user` `isReplay` row), so
+/// filter only synthetic `set_model` user replays here.
 fn is_set_model_replay(event: &Value) -> bool {
     event.get("type").and_then(Value::as_str) == Some("user")
         && event.get("isReplay").and_then(Value::as_bool) == Some(true)
@@ -172,130 +64,119 @@ fn is_set_model_replay(event: &Value) -> bool {
             == Some("model")
 }
 
-async fn send_claude_control_request(
-    stdin_path: &Path,
-    invocation: &ConsoleInvocation,
-    subtype: &str,
-    request: Value,
-) -> std::result::Result<Value, ControlRequestError> {
-    let request_id = Uuid::new_v4().to_string();
-    let (tx, rx) = oneshot::channel();
-    CONTROL_REQUESTS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .insert(request_id.clone(), tx);
-    let _guard = PendingControlRequestGuard {
-        request_id: request_id.clone(),
-    };
-    let envelope = json!({
-        "type": "control_request",
-        "request_id": request_id,
-        "request": request,
-    });
-    if let Err(error) = crate::console_rpc::write_command(stdin_path, &envelope).await {
-        return Err(ControlRequestError::Uncertain(format!(
-            "writing Claude {subtype} control_request: {error}"
-        )));
-    }
-    tokio::select! {
-        reply = rx => match reply {
-            Ok(Ok(value)) => Ok(value),
-            Ok(Err(message)) => Err(ControlRequestError::Rejected(format!(
-                "Claude rejected {subtype}: {message}"
-            ))),
-            Err(_) => Err(ControlRequestError::Uncertain(format!(
-                "Claude control channel closed before {subtype} settled"
-            ))),
-        },
-        _ = invocation.wait_stopped() => Err(ControlRequestError::Uncertain(format!(
-            "Claude Console process exited before {subtype} settled"
-        ))),
-        _ = tokio::time::sleep(CLAUDE_CONTROL_REQUEST_TIMEOUT) => Err(ControlRequestError::Uncertain(format!(
-            "timed out waiting for Claude {subtype} confirmation"
-        ))),
-    }
-}
-
 async fn apply_requested_claude_settings(
-    stdin_path: &Path,
+    run_dir: &Path,
+    stdout_path: &Path,
     invocation: &ConsoleInvocation,
     config: &ClaudePrintRunConfig,
-    argv: &mut Vec<String>,
+    fallback_argv: &[String],
 ) -> Result<()> {
-    let current = applied_settings_for(&invocation.launch_id, argv);
-    if let AppliedSetting::Known(Some(model)) = &current.model {
-        set_argv_flag(argv, "--model", model);
-    }
-    if let AppliedSetting::Known(Some(effort)) = &current.effort {
-        set_argv_flag(argv, "--effort", effort);
-    }
+    let stdin_path = run_dir.join(crate::console_rpc::RPC_STDIN);
+    let mut current = AppliedSettings::load_or_fallback(run_dir, || {
+        AppliedSettings::initial(
+            argv_flag_value(fallback_argv, "--model"),
+            argv_flag_value(fallback_argv, "--effort"),
+        )
+    });
 
-    if let Some(requested_model) = normalized_optional(&config.model) {
-        if current.model != AppliedSetting::Known(Some(requested_model.clone())) {
-            match send_claude_control_request(
-                stdin_path,
-                invocation,
-                "set_model",
-                json!({
-                    "subtype": "set_model",
-                    "model": requested_model,
-                }),
-            )
-            .await
-            {
-                Ok(_) => {
-                    set_argv_flag(argv, "--model", &requested_model);
-                    update_applied_model(
-                        &invocation.launch_id,
-                        argv,
-                        AppliedSetting::Known(Some(requested_model)),
-                    );
-                }
-                Err(ControlRequestError::Rejected(message)) => anyhow::bail!(message),
-                Err(ControlRequestError::Uncertain(message)) => {
-                    update_applied_model(&invocation.launch_id, argv, AppliedSetting::Unknown);
-                    anyhow::bail!(message);
-                }
+    let requested_model = normalized_optional(&config.model);
+    if current.model != AppliedSetting::Known(requested_model.clone()) {
+        let prev_model = current.model.clone();
+        // When resetting back to Default (`None`), honor `~/.claude/settings.json`
+        // if configured: Claude's `set_model: "default"` ignores settings.json.
+        let wire_model = match requested_model.as_deref() {
+            Some(model) => model.to_string(),
+            None => crate::provider_models::configured_default("claude")
+                .0
+                .unwrap_or_else(|| "default".to_string()),
+        };
+        current.model = AppliedSetting::Unknown;
+        let _ = current.save(run_dir);
+        match crate::console_rpc::send_claude_control_request(
+            &stdin_path,
+            stdout_path,
+            invocation,
+            "set_model",
+            json!({
+                "subtype": "set_model",
+                "model": wire_model,
+            }),
+            CLAUDE_CONTROL_REQUEST_TIMEOUT,
+        )
+        .await
+        {
+            Ok(_) => {
+                current.model = AppliedSetting::Known(requested_model);
+                let _ = current.save(run_dir);
+            }
+            Err(RpcControlError::Rejected(message)) => {
+                current.model = prev_model;
+                let _ = current.save(run_dir);
+                anyhow::bail!(message);
+            }
+            Err(RpcControlError::Uncertain(message)) => {
+                anyhow::bail!(message);
             }
         }
     }
 
-    if let Some(requested_effort) = normalized_optional(&config.effort)
-        .filter(|effort| CLAUDE_EFFORT_LEVELS.contains(&effort.as_str()))
-    {
-        if current.effort != AppliedSetting::Known(Some(requested_effort.clone())) {
-            match send_claude_control_request(
-                stdin_path,
-                invocation,
-                "apply_flag_settings",
-                json!({
-                    "subtype": "apply_flag_settings",
-                    "settings": {
-                        "effortLevel": requested_effort,
-                    },
-                }),
-            )
-            .await
-            {
-                Ok(_) => {
-                    set_argv_flag(argv, "--effort", &requested_effort);
-                    update_applied_effort(
-                        &invocation.launch_id,
-                        argv,
-                        AppliedSetting::Known(Some(requested_effort)),
-                    );
-                }
-                Err(ControlRequestError::Rejected(message)) => anyhow::bail!(message),
-                Err(ControlRequestError::Uncertain(message)) => {
-                    update_applied_effort(&invocation.launch_id, argv, AppliedSetting::Unknown);
-                    anyhow::bail!(message);
-                }
+    let requested_effort = match normalized_optional(&config.effort) {
+        Some(raw) => {
+            let level = raw.to_ascii_lowercase();
+            anyhow::ensure!(
+                CLAUDE_EFFORT_LEVELS.contains(&level.as_str()),
+                "Claude does not support reasoning effort {raw:?}"
+            );
+            Some(level)
+        }
+        None => None,
+    };
+    if current.effort != AppliedSetting::Known(requested_effort.clone()) {
+        let prev_effort = current.effort.clone();
+        // When resetting effort back to Default (`None`), honor `effortLevel`
+        // from `~/.claude/settings.json` if present, otherwise send `null`.
+        let wire_effort = match requested_effort.as_deref() {
+            Some(level) => Value::String(level.to_string()),
+            None => match crate::provider_models::configured_default("claude").1 {
+                Some(configured) => Value::String(configured),
+                None => Value::Null,
+            },
+        };
+        current.effort = AppliedSetting::Unknown;
+        let _ = current.save(run_dir);
+        match crate::console_rpc::send_claude_control_request(
+            &stdin_path,
+            stdout_path,
+            invocation,
+            "apply_flag_settings",
+            json!({
+                "subtype": "apply_flag_settings",
+                "settings": {
+                    "effortLevel": wire_effort,
+                },
+            }),
+            CLAUDE_CONTROL_REQUEST_TIMEOUT,
+        )
+        .await
+        {
+            Ok(_) => {
+                current.effort = AppliedSetting::Known(requested_effort);
+                let _ = current.save(run_dir);
+            }
+            Err(RpcControlError::Rejected(message)) => {
+                current.effort = prev_effort;
+                let _ = current.save(run_dir);
+                anyhow::bail!(message);
+            }
+            Err(RpcControlError::Uncertain(message)) => {
+                anyhow::bail!(message);
             }
         }
     }
 
     if crate::slash_input::command(&config.prompt).is_some_and(|cmd| cmd.name == "model") {
-        update_applied_model(&invocation.launch_id, argv, AppliedSetting::Unknown);
+        current.model = AppliedSetting::Unknown;
+        let _ = current.save(run_dir);
     }
 
     Ok(())
@@ -306,17 +187,6 @@ fn argv_flag_value(argv: &[String], flag: &str) -> Option<String> {
         .find(|pair| pair[0] == flag)
         .map(|pair| pair[1].trim().to_string())
         .filter(|value| !value.is_empty())
-}
-
-fn set_argv_flag(argv: &mut Vec<String>, flag: &str, value: &str) {
-    for index in 0..argv.len().saturating_sub(1) {
-        if argv[index] == flag {
-            argv[index + 1] = value.to_string();
-            return;
-        }
-    }
-    argv.push(flag.to_string());
-    argv.push(value.to_string());
 }
 #[cfg(test)]
 pub const DEFAULT_CLAUDE_BIN: &str = "claude";
@@ -733,6 +603,11 @@ pub async fn start_claude_print_turn(
     let stdout_file = private_output_file(&stdout_path)?;
     let stderr_file = private_output_file(&stderr_path)?;
     crate::console_rpc::create_fifo(&stdin_path)?;
+    let _ = AppliedSettings::initial(
+        normalized_optional(&config.model),
+        normalized_optional(&config.effort).map(|level| level.to_ascii_lowercase()),
+    )
+    .save(&run_dir);
     let (args, recorded_args) = build_claude_args(
         &provider_thread_id,
         is_resume,
@@ -952,7 +827,7 @@ async fn adopt_parked_turn(
         .as_deref()
         .context("parked Claude invocation has no stderr path")?;
     let (pid, process_group_id) = invocation.process_identity();
-    let mut argv = previous
+    let argv = previous
         .result
         .as_ref()
         .and_then(|result| result.get("argv"))
@@ -962,11 +837,11 @@ async fn adopt_parked_turn(
         .filter_map(Value::as_str)
         .map(str::to_string)
         .collect::<Vec<_>>();
-    let stdin_path = Path::new(stdout_path)
+    let run_dir = Path::new(stdout_path)
         .parent()
-        .context("parked Claude invocation stdout has no run directory")?
-        .join(crate::console_rpc::RPC_STDIN);
-    apply_requested_claude_settings(&stdin_path, &invocation, config, &mut argv).await?;
+        .context("parked Claude invocation stdout has no run directory")?;
+    apply_requested_claude_settings(run_dir, Path::new(stdout_path), &invocation, config, &argv)
+        .await?;
     let sink = make_sink(
         config,
         &invocation.provider_thread_id,
@@ -1053,7 +928,7 @@ async fn bind_wake_turn(
         .as_deref()
         .context("parked Claude invocation has no stderr path")?;
     let (pid, process_group_id) = invocation.process_identity();
-    let mut argv = previous
+    let argv = previous
         .result
         .as_ref()
         .and_then(|result| result.get("argv"))
@@ -1065,11 +940,17 @@ async fn bind_wake_turn(
         .collect::<Vec<_>>();
     let is_user_turn = origin == TurnOrigin::User;
     if is_user_turn {
-        let stdin_path = Path::new(stdout_path)
+        let run_dir = Path::new(stdout_path)
             .parent()
-            .context("parked Claude invocation stdout has no run directory")?
-            .join(crate::console_rpc::RPC_STDIN);
-        apply_requested_claude_settings(&stdin_path, &invocation, config, &mut argv).await?;
+            .context("parked Claude invocation stdout has no run directory")?;
+        apply_requested_claude_settings(
+            run_dir,
+            Path::new(stdout_path),
+            &invocation,
+            config,
+            &argv,
+        )
+        .await?;
     }
     let sink = make_sink(
         config,
@@ -1460,53 +1341,18 @@ pub async fn recover_claude_print_turns(
                         continue;
                     }
                 };
-                let (pid, _) = invocation.process_identity();
-                let mut conversation_lock = match crate::config::get_longhouse_home().and_then(
-                    |home| {
-                        crate::conversation_lock::ConversationLock::adopt_recovered(
-                            &home,
-                            "claude",
-                            &claim.session_id,
-                            claim.provider_thread_id.as_deref(),
-                            pid,
-                        )
-                    },
+                if let Err(error) = crate::console_lifecycle::adopt_recovered_invocation(
+                    "claude",
+                    &claim,
+                    claim.provider_thread_id.as_deref(),
+                    &invocation,
+                    Some(&inventory),
+                    local_db_path.as_deref(),
+                    Some(json!({})),
                 ) {
-                    Ok(lock) => lock,
-                    Err(error) => {
-                        tracing::warn!(%error, run_id = %claim.run_id, "Cannot re-acquire Claude conversation lock during recovery");
-                        continue;
-                    }
-                };
-                conversation_lock.ending_when(
-                    crate::console_lifecycle::conversation_lock_ending_probe(
-                        claim.run_id.clone(),
-                        launch_id.to_string(),
-                    ),
-                );
-                if let Err(error) = crate::console_lifecycle::register(invocation.clone()) {
-                    tracing::warn!(%error, run_id = %claim.run_id, "Cannot register recovered Claude Console invocation");
+                    tracing::warn!(%error, run_id = %claim.run_id, "Cannot adopt recovered Claude Console ownership");
                     continue;
                 }
-                let main_pid_alive = inventory.get(&pid).is_some_and(|fact| {
-                    claim
-                        .process_start_time
-                        .as_deref()
-                        .is_none_or(|expected| fact.lstart == expected)
-                });
-                if main_pid_alive {
-                    if let Err(error) =
-                        conversation_lock.publish_channel(&claim.run_id, pid, json!({}))
-                    {
-                        tracing::warn!(%error, run_id = %claim.run_id, "Cannot re-publish Claude hook owner during recovery");
-                    }
-                }
-                invocation.hold_conversation_lock(conversation_lock);
-                crate::console_lifecycle::clear_stale_unmanaged_binding(
-                    local_db_path.as_deref(),
-                    "claude",
-                    pid,
-                );
                 let mut stream = StreamProgress {
                     seq: claim.projected_seq,
                     identity_confirmed: claim.provider_identity_confirmed,
@@ -1665,7 +1511,6 @@ async fn monitor_recovered_claude_claim(
             if shutdown_recovered_claude_group(&claim).await {
                 invocation.process_exited();
                 record_closed_invocation(&invocation);
-                clear_applied_settings(&invocation.launch_id);
                 crate::console_lifecycle::unregister(&invocation.launch_id);
             } else {
                 tracing::warn!(
@@ -1695,7 +1540,6 @@ async fn monitor_recovered_claude_claim(
                 if shutdown_recovered_claude_group(&claim).await {
                     invocation.process_exited();
                     record_closed_invocation(&invocation);
-                    clear_applied_settings(&invocation.launch_id);
                     crate::console_lifecycle::unregister(&invocation.launch_id);
                 } else {
                     invocation.handoff_conversation_lock_for_restart();
@@ -1721,7 +1565,7 @@ async fn monitor_recovered_claude_claim(
                     continue;
                 }
             };
-            if resolve_control_response(&event) || is_set_model_replay(&event) {
+            if is_control_response(&event) || is_set_model_replay(&event) {
                 continue;
             }
             if let Err(error) = validate_stream_identity(&event, &invocation.provider_thread_id) {
@@ -1740,7 +1584,6 @@ async fn monitor_recovered_claude_claim(
                 if shutdown_recovered_claude_group(&claim).await {
                     invocation.process_exited();
                     record_closed_invocation(&invocation);
-                    clear_applied_settings(&invocation.launch_id);
                     crate::console_lifecycle::unregister(&invocation.launch_id);
                 } else {
                     invocation.handoff_conversation_lock_for_restart();
@@ -1891,7 +1734,6 @@ async fn monitor_recovered_claude_claim(
                 registry.record_invocation_state(&latest.run_id, "closed", pending_count)
             });
             invocation.process_exited();
-            clear_applied_settings(&invocation.launch_id);
             crate::console_lifecycle::unregister(&invocation.launch_id);
             return;
         }
@@ -2099,7 +1941,7 @@ async fn monitor_claude_print(
                     continue;
                 }
             };
-            if resolve_control_response(&event) || is_set_model_replay(&event) {
+            if is_control_response(&event) || is_set_model_replay(&event) {
                 continue;
             }
             if let Err(error) = validate_stream_identity(&event, &invocation.provider_thread_id) {
@@ -2242,7 +2084,6 @@ async fn monitor_claude_print(
                 }
                 invocation.mark_stopped();
                 record_closed_invocation(&invocation);
-                clear_applied_settings(&invocation.launch_id);
                 crate::console_lifecycle::unregister(&invocation.launch_id);
                 return;
             }
@@ -2312,7 +2153,6 @@ async fn close_invocation(child: &mut Child, invocation: &ConsoleInvocation) {
     }
     invocation.process_exited();
     record_closed_invocation(invocation);
-    clear_applied_settings(&invocation.launch_id);
     crate::console_lifecycle::unregister(&invocation.launch_id);
 }
 
@@ -2824,10 +2664,15 @@ fn is_response_start(event: &Value) -> bool {
 /// notifications, monitor events) echo with an `origin`, and a resume-time
 /// orphan notice may run without any echo at all.
 fn is_replayed_user_input(event: &Value) -> bool {
-    event.get("type").and_then(Value::as_str) == Some("user")
+    let is_user_replay = event.get("type").and_then(Value::as_str) == Some("user")
         && event.get("isReplay").and_then(Value::as_bool) == Some(true)
         && event.get("origin").is_none_or(Value::is_null)
-        && !is_set_model_replay(event)
+        && !is_set_model_replay(event);
+    // Real Claude 2.1.353 answers user-typed `/model <arg>` with an assistant
+    // `local_command_run` note and no `user` `isReplay` row.
+    let is_local_command_note = event.get("type").and_then(Value::as_str) == Some("assistant")
+        && event.get("local_command_run").is_some();
+    is_user_replay || is_local_command_note
 }
 
 /// The last busy report in a Claude stdout file, read once at adoption.
@@ -6330,13 +6175,15 @@ for _ in sys.stdin:
         .await
         .unwrap();
         assert_eq!(second.pid, first.pid);
+        let run_dir = Path::new(&first.stdout_path).parent().unwrap();
+        let applied = AppliedSettings::load_or_fallback(run_dir, AppliedSettings::default);
         assert_eq!(
-            argv_flag_value(&second.argv, "--model").as_deref(),
-            Some("claude-sonnet-5-6")
+            applied.model,
+            AppliedSetting::Known(Some("claude-sonnet-5-6".to_string()))
         );
         assert_eq!(
-            argv_flag_value(&second.argv, "--effort").as_deref(),
-            Some("medium")
+            applied.effort,
+            AppliedSetting::Known(Some("medium".to_string()))
         );
         assert_eq!(
             wait_for_terminal(&second.run_id)
@@ -6509,7 +6356,6 @@ for _ in sys.stdin:
         crate::console_lifecycle::handoff_locks_for_daemon_restart();
         crate::console_lifecycle::stop_test_monitor(&first.launch_id).await;
         crate::console_lifecycle::unregister(&first.launch_id);
-        clear_applied_settings(&first.launch_id);
         assert_eq!(
             recover_claude_print_turns("fake-box", None).await.unwrap(),
             1
@@ -6587,6 +6433,173 @@ for _ in sys.stdin:
             "message": {"role": "user", "content": "<local-command-stdout>Compacted</local-command-stdout>"},
             "local_command_run": {"command": "compact"}
         })));
+        assert!(is_replayed_user_input(&json!({
+            "type": "assistant",
+            "local_command_run": {"command": "model", "args": "claude-opus-4-5", "form": "note"}
+        })));
+        assert_fake_groups_gone(&fake).await;
+    }
+
+    #[tokio::test]
+    async fn parked_claude_reset_to_default_honors_settings_json_and_durable_unknown_survives_restart(
+    ) {
+        let home = FakeHome::new();
+        let settings_path = home.root.path().join("claude-home/settings.json");
+        let mut settings: Value =
+            serde_json::from_str(&std::fs::read_to_string(&settings_path).unwrap()).unwrap();
+        settings["model"] = json!("claude-haiku-4-5");
+        settings["effortLevel"] = json!("medium");
+        std::fs::write(
+            &settings_path,
+            serde_json::to_string_pretty(&settings).unwrap(),
+        )
+        .unwrap();
+
+        let fake = FakeClaude::new(0);
+        let session_id = Uuid::new_v4().to_string();
+        let thread_id = Uuid::new_v4().to_string();
+        let run1 = Uuid::new_v4().to_string();
+        crate::turn_claims::default_registry()
+            .unwrap()
+            .claim(&run1, &session_id, &thread_id, None, None, "claude")
+            .unwrap();
+
+        let first = start_claude_print_turn(ClaudePrintRunConfig {
+            session_id: session_id.clone(),
+            thread_id: thread_id.clone(),
+            turn_id: None,
+            run_id: run1.clone(),
+            client_request_id: None,
+            cwd: home.root.path().to_path_buf(),
+            claude_bin: fake.bin.to_string_lossy().to_string(),
+            prompt: "scenario=park".to_string(),
+            image_paths: Vec::new(),
+            resume_provider_thread_id: None,
+            fork_source_file: None,
+            model: Some("claude-opus-5-6".to_string()),
+            effort: Some("high".to_string()),
+            origin: "user".to_string(),
+            wake_id: None,
+            invocation_id: None,
+            machine_name: "fake-box".to_string(),
+            local_db_path: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            wait_for_terminal(&first.run_id)
+                .await
+                .invocation_state
+                .as_deref(),
+            Some("parked")
+        );
+
+        // Turn 2: reset both model and effort to Default (`None`). Must honor
+        // `settings.json` (`claude-haiku-4-5` + `low`), NOT built-in `"default"` / `null`.
+        let run2 = Uuid::new_v4().to_string();
+        crate::turn_claims::default_registry()
+            .unwrap()
+            .claim(&run2, &session_id, &thread_id, None, None, "claude")
+            .unwrap();
+        let second = start_claude_print_turn(ClaudePrintRunConfig {
+            session_id: session_id.clone(),
+            thread_id: thread_id.clone(),
+            turn_id: None,
+            run_id: run2.clone(),
+            client_request_id: None,
+            cwd: home.root.path().to_path_buf(),
+            claude_bin: fake.bin.to_string_lossy().to_string(),
+            prompt: "keep-parked reset".to_string(),
+            image_paths: Vec::new(),
+            resume_provider_thread_id: Some(first.provider_thread_id.clone()),
+            fork_source_file: None,
+            model: None,
+            effort: None,
+            origin: "user".to_string(),
+            wake_id: None,
+            invocation_id: None,
+            machine_name: "fake-box".to_string(),
+            local_db_path: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(second.pid, first.pid);
+        let reqs = fake.control_requests();
+        assert_eq!(
+            reqs.len(),
+            2,
+            "expected set_model + apply_flag_settings: {reqs:?}"
+        );
+        assert_eq!(reqs[0]["request"]["subtype"], "set_model");
+        assert_eq!(reqs[0]["request"]["model"], "claude-haiku-4-5");
+        assert_eq!(reqs[1]["request"]["subtype"], "apply_flag_settings");
+        assert_eq!(reqs[1]["request"]["settings"]["effortLevel"], "medium");
+        assert_eq!(
+            wait_for_terminal(&second.run_id)
+                .await
+                .invocation_state
+                .as_deref(),
+            Some("parked")
+        );
+
+        // Simulate an uncertain mid-switch crash (`Unknown` persisted in
+        // `applied-settings.json`) followed by daemon restart: returning to
+        // original launch model `claude-opus-5-6` MUST still send `set_model`.
+        let run_dir = Path::new(&first.stdout_path).parent().unwrap();
+        let mut uncertain = AppliedSettings::load_or_fallback(run_dir, AppliedSettings::default);
+        uncertain.model = AppliedSetting::Unknown;
+        uncertain.save(run_dir).unwrap();
+
+        crate::console_lifecycle::handoff_locks_for_daemon_restart();
+        crate::console_lifecycle::stop_test_monitor(&first.launch_id).await;
+        crate::console_lifecycle::unregister(&first.launch_id);
+        assert_eq!(
+            recover_claude_print_turns("fake-box", None).await.unwrap(),
+            1
+        );
+
+        let before = fake.control_requests().len();
+        let run3 = Uuid::new_v4().to_string();
+        crate::turn_claims::default_registry()
+            .unwrap()
+            .claim(&run3, &session_id, &thread_id, None, None, "claude")
+            .unwrap();
+        let third = start_claude_print_turn(ClaudePrintRunConfig {
+            session_id: session_id.clone(),
+            thread_id: thread_id.clone(),
+            turn_id: None,
+            run_id: run3.clone(),
+            client_request_id: None,
+            cwd: home.root.path().to_path_buf(),
+            claude_bin: fake.bin.to_string_lossy().to_string(),
+            prompt: "finish now".to_string(),
+            image_paths: Vec::new(),
+            resume_provider_thread_id: Some(first.provider_thread_id.clone()),
+            fork_source_file: None,
+            model: Some("claude-opus-5-6".to_string()),
+            effort: None,
+            origin: "user".to_string(),
+            wake_id: None,
+            invocation_id: None,
+            machine_name: "fake-box".to_string(),
+            local_db_path: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(third.pid, first.pid);
+        assert_eq!(fake.control_requests().len(), before + 1);
+        assert_eq!(
+            fake.control_requests().last().unwrap()["request"]["model"],
+            "claude-opus-5-6"
+        );
+        let final_claim = wait_for_terminal(&third.run_id).await;
+        assert_eq!(
+            wait_for_closed_claim(&final_claim.run_id)
+                .await
+                .invocation_state
+                .as_deref(),
+            Some("closed")
+        );
         assert_fake_groups_gone(&fake).await;
     }
 }

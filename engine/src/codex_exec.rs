@@ -2475,38 +2475,24 @@ async fn recover_live_codex_exec_claims(
                 continue;
             }
         };
-        let mut conversation_lock = match crate::config::get_longhouse_home().and_then(|home| {
-            crate::conversation_lock::ConversationLock::adopt_recovered(
-                &home,
-                "codex",
-                &claim.session_id,
-                Some(provider_thread_id),
-                pid,
-            )
-        }) {
+        let mut conversation_lock = match crate::console_lifecycle::adopt_recovered_owner(
+            "codex",
+            &claim,
+            Some(provider_thread_id),
+            pid,
+            Some(process_facts),
+            local_db_path.as_deref(),
+            None,
+            &launch_id,
+        ) {
             Ok(lock) => lock,
             Err(error) => {
                 finish_runtime_turn(runtime, &config.session_id, &config.run_id).await;
                 unregister_active_worker(Some(pid)).await;
-                tracing::warn!(%error, run_id = %claim.run_id, "Cannot re-acquire Codex conversation lock during recovery");
+                tracing::warn!(%error, run_id = %claim.run_id, "Cannot adopt recovered Codex Console ownership");
                 continue;
             }
         };
-        if let Err(error) = conversation_lock.publish_owner(&claim.run_id, pid) {
-            finish_runtime_turn(runtime, &config.session_id, &config.run_id).await;
-            unregister_active_worker(Some(pid)).await;
-            tracing::warn!(%error, run_id = %claim.run_id, "Cannot re-publish Codex owner during recovery");
-            continue;
-        }
-        conversation_lock.ending_when(crate::console_lifecycle::conversation_lock_ending_probe(
-            claim.run_id.clone(),
-            launch_id.clone(),
-        ));
-        crate::console_lifecycle::clear_stale_unmanaged_binding(
-            local_db_path.as_deref(),
-            "codex",
-            pid,
-        );
         let resume = CodexInvocationResume {
             claim: claim.clone(),
             provider_thread_id: provider_thread_id.to_string(),
@@ -2842,7 +2828,7 @@ async fn start_app_server_thread(
     sink: &CodexExecRuntimeSink,
     projection: &mut AppServerProjection,
     config: &CodexExecRunConfig,
-) -> Result<(String, Option<String>)> {
+) -> Result<(String, Option<String>, Option<String>, Option<String>)> {
     let method = app_server_thread_method(
         config.fork_thread_id.as_deref(),
         config.resume_thread_id.as_deref(),
@@ -2911,7 +2897,14 @@ async fn start_app_server_thread(
     ensure_fork_produced_a_new_thread(config.fork_thread_id.as_deref(), &provider_thread_id)?;
     let thread_path = json_string(&response, &["thread", "path"])
         .or_else(|| codex_rollout_path(&provider_thread_id).map(|path| path.display().to_string()));
-    Ok((provider_thread_id, thread_path))
+    let initial_model = json_string(&response, &["model"]);
+    let initial_effort = json_string(&response, &["reasoningEffort"]);
+    Ok((
+        provider_thread_id,
+        thread_path,
+        initial_model,
+        initial_effort,
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2931,53 +2924,67 @@ async fn run_codex_invocation(
     resume: Option<CodexInvocationResume>,
     conversation_lock: Option<&mut crate::conversation_lock::ConversationLock>,
 ) -> Result<()> {
-    let restart_handoff = conversation_lock
-        .as_deref()
-        .and_then(crate::conversation_lock::ConversationLock::restart_handoff_flag);
-    let (provider_thread_id, thread_path, resumed_turn_id, recovered_claim, mut projection) =
-        if let Some(resume) = resume {
-            (
-                resume.provider_thread_id,
-                resume.thread_path,
-                Some(resume.active_turn_id),
-                Some(resume.claim),
-                resume.projection,
-            )
-        } else {
-            let mut projection = AppServerProjection::default();
-            let (provider_thread_id, thread_path) =
-                match start_app_server_thread(rpc, &runtime.sink, &mut projection, &config)
-                    .await
-                    .and_then(|binding| {
-                        conversation_lock
-                            .context("missing Codex launch lock")?
-                            .bind_native(&binding.0)?;
-                        Ok(binding)
-                    }) {
-                    Ok(binding) => binding,
-                    Err(error) => {
-                        let stopped = error.is::<CodexTurnInterrupted>();
-                        runtime
-                            .sink
-                            .post_terminal(
-                                if stopped {
-                                    "run_cancelled"
-                                } else {
-                                    "run_failed"
-                                },
-                                None,
-                                (!stopped).then(|| error.to_string()),
-                                &launch_id,
-                                InvocationState::Closed,
-                                0,
-                            )
-                            .await;
-                        finish_runtime_turn(runtime, &config.session_id, &config.run_id).await;
-                        return Err(error);
-                    }
-                };
-            (provider_thread_id, thread_path, None, None, projection)
-        };
+    let (
+        provider_thread_id,
+        thread_path,
+        resumed_turn_id,
+        recovered_claim,
+        mut projection,
+        initial_default_model,
+        initial_default_effort,
+    ) = if let Some(resume) = resume {
+        (
+            resume.provider_thread_id,
+            resume.thread_path,
+            Some(resume.active_turn_id),
+            Some(resume.claim),
+            resume.projection,
+            None,
+            None,
+        )
+    } else {
+        let mut projection = AppServerProjection::default();
+        let (provider_thread_id, thread_path, initial_model, initial_effort) =
+            match start_app_server_thread(rpc, &runtime.sink, &mut projection, &config)
+                .await
+                .and_then(|binding| {
+                    conversation_lock
+                        .context("missing Codex launch lock")?
+                        .bind_native(&binding.0)?;
+                    Ok(binding)
+                }) {
+                Ok(binding) => binding,
+                Err(error) => {
+                    let stopped = error.is::<CodexTurnInterrupted>();
+                    runtime
+                        .sink
+                        .post_terminal(
+                            if stopped {
+                                "run_cancelled"
+                            } else {
+                                "run_failed"
+                            },
+                            None,
+                            (!stopped).then(|| error.to_string()),
+                            &launch_id,
+                            InvocationState::Closed,
+                            0,
+                        )
+                        .await;
+                    finish_runtime_turn(runtime, &config.session_id, &config.run_id).await;
+                    return Err(error);
+                }
+            };
+        (
+            provider_thread_id,
+            thread_path,
+            None,
+            None,
+            projection,
+            initial_model,
+            initial_effort,
+        )
+    };
     rpc.owner_thread = Some(provider_thread_id.clone());
     let pid = pid.context("Codex app-server worker has no process id")?;
     let process_group_id = pgid.context("Codex app-server worker has no process-group id")?;
@@ -3013,9 +3020,6 @@ async fn run_codex_invocation(
             .await;
         finish_runtime_turn(runtime, &config.session_id, &config.run_id).await;
         return Err(error);
-    }
-    if let Some(flag) = restart_handoff {
-        invocation.register_restart_handoff(flag);
     }
     let _session_invocation = CodexSessionInvocation::register(&config.session_id, &launch_id);
     if recovered_claim.is_none() {
@@ -3057,12 +3061,97 @@ async fn run_codex_invocation(
     let mut current_warm_hit = warm_hit;
     let mut current_leased_at = leased_at;
     let mut next_start_reply = None;
+    let run_dir = stdout_path.parent();
+    let mut applied_settings = if recovered_claim.is_some() {
+        run_dir
+            .map(|dir| {
+                crate::console_rpc::AppliedSettings::load_or_fallback(
+                    dir,
+                    crate::console_rpc::AppliedSettings::default,
+                )
+            })
+            .unwrap_or_default()
+    } else {
+        let mut settings = crate::console_rpc::AppliedSettings::initial(None, None);
+        settings.initial_default_model = initial_default_model;
+        settings.initial_default_effort = initial_default_effort;
+        if let Some(dir) = run_dir {
+            let _ = settings.save(dir);
+        }
+        settings
+    };
     let mut next_starting = starting;
     let mut resumed_turn_id = resumed_turn_id;
     let mut parked = invocation.state() == InvocationState::Parked;
     'turns: loop {
         if !parked {
             let turn_result = async {
+                let is_fresh_turn = resumed_turn_id.is_none();
+                let req_model = normalized_optional(&current_config.model);
+                let req_effort = normalized_optional(&current_config.effort)
+                    .map(|effort| effort.to_ascii_lowercase());
+                let (wire_model, wire_effort) = if is_fresh_turn {
+                    // Codex `turn/start` persists `model` and `effort` across
+                    // subsequent turns on the same thread (and ignores omitted
+                    // or `null` fields). When resetting from an explicit
+                    // override back to Default (`None`), pass the resolved
+                    // default explicitly so the turn never runs on the old
+                    // override.
+                    let (configured_model, configured_effort) =
+                        if req_model.is_none() || req_effort.is_none() {
+                            crate::provider_models::configured_default("codex")
+                        } else {
+                            (None, None)
+                        };
+                    let wire_model = match req_model.clone() {
+                        Some(model) => Some(model),
+                        None if applied_settings.model
+                            != crate::console_rpc::AppliedSetting::Known(None) =>
+                        {
+                            let default_model = configured_model
+                                .or_else(|| applied_settings.initial_default_model.clone());
+                            match default_model {
+                                Some(model) => Some(model),
+                                None => anyhow::bail!(
+                                    "Cannot reset this Codex session to the default model while keeping its live worker because no default model is configured; pick a model explicitly or wait for background work to finish."
+                                ),
+                            }
+                        }
+                        None => None,
+                    };
+                    let wire_effort = match req_effort.clone() {
+                        Some(effort) => Some(effort),
+                        None if applied_settings.effort
+                            != crate::console_rpc::AppliedSetting::Known(None) =>
+                        {
+                            let default_effort = configured_effort
+                                .or_else(|| applied_settings.initial_default_effort.clone());
+                            match default_effort {
+                                Some(effort) => Some(effort),
+                                None => anyhow::bail!(
+                                    "Cannot reset this Codex session's reasoning effort to default while keeping its live worker because no default effort is configured; pick an effort level explicitly or wait for background work to finish."
+                                ),
+                            }
+                        }
+                        None => None,
+                    };
+                    if applied_settings.model
+                        != crate::console_rpc::AppliedSetting::Known(req_model.clone())
+                    {
+                        applied_settings.model = crate::console_rpc::AppliedSetting::Unknown;
+                    }
+                    if applied_settings.effort
+                        != crate::console_rpc::AppliedSetting::Known(req_effort.clone())
+                    {
+                        applied_settings.effort = crate::console_rpc::AppliedSetting::Unknown;
+                    }
+                    if let Some(dir) = run_dir {
+                        let _ = applied_settings.save(dir);
+                    }
+                    (wire_model, wire_effort)
+                } else {
+                    (None, None)
+                };
                 let boundary = run_app_server_turn(
                     rpc,
                     &provider_thread_id,
@@ -3070,8 +3159,8 @@ async fn run_codex_invocation(
                     &runtime.sink,
                     &current_config.prompt,
                     &current_config.image_paths,
-                    normalized_optional(&current_config.model).as_deref(),
-                    normalized_optional(&current_config.effort).as_deref(),
+                    wire_model.as_deref(),
+                    wire_effort.as_deref(),
                     &mut projection,
                     current_warm_hit,
                     current_leased_at,
@@ -3080,6 +3169,13 @@ async fn run_codex_invocation(
                     resumed_turn_id.take(),
                 )
                 .await?;
+                if is_fresh_turn {
+                    applied_settings.model = crate::console_rpc::AppliedSetting::Known(req_model);
+                    applied_settings.effort = crate::console_rpc::AppliedSetting::Known(req_effort);
+                    if let Some(dir) = run_dir {
+                        let _ = applied_settings.save(dir);
+                    }
+                }
                 observe_codex_boundary(
                     rpc,
                     &provider_thread_id,
@@ -8619,7 +8715,7 @@ elif method == "golden/bye":
         let result =
             start_app_server_thread(&mut worker.rpc, &sink, &mut projection, &thread_config)
                 .await
-                .map(|(thread, path)| json!({"thread": thread, "path": path}));
+                .map(|(thread, path, _, _)| json!({"thread": thread, "path": path}));
         steps.push(json!({"step": "thread/start", "outcome": outcome(&result, &scratch)}));
 
         for control in ["steer", "interrupt"] {
@@ -8773,6 +8869,68 @@ elif method == "turn/start":
                 assert_eq!(lines[0]["params"]["threadId"], "thr-1");
             }
         }
+        let _ = shutdown_worker_process_group(&mut worker.child, worker.pgid).await;
+    }
+
+    #[tokio::test]
+    async fn codex_thread_start_captures_initial_default_model_and_effort() {
+        let _guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let fake_bin = temp.path().join("fake-codex-defaults");
+        std::fs::write(
+            &fake_bin,
+            r#"#!/usr/bin/env python3
+import json, sys
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    rid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {}}), flush=True)
+    elif method == "thread/start":
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "id": rid,
+            "result": {
+                "thread": {"id": "thr-def-1"},
+                "model": "gpt-5.4",
+                "reasoningEffort": "low",
+            }
+        }), flush=True)
+"#,
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut cfg = config();
+        cfg.cwd = temp.path().to_path_buf();
+        cfg.codex_bin = fake_bin.to_string_lossy().to_string();
+        let mut worker = spawn_initialized_codex_worker(
+            &cfg.codex_bin,
+            Some("never"),
+            Some("read-only"),
+            temp.path(),
+            None,
+            None,
+            None,
+            None,
+            Duration::from_secs(20),
+        )
+        .await
+        .unwrap();
+        let mut sink = runtime_sink(None);
+        sink.run_id = uuid::Uuid::new_v4().to_string();
+        let mut projection = AppServerProjection::default();
+        let (tid, _, model, effort) =
+            start_app_server_thread(&mut worker.rpc, &sink, &mut projection, &cfg)
+                .await
+                .unwrap();
+        assert_eq!(tid, "thr-def-1");
+        assert_eq!(model.as_deref(), Some("gpt-5.4"));
+        assert_eq!(effort.as_deref(), Some("low"));
         let _ = shutdown_worker_process_group(&mut worker.child, worker.pgid).await;
     }
 }
