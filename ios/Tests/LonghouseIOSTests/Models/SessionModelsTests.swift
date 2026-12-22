@@ -594,6 +594,32 @@ struct SessionModelsTests {
         }
     }
 
+    /// The transcript's live line says what the agent is doing, so the dock says only that a
+    /// turn runs. Every state the live line has no word for keeps the server's own label.
+    @Test
+    func runtimeDockLeavesTheStepOfAPlainTurnToTheLiveLine() throws {
+        func detail(primary key: String) throws -> SessionDetail {
+            let json = apiSessionJSON().replacingOccurrences(
+                of: #""primary": {"key": "idle", "label": "Idle", "tone": "idle"}"#,
+                with: #""primary": {"key": "\#(key)", "label": "Served label", "tone": "thinking"}"#
+            )
+            let detail = try JSONDecoder.snakeCase
+                .decodeSessionFixture(APISessionResponse.self, from: Data(json.utf8))
+                .sessionDetail
+            #expect(detail.stateFacts.primary?.key == key)
+            return detail
+        }
+        for key in ["thinking", "executing", "compacting"] {
+            let working = try detail(primary: key)
+            #expect(sessionRuntimeDockTurnLabel(detail: working, ledger: .working, hasClock: true) == "Turn")
+            #expect(sessionRuntimeDockTurnLabel(detail: working, ledger: .working, hasClock: false) == "Working")
+            #expect(sessionRuntimeDockTurnLabel(detail: working, ledger: .uncertain, hasClock: true) == nil)
+        }
+        for key in ["delegated_work", "needs_approval", "stalled", "idle"] {
+            #expect(sessionRuntimeDockTurnLabel(detail: try detail(primary: key), ledger: .working, hasClock: true) == nil)
+        }
+    }
+
     @Test
     func runtimeDockDoesNotExpandForControlFaultWhenUnavailableFooterOwnsMessage() throws {
         let detail = try makeConsoleDetail(

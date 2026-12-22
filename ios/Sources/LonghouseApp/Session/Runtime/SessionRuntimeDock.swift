@@ -60,6 +60,17 @@ func sessionRuntimeDockShouldExpand(detail: SessionDetail, ledger: SessionLedger
         || detail.isTranscriptSyncing
 }
 
+/// The dock's word for a plain working turn, or nil when the dock names the state itself.
+/// Thinking, writing and which command runs are the transcript's last line (liveLine.ts);
+/// repeating them here says the same thing twice on one screen. The dock has the turn's
+/// clock, as web's ComposerStatusLine does.
+func sessionRuntimeDockTurnLabel(detail: SessionDetail, ledger: SessionLedgerEvidence, hasClock: Bool) -> String? {
+    guard ledger == .working,
+          let key = detail.stateFacts.primary?.key,
+          ["thinking", "executing", "compacting"].contains(key) else { return nil }
+    return hasClock ? "Turn" : "Working"
+}
+
 /// The integrated Ledger status row of the control card: provider headline,
 /// elapsed observation and scoped stream state. Receipt history belongs to the
 /// enclosing Balanced signal field. Literal work context is visible at rest;
@@ -691,15 +702,19 @@ struct SessionRuntimeDock: View {
                let summary = delegationSummaryLabel {
                 return summary
             }
-            return detail.runtimeHeadline
+            return turnLabel(for: state) ?? detail.runtimeHeadline
         }
+    }
+
+    private func turnLabel(for state: SessionLedgerEvidence) -> String? {
+        sessionRuntimeDockTurnLabel(detail: detail, ledger: state, hasClock: elapsedStart != nil)
     }
 
     private func headlineColor(for state: SessionLedgerEvidence) -> Color {
         // Uncertainty reads as quiet text, not as the attention ember. The dot
         // (`style.dot`) still carries the served tone; this only stops a
         // missing observation from looking like a fault.
-        if state == .uncertain { return Ember.textSecondary }
+        if state == .uncertain || turnLabel(for: state) != nil { return Ember.textSecondary }
         switch style.dot {
         case .attention: return TranscriptPalette.attention
         case .live: return Ember.text
