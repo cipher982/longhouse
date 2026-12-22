@@ -25,10 +25,13 @@ ENGINE=__LONGHOUSE_ENGINE__
 if [ ! -x "$ENGINE" ]; then
   ENGINE="$(command -v longhouse-engine || printf '%s' "$HOME/.local/bin/longhouse-engine")"
 fi
+# Open the pipe in this shell. Attaching the redirection to Python makes
+# Python the resolver's parent, which cannot authorize a provider hook.
+exec 3< <(LONGHOUSE_HOME="$LONGHOUSE_HOME" "$ENGINE" managed-channel antigravity <<<"$INPUT" 2>/dev/null)
 LONGHOUSE_HOOK_INPUT="$INPUT" \
 LONGHOUSE_HOOK_EVENT="$EVENT" \
 LONGHOUSE_HOOK_HOME="$LONGHOUSE_HOME" \
-"$PYTHON" - 3< <(LONGHOUSE_HOME="$LONGHOUSE_HOME" "$ENGINE" managed-channel antigravity <<<"$INPUT" 2>/dev/null) <<'PY'
+"$PYTHON" - <<'PY'
 from __future__ import annotations
 
 import json
