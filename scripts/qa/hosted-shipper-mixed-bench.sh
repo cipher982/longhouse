@@ -98,7 +98,9 @@ if [[ -n "${LONGHOUSE_ENGINE_BIN:-}" ]]; then
   [[ -x "$engine_binary" ]] || { echo "LONGHOUSE_ENGINE_BIN is not executable: $engine_binary" >&2; exit 1; }
 else
   python3 "$ROOT_DIR/scripts/build/generate_build_identity.py"
-  cargo_profile="${CARGO_PROFILE:-release}"
+  # `ci`, not `release`: this cold-builds in a throwaway container, and release (LTO, one codegen unit) took
+  # 11 minutes for a few seconds of measurement. The bench measures the server, not the client build.
+  cargo_profile="${CARGO_PROFILE:-ci}"
   python3 "$ROOT_DIR/scripts/build/cargo.py" exec -- build \
     --manifest-path "$ROOT_DIR/engine/Cargo.toml" \
     --profile "$cargo_profile" --bin longhouse-engine
