@@ -71,6 +71,20 @@ struct SetupTests {
         #expect(setup.syncedCount == 1)
     }
 
+    /// The browser covers this window, and the app has no Dock icon to find it by.
+    @Test func theWindowReturnsWhenTheBrowserIsDone() async throws {
+        let setup = model()
+        var returns = 0
+        setup.browserFinished = { returns += 1 }
+        setup.typedAddress = "dana.longhouse.ai"
+        setup.connect()
+        try await settle(setup) { $0 == .choosing }
+        #expect(returns == 1)
+        setup.phase = .approving
+        setup.cancel()
+        #expect(returns == 1, "cancelling happens in the window itself")
+    }
+
     @Test func theProjectBeingReadIsTickedButNoOther() async throws {
         backend.list.projects = [project("/w/app"), project("/w/client")]
         let setup = model()

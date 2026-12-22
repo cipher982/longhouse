@@ -69,6 +69,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if setup.returnToWindow() { return true }
         if SetupWindow.needsSetup { setup.showFirstLaunch() } else { statusWindow?.showWindow() }
         return true
     }

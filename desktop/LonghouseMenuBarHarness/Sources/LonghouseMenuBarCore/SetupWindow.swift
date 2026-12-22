@@ -13,6 +13,8 @@ public final class SetupWindow: NSObject, NSWindowDelegate {
 
     public init(store: StatusStore) {
         self.store = store
+        super.init()
+        setup.browserFinished = { [weak self] in _ = self?.returnToWindow() }
     }
 
     /// This Mac has no Longhouse sign-in, so opening the app starts setup.
@@ -49,11 +51,23 @@ public final class SetupWindow: NSObject, NSWindowDelegate {
     }
 
     /// `longhouse://connect?url=…` from the web app or an email. A connected Mac
-    /// is never pointed elsewhere by a link. Returns whether it was used.
+    /// is never pointed elsewhere by a link. `longhouse://projects`, from the page
+    /// that approved this Mac, returns to the project list. Returns whether it was used.
     public func open(link: URL) -> Bool {
+        if link.host?.lowercased() == "projects", !Self.needsSetup {
+            if !returnToWindow() { showProjects() }
+            return true
+        }
         guard Self.needsSetup, let address = ServerAddress(link: link) else { return false }
         setup.fill(address)
         route.showsSetup = true
+        present()
+        return true
+    }
+
+    /// Bring setup back where it was, if it is open.
+    public func returnToWindow() -> Bool {
+        guard window != nil else { return false }
         present()
         return true
     }
@@ -74,6 +88,9 @@ public final class SetupWindow: NSObject, NSWindowDelegate {
         }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
+        // macOS may refuse to activate an app that is not in front. The window
+        // still has to be seen: this app has no Dock icon to find it by.
+        window?.orderFrontRegardless()
     }
 
     public func windowWillClose(_ notification: Notification) {

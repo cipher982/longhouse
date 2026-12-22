@@ -54,6 +54,9 @@ export function openInAppLink(origin: string = thisOrigin()): string {
   return `longhouse://connect?url=${encodeURIComponent(origin)}`;
 }
 
+/** Returns to the app's project list after this Mac is approved. It changes nothing by itself. */
+export const CHOOSE_PROJECTS_IN_APP = "longhouse://projects";
+
 /** A machine with no browser: install and connect headlessly as `deviceId`. */
 export function connectServerCommand(deviceId: string, token: string, origin: string = thisOrigin()): string {
   return (

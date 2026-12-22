@@ -22,7 +22,7 @@ import { useConfirm } from "@/shared/ui/confirm";
 import { useEscapeKey } from "@/shared/hooks/useEscapeKey";
 import { parseUTC } from "@/shared/lib/dateUtils";
 import { useAuth } from "@/features/auth/auth";
-import { connectMachineCommand, connectServerCommand, insecureHttpNote } from "./connectCommands";
+import { CHOOSE_PROJECTS_IN_APP, connectMachineCommand, connectServerCommand, insecureHttpNote } from "./connectCommands";
 import { isReauthRequired, reauthReturnTo } from "./reauth";
 import "./DevicesPage.css";
 import { SettingsTabs } from "@/app/navigation/SettingsTabs";
@@ -102,6 +102,9 @@ export default function DevicesPage() {
     if (value === "0") return { ok: false as const, reason: CONNECT_FAILURE_REASONS[params.get("reason") ?? ""] };
     return null;
   })();
+
+  // The approving browser is on the computer being connected.
+  const onMac = /Macintosh/.test(navigator.userAgent);
 
   const { data, isLoading, error } = useDeviceTokens({ enabled: !connectRequest && !connectOutcome });
 
@@ -191,9 +194,12 @@ export default function DevicesPage() {
             <h1>{connectOutcome.ok ? "Device connected" : "Device connection failed"}</h1>
             <p className="token-reveal-hint">
               {connectOutcome.ok
-                ? "Let setup finish on your computer. Open the timeline to see your sessions as they arrive or start a new one."
+                ? onMac
+                  ? "Next, choose which projects sync in the Longhouse app. Nothing uploads until you do."
+                  : "Let setup finish on your computer. Open the timeline to see your sessions as they arrive or start a new one."
                 : `${connectOutcome.reason ?? "The device could not finish connecting."} Check the terminal where you ran longhouse auth, then run it again.`}
             </p>
+            {connectOutcome.ok && onMac && <a className="device-setup-link" href={CHOOSE_PROJECTS_IN_APP}>Choose projects in the app</a>}
             {connectOutcome.ok && <Link className="device-setup-link" to="/timeline" state={{ setupApproved: true }}>Open timeline</Link>}
           </div>
         )}

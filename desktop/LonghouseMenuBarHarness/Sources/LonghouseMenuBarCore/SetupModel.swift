@@ -118,7 +118,13 @@ final class SetupModel: ObservableObject {
         case failed(SetupFailure)
     }
 
-    @Published var phase = Phase.address
+    @Published var phase = Phase.address {
+        didSet {
+            // Approval happens in a browser that now covers this window.
+            if oldValue == .approving, phase != .approving, phase != .address { browserFinished?() }
+        }
+    }
+    var browserFinished: (() -> Void)?
     @Published var typedAddress = ""
     @Published private(set) var list = LocalProjects(projects: [], unplaced: 0, errors: 0, chosen: false)
     @Published var ticked: Set<String> = []

@@ -184,6 +184,14 @@ describe("DevicesPage device-auth callback", () => {
     expect(screen.queryByRole("link", { name: "Open timeline" })).toBeNull();
   });
 
+  it("sends a Mac back to the app, where the next step is", async () => {
+    const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)");
+    renderDevicesPage("?connected=1");
+    expect(await screen.findByText(/choose which projects sync in the Longhouse app/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Choose projects in the app" })).toHaveAttribute("href", "longhouse://projects");
+    agent.mockRestore();
+  });
+
   it("names why the device failed after approval, from known reason codes only", async () => {
     const { unmount } = renderDevicesPage("?connected=0&reason=identity_unresolved");
     expect(await screen.findByText(/device connection failed/i)).toBeInTheDocument();
