@@ -4979,7 +4979,7 @@ mod tests {
         assert!(
             frames[3].contains("projection_delta")
                 && frames[3].contains("unrecorded steer")
-                && frames[3].contains("anchored")
+                && frames[3].contains("waiting_for_agent")
                 && frames[3].contains("inputs_seq")
                 && frames[3].contains(r#"inputs_moved\":true"#),
             "{frames:?}"

@@ -469,8 +469,8 @@ struct SessionInputReceiptState: Codable, Sendable, Equatable {
     /// so a send the queue or a Console turn delivered settles like a direct one.
     let command: InputCommandReply?
     /// Where the server says this send stands: `queued`, `waiting_for_machine`,
-    /// `sending`, `starting`, `delivered`, `stale`, `unconfirmed`, `failed` or
-    /// `cancelled`. Nil from an older server, which reads as `sending`.
+    /// `sending`, `starting`, `delivered`, `stale`, `waiting_for_agent`,
+    /// `unread`, `unconfirmed`, `failed` or `cancelled`. Nil from an older server, which reads as `sending`.
     let delivery: String?
 
     /// What the composer shows for this receipt's failure.

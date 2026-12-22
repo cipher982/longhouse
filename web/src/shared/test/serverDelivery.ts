@@ -8,6 +8,13 @@ import type { QueuedInputSummary, ReceiptDelivery } from "@/shared/api/sessionCh
  * field readable. A fixture that sets `delivery` itself is left alone.
  */
 export function deliveryOf(row: Partial<QueuedInputSummary>): ReceiptDelivery {
+  const delivery = heldOf(row);
+  const unread = delivery === "delivered" && row.intent === "steer" && !row.durable_event_id && !row.command;
+  if (!unread) return delivery;
+  return row.steer_closed_at ? "unread" : "waiting_for_agent";
+}
+
+function heldOf(row: Partial<QueuedInputSummary>): ReceiptDelivery {
   if (row.durable_event_id) return "delivered";
   const status = row.status;
   const code = (row.last_error ?? "").split(":")[0].trim().toLowerCase();

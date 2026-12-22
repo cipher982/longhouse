@@ -464,13 +464,12 @@ struct SessionInputReconciliationTests {
         #expect(shown.map(\.inputRowPlacement) == ["anchored", "tail"])
         #expect(shown.map(\.phase) == [.sent, .working])
         #expect(shown.allSatisfy { $0.isServedReceipt })
-        // A steer the server placed has passed its steer point; one it keeps
-        // at the tail has not.
+        // The agent has not read a steer the server keeps at the tail.
         #expect(WebTranscriptView.submittedStatus(shown[0]) == "")
         let waiting = served("web-wait", text: "and the iOS path", at: "2026-12-08T14:43:30Z", intent: "steer", turnState: "active")
         let tail = UnrecordedInputs.servedInputs(rows: [inputRow(waiting, placement: "tail")], excluding: [])
         #expect(tail.map(\.inputRowPlacement) == ["tail"])
-        #expect(tail.map { WebTranscriptView.submittedStatus($0) } == ["Steering at next step"])
+        #expect(tail.map { WebTranscriptView.submittedStatus($0) } == ["Waiting for agent"])
     }
 
     /// A receipt the server has linked is its transcript row now (the web's

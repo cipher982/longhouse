@@ -23,6 +23,7 @@ import {
   NOT_SENT_DETAIL,
   NOT_SENT_STATUS,
   readDismissedInputIds,
+  isHeldByProvider,
   receiptDelivery,
   retainDeliveredInputOutbox,
   summarizeInputAttachments,
@@ -283,7 +284,7 @@ export function useSessionInputQueries({
           transcriptShowsSend({ ...receipt, client_request_id: pending.clientRequestId }, loaded) ||
           (pending.phase === "delivered" &&
             servedReceipt != null &&
-            receiptDelivery(servedReceipt) === "delivered" &&
+            isHeldByProvider(receiptDelivery(servedReceipt)) &&
             !activeConsoleTurnPhase(servedReceipt.turn?.state))
         );
       })

@@ -1031,7 +1031,7 @@ function overlayPlacement(
  * row stands, and one it keeps at the tail (queued, failed, a steer still
  * waiting) stays below every row, as on the web. A send the server has no
  * row for yet waits at the tail too, above the live reply that may be
- * answering it.
+ * answering it, unless it is a steer: the agent has not read one yet.
  */
 function placeOverlay(rows: PresentedRow[], overlay: OverlayRow[], where: OverlayPlacement): PresentedTranscriptItem[] {
   const { anchored, tail } = where;
@@ -1050,6 +1050,7 @@ function placeOverlay(rows: PresentedRow[], overlay: OverlayRow[], where: Overla
     }
     if (live) {
       const insertion = remaining.filter((entry) => {
+        if (entry.row.status?.split(" ").includes("waitingForAgent")) return false;
         switch (entry.phase) {
           case "submitting":
           case "working":

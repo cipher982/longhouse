@@ -51,6 +51,8 @@ export type ReceiptDelivery =
   | "starting"
   | "delivered"
   | "stale"
+  | "waiting_for_agent"
+  | "unread"
   | "unconfirmed"
   | "failed"
   | "cancelled";
@@ -71,6 +73,8 @@ export interface QueuedInputSummary {
   /** Where this send stands. Clients draw from this, not from `status` and
    * `turn`. Absent from an older server, which reads as `sending`. */
   delivery?: ReceiptDelivery;
+  /** When a steer never seen read stopped waiting (its turn ended). */
+  steer_closed_at?: string | null;
   /** The stored failure, `<code>: <detail>`: for logic and debugging. */
   last_error?: string | null;
   last_error_code?: string | null;

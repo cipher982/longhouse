@@ -127,8 +127,25 @@ body {
   display: none;
 }
 
+/* A steer the agent has not read yet: the only send that moves. It breathes
+   until the agent reads it, so a waiting message never looks acted on. */
+.submitted.waitingForAgent .bubble {
+  animation: steer-wait 2.4s ease-in-out infinite;
+}
+@keyframes steer-wait {
+  50% {
+    opacity: 0.55;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .submitted.waitingForAgent .bubble {
+    animation: none;
+    opacity: 0.72;
+  }
+}
+
 /* A send's receipt mark: static and neutral. Colour only repeats what its
-   shape and words already say; delivery is an acknowledgement, never motion. */
+   shape and words already say. */
 .receipt {
   display: inline-flex;
   flex: none;

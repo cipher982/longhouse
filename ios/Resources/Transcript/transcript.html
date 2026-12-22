@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-pOX2pEfkb8bcWvvTwQxG4YMMLOb/GLCte0XK8G1Fnck='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-uN8jLN96U0UH3S3KmbSP8pRvLrMSVw5d/nB/Eywsd/U='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -134,8 +134,25 @@ body {
   display: none;
 }
 
+/* A steer the agent has not read yet: the only send that moves. It breathes
+   until the agent reads it, so a waiting message never looks acted on. */
+.submitted.waitingForAgent .bubble {
+  animation: steer-wait 2.4s ease-in-out infinite;
+}
+@keyframes steer-wait {
+  50% {
+    opacity: 0.55;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .submitted.waitingForAgent .bubble {
+    animation: none;
+    opacity: 0.72;
+  }
+}
+
 /* A send's receipt mark: static and neutral. Colour only repeats what its
-   shape and words already say; delivery is an acknowledgement, never motion. */
+   shape and words already say. */
 .receipt {
   display: inline-flex;
   flex: none;
@@ -10413,7 +10430,7 @@ summary:has(> .run-dot) {
 			if (event.role === "assistant" || isReasoningEvent(event)) saved.newestAgentRowAt = Math.max(saved.newestAgentRowAt, stamp);
 			if (event.tool_name) {
 				if (event.tool_call_id && event.item?.kind !== "tool_start") saved.callIds.add(event.tool_call_id);
-				if (event.tool_call_id && event.tool_call_state === "running") saved.runningIds.add(event.tool_call_id);
+				if (event.tool_call_id && event.tool_call_state === "running" && event.item?.kind !== "tool_start") saved.runningIds.add(event.tool_call_id);
 				if (event.role === "assistant") saved.calls.push({
 					at: stamp,
 					text: callText(event),
@@ -10582,8 +10599,36 @@ summary:has(> .run-dot) {
 			const index = items.findIndex(({ event }) => event?.role === "assistant" && !isLivePreviewEvent(event) && at(event.timestamp) > at(item.timestamp));
 			return index < 0 ? items.length : index;
 		};
+		const startAt = /* @__PURE__ */ new Map();
+		items.forEach(({ event }, index) => {
+			if (event?.item?.kind === "tool_start" && event.tool_call_id) startAt.set(event.tool_call_id, index);
+		});
+		const filled = /* @__PURE__ */ new Map();
 		const before = /* @__PURE__ */ new Map();
 		for (const item of shown) {
+			const start = isCall(item) ? startAt.get(item.tool_call_id ?? "") : void 0;
+			if (start !== void 0) {
+				const row = items[start];
+				const [call, ...result] = liveEvents(item, stoppedAt);
+				filled.set(start, [{
+					...row,
+					event: {
+						...row.event,
+						tool_call_state: call.tool_call_state,
+						tool_input_json: call.tool_input_json ?? row.event.tool_input_json,
+						tool_output_text: call.tool_output_text ?? row.event.tool_output_text,
+						tool_intent: call.tool_intent ?? row.event.tool_intent,
+						tool_intent_source: call.tool_intent ? call.tool_intent_source : row.event.tool_intent_source,
+						tool_target: call.tool_target ?? row.event.tool_target
+					}
+				}, ...result.map((event) => ({
+					kind: "event",
+					session_id: row.session_id,
+					timestamp: event.timestamp,
+					event
+				}))]);
+				continue;
+			}
 			const stamp = anchorAt(item);
 			const index = Math.min(didNext(item), stamp !== null ? users.find((user) => user.at > stamp)?.index ?? items.length : items.length);
 			let slot = before.get(index);
@@ -10599,7 +10644,7 @@ summary:has(> .run-dot) {
 		items.forEach((item, index) => {
 			const slot = before.get(index);
 			if (slot) out.push(...slot);
-			out.push(item);
+			out.push(...filled.get(index) ?? [item]);
 		});
 		out.push(...before.get(items.length) ?? []);
 		return out;
@@ -11972,7 +12017,7 @@ summary:has(> .run-dot) {
 	* row stands, and one it keeps at the tail (queued, failed, a steer still
 	* waiting) stays below every row, as on the web. A send the server has no
 	* row for yet waits at the tail too, above the live reply that may be
-	* answering it.
+	* answering it, unless it is a steer: the agent has not read one yet.
 	*/
 	function placeOverlay(rows, overlay, where) {
 		const { anchored, tail } = where;
@@ -11987,6 +12032,7 @@ summary:has(> .run-dot) {
 			while (placed.length > 0 && anchored.get(placed[0]).at <= at) out.push(placed.shift().row);
 			if (live) {
 				const insertion = remaining.filter((entry) => {
+					if (entry.row.status?.split(" ").includes("waitingForAgent")) return false;
 					switch (entry.phase) {
 						case "submitting":
 						case "working":

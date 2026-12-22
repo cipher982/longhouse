@@ -69,11 +69,12 @@ struct SessionProjectionItem: Codable, Identifiable, Sendable {
     var isInputRow: Bool { kind == "input" }
 
     /// An input row that can still change (the server's `input_may_move`):
-    /// a user's input in delivery or whose turn still runs, or a wake or
+    /// a steer the agent has not read, a user's input in delivery or whose turn still runs, or a wake or
     /// notice whose turn has not started (the server moves it to where the
     /// turn starts). A read that does not reach one leaves it stale.
     var inputMayMove: Bool {
         guard isInputRow, let input else { return false }
+        if input.delivery == "waiting_for_agent" { return true }
         let running = input.turnState.map { !["completed", "failed", "cancelled"].contains($0) } ?? false
         if (input.origin ?? "user") == "user" {
             return input.status != "delivered" || running

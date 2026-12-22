@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
+use longhouse_catalog_core::control::console_steer_run_id;
 use crate::store::{CatalogReadStore, StoreError};
 use crate::store_input_admission::{refuse_automated_input, served_origin, ORIGIN_AUTOMATION};
 use crate::store_storage_writes::advance_transcript_revision;
@@ -561,6 +562,60 @@ pub(crate) fn receipt_command(row: &Row<'_>) -> rusqlite::Result<Value> {
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
         .filter(Value::is_object)
         .unwrap_or(Value::Null))
+}
+
+/// How long after a turn's end its last rows may still be arriving: OMP over
+/// a Cursor model writes the whole turn as it ends, and the machine ships it
+/// after reporting the end. An unread steer stands below them.
+const TURN_END_ROWS_GRACE_SECS: i64 = 5;
+
+/// When a delivered steer with no transcript row can no longer be waiting to
+/// be read: its Console run ended, or for a session with no such run a turn
+/// ended after it, or the agent read a message sent after it (providers read
+/// in order). `None` while the agent may still read it. Always a server time
+/// at or before the next message, so that message stands below it.
+fn steer_closed_at(conn: &Connection, receipt_id: &str) -> Result<Option<String>, StoreError> {
+    let (session_id, created_at, command_id): (String, String, Option<String>) = conn
+        .prepare_cached(
+            "SELECT session_id, created_at, control_command_id \
+             FROM live_session_input_receipts WHERE id = ?1",
+        )?
+        .query_row([receipt_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    let run_id = command_id.as_deref().and_then(console_steer_run_id);
+    let turn_ended: Option<String> = match run_id {
+        Some(run_id) => conn
+            .prepare_cached(
+                "SELECT COALESCE(MIN(t.terminal_at), r.ended_at) FROM live_session_runs r \
+                 LEFT JOIN live_console_turns t ON t.run_id = r.id WHERE r.id = ?1",
+            )?
+            .query_row([run_id], |r| r.get(0))?,
+        None => conn
+            .prepare_cached(
+                "SELECT MIN(at) FROM session_provider_facts \
+                 WHERE session_id = ?1 AND kind = 'turn.end' AND at > ?2",
+            )?
+            .query_row([&session_id, &created_at], |r| r.get(0))?,
+    };
+    let (next_sent, next_read): (Option<String>, bool) = conn
+        .prepare_cached(
+            "SELECT MIN(created_at), COALESCE(MAX(durable_event_id IS NOT NULL), 0) \
+             FROM live_session_input_receipts \
+             WHERE session_id = ?1 AND created_at > ?2 AND status = 'delivered'",
+        )?
+        .query_row([&session_id, &created_at], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let ended = turn_ended
+        .as_deref()
+        .and_then(parse_sqlite_utc)
+        .map(|at| at + Duration::seconds(TURN_END_ROWS_GRACE_SECS));
+    if ended.is_none() && !next_read {
+        return Ok(None);
+    }
+    let next_sent = next_sent.as_deref().and_then(parse_sqlite_utc);
+    Ok(ended
+        .into_iter()
+        .chain(next_sent)
+        .min()
+        .map(format_sqlite_naive_utc))
 }
 
 fn receipt_dto(
@@ -2056,6 +2111,15 @@ impl CatalogReadStore {
                 )
                 .map_err(StoreError::from)?;
 
+            for (rid, _, _, _, dto) in &mut ordered {
+                if dto["intent"] == "steer"
+                    && dto["status"] == "delivered"
+                    && dto["durable_event_id"].is_null()
+                {
+                    dto["steer_closed_at"] = enc_opt_ts(steer_closed_at(conn, rid)?);
+                }
+            }
+
             let receipts: Vec<Value> = ordered
                 .into_iter()
                 .map(|(rid, _, _, origin, mut dto)| {
@@ -2145,6 +2209,7 @@ impl CatalogReadStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Timelike;
 
     #[test]
     fn origins_for_events_reach_back_past_the_recent_window() {
@@ -2202,6 +2267,81 @@ mod tests {
         assert_eq!(receipts[0]["id"], "linked");
         assert_eq!(receipts[0]["client_request_id"], "req-linked");
         assert_eq!(receipts[0]["attachments"][0]["mime_type"], "image/png");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_steer_closes_when_its_turn_ends_or_a_later_message_is_read() {
+        let dir = std::env::temp_dir().join(format!("lh-steer-closed-{}", Uuid::new_v4()));
+        let db = dir.join("live.db");
+        crate::schema::initialize_catalog_schema(&db).unwrap();
+        let start = Utc::now().with_nanosecond(0).unwrap() - Duration::minutes(30);
+        let at = |second: i64| format_sqlite_naive_utc(start + Duration::seconds(second));
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+        let send = |id: &str, session: &str, intent: &str, command: Option<&str>, event: Option<&str>, second: i64| {
+            conn.execute(
+                "INSERT INTO live_session_input_receipts \
+                 (id, owner_id, session_id, provider, text, intent, status, client_request_id, \
+                  control_command_id, durable_event_id, origin, created_at, updated_at) \
+                 VALUES (?1, 1, ?2, 'omp', ?1, ?3, 'delivered', ?1, ?4, ?5, 'user', ?6, ?6)",
+                params![id, session, intent, command, event, at(second)],
+            )
+            .unwrap();
+        };
+        let store = CatalogReadStore::open_readonly(db.clone()).unwrap();
+        let closed = |session: &str, id: &str| {
+            let recent = store.list_recent_input_receipts(session, None).unwrap();
+            let row = recent["receipts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == id)
+                .unwrap()
+                .clone();
+            row["steer_closed_at"]
+                .as_str()
+                .map(|raw| (DateTime::parse_from_rfc3339(raw).unwrap().with_timezone(&Utc) - start).num_seconds())
+        };
+
+        // Console: open while its run is, however much the session writes.
+        conn.execute(
+            "INSERT INTO live_session_runs (id, thread_id, provider, host_id, launch_origin, started_at) \
+             VALUES ('run-1', 't', 'omp', 'cinder', 'console', ?1)",
+            [at(0)],
+        )
+        .unwrap();
+        send("console", "s1", "steer", Some("run-1:steer:console"), None, 46);
+        assert_eq!(closed("s1", "console"), None);
+        conn.execute("UPDATE live_session_runs SET ended_at = ?1 WHERE id = 'run-1'", [at(300)])
+            .unwrap();
+        // Below the rows the turn's end is still bringing.
+        assert_eq!(closed("s1", "console"), Some(300 + TURN_END_ROWS_GRACE_SECS));
+        // Never below the message that came next.
+        send("next", "s1", "auto", None, None, 302);
+        assert_eq!(closed("s1", "console"), Some(302));
+
+        // Helm, with no run on the command: a later message has to be read, not only sent.
+        send("helm", "s2", "steer", None, None, 10);
+        send("later", "s2", "steer", None, None, 20);
+        assert_eq!(closed("s2", "helm"), None);
+        conn.execute("UPDATE live_session_input_receipts SET durable_event_id = 'e1' WHERE id = 'later'", [])
+            .unwrap();
+        assert_eq!(closed("s2", "helm"), Some(20));
+
+        // Helm, alone: the turn's end.
+        send("alone", "s3", "steer", None, None, 10);
+        for (id, second) in [(1, 5), (2, 40)] {
+            conn.execute(
+                "INSERT INTO session_provider_facts \
+                 (id, session_id, kind, at, source_epoch, source_position, payload_json, commit_seq, created_at) \
+                 VALUES (?1, 's3', 'turn.end', ?2, 'e', ?1, '{}', 1, ?2)",
+                params![id, at(second)],
+            )
+            .unwrap();
+        }
+        assert_eq!(closed("s3", "alone"), Some(40 + TURN_END_ROWS_GRACE_SECS));
+        drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

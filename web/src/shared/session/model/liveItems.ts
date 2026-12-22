@@ -189,7 +189,8 @@ function readSaved(items: readonly AgentSessionProjectionItem[]): Saved {
     if (event.role === "assistant" || isReasoningEvent(event)) saved.newestAgentRowAt = Math.max(saved.newestAgentRowAt, stamp);
     if (event.tool_name) {
       if (event.tool_call_id && event.item?.kind !== "tool_start") saved.callIds.add(event.tool_call_id);
-      if (event.tool_call_id && event.tool_call_state === "running") saved.runningIds.add(event.tool_call_id);
+      // A start says "running" for as long as the page holds it, so it never speaks for the full row beside it.
+      if (event.tool_call_id && event.tool_call_state === "running" && event.item?.kind !== "tool_start") saved.runningIds.add(event.tool_call_id);
       if (event.role === "assistant") saved.calls.push({ at: stamp, text: callText(event), runsScript: event.tool_name === "exec" && event.tool_call_state === "running" });
       continue;
     }
@@ -390,8 +391,37 @@ export function withLive(
       event?.role === "assistant" && !isLivePreviewEvent(event) && at(event.timestamp) > at(item.timestamp));
     return index < 0 ? items.length : index;
   };
+  // A call whose start is saved has its place: the live copy fills that row in
+  // and never stands in for it. A second row would leave the server's order,
+  // and what the server placed by that order (an input) would move with it.
+  const startAt = new Map<string, number>();
+  items.forEach(({ event }, index) => {
+    if (event?.item?.kind === "tool_start" && event.tool_call_id) startAt.set(event.tool_call_id, index);
+  });
+  const filled = new Map<number, AgentSessionProjectionItem[]>();
   const before = new Map<number, AgentSessionProjectionItem[]>();
   for (const item of shown) {
+    const start = isCall(item) ? startAt.get(item.tool_call_id ?? "") : undefined;
+    if (start !== undefined) {
+      const row = items[start];
+      const [call, ...result] = liveEvents(item, stoppedAt);
+      filled.set(start, [
+        {
+          ...row,
+          event: {
+            ...row.event!,
+            tool_call_state: call.tool_call_state,
+            tool_input_json: call.tool_input_json ?? row.event!.tool_input_json,
+            tool_output_text: call.tool_output_text ?? row.event!.tool_output_text,
+            tool_intent: call.tool_intent ?? row.event!.tool_intent,
+            tool_intent_source: call.tool_intent ? call.tool_intent_source : row.event!.tool_intent_source,
+            tool_target: call.tool_target ?? row.event!.tool_target,
+          },
+        },
+        ...result.map((event) => ({ kind: "event" as const, session_id: row.session_id, timestamp: event.timestamp, event })),
+      ]);
+      continue;
+    }
     const stamp = anchorAt(item);
     const index = Math.min(
       didNext(item),
@@ -405,7 +435,7 @@ export function withLive(
   items.forEach((item, index) => {
     const slot = before.get(index);
     if (slot) out.push(...slot);
-    out.push(item);
+    out.push(...(filled.get(index) ?? [item]));
   });
   out.push(...(before.get(items.length) ?? []));
   return out;

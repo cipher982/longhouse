@@ -15,6 +15,8 @@ export interface PendingManagedLocalInput {
   sentAt: string;
   serverLiveInputId?: string | null;
   intent: SessionInputIntent;
+  /** Sent into a running turn: work goes on above it until the server places it. */
+  midTurn?: boolean;
   /** Present only when the user explicitly chose a model override for this send. */
   model?: string | null;
   /** Present only when the user explicitly chose an effort override for this send. */
@@ -52,6 +54,7 @@ export type ManagedSendResult =
   | { kind: "unknown"; clientRequestId: string; error: string };
 
 export interface ManagedSendOptions {
+  midTurn?: boolean;
   existingClientRequestId?: string;
   /** How many automatic same-ID re-sends preceded this attempt. */
   autoRetryAttempt?: number;
@@ -120,7 +123,7 @@ export const NOT_SENT_DETAIL = "couldn't reach Longhouse";
 
 // The server has the input: a Console turn is running on it, or delivery
 // finished. The user's row says where the message is ("Delivered", or
-// "Steering at next step" for a steer with no transcript echo yet) and clears
+// "Waiting for agent" for a steer with no transcript echo yet) and clears
 // once its echo appears; what the agent is doing belongs to the activity headline.
 export const ACCEPTED_INPUT_PHASES = new Set(["starting", "active", "draining", "delivered"]);
 
@@ -587,6 +590,8 @@ export function pendingFromReceipt(receipt: QueuedInputSummary): {
   const turnPhase = activeConsoleTurnPhase(receipt.turn?.state);
   switch (receiptDelivery(receipt)) {
     case "delivered":
+    case "waiting_for_agent":
+    case "unread":
       return !turnPhase || inTranscript(receipt)
         ? { phase: "delivered", deliveryStatus: receipt.status }
         : { phase: turnPhase };
@@ -613,6 +618,11 @@ export function pendingFromReceipt(receipt: QueuedInputSummary): {
       };
     }
   }
+}
+
+/** The provider holds it, whether or not the agent has read it. */
+export function isHeldByProvider(delivery: ReceiptDelivery): boolean {
+  return delivery === "delivered" || delivery === "waiting_for_agent" || delivery === "unread";
 }
 
 interface StructuredInputErrorDetail {

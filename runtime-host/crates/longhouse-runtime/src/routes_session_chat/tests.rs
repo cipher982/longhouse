@@ -681,6 +681,22 @@ fn delivery_delivered_is_the_provider_having_it() {
 }
 
 #[test]
+fn delivery_of_a_steer_is_not_the_agent_reading_it() {
+    let steer = |extra: serde_json::Value| {
+        let mut receipt = json!({"status": "delivered", "intent": "steer"});
+        for (k, v) in extra.as_object().unwrap() {
+            receipt[k] = v.clone();
+        }
+        delivery_of(receipt)
+    };
+    assert_eq!(steer(json!({})), "waiting_for_agent");
+    assert_eq!(steer(json!({"durable_event_id": "e1"})), "delivered");
+    assert_eq!(steer(json!({"steer_closed_at": "2026-12-22T20:20:00Z"})), "unread");
+    // A command the provider answered never becomes a transcript row.
+    assert_eq!(steer(json!({"command": {"name": "goal", "ran": true}})), "delivered");
+}
+
+#[test]
 fn delivery_stale_is_a_quiet_console_turn_delivered_or_not() {
     assert_eq!(delivery_of(turn_receipt("delivering", "auto", "active", false)), "stale");
     // The provider has it, but web keeps the no-recent-signal caveat on it.

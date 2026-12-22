@@ -151,8 +151,8 @@ export function useTimelineOutboxPlacement({
   }, [filteredItems]);
 
   // How many live rows stand above a tail send. One the server put at the
-  // tail (queued, failed, a steer still waiting) and one that waits or failed
-  // stay below every row; a send the server has no row for yet, which the
+  // tail (queued, failed) and one that waits or failed stay below every row, as
+  // does a steer the agent has not read: work above it was done without it; a send the server has no row for yet, which the
   // provider may be answering, stands below the last live row that came before
   // it, and so below everything above that one, a thought included.
   const tailPosition = (entry: OutboxEntry): number => {
@@ -160,7 +160,6 @@ export function useTimelineOutboxPlacement({
       entry.state === "sending" ||
       entry.state === "saved" ||
       entry.state === "offline" ||
-      entry.state === "steering" ||
       entry.state === "delivered" ||
       entry.state === "unconfirmed";
     if (!answered || entry.placement === "tail") return livePreviewItems.length;

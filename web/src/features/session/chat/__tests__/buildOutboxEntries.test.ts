@@ -107,6 +107,15 @@ describe("buildOutboxEntries receipt marks", () => {
     expect(steer.starting).toBe(false);
   });
 
+  it("says whether the agent read a steer, not only that the provider has it", () => {
+    const steer = (over: Partial<QueuedInputSummary>) =>
+      build([receipt({ intent: "steer", status: "delivered", turn: null, ...over })])[0];
+    expect(steer({ delivery: "waiting_for_agent" }).state).toBe("steering");
+    expect(steer({ delivery: "unread" }).state).toBe("unread");
+    // A command the provider answered.
+    expect(steer({ delivery: "delivered" }).state).toBe("delivered");
+  });
+
   it("stands each input where the server put it, in the server's order", () => {
     const first = receipt({
       client_request_id: "remote-1",

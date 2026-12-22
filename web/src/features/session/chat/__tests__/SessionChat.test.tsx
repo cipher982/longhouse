@@ -2448,7 +2448,7 @@ describe("SessionChat", () => {
       onOutboxChange,
       inputRows: inputRowsOf(
         [
-          { client_request_id: "ios-steer", text: "TLDR please", intent: "steer", status: "delivered", turn: null, created_at: "2026-10-07T04:35:20Z" },
+          { client_request_id: "ios-steer", text: "TLDR please", intent: "steer", status: "delivered", turn: null, steer_closed_at: "2026-10-07T04:40:00Z", created_at: "2026-10-07T04:35:20Z" },
           { client_request_id: "ios-lost", text: "keep pushing", intent: "auto", status: "delivered", turn: turn("failed"), created_at: "2026-10-07T13:17:33Z" },
           // A copy older than the row that now carries its request id.
           { client_request_id: "ios-echoed", text: "echoed", intent: "auto", status: "delivered", turn: turn("completed"), created_at: "2026-10-07T05:18:54Z" },
@@ -2479,7 +2479,7 @@ describe("SessionChat", () => {
       const calls = onOutboxChange.mock.calls;
       const entries = (calls[calls.length - 1]?.[0] ?? []) as OutboxEntry[];
       expect(entries).toEqual([
-        expect.objectContaining({ text: "TLDR please", state: "delivered", placement: "anchored", after: 0 }),
+        expect.objectContaining({ text: "TLDR please", state: "unread", placement: "anchored", after: 0 }),
         expect.objectContaining({ text: "keep pushing", state: "failed", placement: "anchored", after: 0 }),
         expect.objectContaining({ text: "Background task finished", origin: "wake", placement: "anchored" }),
       ]);
@@ -4294,7 +4294,7 @@ describe("SessionChat", () => {
       });
     });
 
-    it("says a delivered steer is steering, Delivered once the server's row has it, then leaves it to the echo", async () => {
+    it("keeps a delivered steer waiting at the tail until the echo says the agent read it", async () => {
       const user = userEvent.setup();
       const onOutboxChange = vi.fn();
       const serverInputs = mockSendOutcome("sent", "go left", {
@@ -4322,22 +4322,23 @@ describe("SessionChat", () => {
         await user.click(screen.getByRole("button", { name: /^send$/i }));
         await waitFor(() =>
           expect(lastOutbox(onOutboxChange)).toMatchObject([
-            { text: "go left", state: "steering" },
+            // Below the running turn's work before the server has placed it.
+            { text: "go left", state: "steering", placement: "tail" },
           ]),
         );
 
-        // The projection brings the steer's input row where the server put
-        // it: the server's record says Delivered.
+        // The projection brings the steer's input row. The provider has it;
+        // the agent has not read it, so nothing about the row changes.
         const [steer] = [...serverInputs.values()];
         view.rerenderSessionChat({
           inputRows: inputRowsOf([{ ...steer, created_at: new Date().toISOString() } as QueuedInputSummary], {
-            placement: "anchored",
+            placement: "tail",
             after: -1,
           }),
         });
         await waitFor(() =>
           expect(lastOutbox(onOutboxChange)).toMatchObject([
-            { text: "go left", state: "delivered", placement: "anchored", after: -1 },
+            { text: "go left", state: "steering", placement: "tail", after: -1 },
           ]),
         );
 

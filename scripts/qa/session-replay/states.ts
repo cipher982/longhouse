@@ -101,6 +101,8 @@ interface OmpTurnSpec {
   /** What OMP saves while a call runs: nothing, a row the host serves nothing for, or a trimmed start row. */
   midCall?: "hidden" | "tool_start";
   midMs?: number;
+  /** Runs before step `i`. */
+  before?: (i: number) => void;
 }
 
 /**
@@ -110,6 +112,7 @@ interface OmpTurnSpec {
 function ompTurn(b: Builder, spec: OmpTurnSpec, saved: Item[] = []) {
   b.push({ kind: "activity", state: "thinking" }, 10);
   for (let i = 0; i < 3; i++) {
+    spec.before?.(i);
     const thought = spec.thought(i);
     b.push({ kind: "preview", preview: { kind: "thinking", text: thought, timestamp: ts(b.clock) } }, spec.thinkMs);
     const callId = `${i}_tool_replay${nextId}`;
@@ -213,6 +216,16 @@ export function stateTapes(): Tape[] {
     tape("omp_later_turn", "OMP over Cursor, a later turn: the session file exists, so OMP saves a trimmed start row for each call a moment after the stream names it, while thoughts and results stay live until the turn is saved at its end.", (b) => {
       ompTurn(b, { name: (i) => `ticket ${i}`, thought: (i) => `Comparing ticket ${i} with what the standup notes promised.`, thinkMs: 2_500, startMs: 600, midCall: "tool_start", midMs: 2_500 });
     }, { provider: "omp" }),
+    tape("steer_waits_for_agent", "OMP over Cursor (session 830d8dd0, 2026-12-22): two calls are live and saved as starts, the owner steers, and the turn goes on without reading it. The turn is saved at its end, then the steer enters the conversation, then the agent answers it. The steer waits below all of that work and locks where it was read.", (b) => {
+      const text = "REPLAY_SEND is the assignee supposed to be me";
+      ompTurn(b, {
+        name: (i) => `catalog ${i}`, thought: (i) => `Checking catalog ${i} before launching the run it describes.`, thinkMs: 900, startMs: 300, midCall: "tool_start", midMs: 900,
+        before: (i) => { if (i === 2) b.push({ kind: "send", text }, 1_500); },
+      });
+      b.push({ kind: "activity", state: "thinking" }, 10);
+      b.push({ kind: "ingest", items: [row("user", b.clock, { content_text: text, input_origin: { authored_via: "longhouse", origin: "user", client_request_id: "@send", session_input_id: null } })] }, 600);
+      b.push({ kind: "ingest", items: [row("assistant", b.clock, { content_text: "Yes, both the assignee and the reporter should be you." })] }, 300).end();
+    }, { provider: "omp", sends: "REPLAY_SEND", steers: true }),
     tape("steer_mid_reply", "Claude Helm: two replies stream around a quick call, each numbered from 1 by the stream, and the first is saved only after the second started; the owner steers while the second streams, the reply is saved, then the steer, as a provider delivers a steer after the message it interrupts.", (b) => {
       const sent = "REPLAY_SEND also check that the fixtures are current";
       const first = "I read the config first: it names three repos, and the scan reads them in the order listed there.";

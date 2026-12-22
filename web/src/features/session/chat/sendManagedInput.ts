@@ -141,6 +141,7 @@ export async function sendManagedLocalInput(
     sentAt,
     serverLiveInputId: null,
     intent,
+    ...(options.midTurn ? { midTurn: true } : {}),
     ...(includeModel ? { model } : {}),
     ...(includeEffort ? { effort } : {}),
     attachments,

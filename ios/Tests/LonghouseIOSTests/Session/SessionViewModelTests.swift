@@ -1820,20 +1820,20 @@ struct SessionViewModelTests {
         detail.inputReceipts = [receipt(intent: "steer", status: "delivering")]
         model.detail = detail
         #expect(model.submittedInputs.first?.deliveryStatus == "delivering")
-        #expect(model.submittedInputs.first.map { WebTranscriptView.submittedStatus($0) } == "Steering at next step")
+        #expect(model.submittedInputs.first.map { WebTranscriptView.submittedStatus($0) } == "Waiting for agent")
 
         detail.inputReceipts = [receipt(intent: "steer", status: "delivered")]
         model.detail = detail
         #expect(model.submittedInputs.first?.deliveryStatus == "delivered")
         #expect(model.submittedInputs.first?.appliedIntent == "steer")
-        #expect(model.submittedInputs.first.map { WebTranscriptView.submittedStatus($0) } == "Steering at next step")
+        #expect(model.submittedInputs.first.map { WebTranscriptView.submittedStatus($0) } == "Waiting for agent")
         // Only the label moved; the send machinery's phase is its own.
         #expect(model.submittedInputs.first?.phase == .queued)
 
         detail.inputReceipts = [receipt(intent: "auto", status: "queued")]
         model.detail = detail
         #expect(model.submittedInputs.first?.deliveryStatus == "delivered")
-        #expect(model.submittedInputs.first.map { WebTranscriptView.submittedStatus($0) } == "Steering at next step")
+        #expect(model.submittedInputs.first.map { WebTranscriptView.submittedStatus($0) } == "Waiting for agent")
 
         // Failure stays with the code that owns it.
         detail.inputReceipts = [receipt(intent: "steer", status: "failed")]

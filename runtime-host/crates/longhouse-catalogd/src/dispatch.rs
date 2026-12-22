@@ -20,9 +20,8 @@ use crate::store_control::SourceResumeTarget;
 use crate::store_input_anchors::InputAnchorRequest;
 
 /// `storage.session.render_manifest.v2` `input_anchor_requests`: the
-/// Longhouse inputs the page will place, each `{at, next_step}` with `at` a
-/// server time (`YYYY-MM-DD HH:MM:SS[.ffffff]`, UTC) and `next_step` true for
-/// a steer; see `input_anchor_keys`.
+/// Longhouse inputs the page will place, each `{at}`, a server time
+/// (`YYYY-MM-DD HH:MM:SS[.ffffff]`, UTC); see `input_anchor_keys`.
 fn parse_input_anchor_requests(
     value: Option<&Value>,
 ) -> Result<Vec<InputAnchorRequest>, &'static str> {
@@ -33,7 +32,7 @@ fn parse_input_anchor_requests(
     };
     let parse = |item: &Value| -> Option<InputAnchorRequest> {
         let obj = item.as_object()?;
-        if !obj.keys().all(|k| k == "at" || k == "next_step") {
+        if !obj.keys().all(|k| k == "at") {
             return None;
         }
         let at = obj.get("at")?.as_str()?;
@@ -42,21 +41,13 @@ fn parse_input_anchor_requests(
         {
             return None;
         }
-        let next_step = match obj.get("next_step") {
-            None | Some(Value::Null) => false,
-            Some(Value::Bool(b)) => *b,
-            Some(_) => return None,
-        };
-        Some(InputAnchorRequest {
-            at: at.to_string(),
-            next_step,
-        })
+        Some(InputAnchorRequest { at: at.to_string() })
     };
     items
         .iter()
         .map(parse)
         .collect::<Option<Vec<_>>>()
-        .ok_or("input_anchor_requests must be {at, next_step} objects with UTC times")
+        .ok_or("input_anchor_requests must be {at} objects with UTC times")
 }
 
 pub fn ok_response(id: String, result: Value) -> CatalogRpcResponse {

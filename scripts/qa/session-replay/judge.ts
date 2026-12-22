@@ -89,6 +89,26 @@ export function judge(tape: Tape, { frames, truth }: Played): Check[] {
     }
     if (!seen) gaps.push({ t: frames[frames.length - 1].t, what: `${kind} "${needle}" never shown` });
   }
+  // 2b. A steer stands where the agent read it: no work is drawn below it before then, and it locks there.
+  if (tape.steers && tape.sends) {
+    const jumps: Array<{ t: number; what: string }> = [];
+    const isSteer = (r: RowSample) => isMessage(r) && r.text.includes(tape.sends!);
+    let above: Set<string | number> | null = null;
+    for (const f of frames) {
+      const at = f.rows.findIndex(isSteer);
+      if (at < 0) continue;
+      const below = f.rows.slice(at + 1).filter((r) => !r.send);
+      if (f.rows[at].send) {
+        above = new Set(f.rows.slice(0, at).map((r) => r.node));
+        if (below.length) jumps.push({ t: f.t, what: `${below[0].kind} "${squash(below[0].text).slice(0, 60)}" below a steer the agent has not read` });
+      } else {
+        const moved = below.find((r) => above?.has(r.node));
+        if (moved) jumps.push({ t: f.t, what: `${moved.kind} "${squash(moved.text).slice(0, 60)}" went below the steer once it was read` });
+      }
+    }
+    if (above === null) jumps.push({ t: 0, what: "the steer was never drawn waiting" });
+    add("frames with the steer out of place", jumps.length, 0, "frames", first(jumps));
+  }
   add("frames missing seen text", gaps.length, 0, "frames", first(gaps));
   add("frames with doubled text", doubles.length, 0, "frames", first(doubles));
 

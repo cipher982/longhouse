@@ -121,6 +121,10 @@ export function buildOutboxEntries({
         return waitingState(intent);
       case "delivered":
         return "delivered";
+      case "waiting_for_agent":
+        return "steering";
+      case "unread":
+        return "unread";
       case "sending":
       case "starting":
         return intent === "steer" ? "steering" : "saved";
@@ -303,12 +307,15 @@ export function buildOutboxEntries({
     // running turn) once its receipt is here, else the one this page sent.
     const appliedIntent = receipt?.intent ?? pending.intent;
     // This page's own send, drawn from its pending entry, stands where the
-    // server put its row; until the server has one it waits at the tail.
-    const base = { ...placedAs(rowFor(pending.clientRequestId)), ...sendBase };
+    // server put its row; until the server has one it waits at the tail, below
+    // the running turn's work when it was sent into one.
+    const placed: Pick<OutboxEntry, "placement" | "after"> = pending.midTurn ? { placement: "tail" } : {};
+    const base = { ...placed, ...placedAs(rowFor(pending.clientRequestId)), ...sendBase };
     if (pending.phase === "delivered") {
-      const state =
-        receiptOutboxState(appliedIntent, "delivered", !inTranscript(receipt)) ??
-        "delivered";
+      // Until the server has a receipt, a steer it took is one the agent has not read.
+      const state = receipt
+        ? stateFor(receiptDelivery(receipt), appliedIntent, "delivered")
+        : receiptOutboxState(appliedIntent, "delivered", true) ?? "delivered";
       push({ ...base, state }, inFlight);
     } else if (pending.phase === "unknown" && receiptDelivery(receipt) === "unconfirmed") {
       // The server waited for the machine past every budget and the

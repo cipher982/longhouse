@@ -18,8 +18,8 @@
     },
     {
       "file": "src/embeds/ios-transcript/transcript.css",
-      "infiniteAnimation": 1,
-      "reason": "The running dot pulses in the iOS transcript web view, which runs outside the web app heartbeat."
+      "infiniteAnimation": 2,
+      "reason": "The running dot, and a steer the agent has not read, pulse in the iOS transcript web view, which runs outside the web app heartbeat."
     },
     {
       "file": "src/features/auth/DataSettingsPage.tsx",

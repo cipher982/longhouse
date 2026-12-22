@@ -260,6 +260,7 @@ export function describeCommandReceipt({
     | "follow-up"
     | "waiting"
     | "steering"
+    | "unread"
     | "offline"
     | "delivered"
     | "unconfirmed"

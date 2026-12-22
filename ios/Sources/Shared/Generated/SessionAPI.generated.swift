@@ -86,6 +86,7 @@ struct APIQueuedInputSummary: Codable, Hashable, Sendable {
     let status: String
     let text: String
     let turn: APIConsoleTurnReceiptResponse?
+    let steerClosedAt: String?
     let waitingForMachine: Bool?
 }
 

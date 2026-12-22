@@ -3,8 +3,7 @@
 //! An input stands right after the newest transcript row the server had
 //! committed when it accepted it: the greatest `last_order_key` among the
 //! generation's render objects whose raw envelope was committed at or before
-//! that server time. A steer (`next_step`) stands after the newest row as of
-//! the first commit after it, the step it arrived during. Both clocks are the
+//! that server time. Both clocks are the
 //! server's own (`raw_objects.created_at`, the input's `created_at`), so no
 //! machine or provider clock decides where an input sits. The raw commit is
 //! the one that counts: a render rebuild writes its rows into a new
@@ -29,12 +28,10 @@ use serde_json::{json, Value};
 use crate::store::{CatalogReadStore, StoreError};
 
 /// One anchored input's place request (`input_anchor_requests` in
-/// catalog-core): its server time, and whether it is a steer that stands
-/// after the step running at that time.
+/// catalog-core): its server time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InputAnchorRequest {
     pub at: String,
-    pub next_step: bool,
 }
 
 type KeyTuple = (i64, String, String, String, String, i64, i64);
@@ -184,8 +181,8 @@ impl AnchorIndex {
     }
 
     /// Each request's anchor: a key, `null` (nothing committed by then) or
-    /// `"after"` (a steer with no commit after it yet). `None` when a commit
-    /// the index points at no longer holds a row.
+    /// `"after"` (after every row this read sees). `None` when a commit the
+    /// index points at no longer holds a row.
     ///
     /// A read on an older snapshot than the index's newest walk cannot see
     /// the newest commits. An input whose anchor is one of those came after
@@ -204,23 +201,12 @@ impl AnchorIndex {
             let at = micros(&req.at).unwrap_or(i64::MIN);
             // Commits at or before the input's time.
             let done = self.commits.partition_point(|&(t, _)| t <= at);
-            let seq = if req.next_step {
-                // The step running then ended at the next commit.
-                match self.commits.get(done) {
-                    Some(&(_, seq)) => seq,
-                    None => {
-                        out.push(json!(ANCHOR_AFTER_ALL));
-                        continue;
-                    }
+            let seq = match done {
+                0 => {
+                    out.push(Value::Null);
+                    continue;
                 }
-            } else {
-                match done {
-                    0 => {
-                        out.push(Value::Null);
-                        continue;
-                    }
-                    n => self.commits[n - 1].1,
-                }
+                n => self.commits[n - 1].1,
             };
             if let Some(key) = keys.get(&seq) {
                 out.push(key.clone());
@@ -417,17 +403,7 @@ mod tests {
     }
 
     fn at(second: u32) -> InputAnchorRequest {
-        InputAnchorRequest {
-            at: time(second),
-            next_step: false,
-        }
-    }
-
-    fn steer(second: u32) -> InputAnchorRequest {
-        InputAnchorRequest {
-            next_step: true,
-            ..at(second)
-        }
+        InputAnchorRequest { at: time(second) }
     }
 
     fn position(anchor: &Value) -> Option<i64> {
@@ -465,12 +441,10 @@ mod tests {
         commit(&conn, 3, 4, 20);
         let cache = Cache::new();
         let anchors = cache
-            .anchors(&conn, "g", &[at(3), at(0), steer(3), steer(5)])
+            .anchors(&conn, "g", &[at(3), at(0)])
             .unwrap();
         assert_eq!(position(&anchors[0]), Some(30));
         assert_eq!(anchors[1], Value::Null);
-        assert_eq!(position(&anchors[2]), Some(30));
-        assert_eq!(anchors[3], json!(ANCHOR_AFTER_ALL));
     }
 
     #[test]
@@ -569,10 +543,9 @@ mod tests {
         cache.anchors(&newer, "g", &[at(9)]).unwrap();
         // The older snapshot sees commit 1 only: inputs anchored at commit 2
         // stand after every row it holds, and the index is not walked again.
-        let anchors = cache.anchors(&older, "g", &[at(1), at(9), steer(1)]).unwrap();
+        let anchors = cache.anchors(&older, "g", &[at(1), at(9)]).unwrap();
         assert_eq!(position(&anchors[0]), Some(10));
         assert_eq!(anchors[1], json!(ANCHOR_AFTER_ALL));
-        assert_eq!(anchors[2], json!(ANCHOR_AFTER_ALL));
         let index = cache.0.lock().unwrap().index("g");
         assert_eq!(index.lock().unwrap().render_seq, 2);
         assert_eq!(index.lock().unwrap().through_seq, 2);

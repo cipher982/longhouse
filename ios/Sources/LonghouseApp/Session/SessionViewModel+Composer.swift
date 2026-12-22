@@ -298,7 +298,7 @@ extension SessionViewModel {
         switch receipt.delivery ?? (turnRuns && olderServerStatus == "queued" ? "starting" : olderServerStatus) {
         case "queued": return .queued
         case "starting": return .working
-        case "delivered": return turnRuns && receipt.eventId == nil ? .working : .sent
+        case "delivered", "waiting_for_agent", "unread": return turnRuns && receipt.eventId == nil ? .working : .sent
         case "stale": return .stale
         case "unconfirmed": return .noAnswer
         case "failed", "cancelled": return .failed
@@ -800,9 +800,17 @@ extension SessionViewModel {
         var changed = false
         for index in next.indices {
             let input = next[index]
-            guard input.phase == .queued || input.phase == .working || input.phase == .submitting,
+            guard input.phase == .queued || input.phase == .working || input.phase == .submitting || input.phase == .sent,
                   let receipt = served[input.clientRequestId]
             else { continue }
+            // A sent steer still waits to be read, and its turn can end first.
+            if input.phase == .sent {
+                if let delivery = receipt.delivery, input.delivery != delivery {
+                    next[index].delivery = delivery
+                    changed = true
+                }
+                continue
+            }
             // Held for its machine to connect: the row names the machine.
             let waitingFor = receipt.waitingForMachine ? (detail?.targetMachineName ?? "your machine") : nil
             if input.waitingForMachine != waitingFor {

@@ -1194,6 +1194,13 @@
       ]
     },
     {
+      "path": "runtime-host/crates/longhouse-catalogd/src/store_inputs.rs",
+      "providers": [
+        "codex",
+        "omp"
+      ]
+    },
+    {
       "path": "runtime-host/crates/longhouse-catalogd/src/store_interactions.rs",
       "providers": [
         "claude",

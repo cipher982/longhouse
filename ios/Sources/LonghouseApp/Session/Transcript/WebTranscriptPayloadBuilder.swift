@@ -190,6 +190,7 @@ extension WebTranscriptView {
             // One held for its machine reads in the attention colour.
             var status = input.phase.rawValue
             if input.waitingForMachine != nil { status += " waitingForMachine" }
+            if input.awaitsAgent { status += " waitingForAgent" }
             if input.isServedReceipt { status += " served" }
             row = WebTranscriptOverlayItem(
                 id: input.id,
@@ -277,9 +278,11 @@ extension WebTranscriptView {
 
     /// The static mark under a sent message (`ReceiptMarkKind` in the
     /// document's `types.ts`): `sending` while only this phone has it, `saved`
-    /// once Longhouse holds it, `delivered` once the agent does, `failed` when
-    /// it did not arrive. One contract with web (OUTBOX_RECEIPT_MARK).
+    /// once Longhouse holds it, `delivered` once the agent does (for a steer,
+    /// once the agent read it), `failed` when it did not arrive. One contract
+    /// with web (OUTBOX_RECEIPT_MARK).
     nonisolated static func submittedReceipt(_ input: SubmittedInput) -> String {
+        if input.awaitsAgent || input.isUnread { return "saved" }
         switch input.phase {
         case .submitting:
             // A receipt status means Longhouse answered for it.
@@ -318,43 +321,18 @@ extension WebTranscriptView {
             // status said. A queued or running row follows its served receipt
             // (SessionViewModel syncs it); a running one with none yet is
             // Longhouse's until the provider takes it.
-            let status: String
-            switch input.phase {
-            case .queued: status = input.deliveryStatus ?? "queued"
-            case .working: status = input.deliveryStatus ?? "delivering"
-            default: status = "delivered"
-            }
-            return deliveryStatusLabel(
-                intent: input.appliedIntent ?? input.intent,
-                status: status,
-                // An echo that exists but is not loaded, or a steer the
-                // server placed among the rows (after the step it arrived
-                // during), is past its steer point.
-                settled: input.isAnchoredRow || input.linkedEventId != nil
-            )
+            if input.isUnread { return "Delivered, not confirmed read" }
+            if input.awaitsAgent { return "Waiting for agent" }
+            guard input.phase == .queued, (input.deliveryStatus ?? "queued").lowercased() == "queued" else { return "" }
+            return (input.appliedIntent ?? input.intent).lowercased() == SessionInputIntent.followUp.rawValue
+                ? "Follows up after this turn"
+                : "Waiting to send"
         case .noAnswer: return "No answer from your machine: it may still reach the agent"
         case .stale: return "No recent signal from its machine, so its status is unknown"
         case .notSent: return "Not sent: couldn't reach Longhouse"
         case .failed: return lastError.map { "Not delivered: \($0)" } ?? "Not delivered"
         case .needsUserDecision:
             return lastError.map { "Needs choice: \($0)" } ?? "Needs choice"
-        }
-    }
-
-    /// `intent` is the one the server applied when known (`steer` when an
-    /// `auto` entered a running turn); `status` is the receipt status
-    /// (`queued | delivering | delivered`). `delivered` means the provider has
-    /// the message, not that the model has read it: a steer is read at the
-    /// running turn's next steer point.
-    nonisolated static func deliveryStatusLabel(intent: String, status: String, settled: Bool = false) -> String {
-        let applied = SessionInputIntent(rawValue: intent.lowercased())
-        switch status.lowercased() {
-        case "queued":
-            return applied == .followUp ? "Follows up after this turn" : "Waiting to send"
-        case "delivering":
-            return applied == .steer ? "Steering at next step" : ""
-        default:
-            return applied == .steer && !settled ? "Steering at next step" : ""
         }
     }
 }

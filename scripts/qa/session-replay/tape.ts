@@ -82,6 +82,8 @@ export interface Tape {
   dockMayGrow?: boolean;
   /** The sent text, when the tape sends one. */
   sends?: string;
+  /** The send enters the running turn: the host keeps its input row at the tail until the transcript has it. */
+  steers?: boolean;
   /** The host serves the transcript in pages of this many rows; unset serves it whole. */
   pageSize?: number;
   /**

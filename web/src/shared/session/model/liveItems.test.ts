@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentEvent, AgentSessionProjectionItem } from "@/shared/api/agents";
-import { buildTimelineModel } from "./timelineModel";
+import { anchoredIndex, splitInputRows } from "./inputRows";
+import { buildTimelineModel, isLivePreviewTimelineItem } from "./timelineModel";
 import { holdLive, unsavedLive, withLive, withLiveOutput } from "./liveItems";
 
 let id = 1;
@@ -222,6 +223,32 @@ describe("a live call from a provider that saves within seconds", () => {
     const callFirst = [prompt, savedCall("live", "make check", 5)];
     const early = withLive(callFirst, unsavedLive(held, callFirst, "claude"), "s", { provider: "claude" });
     expect(early.map((item) => item.event?.tool_call_id ?? item.event?.content_text)).toEqual(["Check the build.", "Checking the build.", "live"]);
+  });
+
+  it("fills in its saved start, so what the server placed after that row stays there", () => {
+    // Session 830d8dd0, 2026-12-22: five calls were live and saved as starts, and an input the
+    // server put after the fifth was drawn above the first, since the live copies replaced the rows.
+    const starts = [1, 2, 3].map((second) =>
+      row("assistant", second, { tool_name: "bash", tool_call_id: `c${second}`, tool_call_state: "running" as never, item: { kind: "tool_start" } as never }));
+    const input = { kind: "input", session_id: "s", timestamp: at(9), placement: "anchored", input: { client_request_id: "r", text: "placed", intent: "auto", status: "delivered" } } as never;
+    const split = splitInputRows([user("Run them.", 0), ...starts, input]);
+    let held: ReturnType<typeof holdLive> = [];
+    for (const second of [1, 2]) held = holdLive(held, call(`c${second}`, `step ${second}`, second, "completed", { tool_output_text: "ok" }));
+    held = holdLive(held, call("c3", "step 3", 3));
+    const rows = withLive(split.items, unsavedLive(held, split.items, "omp"), "s", { provider: "omp" });
+    const model = buildTimelineModel(rows).items;
+    expect(model.some(isLivePreviewTimelineItem)).toBe(false);
+    expect(anchoredIndex(split.inputRows[0].after, model, model.length, split.order)).toBe(model.length);
+    // The rows still say what the stream knows.
+    expect(rows.filter(({ event }) => event?.role === "assistant").map(({ event }) => event!.tool_call_state)).toEqual(["completed", "completed", "running"]);
+    expect(rows.filter(({ event }) => event?.role === "tool")).toHaveLength(2);
+  });
+
+  it("leaves once its full row is saved, though the page still holds its start", () => {
+    const start = row("assistant", 5, { tool_name: "bash", tool_call_id: "live", tool_call_state: "running" as never, item: { kind: "tool_start" } as never });
+    const held = holdLive([], call("live", "make check", 5, "completed", { tool_output_text: "ok" }));
+    expect(unsavedLive(held, [start], "omp")).toHaveLength(1);
+    expect(unsavedLive(held, [start, savedCall("live", "make check", 5, "completed")], "omp")).toHaveLength(0);
   });
 
   it("stays finished when only its start is saved", () => {

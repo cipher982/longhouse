@@ -545,6 +545,7 @@ export function SessionChat({
       attachmentArgs,
       {
         replacementClientRequestId: replacementClientRequestId ?? undefined,
+        midTurn: isSendLocked,
         onPersisted: () => {
           composerAttachments.clear();
           setEditingPendingId(null);
@@ -564,6 +565,7 @@ export function SessionChat({
     handleManagedLocalSend,
     isComposerDisabled,
     isSendBlocked,
+    isSendLocked,
     isSubmitting,
     primaryIntent,
     selectedEffort,

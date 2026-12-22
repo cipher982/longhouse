@@ -13,10 +13,16 @@
 //! it accepted the input (or started its Console turn); see
 //! `store_input_anchors` in catalogd. That anchor is one key for the whole
 //! session, so every page agrees on where an input stands and exactly one
-//! page holds it. A steer the agent took mid-turn stands after the step that
-//! was running when it arrived, since the agent reads it at its next step
-//! boundary. A tail input waits by the composer, after every row of the
+//! page holds it. A tail input waits by the composer, after every row of the
 //! newest page.
+//!
+//! A steer stands where the agent read it, because every row above it was
+//! made without it. The provider having it (`delivered`) is not the agent
+//! reading it: OMP over a Cursor model holds one for the rest of the turn. So
+//! it stays at the tail (`waiting_for_agent`) until its transcript row says it
+//! entered the conversation, and that row is its place. One whose turn ended
+//! with no such row (`unread`) stands where that turn ended. Never place a
+//! steer by when it was sent or delivered.
 
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
@@ -35,18 +41,13 @@ pub enum InputPlacement {
     /// Stands after the newest row the server had committed at this server
     /// time (`YYYY-MM-DD HH:MM:SS.ffffff`, UTC).
     At(String),
-    /// A steer: stands after the newest row the server had committed once
-    /// the step running at this server time was committed, that is at the
-    /// first commit after it. The agent reads a steer when its current step
-    /// ends, so the steer follows the reply or tool call it arrived during.
-    AfterStep(String),
 }
 
 impl InputPlacement {
     /// The server time an anchored input's place comes from.
     pub fn anchor_time(&self) -> Option<&str> {
         match self {
-            InputPlacement::At(at) | InputPlacement::AfterStep(at) => Some(at),
+            InputPlacement::At(at) => Some(at),
             InputPlacement::Tail => None,
         }
     }
@@ -62,8 +63,8 @@ pub struct InputRow {
 
 const TERMINAL_TURN_STATES: [&str; 3] = ["completed", "failed", "cancelled"];
 
-/// The anchor catalogd returns for a steer with no commit after it yet: it
-/// stands after every row so far.
+/// The anchor catalogd returns for an input newer than every commit the read
+/// can see: it stands after every row so far.
 pub const ANCHOR_AFTER_ALL: &str = "after";
 
 fn str_at<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
@@ -116,13 +117,13 @@ pub fn input_rows(receipts: &[Value]) -> Vec<InputRow> {
         }
         let settled =
             status == "delivered" && turn_state.is_none_or(|s| TERMINAL_TURN_STATES.contains(&s));
-        let tail = origin == "user"
-            && (matches!(status, "queued" | "failed" | "cancelled" | "created")
-                || turn_state == Some("queued")
-                || (intent == "steer" && !settled)
-                || (status == "delivering" && turn_state.is_none()));
+        let tail = waits_for_agent(receipt)
+            || origin == "user"
+                && (matches!(status, "queued" | "failed" | "cancelled" | "created")
+                    || turn_state == Some("queued")
+                    || (intent == "steer" && !settled)
+                    || (status == "delivering" && turn_state.is_none()));
         let placement = match (tail, anchor_time(receipt)) {
-            (false, Some(at)) if intent == "steer" => InputPlacement::AfterStep(at),
             (false, Some(at)) => InputPlacement::At(at),
             _ => InputPlacement::Tail,
         };
@@ -134,10 +135,19 @@ pub fn input_rows(receipts: &[Value]) -> Vec<InputRow> {
     rows
 }
 
+/// A steer the provider holds and the agent has not read.
+fn waits_for_agent(receipt: &Value) -> bool {
+    str_at(receipt, "/delivery") == Some("waiting_for_agent")
+}
+
 /// The server time an anchored input stands at: when the server accepted it,
 /// or when its Console turn started if that was later (a follow-up that waited
-/// for the turn before it stands where its own turn began).
+/// for the turn before it stands where its own turn began), or, for a steer
+/// never seen read, when its turn ended (`steer_closed_at`).
 fn anchor_time(receipt: &Value) -> Option<String> {
+    if let Some(closed) = str_at(receipt, "/steer_closed_at").and_then(parse_time) {
+        return Some(format_sqlite_naive_utc(closed));
+    }
     let created = str_at(receipt, "/created_at").and_then(parse_time);
     let started = str_at(receipt, "/turn/started_at").and_then(parse_time);
     let at = match (created, started) {
@@ -150,13 +160,12 @@ fn anchor_time(receipt: &Value) -> Option<String> {
 }
 
 /// What the page read must resolve to anchor keys, in order: each anchored
-/// input's server time, and `next_step` for a steer (`AfterStep`). The
+/// input's server time. The
 /// `storage.session.render_manifest.v2` `input_anchors` parameter.
 pub fn input_anchor_requests(rows: &[InputRow]) -> Vec<Value> {
     rows.iter()
         .filter_map(|row| match &row.placement {
             InputPlacement::At(at) => Some(json!({ "at": at })),
-            InputPlacement::AfterStep(at) => Some(json!({ "at": at, "next_step": true })),
             InputPlacement::Tail => None,
         })
         .collect()
@@ -185,12 +194,14 @@ pub fn changing_inputs_off_page(rows: &[InputRow], items: &[Value]) -> usize {
 }
 
 /// Whether an anchored input's row can still change: a user's input in
-/// delivery or whose turn still runs (its state shows), or a wake or notice
+/// delivery, not read yet, or whose turn still runs (its state shows), or a wake or notice
 /// whose turn has not started (its place moves to where the turn starts).
 pub fn input_may_move(receipt: &Value) -> bool {
     let running =
         str_at(receipt, "/turn/state").is_some_and(|s| !TERMINAL_TURN_STATES.contains(&s));
-    if str_at(receipt, "/origin").unwrap_or("user") == "user" {
+    if waits_for_agent(receipt) {
+        true
+    } else if str_at(receipt, "/origin").unwrap_or("user") == "user" {
         str_at(receipt, "/status") != Some("delivered") || running
     } else {
         running && str_at(receipt, "/turn/started_at").is_none()
@@ -283,7 +294,7 @@ fn input_item(session_id: &str, row: &InputRow) -> Value {
         "timestamp": row.receipt.get("created_at").cloned().unwrap_or(Value::Null),
         "placement": match row.placement {
             InputPlacement::Tail => "tail",
-            InputPlacement::At(_) | InputPlacement::AfterStep(_) => "anchored",
+            InputPlacement::At(_) => "anchored",
         },
         "input": row.receipt,
     })
@@ -335,7 +346,7 @@ pub fn splice_input_rows(
                     tail.push(input_item(session_id, row));
                 }
             }
-            InputPlacement::At(at) | InputPlacement::AfterStep(at) => {
+            InputPlacement::At(at) => {
                 let raw = anchor_iter.next();
                 if raw.and_then(Value::as_str) == Some(ANCHOR_AFTER_ALL) {
                     if edges.newest {
@@ -383,6 +394,8 @@ pub fn splice_input_rows(
         out.push(item);
     }
     out.extend(placed.map(|p| p.2));
+    // The agent reads a waiting steer before any queued follow-up.
+    tail.sort_by_key(|item| !waits_for_agent(&item["input"]));
     out.extend(tail);
     out
 }
@@ -551,10 +564,6 @@ mod tests {
                 "wake",
                 json!({"origin": "wake", "created_at": "2026-12-16T21:04:00Z"}),
             ),
-            receipt(
-                "settled-steer",
-                json!({"intent": "steer", "turn": {"state": "completed"}}),
-            ),
         ]);
         assert_eq!(
             rows[0].placement,
@@ -564,9 +573,41 @@ mod tests {
             rows[1].placement,
             InputPlacement::At("2026-12-16 21:04:00.000000".into())
         );
-        // A steer follows the step it arrived during.
-        assert!(matches!(rows[2].placement, InputPlacement::AfterStep(_)));
-        assert_eq!(input_anchor_requests(&rows)[2]["next_step"], true);
+    }
+
+    #[test]
+    fn a_steer_waits_at_the_tail_until_the_agent_reads_it() {
+        let steer = |extra: Value| {
+            let mut fields = json!({"intent": "steer"});
+            for (k, v) in extra.as_object().unwrap() {
+                fields[k] = v.clone();
+            }
+            receipt("steer", fields)
+        };
+        // Delivered is not read, whoever sent it and whatever committed since.
+        for origin in ["user", "automation"] {
+            let waiting = steer(json!({"delivery": "waiting_for_agent", "origin": origin}));
+            let rows = input_rows(std::slice::from_ref(&waiting));
+            assert_eq!(rows[0].placement, InputPlacement::Tail, "{origin}");
+            assert!(input_may_move(&waiting), "{origin}");
+            let page = splice_input_rows(
+                vec![row(1), row(2), row(3)],
+                &rows,
+                &[],
+                SID,
+                PageEdges::of("tail", None, false),
+            );
+            assert_eq!(ids(&page), ["e1", "e2", "e3", "in:steer"], "{origin}");
+        }
+        // Read: its transcript row is its place.
+        assert!(input_rows(&[steer(json!({"durable_event_id": "e4", "delivery": "delivered"}))]).is_empty());
+        // Its turn ended with no such row: it stands where the turn ended.
+        let unread = steer(json!({"delivery": "unread", "steer_closed_at": "2026-12-16T21:09:00Z"}));
+        assert_eq!(
+            input_rows(std::slice::from_ref(&unread))[0].placement,
+            InputPlacement::At("2026-12-16 21:09:00.000000".into())
+        );
+        assert!(!input_may_move(&unread));
     }
 
     #[test]

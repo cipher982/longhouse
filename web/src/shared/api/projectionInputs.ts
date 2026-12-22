@@ -56,7 +56,7 @@ const TERMINAL_TURN_STATES = new Set(["completed", "failed", "cancelled"]);
 
 /**
  * An input whose row can still change (the server's `input_may_move`): a
- * user's input in delivery or whose turn still runs (its state shows), or a
+ * steer the agent has not read, a user's input in delivery or whose turn still runs (its state shows), or a
  * wake or notice whose turn has not started (the server moves it to where
  * the turn starts). A read that does not reach one leaves it stale, so reads
  * start above it and held pages above the tail are read again for it.
@@ -64,6 +64,7 @@ const TERMINAL_TURN_STATES = new Set(["completed", "failed", "cancelled"]);
 export function inputMayMove(item: ProjectionItem): boolean {
   const input = item.kind === "input" ? item.input : null;
   if (!input) return false;
+  if (input.delivery === "waiting_for_agent") return true;
   const turnState = input.turn?.state;
   const running = turnState != null && !TERMINAL_TURN_STATES.has(turnState);
   if ((input.origin ?? "user") === "user") return input.status !== "delivered" || running;

@@ -129,6 +129,14 @@ pub fn parse_console_steer_command_id(command_id: &str) -> Option<&str> {
     Some(client_request_id)
 }
 
+/// The Console run a steer command was sent into.
+pub fn console_steer_run_id(command_id: &str) -> Option<&str> {
+    parse_console_steer_command_id(command_id)?;
+    command_id
+        .split_once(CONSOLE_STEER_SEPARATOR)
+        .map(|(run_id, _)| run_id)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendReplyOutcome {
     pub delivered: bool,

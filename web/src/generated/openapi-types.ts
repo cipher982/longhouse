@@ -6498,10 +6498,10 @@ export interface components {
             created_at?: string | null;
             /**
              * Delivery
-             * @description Where this send stands, computed by the server so every client draws the same thing. queued: waits for the session's running turn to end. waiting_for_machine: saved, and the session's machine is not connected. sending: Longhouse is handing it to the provider. starting: a Console turn is starting its provider for this message, which does not hold it yet. delivered: the provider has it. stale: a Console turn holds it but its machine has sent no recent signal, so its status is unknown (a receipt already delivered stays delivered). unconfirmed: the server gave up waiting for the machine's answer and it may still arrive. failed: it did not arrive, including delivered then its run failed before the transcript recorded it. cancelled. Absent from an older server.
+             * @description Where this send stands, computed by the server so every client draws the same thing. queued: waits for the session's running turn to end. waiting_for_machine: saved, and the session's machine is not connected. sending: Longhouse is handing it to the provider. starting: a Console turn is starting its provider for this message, which does not hold it yet. delivered: the provider has it. stale: a Console turn holds it but its machine has sent no recent signal, so its status is unknown (a receipt already delivered stays delivered). waiting_for_agent: the provider holds a steer and the agent has not read it, so it stays below all work. unread: a steer whose turn ended with no sign the agent read it. unconfirmed: the server gave up waiting for the machine's answer and it may still arrive. failed: it did not arrive, including delivered then its run failed before the transcript recorded it. cancelled. Absent from an older server.
              * @enum {string}
              */
-            delivery?: "queued" | "waiting_for_machine" | "sending" | "starting" | "delivered" | "stale" | "unconfirmed" | "failed" | "cancelled";
+            delivery?: "queued" | "waiting_for_machine" | "sending" | "starting" | "delivered" | "stale" | "waiting_for_agent" | "unread" | "unconfirmed" | "failed" | "cancelled";
             /**
              * Delivery Status
              * @description Delivery lifecycle; this does not change operation disposition.
@@ -6561,6 +6561,11 @@ export interface components {
             /** Text */
             text: string;
             turn?: components["schemas"]["ConsoleTurnReceiptResponse"] | null;
+            /**
+             * Steer Closed At
+             * @description When a delivered steer with no transcript row stopped waiting to be read: its turn ended, or the agent read a later message. Null while it may still be read.
+             */
+            steer_closed_at?: string | null;
             /**
              * Waiting For Machine
              * @description The message is saved and waits for the session's machine to connect; Longhouse delivers it then. A waiting message carries no error.

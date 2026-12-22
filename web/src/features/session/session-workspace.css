@@ -2305,7 +2305,7 @@ button.timeline-pane__status-chip:hover {
   font-size: 12px;
   color: var(--color-text-secondary);
 }
-/* The receipt mark: static, neutral, and never animated. Colour only
+/* The receipt mark: static and neutral. Colour only
    repeats what its shape and words already say. */
 .tl-receipt {
   display: inline-flex;
@@ -2380,8 +2380,7 @@ button.timeline-pane__status-chip:hover {
   }
 }
 
-/* Sending: a quieter capsule while only this device has it. It does not
- * breathe: delivery states are acknowledgements, never motion. */
+/* Sending: a quieter capsule while only this device has it. */
 .tl-msg--outbox-sending .tl-msg__body {
   background: rgba(233, 185, 73, 0.06);
   border-color: rgba(233, 185, 73, 0.24);
@@ -2390,8 +2389,18 @@ button.timeline-pane__status-chip:hover {
 .tl-msg--outbox-saved .tl-msg__body,
 .tl-msg--outbox-offline .tl-msg__body,
 .tl-msg--outbox-steering .tl-msg__body,
+.tl-msg--outbox-unread .tl-msg__body,
 .tl-msg--outbox-delivered .tl-msg__body {
   border-color: rgba(233, 185, 73, 0.34);
+}
+/* A steer the agent has not read yet: the only send that moves. It breathes on
+ * the shared beat (useHeartbeat) until the agent reads it, so a waiting
+ * message never looks acted on. */
+.tl-msg--outbox-steering .tl-msg__body {
+  transition: opacity 300ms ease-in-out;
+}
+:root[data-pulse="dim"] .tl-msg--outbox-steering .tl-msg__body {
+  opacity: 0.55;
 }
 /* Queued follow-up: transparent dashed capsule keeping the exact same box size. */
 .tl-msg--outbox-follow-up .tl-msg__body,

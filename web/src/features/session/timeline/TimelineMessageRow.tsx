@@ -23,6 +23,7 @@ import { localSendPreviews } from "../chat/sendPreviews";
 import { AttachedImages, MediaStrip, mediaRefsForEvents, SendAttachments } from "./TimelineMedia";
 import { GoalEndRow, TurnEndRow, type GoalEndSummary } from "./TimelineStructuralRows";
 import { ReceiptMark } from "./ReceiptMark";
+import { useHeartbeat } from "@/shared/hooks/useHeartbeat";
 
 const AUTOMATED_ENVELOPE_RE =
   /^<automated\s+source="([A-Za-z0-9._:/-]{1,64})">\r?\n?([\s\S]*?)\r?\n?<\/automated>$/;
@@ -144,6 +145,8 @@ export const MessageRow = memo(function MessageRow({
     }
     return <Body content={visible} />;
   };
+
+  useHeartbeat(send?.state === "steering");
 
   return (
     <div

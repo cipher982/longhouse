@@ -89,6 +89,23 @@ struct SubmittedInput: Identifiable, Sendable {
     var inputRowPlacement: String? = nil
     /// The server placed it among the rows: past a steer's steer point.
     var isAnchoredRow: Bool { inputRowPlacement == "anchored" }
+    /// Its turn ended with no sign the agent read it (a steer).
+    var isUnread: Bool { delivery == "unread" }
+    /// A steer on its way to the agent, which has not read it: it stays below
+    /// all work and pulses. Only its transcript row says it was read.
+    var awaitsAgent: Bool {
+        guard origin == "user",
+              (appliedIntent ?? intent).lowercased() == SessionInputIntent.steer.rawValue,
+              waitingForMachine == nil, linkedEventId == nil, !isAnchoredRow,
+              !isUnread, delivery != "delivered"
+        else { return false }
+        switch phase {
+        case .sent: return true
+        case .queued: return (deliveryStatus ?? "queued").lowercased() != "queued"
+        case .working: return deliveryStatus?.lowercased() != "queued"
+        default: return false
+        }
+    }
     /// Another sender's input, served as a row: not this phone's to edit,
     /// retry or discard.
     var isServedReceipt = false

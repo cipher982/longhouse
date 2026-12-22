@@ -17,7 +17,9 @@ import type { ReceiptMarkKind } from "@/shared/session/receiptMark";
  * - `follow-up`: a follow-up waiting at the server for the running turn to end.
  * - `waiting`: any other input waiting at the server (behind an older input,
  *   or re-queued after a transport failure).
- * - `steering`: a steer the provider takes at the running turn's next step.
+ * - `steering`: a steer the agent has not read. It stays below all work and
+ *   pulses until its transcript row says the agent read it.
+ * - `unread`: a steer whose turn ended with no sign the agent read it.
  * - `offline`: saved, and waiting for its machine to connect.
  * - `delivered`: the provider has it (not that the model read it).
  * - `unconfirmed`: the server gave up waiting for the machine's answer and
@@ -30,18 +32,20 @@ export type OutboxEntryState =
   | "follow-up"
   | "waiting"
   | "steering"
+  | "unread"
   | "offline"
   | "delivered"
   | "unconfirmed"
   | "failed";
 
-/** The mark each send state draws (`ReceiptMark`): never animated. */
+/** The mark each send state draws (`ReceiptMark`). A steer gets two ticks only once it is read. */
 export const OUTBOX_RECEIPT_MARK: Record<OutboxEntryState, ReceiptMarkKind> = {
   sending: "sending",
   saved: "saved",
   "follow-up": "saved",
   waiting: "saved",
   steering: "saved",
+  unread: "saved",
   offline: "saved",
   delivered: "delivered",
   unconfirmed: "saved",
@@ -107,7 +111,8 @@ export const OUTBOX_STATE_LABEL: Record<OutboxEntryState, string> = {
   saved: "",
   "follow-up": "Follows up after this turn",
   waiting: "Waiting to send",
-  steering: "Steering at next step",
+  steering: "Waiting for agent",
+  unread: "Delivered, not confirmed read",
   offline: "Waiting for your machine",
   delivered: "",
   unconfirmed: "No answer from your machine",

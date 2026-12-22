@@ -122,12 +122,15 @@ describe("renderTranscript with a served projection", () => {
         session_id: "a",
       } as AgentSessionProjectionItem;
       const steer = { ...inputItem("steer", "tail"), session_id: "a" } as AgentSessionProjectionItem;
+      const unread = sent("input-unread", "unread steer");
       render({
         projection: {
           items: [asked, live, steer],
           overlay: [
             { ...sent("input-steer", "steer now", "steer"), phase: "working" },
             { ...sent("input-new", "new send"), phase: "working" },
+            // A steer just sent: the agent has not read it, so it waits below.
+            { ...unread, phase: "working", row: { ...unread.row, status: "working waitingForAgent" } },
           ],
         },
       });
@@ -136,6 +139,7 @@ describe("renderTranscript with a served projection", () => {
       expect(at("Streaming reply")).toBeGreaterThan(-1);
       expect(at("new send")).toBeLessThan(at("Streaming reply"));
       expect(at("steer now")).toBeGreaterThan(at("Streaming reply"));
+      expect(at("unread steer")).toBeGreaterThan(at("Streaming reply"));
     });
 
     it("keep the server's order among inputs before the same row", () => {

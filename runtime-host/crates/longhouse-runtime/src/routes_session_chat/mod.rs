@@ -1101,6 +1101,10 @@ pub(super) fn input_failure_sentence(
 /// - Receipt `queued`: `queued`.
 /// - Receipt `delivered`: `failed` if its turn failed before the transcript
 ///   recorded it, else `delivered`.
+/// - A steer that would read `delivered` with no transcript row:
+///   `waiting_for_agent` until its turn closes (`steer_closed_at`), then
+///   `unread`. Only the row proves the agent read it. A command the provider
+///   answered (`command`) never becomes a row and stays `delivered`.
 /// - Receipt `failed`, or `cancelled` with an error: `failed`.
 /// - Anything else (a `cancelled` receipt with no error): `cancelled`.
 pub(super) fn receipt_delivery(
@@ -1307,6 +1311,14 @@ pub(super) fn project_receipt_summary(receipt: &Value, owner_id: i64, jwt_secret
         turn.as_ref().and_then(|t| t["state"].as_str()),
         turn.as_ref().is_some_and(|t| t["is_fresh"] == json!(true)),
     );
+    let steer_closed_at = receipt.get("steer_closed_at").cloned().unwrap_or(Value::Null);
+    let answered = receipt.get("command").is_some_and(Value::is_object);
+    let delivery = match delivery {
+        "delivered" if intent == INPUT_INTENT_STEER && durable_event_id.is_none() && !answered => {
+            if steer_closed_at.is_null() { "waiting_for_agent" } else { "unread" }
+        }
+        other => other,
+    };
 
     json!({
         "id": receipt.get("archive_session_input_id").cloned().unwrap_or(Value::Null),
@@ -1326,6 +1338,7 @@ pub(super) fn project_receipt_summary(receipt: &Value, owner_id: i64, jwt_secret
         "last_error_message": last_error_message,
         "waiting_for_machine": waiting_for_machine,
         "delivery": delivery,
+        "steer_closed_at": steer_closed_at,
         "created_at": receipt.get("created_at").cloned().unwrap_or(Value::Null),
         "attachments": attachments,
         "turn": turn,

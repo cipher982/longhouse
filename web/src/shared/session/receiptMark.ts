@@ -2,7 +2,7 @@
  * The static mark under a sent message, shared by the web transcript and the
  * phone's transcript document: a clock while only this device has it, one
  * tick once Longhouse saved it, two once the agent holds it, an alert when it
- * did not arrive. It never animates; the agent's own activity is shown apart.
+ * did not arrive. A steer keeps one tick until the agent reads it.
  */
 export type ReceiptMarkKind = "sending" | "saved" | "delivered" | "failed";
 

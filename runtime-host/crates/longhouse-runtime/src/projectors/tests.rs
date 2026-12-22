@@ -2636,9 +2636,9 @@ async fn an_input_row_stands_where_the_server_accepted_it() {
     let rows = order(&with_inputs);
     // The first prompt came before any transcript row (this test's rows do
     // not link it). The other send stands where the server took it, between
-    // the two commits; a steer follows the step it arrived during, so the
-    // first steer stands after the next commit and the late one, with no
-    // commit after it yet, after every row. The follow-up waits.
+    // the two commits. The agent has read neither steer, so both wait below
+    // every row, the one a row committed after included. The follow-up waits
+    // below them.
     assert_eq!(
         rows,
         [
@@ -2658,7 +2658,8 @@ async fn an_input_row_stands_where_the_server_accepted_it() {
         .find(|item| item["input"]["client_request_id"] == "web-unrecorded-steer")
         .unwrap();
     assert_eq!(steer_row["session_id"], id.to_string());
-    assert_eq!(steer_row["placement"], "anchored");
+    assert_eq!(steer_row["placement"], "tail");
+    assert_eq!(steer_row["input"]["delivery"], "waiting_for_agent");
     assert_eq!(items.last().unwrap()["placement"], "tail");
     assert_eq!(
         with_inputs["items"].as_array().unwrap().len(),
@@ -2872,9 +2873,8 @@ async fn an_input_among_rows_committed_out_of_order_stands_on_one_page() {
     state.lifecycle.cancel.cancel();
 }
 
-/// A steer stands after the step it arrived during. On a page that starts
-/// after that step, it stays off the page, even though the page's first commit
-/// is the first one that read sees after the steer.
+/// An anchor is one key for the session. A page that starts after it gets the
+/// same key, so the input stays off that page.
 #[tokio::test]
 async fn an_input_anchor_is_the_same_on_every_page() {
     let tmp = TempDir::new("input-anchor-page");
@@ -2903,7 +2903,7 @@ async fn an_input_anchor_is_the_same_on_every_page() {
     )
     .await;
     tokio::time::sleep(Duration::from_millis(20)).await;
-    let steer_at = Utc::now().format("%Y-%m-%d %H:%M:%S%.6f").to_string();
+    let sent_at = Utc::now().format("%Y-%m-%d %H:%M:%S%.6f").to_string();
     tokio::time::sleep(Duration::from_millis(20)).await;
     for (position, event_id) in [(1, "ev-2"), (2, "ev-3"), (3, "ev-4")] {
         end = commit_transcript_rows(
@@ -2919,7 +2919,7 @@ async fn an_input_anchor_is_the_same_on_every_page() {
     }
     let read = |limit: i64| {
         let state = state.clone();
-        let steer_at = steer_at.clone();
+        let sent_at = sent_at.clone();
         async move {
             state
                 .catalog
@@ -2934,25 +2934,19 @@ async fn an_input_anchor_is_the_same_on_every_page() {
                         "before_order_key": Value::Null,
                         "limit": limit,
                         "paths_only": true,
-                        "input_anchor_requests": [
-                            {"at": steer_at, "next_step": true},
-                            {"at": steer_at},
-                        ],
+                        "input_anchor_requests": [{"at": sent_at}],
                     }),
                 )
                 .await
                 .unwrap()
         }
     };
-    // The whole session: the steer after ev-2, the step it arrived during;
-    // a plain send after ev-1, the newest row when it was accepted.
+    // The whole session: the send after ev-1, the newest row when it came.
     let whole = read(10).await;
     let anchors = whole["input_anchors"].as_array().unwrap().clone();
-    let order_time = |key: &Value| key[0].as_i64().unwrap();
-    assert_eq!(order_time(&anchors[1]) + 1000, order_time(&anchors[0]));
-    // The newest two objects (ev-3, ev-4) get the same anchors: an anchor is
-    // one key for the session, so only the page holding ev-2 or ev-1 places
-    // these inputs.
+    assert!(anchors[0].is_array(), "{whole}");
+    // The newest two objects (ev-3, ev-4) get the same anchor, so only the
+    // page holding ev-1 places the send.
     let newest = read(2).await;
     assert_eq!(newest["objects"].as_array().unwrap().len(), 2, "{newest}");
     assert_eq!(newest["input_anchors"], json!(anchors), "{newest}");

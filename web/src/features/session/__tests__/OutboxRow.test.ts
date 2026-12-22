@@ -18,9 +18,9 @@ describe("receiptOutboxState", () => {
     expect(label("steer", "queued")).toBe("Waiting to send");
   });
 
-  it("says a steer is steering until its transcript echo exists", () => {
-    expect(label("steer", "delivering")).toBe("Steering at next step");
-    expect(label("steer", "delivered")).toBe("Steering at next step");
+  it("says a steer waits for the agent until its transcript echo exists", () => {
+    expect(label("steer", "delivering")).toBe("Waiting for agent");
+    expect(label("steer", "delivered")).toBe("Waiting for agent");
     expect(receiptOutboxState("steer", "delivered", false)).toBe("delivered");
   });
 
@@ -41,7 +41,7 @@ describe("receiptOutboxState", () => {
   it("draws a clock while sending, one tick once saved, two once delivered", () => {
     const mark = (state: OutboxEntryState) => OUTBOX_RECEIPT_MARK[state];
     expect(mark("sending")).toBe("sending");
-    for (const state of ["saved", "follow-up", "waiting", "steering", "offline", "unconfirmed"] as const) {
+    for (const state of ["saved", "follow-up", "waiting", "steering", "unread", "offline", "unconfirmed"] as const) {
       expect(mark(state)).toBe("saved");
     }
     expect(mark("delivered")).toBe("delivered");

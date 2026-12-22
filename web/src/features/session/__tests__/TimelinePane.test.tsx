@@ -2305,7 +2305,7 @@ describe("TimelinePane outbox", () => {
     expect(order()).toEqual(["event-1", "delivered", "event-31"]);
   });
 
-  it("keeps a steer sent mid-reply below that reply: at the tail while its turn runs, then where the server anchors it", () => {
+  it("keeps a steer sent mid-reply at the tail while the agent has not read it, then where its turn ended", () => {
     const durable = makeMessageItem("earlier turn");
     const live: TimelineItem = {
       kind: "message",
@@ -2341,18 +2341,21 @@ describe("TimelinePane outbox", () => {
       <TimelinePane {...baseProps} items={[durable, live]} outbox={[steer]} transcriptOrder={transcriptOrderOf([durable])} />,
     );
     expect(order()).toEqual(["event-1", "event--3", "steering"]);
-    // The reply is saved and the steer settles: the server anchors it after
-    // the step that was running when it arrived, the reply.
+    expect(document.documentElement.dataset.pulse).toBe("lit");
+    // The turn ends with no sign the agent read it: the server anchors it
+    // where the turn ended, below the reply.
     const saved: TimelineItem = { kind: "message", event: { ...live.event, id: 2, content_text: "Now the tests.\nEach fixture matches its repo.", timestamp: "2026-11-28T22:32:30Z" } };
     rerender(
       <TimelinePane
         {...baseProps}
         items={[durable, saved]}
-        outbox={[{ ...steer, state: "delivered", placement: "anchored", after: 1 }]}
+        outbox={[{ ...steer, state: "unread", placement: "anchored", after: 1 }]}
         transcriptOrder={transcriptOrderOf([durable, saved])}
       />,
     );
-    expect(order()).toEqual(["event-1", "event-2", "delivered"]);
+    expect(order()).toEqual(["event-1", "event-2", "unread"]);
+    // Settled: nothing pulses.
+    expect(document.documentElement.dataset.pulse).toBeUndefined();
   });
 
   it("renders user messages as plain text (preserving newlines and dividers) with clickable URLs", () => {

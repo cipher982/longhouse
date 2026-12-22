@@ -12,7 +12,7 @@ const FETCH_MS = 120;
 /** Tones that are not "idle", as the server mints them. */
 const PRESENT_TONE: Record<string, string> = { executing: "running", thinking: "thinking", delegated_work: "active", needs_answer: "blocked", needs_approval: "blocked", provider_auth_required: "blocked", stalled: "stalled", activity_unknown: "unknown", closed: "closed" };
 
-export interface RowSample { node: number; kind: string; text: string; count: number; top: number; height: number }
+export interface RowSample { node: number; kind: string; /** The send state of a message the transcript does not hold yet. */ send?: string; text: string; count: number; top: number; height: number }
 export interface TurnEndSample { outcome: string; tone: string; text: string }
 export interface Frame {
   t: number;
@@ -65,7 +65,8 @@ const INIT = `
       const r = el.getBoundingClientRect();
       const kind = el.getAttribute("data-row-kind") || el.querySelector("[data-row-kind]")?.getAttribute("data-row-kind") || el.getAttribute("data-testid") || el.className.split(" ")[0];
       const count = Number(el.getAttribute("data-action-count") ?? (kind === "activity-group" ? (flat(el).match(/\\d+/) || [0])[0] : 0));
-      return { node: ids.get(el), kind, text: flat(el).slice(0, 4000), count, top: r.top, height: r.height };
+      const send = (el.hasAttribute("data-outbox-state") ? el : el.querySelector("[data-outbox-state]"))?.getAttribute("data-outbox-state") || undefined;
+      return { node: ids.get(el), kind, send, text: flat(el).slice(0, 4000), count, top: r.top, height: r.height };
     });
     // Calls drawn as still running: rows of their own, and the "N running" of closed work rows.
     const loose = Array.from(document.querySelectorAll('.timeline-pane__rows [data-status="pending"][id]')).filter((el) => !el.closest(".tl-work"));
@@ -238,8 +239,12 @@ export class Player {
       if (p.endsWith("/input") && route.request().method() === "POST") {
         const body = JSON.parse(route.request().postData() ?? "{}");
         this.requestId = body.client_request_id;
-        this.receipt = { id: null, live_input_id: "live-1", client_request_id: body.client_request_id, durable_event_id: null, origin: "user", text: body.text, intent: "auto", status: "delivered", disposition: "accepted", delivery_status: "delivered", last_error: null, created_at: new Date().toISOString(), attachments: [], turn: null };
-        return json(route, { disposition: "accepted", outcome: "sent", input_id: null, live_input_id: "live-1", client_request_id: body.client_request_id, intent: "auto", turn: null, queued: [this.receipt] });
+        this.receipt = { id: null, live_input_id: "live-1", client_request_id: body.client_request_id, durable_event_id: null, origin: "user", text: body.text, intent: this.tape.steers ? "steer" : "auto", status: "delivered", disposition: "accepted", delivery_status: "delivered", ...(this.tape.steers ? { delivery: "waiting_for_agent" } : {}), last_error: null, created_at: new Date().toISOString(), attachments: [], turn: null };
+        if (this.tape.steers) {
+          this.workspace.projection.items.push({ kind: "input", session_id: this.sessionId, timestamp: this.receipt.created_at, placement: "tail", input: this.receipt });
+          setTimeout(() => void this.emit("workspace_changed", { change_kind: "console_turn", inputs_moved: true, latest_event_id: this.seq++ }).catch(() => {}), this.fetchMs);
+        }
+        return json(route, { disposition: "accepted", outcome: "sent", input_id: null, live_input_id: "live-1", client_request_id: body.client_request_id, intent: this.receipt.intent, turn: null, queued: [this.receipt] });
       }
       if (p.endsWith("/inputs")) return json(route, this.receipt ? [this.receipt] : []);
       if (p === "/api/timeline/sessions") return json(route, buildRailSessionsFixture(this.fixture.session));
@@ -401,7 +406,14 @@ export class Player {
         const before = this.tape.outOfOrder
           ? list.findIndex((held) => held.event && item.event && Date.parse(held.event.timestamp) > Date.parse(item.event.timestamp))
           : -1;
-        list.splice(before < 0 ? list.length : before, 0, item);
+        // A waiting input stays after every row, and its transcript row takes its place.
+        if (origin?.client_request_id) {
+          const waiting = list.findIndex((held) => held.kind === "input" && held.input?.client_request_id === origin.client_request_id);
+          if (waiting >= 0) list.splice(waiting, 1);
+        }
+        const tail = list.findIndex((held) => held.kind === "input");
+        const end = tail < 0 ? list.length : tail;
+        list.splice(before < 0 ? end : before, 0, item);
       }
       served.push(structuredClone(item));
     }

@@ -194,6 +194,29 @@ final class WebTranscriptViewTests: XCTestCase {
         XCTAssertEqual(receipt(.notSent), "failed")
     }
 
+    /// A steer keeps one tick and waits until its transcript row says the agent
+    /// read it; one whose turn ended without that row says so.
+    func testASteerIsNotReadUntilTheTranscriptSaysSo() throws {
+        func row(_ delivery: String?) throws -> WebTranscriptOverlayItem {
+            var input = makeSubmittedInput(text: "t", clientRequestId: "r", serverInputId: nil, phase: .sent, lastError: nil)
+            input.appliedIntent = "steer"
+            input.deliveryStatus = "delivered"
+            input.delivery = delivery
+            return try XCTUnwrap(WebTranscriptView.overlayRows(projectionItems: [], submittedInputs: [input]).first?.row)
+        }
+        for waiting in [nil, "waiting_for_agent"] {
+            let steer = try row(waiting)
+            XCTAssertEqual(steer.subtitle, "Waiting for agent")
+            XCTAssertEqual(steer.receipt, "saved")
+            XCTAssertEqual(steer.status, "sent waitingForAgent")
+        }
+        let unread = try row("unread")
+        XCTAssertEqual(unread.subtitle, "Delivered, not confirmed read")
+        XCTAssertEqual(unread.receipt, "saved")
+        XCTAssertEqual(unread.status, "sent")
+        XCTAssertEqual(try row("delivered").receipt, "delivered")
+    }
+
     /// A send held for its machine says which machine, in the attention colour.
     func testOverlayNamesTheMachineASendWaitsFor() throws {
         var input = makeSubmittedInput(text: "t", clientRequestId: "r", serverInputId: nil, phase: .working, lastError: nil)
@@ -277,11 +300,11 @@ final class WebTranscriptViewTests: XCTestCase {
         XCTAssertEqual(label(.queued), "Waiting to send")
         XCTAssertEqual(label(.queued, intent: "steer"), "Waiting to send")
 
-        // Handed to the provider for a running turn: read at its next step.
-        XCTAssertEqual(label(.queued, applied: "steer", status: "delivering"), "Steering at next step")
-        XCTAssertEqual(label(.working, applied: "steer", status: "delivered"), "Steering at next step")
-        XCTAssertEqual(label(.sent, applied: "steer"), "Steering at next step")
-        XCTAssertEqual(label(.sent, intent: "steer"), "Steering at next step")
+        // Handed to the provider for a running turn: the agent has not read it.
+        XCTAssertEqual(label(.queued, applied: "steer", status: "delivering"), "Waiting for agent")
+        XCTAssertEqual(label(.working, applied: "steer", status: "delivered"), "Waiting for agent")
+        XCTAssertEqual(label(.sent, applied: "steer"), "Waiting for agent")
+        XCTAssertEqual(label(.sent, intent: "steer"), "Waiting for agent")
 
         // Not a steer: delivering and delivered need no words; the mark says it.
         XCTAssertEqual(label(.queued, status: "delivering"), "")
@@ -292,7 +315,7 @@ final class WebTranscriptViewTests: XCTestCase {
         XCTAssertEqual(label(.sent, intent: "follow_up"), "")
 
         // The applied intent wins over the one sent.
-        XCTAssertEqual(label(.sent, intent: "auto", applied: "steer"), "Steering at next step")
+        XCTAssertEqual(label(.sent, intent: "auto", applied: "steer"), "Waiting for agent")
         XCTAssertEqual(label(.queued, intent: "auto", applied: "follow_up", status: "queued"), "Follows up after this turn")
 
         // `sent` is terminal success: an older status cannot pull it back.
