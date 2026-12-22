@@ -3732,7 +3732,7 @@ pub fn launch(config: LaunchConfig) -> Result<i32> {
         |pid| {
             conversation_lock.publish_channel(
                 &current_state.run_id,
-                pid as u32,
+                pid,
                 serde_json::json!({
                     "sessionId": session_id,
                     "socketPath": server.socket_path,

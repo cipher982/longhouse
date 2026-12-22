@@ -518,7 +518,7 @@ pub async fn start_claude_print_turn(
             let mut ready = [0_u8; 1];
             std::io::Read::read_exact(&mut release, &mut ready)
                 .context("open Claude input pipe")?;
-            anyhow::ensure!(ready == [b'1'], "invalid Claude readiness byte");
+            anyhow::ensure!(ready == *b"1", "invalid Claude readiness byte");
             std::io::Write::write_all(&mut release, b"go\n")
                 .context("release claimed Claude provider")
         })
