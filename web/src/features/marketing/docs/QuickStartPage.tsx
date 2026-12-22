@@ -78,6 +78,13 @@ longhouse machine repair --repair-service`}
         place of the example. An empty timeline shows this line with its own
         address filled in.
       </p>
+      <p>
+        <strong>Before you connect, decide what to upload.</strong> Old transcripts
+        can contain code and secrets. Enter <code>2</code> at the import prompt
+        to sync only new sessions. Pressing Enter selects all history, newest first.
+        A fresh install without an interactive terminal also selects all history
+        unless you set <code>LONGHOUSE_IMPORT_SCOPE=now</code> for the installer.
+      </p>
       <CodeBlock title="terminal">
         {`curl -fsSL https://get.longhouse.ai/install.sh | LONGHOUSE_URL=https://you.longhouse.ai bash`}
       </CodeBlock>

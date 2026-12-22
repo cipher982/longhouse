@@ -23,18 +23,18 @@ export function PricingSection({ standalone = false }: { standalone?: boolean })
       name: "Hosted",
       callout: "$20/month · Free to try during the alpha",
       description:
-        "Start free at yourname.longhouse.ai. No card required. Subscribe to keep the same workspace and history after the alpha.",
+        "Start free at yourname.longhouse.ai. No card required. We’ll email you before the alpha ends so you can subscribe or export your history.",
       features: [
         "Launch your workspace and connect an Apple silicon Mac, Linux computer or Windows with WSL",
-        "Choose which history to upload during setup",
-        "Read synced history while your computer sleeps",
-        "We run and patch the server",
+        "Choose what to upload. Press 2 at setup for new sessions only. Enter selects all history.",
+        "Read your first session in the browser",
       ],
       note: (
         <>
-          Once you see your first session, open <a href={BILLING_URL}>Plan and billing</a> and
-          choose <strong>Switch to paid</strong>. Billing starts when you subscribe.
-          You can cancel anytime or stay free through the alpha.
+          Already have a workspace? Open <a href={BILLING_URL}>Plan and billing</a> and
+          choose <strong>Switch to paid</strong> to keep it after the alpha. Stripe charges
+          your card when you subscribe. If you cancel, access ends after the paid month,
+          even during the alpha. You have 30 days to resubscribe before we erase your data.
         </>
       ),
       ctaText: "Get started free",

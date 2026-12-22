@@ -25,6 +25,7 @@ describe("PricingSection", () => {
       "https://longhouse.ai/dashboard?manage=1",
     );
     expect(card("Hosted").getByText("Switch to paid")).toBeInTheDocument();
+    expect(card("Hosted").getByText(/access ends after the paid month/)).toBeInTheDocument();
     // The Mac app is a client; it cannot run the server the Self-Hosted card sells.
     const selfHost = card("Self-Hosted");
     expect(selfHost.getByRole("link", { name: "Read the self-host guide" })).toHaveAttribute("href", "/docs/quickstart");

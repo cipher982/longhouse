@@ -45,9 +45,10 @@ export default function OverviewPage() {
       <h3>The core loop</h3>
       <ol>
         <li>
-          <strong>Import:</strong> Longhouse reads the session files your CLI
-          tools already produce: new sessions by default, older history when
-          you choose it. No workflow changes required.
+          <strong>Import.</strong> The installer selects all session history by default.
+          Old transcripts can contain code and secrets. At the import prompt,
+          enter <code>2</code> to sync only new sessions. Pressing Enter
+          without a choice selects all history, newest first.
         </li>
         <li>
           <strong>Find:</strong> Full-text search across every conversation,
