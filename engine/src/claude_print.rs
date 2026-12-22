@@ -4,13 +4,12 @@
 //! while Claude reports pending background work and resumes on user input or
 //! a provider-originated wake.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{File, OpenOptions};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -18,6 +17,7 @@ use chrono::Utc;
 use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::process::Child;
+use tokio::sync::oneshot;
 
 use crate::console_adapter::{read_growth, stderr_tail, ClaimLiveness};
 use crate::console_lifecycle::{
@@ -37,8 +37,115 @@ const CLAUDE_RUNTIME_SOURCE: &str = "claude_console";
 /// How long a user send waits for a closed invocation's process to be proven
 /// gone before it starts a new one.
 const CLOSED_INVOCATION_EXIT_WAIT: Duration = Duration::from_secs(10);
+/// How long a parked follow-up waits for Claude to acknowledge an in-process
+/// `control_request` (`set_model` / `apply_flag_settings`).
+const CLAUDE_CONTROL_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Makes `claude` emit `system/session_state_changed` on its stream-json output.
 const CLAUDE_SESSION_STATE_EVENTS_ENV: &str = "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS";
+
+static CONTROL_REQUESTS: LazyLock<Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+struct PendingControlRequestGuard {
+    request_id: String,
+}
+
+impl Drop for PendingControlRequestGuard {
+    fn drop(&mut self) {
+        CONTROL_REQUESTS
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&self.request_id);
+    }
+}
+
+fn resolve_control_response(event: &Value) -> bool {
+    if event.get("type").and_then(Value::as_str) != Some("control_response") {
+        return false;
+    }
+    let Some(response) = event.get("response").and_then(Value::as_object) else {
+        return true;
+    };
+    let Some(request_id) = response.get("request_id").and_then(Value::as_str) else {
+        return true;
+    };
+    let sender = CONTROL_REQUESTS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .remove(request_id);
+    if let Some(tx) = sender {
+        let subtype = response.get("subtype").and_then(Value::as_str);
+        if subtype == Some("success") {
+            let _ = tx.send(Ok(response.get("response").cloned().unwrap_or(Value::Null)));
+        } else {
+            let error = response
+                .get("error")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or("Claude rejected control_request")
+                .to_string();
+            let _ = tx.send(Err(error));
+        }
+    }
+    true
+}
+
+async fn send_claude_control_request(
+    stdin_path: &Path,
+    invocation: &ConsoleInvocation,
+    subtype: &str,
+    request: Value,
+) -> Result<Value> {
+    let request_id = Uuid::new_v4().to_string();
+    let (tx, rx) = oneshot::channel();
+    CONTROL_REQUESTS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .insert(request_id.clone(), tx);
+    let _guard = PendingControlRequestGuard {
+        request_id: request_id.clone(),
+    };
+    let envelope = json!({
+        "type": "control_request",
+        "request_id": request_id,
+        "request": request,
+    });
+    crate::console_rpc::write_command(stdin_path, &envelope)
+        .await
+        .with_context(|| format!("writing Claude {subtype} control_request"))?;
+    tokio::select! {
+        reply = rx => match reply {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(message)) => anyhow::bail!("Claude rejected {subtype}: {message}"),
+            Err(_) => anyhow::bail!("Claude control channel closed before {subtype} settled"),
+        },
+        _ = invocation.wait_stopped() => {
+            anyhow::bail!("Claude Console process exited before {subtype} settled");
+        }
+        _ = tokio::time::sleep(CLAUDE_CONTROL_REQUEST_TIMEOUT) => {
+            anyhow::bail!("timed out waiting for Claude {subtype} confirmation");
+        }
+    }
+}
+
+fn argv_flag_value(argv: &[String], flag: &str) -> Option<String> {
+    argv.windows(2)
+        .find(|pair| pair[0] == flag)
+        .map(|pair| pair[1].trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn set_argv_flag(argv: &mut Vec<String>, flag: &str, value: &str) {
+    for index in 0..argv.len().saturating_sub(1) {
+        if argv[index] == flag {
+            argv[index + 1] = value.to_string();
+            return;
+        }
+    }
+    argv.push(flag.to_string());
+    argv.push(value.to_string());
+}
 #[cfg(test)]
 pub const DEFAULT_CLAUDE_BIN: &str = "claude";
 
@@ -442,7 +549,6 @@ pub async fn start_claude_print_turn(
             crate::conversation_lock::OWN_RELEASE_WAIT,
         )
         .await?;
-    let lock = acquire_conversation_lock(&claude_managed_root()?, &provider_thread_id)?;
     let run_dir = crate::config::get_agent_dir()?
         .join("claude-console")
         .join(&config.session_id)
@@ -571,7 +677,6 @@ pub async fn start_claude_print_turn(
         if !shutdown.is_gone() {
             let _ = registry.record_shutdown_survived(&config.run_id, invocation.pending_count());
         }
-        drop(lock);
         drop(conversation_lock);
         invocation.process_exited();
         crate::console_lifecycle::unregister(&launch_id);
@@ -597,9 +702,14 @@ pub async fn start_claude_print_turn(
         config.run_id.clone(),
         launch_id.clone(),
     ));
+    invocation.hold_conversation_lock(conversation_lock);
+    crate::console_lifecycle::clear_stale_unmanaged_binding(
+        config.local_db_path.as_deref(),
+        "claude",
+        pid,
+    );
     let monitor_task = tokio::spawn(async move {
-        let _conversation_lock = conversation_lock;
-        monitor_claude_print(child, stdout_path, stderr_path, sink, invocation, lock).await;
+        monitor_claude_print(child, stdout_path, stderr_path, sink, invocation).await;
         drop(monitor);
     });
     #[cfg(test)]
@@ -670,7 +780,7 @@ async fn adopt_parked_turn(
         .as_deref()
         .context("parked Claude invocation has no stderr path")?;
     let (pid, process_group_id) = invocation.process_identity();
-    let argv = previous
+    let mut argv = previous
         .result
         .as_ref()
         .and_then(|result| result.get("argv"))
@@ -680,6 +790,44 @@ async fn adopt_parked_turn(
         .filter_map(Value::as_str)
         .map(str::to_string)
         .collect::<Vec<_>>();
+    let stdin_path = Path::new(stdout_path)
+        .parent()
+        .context("parked Claude invocation stdout has no run directory")?
+        .join(crate::console_rpc::RPC_STDIN);
+    if let Some(requested_model) = normalized_optional(&config.model) {
+        if argv_flag_value(&argv, "--model").as_deref() != Some(requested_model.as_str()) {
+            send_claude_control_request(
+                &stdin_path,
+                &invocation,
+                "set_model",
+                json!({
+                    "subtype": "set_model",
+                    "model": requested_model,
+                }),
+            )
+            .await?;
+            set_argv_flag(&mut argv, "--model", &requested_model);
+        }
+    }
+    if let Some(requested_effort) = normalized_optional(&config.effort)
+        .filter(|effort| CLAUDE_EFFORT_LEVELS.contains(&effort.as_str()))
+    {
+        if argv_flag_value(&argv, "--effort").as_deref() != Some(requested_effort.as_str()) {
+            send_claude_control_request(
+                &stdin_path,
+                &invocation,
+                "apply_flag_settings",
+                json!({
+                    "subtype": "apply_flag_settings",
+                    "settings": {
+                        "effortLevel": requested_effort,
+                    },
+                }),
+            )
+            .await?;
+            set_argv_flag(&mut argv, "--effort", &requested_effort);
+        }
+    }
     let sink = make_sink(
         config,
         &invocation.provider_thread_id,
@@ -1166,10 +1314,45 @@ pub async fn recover_claude_print_turns(
                         continue;
                     }
                 };
+                let (pid, _) = invocation.process_identity();
+                let mut conversation_lock = match crate::config::get_longhouse_home().and_then(
+                    |home| {
+                        crate::conversation_lock::ConversationLock::adopt_recovered(
+                            &home,
+                            "claude",
+                            &claim.session_id,
+                            claim.provider_thread_id.as_deref(),
+                            pid,
+                        )
+                    },
+                ) {
+                    Ok(lock) => lock,
+                    Err(error) => {
+                        tracing::warn!(%error, run_id = %claim.run_id, "Cannot re-acquire Claude conversation lock during recovery");
+                        continue;
+                    }
+                };
+                if let Err(error) = conversation_lock.publish_channel(&claim.run_id, pid, json!({}))
+                {
+                    tracing::warn!(%error, run_id = %claim.run_id, "Cannot re-publish Claude hook owner during recovery");
+                    continue;
+                }
+                conversation_lock.ending_when(
+                    crate::console_lifecycle::conversation_lock_ending_probe(
+                        claim.run_id.clone(),
+                        launch_id.to_string(),
+                    ),
+                );
                 if let Err(error) = crate::console_lifecycle::register(invocation.clone()) {
                     tracing::warn!(%error, run_id = %claim.run_id, "Cannot register recovered Claude Console invocation");
                     continue;
                 }
+                invocation.hold_conversation_lock(conversation_lock);
+                crate::console_lifecycle::clear_stale_unmanaged_binding(
+                    local_db_path.as_deref(),
+                    "claude",
+                    pid,
+                );
                 let mut stream = StreamProgress {
                     seq: claim.projected_seq,
                     identity_confirmed: claim.provider_identity_confirmed,
@@ -1371,6 +1554,9 @@ async fn monitor_recovered_claude_claim(
                     continue;
                 }
             };
+            if resolve_control_response(&event) {
+                continue;
+            }
             if let Err(error) = validate_stream_identity(&event, &invocation.provider_thread_id) {
                 let binding = invocation.latest_turn();
                 sink.for_binding(&binding)
@@ -1691,10 +1877,8 @@ async fn monitor_claude_print(
     stderr_path: PathBuf,
     sink: ClaudePrintSink,
     invocation: Arc<ConsoleInvocation>,
-    lock: File,
 ) {
     let stdout_watcher = StdoutGrowthWatcher::watch(&stdout_path);
-    let mut conversation_lock = Some(lock);
     let mut offset = 0_u64;
     let mut pending_bytes = Vec::new();
     let mut stream = StreamProgress::default();
@@ -1704,7 +1888,7 @@ async fn monitor_claude_print(
 
     loop {
         if invocation.state() == InvocationState::Closed {
-            close_invocation(&mut child, &invocation, &mut conversation_lock).await;
+            close_invocation(&mut child, &invocation).await;
             return;
         }
         // Observe exit before reading stdout: a child that has exited has
@@ -1715,15 +1899,7 @@ async fn monitor_claude_print(
         let lines = match read_growth(&stdout_path, &mut offset, &mut pending_bytes) {
             Ok(lines) => lines,
             Err(error) => {
-                fail_active_turn(
-                    &mut child,
-                    &invocation,
-                    &sink,
-                    error.to_string(),
-                    &mut conversation_lock,
-                    None,
-                )
-                .await;
+                fail_active_turn(&mut child, &invocation, &sink, error.to_string(), None).await;
                 return;
             }
         };
@@ -1743,17 +1919,12 @@ async fn monitor_claude_print(
                     continue;
                 }
             };
+            if resolve_control_response(&event) {
+                continue;
+            }
             if let Err(error) = validate_stream_identity(&event, &invocation.provider_thread_id) {
                 flush_batched_stream_events(&sink, &mut batched_stream_events).await;
-                fail_active_turn(
-                    &mut child,
-                    &invocation,
-                    &sink,
-                    error.to_string(),
-                    &mut conversation_lock,
-                    None,
-                )
-                .await;
+                fail_active_turn(&mut child, &invocation, &sink, error.to_string(), None).await;
                 return;
             }
             wake_trigger.turn(&invocation.latest_turn().run_id);
@@ -1772,7 +1943,6 @@ async fn monitor_claude_print(
                     stream.auth_failure.clone().unwrap_or_else(|| {
                         "Claude authentication failed before the model ran".to_string()
                     }),
-                    &mut conversation_lock,
                     Some(crate::provider_auth::AUTH_REQUIRED),
                 )
                 .await;
@@ -1834,7 +2004,7 @@ async fn monitor_claude_print(
                     let closed = complete_idle(&invocation, &sink, outcome).await;
                     stream.begin_turn();
                     if closed {
-                        close_invocation(&mut child, &invocation, &mut conversation_lock).await;
+                        close_invocation(&mut child, &invocation).await;
                         return;
                     }
                 }
@@ -1890,7 +2060,6 @@ async fn monitor_claude_print(
                     }
                     return;
                 }
-                drop(conversation_lock.take());
                 invocation.mark_stopped();
                 record_closed_invocation(&invocation);
                 crate::console_lifecycle::unregister(&invocation.launch_id);
@@ -1898,15 +2067,7 @@ async fn monitor_claude_print(
             }
             Ok(None) => {}
             Err(error) => {
-                fail_active_turn(
-                    &mut child,
-                    &invocation,
-                    &sink,
-                    error.to_string(),
-                    &mut conversation_lock,
-                    None,
-                )
-                .await;
+                fail_active_turn(&mut child, &invocation, &sink, error.to_string(), None).await;
                 return;
             }
         }
@@ -1932,7 +2093,6 @@ async fn fail_active_turn(
     invocation: &ConsoleInvocation,
     sink: &ClaudePrintSink,
     error: String,
-    lock: &mut Option<File>,
     terminal_reason: Option<&str>,
 ) {
     let pending_count = invocation.pending_count();
@@ -1949,14 +2109,10 @@ async fn fail_active_turn(
             )
             .await;
     }
-    close_invocation(child, invocation, lock).await;
+    close_invocation(child, invocation).await;
 }
 
-async fn close_invocation(
-    child: &mut Child,
-    invocation: &ConsoleInvocation,
-    lock: &mut Option<File>,
-) {
+async fn close_invocation(child: &mut Child, invocation: &ConsoleInvocation) {
     let _ = invocation.close_input().await;
     let process_group_id = invocation.process_identity().1;
     let outcome = crate::process_group::shutdown_owned_child(
@@ -1973,7 +2129,6 @@ async fn close_invocation(
         }
         return;
     }
-    drop(lock.take());
     invocation.process_exited();
     record_closed_invocation(invocation);
     crate::console_lifecycle::unregister(&invocation.launch_id);
@@ -3006,12 +3161,6 @@ fn scheduled_trigger(event: &Value) -> Option<Value> {
     Some(json!({"kind": "scheduled", "task_ids": [], "summary": ""}))
 }
 
-fn claude_managed_root() -> Result<PathBuf> {
-    Ok(crate::config::get_longhouse_home()?
-        .join("managed-local")
-        .join("claude-print"))
-}
-
 fn claude_provider_home() -> Result<PathBuf> {
     if let Some(value) = std::env::var_os("CLAUDE_CONFIG_DIR") {
         return Ok(PathBuf::from(value));
@@ -3108,24 +3257,6 @@ fn build_claude_args(
     }
     let recorded = args.clone();
     (args, recorded)
-}
-
-fn acquire_conversation_lock(root: &Path, provider_thread_id: &str) -> Result<File> {
-    let locks = root.join("conversation-locks");
-    std::fs::create_dir_all(&locks)?;
-    set_private_dir(&locks)?;
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(locks.join(format!("{provider_thread_id}.lock")))?;
-    let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if result != 0 {
-        anyhow::bail!("Claude conversation {provider_thread_id} already has an execution owner");
-    }
-    Ok(file)
 }
 
 fn private_output_file(path: &Path) -> Result<File> {
@@ -3857,11 +3988,24 @@ else:
     emit({"type": "result", "subtype": "success", "is_error": False})
 for next_raw in sys.stdin:
     next_request = json.loads(next_raw)
+    if next_request.get("type") == "control_request":
+        with (root / "control.log").open("a") as output:
+            output.write(json.dumps(next_request) + "\n")
+        req = next_request.get("request") or {}
+        req_id = next_request.get("request_id", "")
+        if req.get("subtype") == "set_model" and req.get("model") == "reject-this-model":
+            emit({"type": "control_response", "response": {"subtype": "error", "request_id": req_id, "error": "model refused"}})
+        else:
+            emit({"type": "control_response", "response": {"subtype": "success", "request_id": req_id, "response": {}}})
+        continue
     emit({"type": "user", "message": next_request["message"], "isReplay": True})
+    next_text = next((part.get("text", "") for part in next_request["message"].get("content", []) if isinstance(part, dict) and part.get("type") == "text"), "")
     assistant("user message handled")
-    emit({"type": "system", "subtype": "background_tasks_changed", "tasks": []})
+    keep_parked = next_text.startswith("keep-parked")
+    emit({"type": "system", "subtype": "background_tasks_changed", "tasks": [task] if keep_parked else []})
     emit({"type": "result", "subtype": "success", "is_error": False})
-    break
+    if not keep_parked:
+        break
 for _ in sys.stdin:
     pass
 "#,
@@ -3869,6 +4013,14 @@ for _ in sys.stdin:
             .unwrap();
             std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
             Self { dir, bin }
+        }
+
+        fn control_requests(&self) -> Vec<Value> {
+            std::fs::read_to_string(self.dir.path().join("control.log"))
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| serde_json::from_str(line).ok())
+                .collect()
         }
 
         fn launches(&self) -> Vec<String> {
@@ -4828,10 +4980,29 @@ for _ in sys.stdin:
             }
             LifecycleScenario::Restart => {
                 assert_eq!(first_claim.invocation_state.as_deref(), Some("parked"));
+                let owner_file = home
+                    .root
+                    .path()
+                    .join("longhouse/managed-local/conversation-locks/owners/claude")
+                    .join(format!("{}.json", first.pid.unwrap()));
+                assert!(
+                    owner_file.is_file(),
+                    "live Claude Console process must have a published owner before restart"
+                );
+                crate::console_lifecycle::handoff_locks_for_daemon_restart();
+                crate::console_lifecycle::stop_test_monitor(&first.launch_id).await;
                 crate::console_lifecycle::unregister(&first.launch_id);
+                assert!(
+                    owner_file.is_file(),
+                    "graceful restart handoff must preserve the live process's owner file"
+                );
                 assert_eq!(
                     recover_claude_print_turns("fake-box", None).await.unwrap(),
                     1
+                );
+                assert!(
+                    owner_file.is_file(),
+                    "recovery must keep the live process's owner file published"
                 );
                 assert!(
                     crate::process_group::group_is_alive(first.process_group_id.unwrap()),
@@ -4857,6 +5028,10 @@ for _ in sys.stdin:
                     .unwrap();
                 assert_eq!(stopped.stopped[0].id, "task-1");
                 assert_fake_groups_gone(&fake).await;
+                assert!(
+                    !owner_file.exists(),
+                    "closing the recovered invocation must clean up its owner file"
+                );
             }
         }
     }
@@ -5791,5 +5966,265 @@ for _ in sys.stdin:
             fresh_from_bg.native_progress.as_ref().unwrap()["last_intent"],
             "Reading SECURITY.md"
         );
+    }
+
+    #[tokio::test]
+    async fn recovery_restores_missing_hook_owner_and_clears_stale_unmanaged_binding() {
+        let home = FakeHome::new();
+        let fake = FakeClaude::new(0);
+        let db_path = home.root.path().join("agent.db");
+        let conn = crate::state::db::open_db(Some(&db_path)).unwrap();
+        let session_id = Uuid::new_v4().to_string();
+        let thread_id = Uuid::new_v4().to_string();
+        let first = start_fake_turn(
+            &home,
+            &fake,
+            &session_id,
+            &thread_id,
+            "scenario=park",
+            None,
+            "user",
+            None,
+            None,
+        )
+        .await;
+        let first_claim = wait_for_terminal(&first.run_id).await;
+        assert_eq!(first_claim.invocation_state.as_deref(), Some("parked"));
+        let pid = first.pid.unwrap();
+        let owner_file = home
+            .root
+            .path()
+            .join("longhouse/managed-local/conversation-locks/owners/claude")
+            .join(format!("{pid}.json"));
+        assert!(owner_file.is_file());
+
+        // Simulate an older engine shutting down without handoff (deleting the
+        // owner file) and a hook polluting unmanaged_process_binding_state.
+        crate::console_lifecycle::stop_test_monitor(&first.launch_id).await;
+        crate::console_lifecycle::unregister(&first.launch_id);
+        let _ = std::fs::remove_file(&owner_file);
+        assert!(!owner_file.exists());
+        let fact = match crate::process_identity::inspect_process_fact(pid) {
+            crate::process_identity::ProcessFactLookup::Present(fact) => fact,
+            other => panic!("expected live fake claude process fact, got {other:?}"),
+        };
+        crate::state::unmanaged_process_binding::UnmanagedProcessBindingStore::new(&conn)
+            .record(
+                &crate::state::unmanaged_process_binding::UnmanagedProcessBindingSignal {
+                    provider: "claude".into(),
+                    provider_session_id: first.provider_thread_id.clone(),
+                    source_path: None,
+                    pid,
+                    process_start_time: fact.start_time.unwrap_or_else(Utc::now),
+                    process_start_time_key: fact.lstart,
+                    cwd: None,
+                    observed_at: Utc::now(),
+                },
+            )
+            .unwrap();
+
+        assert_eq!(
+            recover_claude_print_turns("fake-box", Some(db_path.clone()))
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(
+            owner_file.is_file(),
+            "recovery must re-publish a missing owner file"
+        );
+        assert!(
+            crate::state::unmanaged_process_binding::UnmanagedProcessBindingStore::new(&conn)
+                .load_all()
+                .unwrap()
+                .is_empty(),
+            "recovery must clear any stale unmanaged binding for the adopted Console PID"
+        );
+        // Another launcher must be refused while the recovered invocation holds the lock.
+        assert!(crate::conversation_lock::ConversationLock::acquire(
+            &home.root.path().join("longhouse"),
+            "claude",
+            &Uuid::new_v4().to_string(),
+            Some(&first.provider_thread_id),
+        )
+        .is_err());
+
+        let invocation = crate::console_lifecycle::lookup_launch(&first.launch_id).unwrap();
+        let _ = close_parked_claude_invocation(&first_claim, invocation, "fake-box")
+            .await
+            .unwrap();
+        assert_fake_groups_gone(&fake).await;
+        assert!(!owner_file.exists());
+    }
+
+    #[tokio::test]
+    async fn parked_follow_up_switches_model_and_effort_via_control_request() {
+        let home = FakeHome::new();
+        let fake = FakeClaude::new(0);
+        let session_id = Uuid::new_v4().to_string();
+        let thread_id = Uuid::new_v4().to_string();
+        let run1 = Uuid::new_v4().to_string();
+        crate::turn_claims::default_registry()
+            .unwrap()
+            .claim(&run1, &session_id, &thread_id, None, None, "claude")
+            .unwrap();
+        let first = start_claude_print_turn(ClaudePrintRunConfig {
+            session_id: session_id.clone(),
+            thread_id: thread_id.clone(),
+            turn_id: None,
+            run_id: run1.clone(),
+            client_request_id: None,
+            cwd: home.root.path().to_path_buf(),
+            claude_bin: fake.bin.to_string_lossy().to_string(),
+            prompt: "scenario=park".to_string(),
+            image_paths: Vec::new(),
+            resume_provider_thread_id: None,
+            fork_source_file: None,
+            model: Some("claude-opus-5-6".to_string()),
+            effort: Some("high".to_string()),
+            origin: "user".to_string(),
+            wake_id: None,
+            invocation_id: None,
+            machine_name: "fake-box".to_string(),
+            local_db_path: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            wait_for_terminal(&first.run_id)
+                .await
+                .invocation_state
+                .as_deref(),
+            Some("parked")
+        );
+
+        // Turn 2: switch both model and effort while parked.
+        let run2 = Uuid::new_v4().to_string();
+        crate::turn_claims::default_registry()
+            .unwrap()
+            .claim(&run2, &session_id, &thread_id, None, None, "claude")
+            .unwrap();
+        let second = start_claude_print_turn(ClaudePrintRunConfig {
+            session_id: session_id.clone(),
+            thread_id: thread_id.clone(),
+            turn_id: None,
+            run_id: run2.clone(),
+            client_request_id: None,
+            cwd: home.root.path().to_path_buf(),
+            claude_bin: fake.bin.to_string_lossy().to_string(),
+            prompt: "keep-parked switch".to_string(),
+            image_paths: Vec::new(),
+            resume_provider_thread_id: Some(first.provider_thread_id.clone()),
+            fork_source_file: None,
+            model: Some("claude-sonnet-5-6".to_string()),
+            effort: Some("medium".to_string()),
+            origin: "user".to_string(),
+            wake_id: None,
+            invocation_id: None,
+            machine_name: "fake-box".to_string(),
+            local_db_path: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(second.pid, first.pid);
+        assert_eq!(
+            argv_flag_value(&second.argv, "--model").as_deref(),
+            Some("claude-sonnet-5-6")
+        );
+        assert_eq!(
+            argv_flag_value(&second.argv, "--effort").as_deref(),
+            Some("medium")
+        );
+        assert_eq!(
+            wait_for_terminal(&second.run_id)
+                .await
+                .invocation_state
+                .as_deref(),
+            Some("parked")
+        );
+        let controls = fake.control_requests();
+        assert_eq!(controls.len(), 2);
+        assert_eq!(controls[0]["request"]["subtype"], "set_model");
+        assert_eq!(controls[0]["request"]["model"], "claude-sonnet-5-6");
+        assert_eq!(controls[1]["request"]["subtype"], "apply_flag_settings");
+        assert_eq!(controls[1]["request"]["settings"]["effortLevel"], "medium");
+
+        // Turn 3: rejected model switch fails explicitly and leaves the process parked.
+        let run3 = Uuid::new_v4().to_string();
+        crate::turn_claims::default_registry()
+            .unwrap()
+            .claim(&run3, &session_id, &thread_id, None, None, "claude")
+            .unwrap();
+        let rejected = start_claude_print_turn(ClaudePrintRunConfig {
+            session_id: session_id.clone(),
+            thread_id: thread_id.clone(),
+            turn_id: None,
+            run_id: run3.clone(),
+            client_request_id: None,
+            cwd: home.root.path().to_path_buf(),
+            claude_bin: fake.bin.to_string_lossy().to_string(),
+            prompt: "should not send".to_string(),
+            image_paths: Vec::new(),
+            resume_provider_thread_id: Some(first.provider_thread_id.clone()),
+            fork_source_file: None,
+            model: Some("reject-this-model".to_string()),
+            effort: Some("medium".to_string()),
+            origin: "user".to_string(),
+            wake_id: None,
+            invocation_id: None,
+            machine_name: "fake-box".to_string(),
+            local_db_path: None,
+        })
+        .await
+        .unwrap_err();
+        assert!(rejected.to_string().contains("model refused"));
+
+        // Turn 4: same model and effort sends no control_request and finishes cleanly.
+        let before_same = fake.control_requests().len();
+        let run4 = Uuid::new_v4().to_string();
+        crate::turn_claims::default_registry()
+            .unwrap()
+            .claim(&run4, &session_id, &thread_id, None, None, "claude")
+            .unwrap();
+        let fourth = start_claude_print_turn(ClaudePrintRunConfig {
+            session_id: session_id.clone(),
+            thread_id: thread_id.clone(),
+            turn_id: None,
+            run_id: run4.clone(),
+            client_request_id: None,
+            cwd: home.root.path().to_path_buf(),
+            claude_bin: fake.bin.to_string_lossy().to_string(),
+            prompt: "finish now".to_string(),
+            image_paths: Vec::new(),
+            resume_provider_thread_id: Some(first.provider_thread_id.clone()),
+            fork_source_file: None,
+            model: Some("claude-sonnet-5-6".to_string()),
+            effort: Some("medium".to_string()),
+            origin: "user".to_string(),
+            wake_id: None,
+            invocation_id: None,
+            machine_name: "fake-box".to_string(),
+            local_db_path: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(fourth.pid, first.pid);
+        assert_eq!(fake.control_requests().len(), before_same);
+        let final_claim = wait_for_terminal(&fourth.run_id).await;
+        assert_eq!(
+            wait_for_closed_claim(&final_claim.run_id)
+                .await
+                .invocation_state
+                .as_deref(),
+            Some("closed")
+        );
+        assert!(
+            !home
+                .events()
+                .iter()
+                .any(|event| event["payload"]["event"]["type"] == "control_response"),
+            "internal control_response frames must not be published as transcript stream events"
+        );
+        assert_fake_groups_gone(&fake).await;
     }
 }

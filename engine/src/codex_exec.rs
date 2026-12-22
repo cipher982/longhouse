@@ -2467,6 +2467,36 @@ async fn recover_live_codex_exec_claims(
         if !register_recovered_worker(pid, process_group_id, &launch_id).await {
             continue;
         }
+        let mut conversation_lock = match crate::config::get_longhouse_home().and_then(|home| {
+            crate::conversation_lock::ConversationLock::adopt_recovered(
+                &home,
+                "codex",
+                &claim.session_id,
+                Some(provider_thread_id),
+                pid,
+            )
+        }) {
+            Ok(lock) => lock,
+            Err(error) => {
+                unregister_active_worker(Some(pid)).await;
+                tracing::warn!(%error, run_id = %claim.run_id, "Cannot re-acquire Codex conversation lock during recovery");
+                continue;
+            }
+        };
+        if let Err(error) = conversation_lock.publish_owner(&claim.run_id, pid) {
+            unregister_active_worker(Some(pid)).await;
+            tracing::warn!(%error, run_id = %claim.run_id, "Cannot re-publish Codex owner during recovery");
+            continue;
+        }
+        conversation_lock.ending_when(crate::console_lifecycle::conversation_lock_ending_probe(
+            claim.run_id.clone(),
+            launch_id.clone(),
+        ));
+        crate::console_lifecycle::clear_stale_unmanaged_binding(
+            local_db_path.as_deref(),
+            "codex",
+            pid,
+        );
         let runtime = match start_runtime_turn(&config) {
             Ok(runtime) => runtime,
             Err(error) => {
@@ -2501,7 +2531,7 @@ async fn recover_live_codex_exec_claims(
                 Instant::now(),
                 Some(starting),
                 Some(resume),
-                None,
+                Some(&mut conversation_lock),
             )
             .await
             {
@@ -2899,6 +2929,9 @@ async fn run_codex_invocation(
     resume: Option<CodexInvocationResume>,
     conversation_lock: Option<&mut crate::conversation_lock::ConversationLock>,
 ) -> Result<()> {
+    let restart_handoff = conversation_lock
+        .as_deref()
+        .and_then(crate::conversation_lock::ConversationLock::restart_handoff_flag);
     let (provider_thread_id, thread_path, resumed_turn_id, recovered_claim, mut projection) =
         if let Some(resume) = resume {
             (
@@ -2978,6 +3011,9 @@ async fn run_codex_invocation(
             .await;
         finish_runtime_turn(runtime, &config.session_id, &config.run_id).await;
         return Err(error);
+    }
+    if let Some(flag) = restart_handoff {
+        invocation.register_restart_handoff(flag);
     }
     let _session_invocation = CodexSessionInvocation::register(&config.session_id, &launch_id);
     if recovered_claim.is_none() {

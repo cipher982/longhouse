@@ -2169,6 +2169,11 @@ fn unmanaged_binding_signal_for_payload(
         return None;
     }
     let pid = payload.provider_pid?;
+    // A process this Machine Agent already runs as a Console invocation is
+    // never an unmanaged terminal, even if an earlier hook missed its owner file.
+    if crate::console_lifecycle::owns_pid(provider, pid) {
+        return None;
+    }
     let expected_start = payload
         .provider_process_start_time
         .as_deref()
@@ -5714,6 +5719,101 @@ mod runtime_status_collection_tests {
         assert!(temp.exists(), "an in-flight enqueue survives the sweep");
         std::fs::rename(&temp, dir.join("in-flight.json")).expect("producer rename still resolves");
         assert_eq!(ready_files(dir), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unmanaged_binding_signal_skips_pids_owned_by_live_console_invocation() {
+        use crate::console_lifecycle::{
+            register, unregister, ConsoleInput, ConsoleInvocation, InputFuture, TurnBinding,
+            TurnOrigin,
+        };
+        use crate::process_identity::{inspect_process_fact, ProcessFactLookup};
+        use std::os::unix::process::CommandExt;
+
+        struct NoInput;
+        impl ConsoleInput for NoInput {
+            fn send_input<'a>(&'a self, _: &'a str, _: &'a [PathBuf]) -> InputFuture<'a> {
+                Box::pin(async { Ok(()) })
+            }
+            fn close_input(&self) -> InputFuture<'_> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+        struct Reaped(std::process::Child);
+        impl Drop for Reaped {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        let tmp = TempDir::new().expect("tempdir");
+        let transcript = tmp.path().join("native-sess.jsonl");
+        std::fs::write(&transcript, "{}\n").unwrap();
+        let claude = Reaped(
+            std::process::Command::new("/bin/sleep")
+                .arg0("claude")
+                .arg("60")
+                .spawn()
+                .unwrap(),
+        );
+        let pid = claude.0.id();
+        let ProcessFactLookup::Present(fact) = inspect_process_fact(pid) else {
+            panic!("fixture process must be observable");
+        };
+        let payload: PresenceOutboxPayload = serde_json::from_value(serde_json::json!({
+            "session_id": "native-sess",
+            "provider": "claude",
+            "state": "idle",
+            "transcript_path": transcript.to_string_lossy(),
+            "control_path": "unmanaged",
+            "provider_pid": pid,
+            "provider_process_start_time": fact.lstart,
+        }))
+        .unwrap();
+
+        let mut facts = None;
+        assert!(
+            unmanaged_binding_signal_for_payload(
+                &payload,
+                "claude",
+                "native-sess",
+                Utc::now(),
+                &mut facts
+            )
+            .is_some(),
+            "genuinely unmanaged process must produce a binding signal"
+        );
+
+        let launch_id = format!("launch-outbox-{pid}");
+        let invocation = std::sync::Arc::new(ConsoleInvocation::new(
+            "claude",
+            format!("native-{pid}"),
+            launch_id.clone(),
+            pid,
+            1,
+            TurnBinding {
+                run_id: "run".into(),
+                turn_id: None,
+                client_request_id: None,
+                origin: TurnOrigin::User,
+            },
+            std::sync::Arc::new(NoInput),
+        ));
+        register(invocation).unwrap();
+        let owned = unmanaged_binding_signal_for_payload(
+            &payload,
+            "claude",
+            "native-sess",
+            Utc::now(),
+            &mut facts,
+        );
+        unregister(&launch_id);
+        assert!(
+            owned.is_none(),
+            "live Console invocation PID must never be recorded as an unmanaged terminal"
+        );
     }
 }
 

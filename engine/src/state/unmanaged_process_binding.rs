@@ -78,6 +78,16 @@ impl<'a> UnmanagedProcessBindingStore<'a> {
         Ok(deleted)
     }
 
+    /// Remove any stale unmanaged-terminal binding recorded for a PID now
+    /// proven to belong to a Longhouse-managed Console invocation.
+    pub fn delete_for_pid(&self, provider: &str, pid: u32) -> Result<usize> {
+        let deleted = self.conn.execute(
+            "DELETE FROM unmanaged_process_binding_state WHERE provider = ?1 AND pid = ?2",
+            params![provider, i64::from(pid)],
+        )?;
+        Ok(deleted)
+    }
+
     pub fn load_all(&self) -> Result<Vec<UnmanagedProcessBindingRow>> {
         let mut stmt = self.conn.prepare(
             "SELECT provider, provider_session_id, source_path, pid,

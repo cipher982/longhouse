@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -137,11 +138,12 @@ impl Drop for HeldFile {
 struct Publication {
     path: PathBuf,
     generation: String,
+    preserve_on_drop: Arc<AtomicBool>,
 }
 
 impl Drop for Publication {
     fn drop(&mut self) {
-        if self.generation.is_empty() {
+        if self.generation.is_empty() || self.preserve_on_drop.load(Ordering::Acquire) {
             return;
         }
         // A delayed drop must never unlink the record of a recycled PID.
@@ -286,7 +288,13 @@ impl ExecutionOwner {
             "OpenCode server changed during attachment"
         );
         if owner.native_id != native {
-            let _guard = lock_native(&root, "opencode", native, &Arc::new(Ending::default()))?;
+            let _guard = lock_native(
+                &root,
+                "opencode",
+                native,
+                &Arc::new(Ending::default()),
+                None,
+            )?;
             owner.native_id = native.to_owned();
             owner.publish(&path)?;
         }
@@ -326,7 +334,8 @@ impl ExecutionOwner {
             if !allow_rotation && !owner.native_id.is_empty() {
                 return None;
             }
-            let _guard = lock_native(&root, provider, native, &Arc::new(Ending::default())).ok()?;
+            let _guard =
+                lock_native(&root, provider, native, &Arc::new(Ending::default()), None).ok()?;
             owner.native_id = native.to_owned();
             owner.publish(&path).ok()?;
         }
@@ -358,6 +367,7 @@ fn lock_native(
     provider: &str,
     native: &str,
     ending: &Arc<Ending>,
+    allowed_owner_pid: Option<u32>,
 ) -> Result<HeldFile> {
     let key = sanitize_key(provider);
     let path = root
@@ -375,7 +385,10 @@ fn lock_native(
             let path = entry?.path();
             if path.extension().is_some_and(|ext| ext == "json") {
                 if let Some(owner) = ExecutionOwner::read(&path) {
-                    if owner.native_id == native && owner.is_alive() {
+                    if owner.native_id == native
+                        && allowed_owner_pid != Some(owner.pid)
+                        && owner.is_alive()
+                    {
                         anyhow::bail!(busy());
                     }
                 }
@@ -447,6 +460,7 @@ impl ConversationLock {
         held.published = Some(Publication {
             path,
             generation: owner.generation,
+            preserve_on_drop: Arc::new(AtomicBool::new(false)),
         });
         // The published PID now excludes competing acquisitions. A hook runs
         // in another process and must be able to lock this id again if the
@@ -475,6 +489,70 @@ impl ConversationLock {
         drop(_update);
         publication.generation.clear();
         Ok(())
+    }
+
+    /// Preserve the published owner record on disk when this lock drops during
+    /// a graceful Machine Agent restart that leaves the live provider process
+    /// running for the next daemon to adopt.
+    ///
+    /// Unlike [`Self::hand_off`], this keeps `detached = false` so if the
+    /// daemon never comes back the orphan janitor can still reap it after its
+    /// grace period; once the restarted daemon runs recovery, `adopt_recovered`
+    /// plus `publish_owner`/`publish_channel` refreshes `supervisor` to the new
+    /// daemon PID.
+    pub fn handoff_for_restart(&mut self) {
+        if let Some(publication) = self._session_lock.published.as_mut() {
+            publication.preserve_on_drop.store(true, Ordering::Release);
+            publication.generation.clear();
+        }
+        if let Some((_, held)) = self.native_lock.as_mut() {
+            if let Some(publication) = held.published.as_mut() {
+                publication.preserve_on_drop.store(true, Ordering::Release);
+                publication.generation.clear();
+            }
+        }
+    }
+
+    /// Return a handle that preserves this lock's published owner record on
+    /// drop when flipped to `true` during graceful daemon shutdown. Used by
+    /// adapters (like Codex) whose monitor task holds the lock outside
+    /// `ConsoleInvocation`.
+    pub fn restart_handoff_flag(&self) -> Option<Arc<AtomicBool>> {
+        self._session_lock
+            .published
+            .as_ref()
+            .map(|publication| Arc::clone(&publication.preserve_on_drop))
+    }
+
+    /// Re-acquire the shared conversation lock when a restarted Machine Agent
+    /// adopts an already-live Console provider process (`pid`).
+    ///
+    /// Tolerates an existing live [`ExecutionOwner`] record for the same
+    /// `(provider, pid)` while still refusing any other live owner on the same
+    /// session or native conversation.
+    pub fn adopt_recovered(
+        longhouse_home: &Path,
+        provider: &str,
+        session_id: &str,
+        provider_session_id: Option<&str>,
+        pid: u32,
+    ) -> Result<Self> {
+        let root = longhouse_home
+            .join("managed-local")
+            .join("conversation-locks");
+        Self::adopt_recovered_in(&root, provider, session_id, provider_session_id, pid)
+    }
+
+    /// Re-acquire the shared conversation lock under an explicit root for a
+    /// recovered provider process (`pid`).
+    pub fn adopt_recovered_in(
+        root: &Path,
+        provider: &str,
+        session_id: &str,
+        provider_session_id: Option<&str>,
+        pid: u32,
+    ) -> Result<Self> {
+        Self::acquire_inner(root, provider, session_id, provider_session_id, Some(pid))
     }
 
     /// Acquire the shared conversation lock under `<longhouse_home>/managed-local/conversation-locks`.
@@ -556,6 +634,17 @@ impl ConversationLock {
         session_id: &str,
         provider_session_id: Option<&str>,
     ) -> Result<Self> {
+        Self::acquire_inner(root, provider, session_id, provider_session_id, None)
+    }
+
+    fn acquire_inner(
+        root: &Path,
+        provider: &str,
+        session_id: &str,
+        provider_session_id: Option<&str>,
+        allowed_owner_pid: Option<u32>,
+    ) -> Result<Self> {
+        let provider_key = sanitize_key(provider);
         let session_norm = sanitize_key(session_id);
         let session_dir = root.join("session");
         let ending = Arc::new(Ending::default());
@@ -578,12 +667,17 @@ impl ConversationLock {
                 if !directory.file_type()?.is_dir() {
                     continue;
                 }
+                let same_provider = directory.file_name().to_str() == Some(provider_key.as_str());
                 for entry in std::fs::read_dir(directory.path())? {
                     let path = entry?.path();
                     if path.extension().is_some_and(|ext| ext == "json") {
                         if let Some(owner) = ExecutionOwner::read(&path) {
+                            let same_recovered =
+                                same_provider && allowed_owner_pid == Some(owner.pid);
                             anyhow::ensure!(
-                                owner.session_id != session_id || !owner.is_alive(),
+                                owner.session_id != session_id
+                                    || same_recovered
+                                    || !owner.is_alive(),
                                 "{provider} conversation {session_id} still has a live provider process"
                             );
                         }
@@ -600,7 +694,14 @@ impl ConversationLock {
             ending,
         };
         if let Some(native_id) = provider_session_id.map(str::trim).filter(|s| !s.is_empty()) {
-            guard.bind_native(native_id)?;
+            let file = lock_native(
+                &guard.root,
+                &guard.provider,
+                native_id,
+                &guard.ending,
+                allowed_owner_pid,
+            )?;
+            guard.native_lock = Some((native_id.to_string(), file));
         }
         Ok(guard)
     }
@@ -634,12 +735,12 @@ impl ConversationLock {
                 "owner changed during native binding"
             );
             if owner.native_id != trimmed {
-                let _guard = lock_native(&self.root, &self.provider, trimmed, &self.ending)?;
+                let _guard = lock_native(&self.root, &self.provider, trimmed, &self.ending, None)?;
                 owner.native_id = trimmed.to_string();
                 owner.publish(&publication.path)?;
             }
         } else {
-            let file = lock_native(&self.root, &self.provider, trimmed, &self.ending)?;
+            let file = lock_native(&self.root, &self.provider, trimmed, &self.ending, None)?;
             self.native_lock = Some((trimmed.to_string(), file));
         }
         Ok(())
@@ -1183,5 +1284,55 @@ mod tests {
         .await;
         assert!(reacquired.is_ok(), "{:?}", reacquired.err());
         closer.await.unwrap();
+    }
+
+    #[test]
+    fn handoff_for_restart_preserves_owner_and_adopt_recovered_reclaims_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let pid = unsafe { libc::getppid() } as u32;
+        let lookup = |native| ExecutionOwner::for_callback(home, "claude", native);
+
+        let mut lock =
+            ConversationLock::acquire(home, "claude", "sess-1", Some("native-1")).unwrap();
+        lock.publish_channel("run-1", pid, serde_json::json!({}))
+            .unwrap();
+        assert_eq!(lookup("native-1").unwrap().run_id, "run-1");
+
+        // Graceful daemon restart: drop the flock without removing the owner file.
+        lock.handoff_for_restart();
+        drop(lock);
+        let preserved = lookup("native-1").expect("restart handoff must preserve owner file");
+        assert_eq!(preserved.run_id, "run-1");
+        assert!(!preserved.detached);
+
+        // Another launcher (or a recovery claiming a different PID or provider) is still blocked.
+        assert!(ConversationLock::acquire(home, "claude", "sess-2", Some("native-1")).is_err());
+        assert!(ConversationLock::acquire(home, "claude", "sess-1", None).is_err());
+        assert!(ConversationLock::adopt_recovered(
+            home,
+            "claude",
+            "sess-1",
+            Some("native-1"),
+            std::process::id(),
+        )
+        .is_err());
+        assert!(ConversationLock::adopt_recovered(home, "codex", "sess-1", None, pid).is_err());
+
+        // The restarted daemon adopts the exact live PID and refreshes ownership.
+        let mut adopted =
+            ConversationLock::adopt_recovered(home, "claude", "sess-1", Some("native-1"), pid)
+                .unwrap();
+        adopted
+            .publish_channel("run-1", pid, serde_json::json!({}))
+            .unwrap();
+        let refreshed = lookup("native-1").unwrap();
+        assert_eq!(refreshed.run_id, "run-1");
+        assert_ne!(refreshed.generation, preserved.generation);
+
+        // Once the recovered invocation closes normally, drop cleans up the owner file.
+        drop(adopted);
+        assert!(lookup("native-1").is_none());
+        ConversationLock::acquire(home, "claude", "sess-1", Some("native-1")).unwrap();
     }
 }

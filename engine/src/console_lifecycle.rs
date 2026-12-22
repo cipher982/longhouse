@@ -4,9 +4,9 @@
 //! report provider evidence. A turn ends on settlement, cancellation or
 //! failure. A parked invocation can outlive that turn to collect background work.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -383,6 +383,9 @@ pub struct ConsoleInvocation {
     /// marked stopped and before anyone waiting on that wakes. A caller that
     /// saw the invocation stop can then take the conversation at once.
     conversation_lock: Mutex<Option<crate::conversation_lock::ConversationLock>>,
+    /// Optional restart-handoff flag for adapters that hold `ConversationLock`
+    /// outside `ConsoleInvocation` until after process-group shutdown.
+    restart_handoff_flag: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 impl ConsoleInvocation {
@@ -423,6 +426,7 @@ impl ConsoleInvocation {
             stopped: AtomicBool::new(false),
             stopped_notify: tokio::sync::Notify::new(),
             conversation_lock: Mutex::new(None),
+            restart_handoff_flag: Mutex::new(None),
         }
     }
 
@@ -433,6 +437,37 @@ impl ConsoleInvocation {
             .conversation_lock
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(lock);
+    }
+
+    /// Register a restart-handoff flag for a `ConversationLock` held outside
+    /// this `ConsoleInvocation`.
+    pub fn register_restart_handoff(&self, flag: Arc<AtomicBool>) {
+        *self
+            .restart_handoff_flag
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(flag);
+    }
+
+    /// Preserve any published owner record on disk when this Machine Agent
+    /// shuts down cleanly while leaving the live provider process for the next
+    /// daemon to adopt.
+    pub fn handoff_conversation_lock_for_restart(&self) {
+        if let Some(lock) = self
+            .conversation_lock
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_mut()
+        {
+            lock.handoff_for_restart();
+        }
+        if let Some(flag) = self
+            .restart_handoff_flag
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+        {
+            flag.store(true, Ordering::Release);
+        }
     }
     pub fn from_claim(
         claim: &crate::turn_claims::TurnClaim,
@@ -1398,6 +1433,61 @@ pub fn lookup_launch(launch_id: &str) -> Option<Arc<ConsoleInvocation>> {
         .values()
         .find(|invocation| invocation.launch_id == launch_id)
         .cloned()
+}
+
+/// Process IDs of all live (non-closed) Console invocations owned by this
+/// Machine Agent, used to keep unmanaged-terminal scanners from claiming them.
+pub fn live_process_ids() -> HashSet<u32> {
+    invocations()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .values()
+        .filter(|invocation| invocation.state() != InvocationState::Closed)
+        .map(|invocation| invocation.process_identity().0)
+        .collect()
+}
+
+/// Whether `pid` belongs to a live Console invocation owned by this Machine
+/// Agent for `provider`.
+pub fn owns_pid(provider: &str, pid: u32) -> bool {
+    invocations()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .values()
+        .any(|invocation| {
+            invocation.provider == provider
+                && invocation.state() != InvocationState::Closed
+                && invocation.process_identity().0 == pid
+        })
+}
+
+/// Prepare every live Console invocation's conversation lock for a graceful
+/// daemon restart so published owner records survive until the next daemon
+/// adopts them.
+pub fn handoff_locks_for_daemon_restart() {
+    let live: Vec<Arc<ConsoleInvocation>> = invocations()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .values()
+        .filter(|invocation| invocation.state() != InvocationState::Closed)
+        .cloned()
+        .collect();
+    for invocation in live {
+        invocation.handoff_conversation_lock_for_restart();
+    }
+}
+
+/// Remove any stale unmanaged-terminal binding recorded for a PID this Machine
+/// Agent owns as a Console invocation.
+pub fn clear_stale_unmanaged_binding(local_db_path: Option<&Path>, provider: &str, pid: u32) {
+    let Some(db_path) = local_db_path.filter(|path| path.is_file()) else {
+        return;
+    };
+    let Ok(conn) = crate::state::db::open_existing_connection(db_path) else {
+        return;
+    };
+    let _ = crate::state::unmanaged_process_binding::UnmanagedProcessBindingStore::new(&conn)
+        .delete_for_pid(provider, pid);
 }
 
 pub fn unregister(launch_id: &str) {

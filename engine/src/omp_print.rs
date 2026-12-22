@@ -2063,12 +2063,47 @@ pub async fn recover_omp_print_turns(
                         continue;
                     }
                 };
+                let (pid, _) = invocation.process_identity();
+                let launch_id_str = claim.launch_id.clone().unwrap_or_default();
+                let mut conversation_lock = match crate::config::get_longhouse_home().and_then(
+                    |home| {
+                        crate::conversation_lock::ConversationLock::adopt_recovered(
+                            &home,
+                            "omp",
+                            &claim.session_id,
+                            Some(provider_thread_id),
+                            pid,
+                        )
+                    },
+                ) {
+                    Ok(lock) => lock,
+                    Err(error) => {
+                        tracing::warn!(%error, run_id = %claim.run_id, "Cannot re-acquire OMP conversation lock during recovery");
+                        continue;
+                    }
+                };
+                if let Err(error) = conversation_lock.publish_owner(&claim.run_id, pid) {
+                    tracing::warn!(%error, run_id = %claim.run_id, "Cannot re-publish OMP owner during recovery");
+                    continue;
+                }
+                conversation_lock.ending_when(
+                    crate::console_lifecycle::conversation_lock_ending_probe(
+                        claim.run_id.clone(),
+                        launch_id_str.clone(),
+                    ),
+                );
                 if let Err(error) = crate::console_lifecycle::register(invocation.clone()) {
                     tracing::warn!(%error, run_id = %claim.run_id, "Cannot register recovered OMP Console invocation");
                     continue;
                 }
+                invocation.hold_conversation_lock(conversation_lock);
+                crate::console_lifecycle::clear_stale_unmanaged_binding(
+                    local_db_path.as_deref(),
+                    "omp",
+                    pid,
+                );
                 #[cfg(test)]
-                let test_monitor_launch_id = claim.launch_id.clone().unwrap_or_default();
+                let test_monitor_launch_id = launch_id_str;
                 let monitor_task = tokio::spawn(async move {
                     monitor_recovered_omp_claim(claim, stderr_path, sink, invocation).await;
                 });
@@ -6741,6 +6776,8 @@ for line in sys.stdin:
             LifecycleScenario::Restart => {
                 assert_eq!(first_claim.invocation_state.as_deref(), Some("parked"));
                 assert!(crate::process_group::group_is_alive(first_pgid));
+                crate::console_lifecycle::handoff_locks_for_daemon_restart();
+                crate::console_lifecycle::stop_test_monitor(&first.launch_id).await;
                 crate::console_lifecycle::unregister(&first.launch_id);
                 assert_eq!(
                     recover_omp_print_turns("omp-lifecycle-test", None)

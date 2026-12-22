@@ -90,6 +90,7 @@ pub(crate) fn ensure_writer_gone(
     if let Some((pid, key)) = binding {
         if crate::console_lifecycle::lookup(provider, native_id)
             .is_some_and(|invocation| invocation.process_identity().0 == pid)
+            || crate::console_lifecycle::owns_pid(provider, pid)
         {
             return Ok(());
         }

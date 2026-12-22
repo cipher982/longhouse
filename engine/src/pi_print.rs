@@ -383,8 +383,13 @@ pub async fn start_pi_print_turn(config: PiPrintRunConfig) -> Result<PiPrintRunS
         config.run_id.clone(),
         launch_id.clone(),
     ));
+    invocation.hold_conversation_lock(conversation_lock);
+    crate::console_lifecycle::clear_stale_unmanaged_binding(
+        config.local_db_path.as_deref(),
+        "pi",
+        pid,
+    );
     let monitor_task = tokio::spawn(async move {
-        let _conversation_lock = conversation_lock;
         monitor_pi_print(&mut child, &monitor_stderr, sink, monitored_invocation).await;
         drop(monitor);
     });
@@ -555,10 +560,44 @@ pub async fn recover_pi_print_turns(
                         continue;
                     }
                 };
+                let (pid, _) = invocation.process_identity();
+                let mut conversation_lock = match crate::config::get_longhouse_home().and_then(
+                    |home| {
+                        crate::conversation_lock::ConversationLock::adopt_recovered(
+                            &home,
+                            "pi",
+                            &claim.session_id,
+                            Some(&provider_thread_id),
+                            pid,
+                        )
+                    },
+                ) {
+                    Ok(lock) => lock,
+                    Err(error) => {
+                        tracing::warn!(%error, run_id = %claim.run_id, "Cannot re-acquire Pi conversation lock during recovery");
+                        continue;
+                    }
+                };
+                if let Err(error) = conversation_lock.publish_owner(&claim.run_id, pid) {
+                    tracing::warn!(%error, run_id = %claim.run_id, "Cannot re-publish Pi owner during recovery");
+                    continue;
+                }
+                conversation_lock.ending_when(
+                    crate::console_lifecycle::conversation_lock_ending_probe(
+                        claim.run_id.clone(),
+                        launch_id.to_string(),
+                    ),
+                );
                 if let Err(error) = crate::console_lifecycle::register(invocation.clone()) {
                     tracing::warn!(%error, run_id = %claim.run_id, "Cannot register recovered Pi Console invocation");
                     continue;
                 }
+                invocation.hold_conversation_lock(conversation_lock);
+                crate::console_lifecycle::clear_stale_unmanaged_binding(
+                    local_db_path.as_deref(),
+                    "pi",
+                    pid,
+                );
                 #[cfg(test)]
                 let test_monitor_launch_id = launch_id.to_string();
                 let monitor_task = tokio::spawn(async move {

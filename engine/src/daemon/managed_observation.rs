@@ -1250,7 +1250,7 @@ impl DaemonState {
                     self.offline.is_offline(),
                     archive_repair_is_paused(config.archive_repair_mode),
                 );
-                let managed_process_pids = managed_process_pids_from_observations(
+                let mut managed_process_pids = managed_process_pids_from_observations(
                     &result.codex_observations,
                     &result.claude_observations,
                     &result.opencode_observations,
@@ -1258,6 +1258,7 @@ impl DaemonState {
                     &result.pi_observations,
                     &result.omp_observations,
                 );
+                managed_process_pids.extend(crate::console_lifecycle::live_process_ids());
                 let should_refresh_unmanaged =
                     result.full_reconciliation || managed_observations_changed;
                 let paired_generation = self.projection_generation.saturating_add(1);
