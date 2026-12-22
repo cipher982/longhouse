@@ -105,8 +105,7 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/.build/runtime-host-release
         run: |
-          cargo zigbuild --locked --profile ci --target "$TRIPLE.$GLIBC_FLOOR" -p longhouse-runtime --features local-embedder --bin longhouse-server
-          cargo zigbuild --locked --profile ci --target "$TRIPLE.$GLIBC_FLOOR" --bin longhouse-catalogd --bin longhouse-searchd
+          cargo zigbuild --locked --profile ci --target "$TRIPLE.$GLIBC_FLOOR" -p longhouse-runtime -p longhouse-searchd -p longhouse-catalogd --features longhouse-runtime/local-embedder --bin longhouse-server --bin longhouse-searchd --bin longhouse-catalogd
 
       - name: Collect the binaries
         run: |
@@ -197,8 +196,7 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/.build/runtime-host-release
         run: |
-          ../scripts/ci/with-bench-lock.sh cargo build --locked --profile ci -p longhouse-runtime --features local-embedder --bin longhouse-server
-          ../scripts/ci/with-bench-lock.sh cargo build --locked --profile ci --bin longhouse-catalogd --bin longhouse-searchd
+          ../scripts/ci/with-bench-lock.sh cargo build --locked --profile ci -p longhouse-runtime -p longhouse-searchd -p longhouse-catalogd --features longhouse-runtime/local-embedder --bin longhouse-server --bin longhouse-searchd --bin longhouse-catalogd
 
       - name: Collect engine binary
         run: |

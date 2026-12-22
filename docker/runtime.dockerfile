@@ -243,11 +243,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     fi; \
     cd runtime-host; \
     CARGO_TARGET_DIR=/src/target-rh cargo build \
-      --locked --profile ci -p longhouse-runtime --features local-embedder \
-      --bin longhouse-server; \
-    CARGO_TARGET_DIR=/src/target-rh cargo build \
       --locked --profile ci \
-      --bin longhouse-searchd --bin longhouse-catalogd; \
+      -p longhouse-runtime -p longhouse-searchd -p longhouse-catalogd -p longhouse-pack \
+      --features longhouse-runtime/local-embedder \
+      --bin longhouse-server --bin longhouse-searchd --bin longhouse-catalogd; \
     cd /src; \
     rm -rf runtime-host/crates/longhouse-catalog-core/src \
            runtime-host/crates/longhouse-catalogd/src \
@@ -256,6 +255,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
            runtime-host/crates/longhouse-pack/src \
            runtime-host/crates/longhouse-search-core/src \
            runtime-host/crates/longhouse-searchd/src
+# One cargo invocation for every binary: a second one selects features differently and recompiles all of our crates.
 COPY runtime-host/crates/ runtime-host/crates/
 COPY config/tool-tiers.json config/speed-slos.toml config/
 # The input router compiles in which slash commands run mid-turn.
@@ -267,11 +267,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     find runtime-host -type f \( -name '*.rs' -o -name Cargo.toml \) -exec touch {} + \
     && cd runtime-host \
     && CARGO_TARGET_DIR=/src/target-rh cargo build \
-        --locked --profile ci -p longhouse-runtime --features local-embedder \
-        --bin longhouse-server \
-    && CARGO_TARGET_DIR=/src/target-rh cargo build \
         --locked --profile ci \
-        --bin longhouse-searchd --bin longhouse-catalogd --bin longhouse-pack --bin longhouse-compact \
+        -p longhouse-runtime -p longhouse-searchd -p longhouse-catalogd -p longhouse-pack \
+        --features longhouse-runtime/local-embedder \
+        --bin longhouse-server --bin longhouse-searchd --bin longhouse-catalogd \
+        --bin longhouse-pack --bin longhouse-compact \
     && install -D -m 0755 /src/target-rh/ci/longhouse-server /out/longhouse-server \
     && install -D -m 0755 /src/target-rh/ci/longhouse-searchd /out/longhouse-searchd \
     && install -D -m 0755 /src/target-rh/ci/longhouse-catalogd /out/longhouse-catalogd \
