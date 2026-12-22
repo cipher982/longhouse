@@ -65,6 +65,12 @@ const UNMANAGED_REFRESH_BUDGET: Duration = Duration::from_secs(10);
 
 /// The last idle hook can outlive its terminal. Check the recorded process
 /// identity at dispatch, including its start key so a reused PID cannot block a turn.
+///
+/// A Console process this Machine Agent runs is never "a terminal", whatever a
+/// hook recorded about it: the turn goes to that process, not to a second
+/// writer. On 2026-12-21 an engine update changed how hooks find their owner,
+/// parked processes from before it reported themselves unmanaged, and every
+/// follow-up to them was refused.
 pub(crate) fn ensure_writer_gone(
     db_path: &Path,
     provider: &str,
@@ -82,6 +88,11 @@ pub(crate) fn ensure_writer_gone(
         )
         .optional()?;
     if let Some((pid, key)) = binding {
+        if crate::console_lifecycle::lookup(provider, native_id)
+            .is_some_and(|invocation| invocation.process_identity().0 == pid)
+        {
+            return Ok(());
+        }
         match inspect_process_fact(pid) {
             ProcessFactLookup::Present(fact)
                 if fact.lstart == key
@@ -1530,5 +1541,92 @@ mod tests {
     fn lstart_parses_current_year() {
         let parsed = parse_lstart("Mon Apr 27 10:15:23 2026").unwrap();
         assert_eq!(parsed.date_naive().to_string(), "2026-04-27");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_console_process_this_agent_runs_is_not_a_terminal_that_blocks_its_own_turn() {
+        use crate::console_lifecycle::{
+            register, unregister, ConsoleInput, ConsoleInvocation, InputFuture, TurnBinding,
+            TurnOrigin,
+        };
+        use crate::process_identity::{inspect_process_fact, ProcessFactLookup};
+        use std::os::unix::process::CommandExt;
+
+        struct NoInput;
+        impl ConsoleInput for NoInput {
+            fn send_input<'a>(&'a self, _: &'a str, _: &'a [PathBuf]) -> InputFuture<'a> {
+                Box::pin(async { Ok(()) })
+            }
+            fn close_input(&self) -> InputFuture<'_> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+        struct Reaped(std::process::Child);
+        impl Drop for Reaped {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("agent.db");
+        let conn = crate::state::db::open_db(Some(&db)).unwrap();
+        let claude = Reaped(
+            std::process::Command::new("/bin/sleep")
+                .arg0("claude")
+                .arg("60")
+                .spawn()
+                .unwrap(),
+        );
+        let pid = claude.0.id();
+        let ProcessFactLookup::Present(fact) = inspect_process_fact(pid) else {
+            panic!("the fixture process must be observable");
+        };
+        let native = uuid::Uuid::new_v4().to_string();
+        UnmanagedProcessBindingStore::new(&conn)
+            .record(
+                &crate::state::unmanaged_process_binding::UnmanagedProcessBindingSignal {
+                    provider: "claude".into(),
+                    provider_session_id: native.clone(),
+                    source_path: None,
+                    pid,
+                    process_start_time: fact.start_time.unwrap(),
+                    process_start_time_key: fact.lstart,
+                    cwd: None,
+                    observed_at: Utc::now(),
+                },
+            )
+            .unwrap();
+        let invocation = |pid: u32| {
+            std::sync::Arc::new(ConsoleInvocation::new(
+                "claude",
+                native.clone(),
+                format!("launch-{native}"),
+                pid,
+                1,
+                TurnBinding {
+                    run_id: "run".into(),
+                    turn_id: None,
+                    client_request_id: None,
+                    origin: TurnOrigin::User,
+                },
+                std::sync::Arc::new(NoInput),
+            ))
+        };
+
+        let refused = ensure_writer_gone(&db, "claude", &native).unwrap_err();
+        assert!(refused.to_string().contains("open in a terminal"));
+
+        // Another live process still blocks a conversation Console also runs.
+        register(invocation(1)).unwrap();
+        assert!(ensure_writer_gone(&db, "claude", &native).is_err());
+        unregister(&format!("launch-{native}"));
+
+        register(invocation(pid)).unwrap();
+        let own = ensure_writer_gone(&db, "claude", &native);
+        unregister(&format!("launch-{native}"));
+        own.unwrap();
     }
 }
