@@ -468,17 +468,16 @@ def _raises(call):
 
 
 def test_verification_names_missing_assets_and_unnotarized_builds() -> None:
-    assets = ["longhouse-engine-darwin-arm64", "longhouse-engine-linux-x64",
-              "longhouse-catalogd-darwin-arm64", "longhouse-catalogd-linux-x64", "longhouse-searchd-darwin-arm64",
-              "longhouse-searchd-linux-x64", "longhouse-runtime-darwin-arm64.tar.gz",
-              "longhouse-runtime-linux-x64.tar.gz", "longhouse-runtime-linux-arm64.tar.gz",
-              "Longhouse-macos-arm64.dmg", "local-runtime-macos-packaging.json",
-              "local-runtime-checksums.txt", "local-runtime-checksums.txt.sig"]
+    targets = ("darwin-arm64", "linux-x64", "linux-arm64")
+    assets = [f"longhouse{part}-{target}{suffix}" for target in targets for part, suffix in (
+        ("", ""), ("-engine", ""), ("-catalogd", ""), ("-searchd", ""), ("-sqlite3", ""), ("-runtime", ".tar.gz"))]
+    assets += ["Longhouse-macos-arm64.dmg", "local-runtime-macos-packaging.json",
+               "local-runtime-checksums.txt", "local-runtime-checksums.txt.sig"]
     assert cr.missing_assets("v0.1.2", assets) == []
     # Legacy releases still carry a wheel; an extra asset does not block native verification.
     assert cr.missing_assets("v0.1.2", [*assets, "longhouse-0.1.2-py3-none-any.whl"]) == []
     assert cr.missing_assets("v0.1.2", [a for a in assets if "catalogd" not in a]) == [
-        "longhouse-catalogd-darwin-arm64", "longhouse-catalogd-linux-x64"]
+        "longhouse-catalogd-darwin-arm64", "longhouse-catalogd-linux-x64", "longhouse-catalogd-linux-arm64"]
     assert cr.missing_assets("v0.1.3", [a for a in assets if a != "longhouse-runtime-linux-x64.tar.gz"]) == [
         "longhouse-runtime-linux-x64.tar.gz"]
     assert cr.missing_assets("v0.1.2", assets[:-1]) == ["local-runtime-checksums.txt.sig"]
@@ -553,7 +552,7 @@ def test_the_pre_release_gate_is_the_one_the_laptop_release_used() -> None:
 
 
 def test_release_builds_stamp_the_tags_version_after_the_identity() -> None:
-    name, count = "local-runtime-release.yml", 3
+    name, count = "local-runtime-release.yml", 2
     text = (ROOT / ".github" / "workflows" / name).read_text()
     assert text.count('stamp_release_version.py "$RELEASE_TAG"') == count, name
     for identity, stamp in zip(re.finditer("generate_build_identity.py", text), re.finditer("stamp_release_version.py", text)):
@@ -636,10 +635,10 @@ def test_the_release_workflows_never_upload_to_a_published_release() -> None:
     assert "verify-install-from-release" not in runtime
     sign = runtime[runtime.index("  sign-checksums:"):]
     assert "runs-on: ubuntu-latest" in sign and "environment: release-signing" in sign
-    assert "secrets.RELEASE_SIGNING_KEY" in sign and "sha256sum --strict --check" in sign
-    # Every listed binary needs this tag's build provenance from this workflow before anything is signed.
+    assert "secrets.RELEASE_SIGNING_KEY" in sign and "sha256sum *" in sign
+    # Every attached file needs this tag's build provenance from this workflow before anything is signed.
     assert "gh attestation verify" in sign and "local-runtime-release.yml" in sign and 'refs/tags/$RELEASE_TAG' in sign
-    assert sign.index("gh attestation verify") < sign.index("openssl dgst -sha256 -sign")
+    assert sign.index("gh attestation verify") < sign.index("sha256sum *") < sign.index("openssl dgst -sha256 -sign")
     assert "printf 'longhouse release %s\\n' \"$RELEASE_TAG\"" in sign
 
 

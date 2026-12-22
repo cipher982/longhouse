@@ -319,12 +319,14 @@ jobs:
     if: github.repository == 'cipher982/longhouse'
     timeout-minutes: 60
     env:
+      # The admin token is on the two steps that use it: this job runs vendor install scripts.
       CONTROL_PLANE_URL: ${{ vars.HOSTED_CANARY_CONTROL_PLANE_URL }}
-      CONTROL_PLANE_ADMIN_TOKEN: ${{ secrets.HOSTED_CANARY_CONTROL_PLANE_ADMIN_TOKEN }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Resolve the canary tenant and mint a device token
+        env:
+          CONTROL_PLANE_ADMIN_TOKEN: ${{ secrets.HOSTED_CANARY_CONTROL_PLANE_ADMIN_TOKEN }}
         run: |
           set -euo pipefail
           sub="$(python3 scripts/ops/canary_tenant.py resolve --default '${{ vars.HOSTED_CANARY_SUBDOMAIN }}')"
@@ -700,6 +702,8 @@ jobs:
       - name: Revoke the device token
         if: always() && env.LONGHOUSE_MACHINE_TOKEN_ID != ''
         continue-on-error: true
+        env:
+          CONTROL_PLANE_ADMIN_TOKEN: ${{ secrets.HOSTED_CANARY_CONTROL_PLANE_ADMIN_TOKEN }}
         run: python3 scripts/ops/canary_tenant.py revoke --subdomain "$INSTANCE_SUBDOMAIN" --token-id "$LONGHOUSE_MACHINE_TOKEN_ID"
       - name: Remove owned fixture state
         if: always()
@@ -845,7 +849,8 @@ jobs:
     # but never pushes to main.
     needs: [detect, suite, live]
     if: always() && needs.detect.outputs.changed == 'true' && github.repository == 'cipher982/longhouse'
-    runs-on: ci-browser
+    # Hosted: the lanes that just ran the vendors' newest packages must not see a token that can push.
+    runs-on: ubuntu-latest
     permissions:
       contents: write
       actions: write

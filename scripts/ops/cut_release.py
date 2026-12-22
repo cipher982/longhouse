@@ -92,12 +92,21 @@ UPGRADE_CHECK = ("verify-machine-upgrade.yml", MAC_WAIT, ("to_tag={v}",))
 # This release's engine against the oldest server still serving users.
 COMPAT_CHECK = ("verify-engine-compat.yml", 90 * 60, ("to_tag={v}",))
 REQUIRED_ASSETS = (
+    "longhouse-darwin-arm64",
+    "longhouse-linux-x64",
+    "longhouse-linux-arm64",
     "longhouse-engine-darwin-arm64",
     "longhouse-engine-linux-x64",
+    "longhouse-engine-linux-arm64",
     "longhouse-catalogd-darwin-arm64",
     "longhouse-catalogd-linux-x64",
+    "longhouse-catalogd-linux-arm64",
     "longhouse-searchd-darwin-arm64",
     "longhouse-searchd-linux-x64",
+    "longhouse-searchd-linux-arm64",
+    "longhouse-sqlite3-darwin-arm64",
+    "longhouse-sqlite3-linux-x64",
+    "longhouse-sqlite3-linux-arm64",
     "longhouse-runtime-darwin-arm64.tar.gz",
     "longhouse-runtime-linux-x64.tar.gz",
     "longhouse-runtime-linux-arm64.tar.gz",

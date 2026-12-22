@@ -76,7 +76,8 @@ concurrency:
 jobs:
   plan:
     name: Plan
-    runs-on: ci-gate
+    # Hosted, like the build: this run's token can push to main and cut a release.
+    runs-on: ubuntu-latest
     if: github.repository == 'cipher982/longhouse'
     timeout-minutes: 10
     outputs:
@@ -116,9 +117,10 @@ jobs:
     name: Release ${{ needs.plan.outputs.version }}
     needs: plan
     if: needs.plan.outputs.go == 'true'
-    runs-on: ci-gate
-    # Gates wait up to 2 h, Apple notarization up to 5.5 h.
-    timeout-minutes: 720
+    runs-on: ubuntu-latest
+    # A hosted job ends at 6 h. Gates wait up to 2 h and a build takes minutes; if Apple's notarization
+    # outlasts the rest, rerun the job and it resumes the same release.
+    timeout-minutes: 355
     env:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.plan.outputs.version }}

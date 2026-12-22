@@ -42,14 +42,8 @@ def main() -> int:
         asset = f"longhouse-runtime-{target}.tar.gz"
         if asset not in cut_release:
             problems.append(f"cut_release.py does not require {asset}")
-        if asset not in release_workflow:
-            problems.append(f"local-runtime-release.yml does not attach {asset}")
     if "package-runtime-host.sh" not in release_workflow:
         problems.append("local-runtime-release.yml does not use package-runtime-host.sh")
-    if 'case "$name" in local-runtime-checksums.txt | *.whl) continue ;; esac' in release_workflow:
-        problems.append("local-runtime-release.yml still exempts legacy wheels from the unmatched-asset warning")
-    if 'case "$name" in local-runtime-checksums.txt) continue ;; esac' not in release_workflow:
-        problems.append("local-runtime-release.yml does not warn about unmatched attached release assets")
     if "longhouse-runtime-${target}.tar.gz" not in install:
         problems.append("install.sh does not fetch the per-target Runtime Host archive")
     if "uv tool install" in install:

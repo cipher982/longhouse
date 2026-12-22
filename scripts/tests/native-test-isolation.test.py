@@ -129,7 +129,11 @@ class NoHostedRunnerTests(unittest.TestCase):
     HOSTED_RUNNER_JOBS = {
         "verify-machine-upgrade.yml": None,
         "pull-request.yml": None,
-        "local-runtime-release.yml": {"sign-checksums", "build-macos"},
+        # A release is built, cut and signed only on hosted runners: the self-hosted lanes run third-party
+        # packages, and neither a build cache nor a token that can push may sit beside them (2026-12-21).
+        "local-runtime-release.yml": None,
+        "cut-release.yml": None,
+        "provider-nightly.yml": {"bump"},
         "contract-first-ci.yml": {"ios-tests"},
         "launch-gate.yml": {
             "installer-smoke",
@@ -166,6 +170,15 @@ class NoHostedRunnerTests(unittest.TestCase):
                 if "macos-" in code or "ubuntu-" in code or "windows-" in code:
                     offenders.append(f"{workflow.name}:{number}: {line.strip()}")
         self.assertEqual(offenders, [])
+
+    def test_a_release_never_touches_a_self_hosted_runner(self):
+        for name in ("local-runtime-release.yml", "cut-release.yml"):
+            workflow = (ROOT / ".github/workflows" / name).read_text()
+            runners = re.findall(r"(?:runs-on|runner): *([\w.-]+)", workflow)
+            self.assertTrue(runners, name)
+            for runner in runners:
+                self.assertRegex(runner, r"^(ubuntu|macos)-", name)
+        self.assertIn("--deny-self-hosted-runners", (ROOT / ".github/workflows/local-runtime-release.yml").read_text())
 
     def test_the_bench_lock_wrapper_only_locks_on_wisp(self):
         wrapper = ROOT / "scripts/ci/with-bench-lock.sh"

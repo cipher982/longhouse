@@ -67,11 +67,12 @@ What the run does (steps and reasons in `scripts/ops/cut_release.py`):
    for hours.
 3. **Tag and release.** Pushes the tag, creates the GitHub release as a
    draft, and dispatches `local-runtime-release.yml` (engine and CLI binaries,
-   runtime daemons and archive, signed and notarized DMG, built, signed and
-   notarized on a GitHub-hosted arm64 Mac) on the tag. It attaches its assets to
-   the draft. The last job, `sign-checksums`, checks every binary against
-   `local-runtime-checksums.txt` and signs it with the release key
-   (`local-runtime-checksums.txt.sig`).
+   runtime daemons and archive, signed and notarized DMG) on the tag. Every job
+   runs on a GitHub-hosted machine, never on the self-hosted lanes, which run
+   third-party packages. Each build attests its files and attaches them to the
+   draft. The last job, `sign-checksums`, checks that every attached file has
+   that attestation, writes `local-runtime-checksums.txt` and signs it with the
+   release key (`local-runtime-checksums.txt.sig`).
 4. **Verify and publish.** Every expected asset is on the release, the
    checksums signature verifies against `config/release-signing-public-key.pem`
    and both notarization fields read `notarized`; only then is the draft
@@ -96,8 +97,8 @@ key, whose public half each of them pins (canonical copy
 `config/release-signing-public-key.pem`). The key signs the
 line `longhouse release vX.Y.Z` and then the checksums, so a signature is valid
 for its own tag only: one release's manifest and signature attached to another
-tag are refused. `sign-checksums` signs only after every binary in the manifest
-carries that tag's build-provenance attestation from `local-runtime-release.yml`. The private key is
+tag are refused. `sign-checksums` signs only after every attached file carries that tag's
+build-provenance attestation from `local-runtime-release.yml` on a GitHub-hosted runner. The private key is
 the `RELEASE_SIGNING_KEY` secret of the `release-signing` environment (`v*` tags
 only), read only by `sign-checksums` on a GitHub-hosted runner; its backup is
 Infisical `ops-infra/prod` `LONGHOUSE_RELEASE_SIGNING_KEY`. To rotate it, change
