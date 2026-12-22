@@ -2345,6 +2345,7 @@ pub async fn agents_patch_session_config_handler(
 async fn patch_session_preferences_impl(
     state: AppState,
     owner_id: i64,
+    can_reopen: bool,
     session_id: String,
     body: Value,
 ) -> Response {
@@ -2359,6 +2360,14 @@ async fn patch_session_preferences_impl(
         );
     };
     let done = obj.get("done").and_then(Value::as_bool);
+    // Neither a machine bearer token on the timeline nor the agent API
+    // may reopen a finished session to deliver more automated input.
+    if done == Some(false) && !can_reopen {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "Only the owner can reopen this session from the timeline.",
+        );
+    }
     let read_through_val = obj.get("read_through").filter(|v| !v.is_null());
     let done_through_val = obj.get("done_through").filter(|v| !v.is_null());
     let hidden = obj.get("hidden").and_then(Value::as_bool);
@@ -2482,15 +2491,22 @@ pub async fn timeline_patch_session_preferences_handler(
     Path(session_id): Path<String>,
     req: Request,
 ) -> Response {
-    let owner_id = match authorize_browser(req.headers(), &state).await {
-        Ok(id) => id,
+    let caller = match crate::routes_auth::authenticate_user(req.headers(), &state).await {
+        Ok(caller) => caller,
         Err(resp) => return resp,
     };
     let body = match parse_json_body(req, 64 * 1024).await {
         Ok(v) => v,
         Err(r) => return r,
     };
-    patch_session_preferences_impl(state, owner_id, session_id, body).await
+    patch_session_preferences_impl(
+        state,
+        caller.owner_id,
+        caller.device_credential.is_none(),
+        session_id,
+        body,
+    )
+    .await
 }
 
 pub async fn agents_patch_session_preferences_handler(
@@ -2506,15 +2522,7 @@ pub async fn agents_patch_session_preferences_handler(
         Ok(v) => v,
         Err(r) => return r,
     };
-    // A machine that hit the Done fence cannot clear it and send again.
-    // Human clients reopen through the authenticated timeline route.
-    if body.get("done").and_then(Value::as_bool) == Some(false) {
-        return json_err(
-            StatusCode::FORBIDDEN,
-            "Only the owner can reopen this session from the timeline.",
-        );
-    }
-    patch_session_preferences_impl(state, principal.owner_id, session_id, body).await
+    patch_session_preferences_impl(state, principal.owner_id, false, session_id, body).await
 }
 
 fn shlex_quote(arg: &str) -> String {

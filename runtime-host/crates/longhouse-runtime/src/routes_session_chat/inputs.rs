@@ -18,13 +18,13 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::http_util::{json_err, str_field};
-use crate::routes_auth::authenticate_user;
+use crate::routes_auth::{authenticate_user, AuthenticatedCaller};
 use crate::transcript_render::{input_origins_by_event, served_event_id};
 use crate::AppState;
 
 use super::attachments::{
     delete_uploads_for_receipt, parse_multipart_input, store_uploads_for_receipt,
-    validate_uploaded_attachments, InputUploads,
+    validate_uploaded_attachments, InputUpload, InputUploads,
 };
 use super::input_drain::{finish_delivered, finish_receipt, schedule_release_after_send};
 use super::{
@@ -1833,19 +1833,7 @@ pub async fn create_session_input_handler(
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    let session = match load_owned_session(&state, &session_id, caller.owner_id).await {
-        Ok(s) => s,
-        Err(resp) => return resp,
-    };
-    if let Err(resp) = caller
-        .machine_scope()
-        .allow(session.device_id.as_deref(), "send input")
-    {
-        return resp;
-    }
-    let resp = handle_unified_session_input(&state, &session, caller.owner_id, &req, None).await;
-    stamp_owner_input_soon(&state, &session.id, caller.owner_id);
-    resp
+    submit_authenticated_input(&state, &session_id, &caller, req, None).await
 }
 
 /// `POST /api/agents/sessions/{session_id}/input`
@@ -1999,18 +1987,6 @@ pub async fn create_session_input_multipart_handler(
         );
     }
 
-    let session = match load_owned_session(&state, &session_id, caller.owner_id).await {
-        Ok(s) => s,
-        Err(resp) => return resp,
-    };
-    if let Err(resp) = caller
-        .machine_scope()
-        .allow(session.device_id.as_deref(), "send input")
-    {
-        return resp;
-    }
-
-    let uploads = InputUploads::build(&text, &intent, parsed.files);
     let model = parsed.fields.get("model").cloned();
     let effort = parsed.fields.get("effort").cloned();
     let req = NormalizedInputRequest {
@@ -2025,9 +2001,42 @@ pub async fn create_session_input_multipart_handler(
         automated: false,
     };
 
+    submit_authenticated_input(&state, &session_id, &caller, req, Some(parsed.files)).await
+}
+
+// Browser endpoints also take a machine bearer token. Only a signed-in owner
+// can reset the unattended input count, regardless of the URL or body format.
+async fn submit_authenticated_input(
+    state: &AppState,
+    session_id: &str,
+    caller: &AuthenticatedCaller,
+    mut req: NormalizedInputRequest,
+    files: Option<Vec<InputUpload>>,
+) -> Response {
+    let session = match load_owned_session(state, session_id, caller.owner_id).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = caller
+        .machine_scope()
+        .allow(session.device_id.as_deref(), "send input")
+    {
+        return resp;
+    }
+    if let Some(device) = &caller.device_credential {
+        req.automated = true;
+        req.text = wrap_automated_input_text(&req.text, &format!("device:{}", device.device_id));
+        if let Err(msg) = validate_session_input_utf8_size(&req.text) {
+            return json_err(StatusCode::UNPROCESSABLE_ENTITY, msg);
+        }
+    }
+    let uploads = files.map(|files| InputUploads::build(&req.text, &req.intent, files));
     let resp =
-        handle_unified_session_input(&state, &session, caller.owner_id, &req, Some(&uploads)).await;
-    stamp_owner_input_soon(&state, &session.id, caller.owner_id);
+        handle_unified_session_input(state, &session, caller.owner_id, &req, uploads.as_ref())
+            .await;
+    if !req.automated && resp.status().is_success() {
+        stamp_owner_input_soon(state, &session.id, caller.owner_id);
+    }
     resp
 }
 
@@ -2564,8 +2573,14 @@ pub async fn send_to_live_session_handler(
     {
         return resp;
     }
+    if let Some(device) = &caller.device_credential {
+        let source = format!("device:{}", device.device_id);
+        return send_automated_live(&state, caller.owner_id, &session, body, &source).await;
+    }
     let resp = send_live_impl(&state, caller.owner_id, &session, body, false).await;
-    stamp_owner_input_soon(&state, &session.id, caller.owner_id);
+    if resp.status().is_success() {
+        stamp_owner_input_soon(&state, &session.id, caller.owner_id);
+    }
     resp
 }
 
@@ -2574,7 +2589,7 @@ pub async fn send_to_live_session_agents_handler(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
     headers: HeaderMap,
-    Json(mut body): Json<SessionMessageRequest>,
+    Json(body): Json<SessionMessageRequest>,
 ) -> Response {
     let principal = match verify_device_agents_caller(&headers, &state).await {
         Ok(p) => p,
@@ -2590,14 +2605,24 @@ pub async fn send_to_live_session_agents_handler(
     {
         return resp;
     }
-    if let Err(resp) = require_agent_session_open_for_input(&session) {
+    let source = resolve_automated_input_source(body.source.as_deref(), &headers, &principal);
+    send_automated_live(&state, principal.owner_id, &session, body, &source).await
+}
+
+async fn send_automated_live(
+    state: &AppState,
+    owner_id: i64,
+    session: &LoadedSession,
+    mut body: SessionMessageRequest,
+    source: &str,
+) -> Response {
+    if let Err(resp) = require_agent_session_open_for_input(session) {
         return resp;
     }
     if !body.message.is_empty() {
-        let source = resolve_automated_input_source(body.source.as_deref(), &headers, &principal);
-        body.message = wrap_automated_input_text(&body.message, &source);
+        body.message = wrap_automated_input_text(&body.message, source);
     }
-    send_live_impl(&state, principal.owner_id, &session, body, true).await
+    send_live_impl(state, owner_id, session, body, true).await
 }
 
 pub(super) async fn interrupt_live_impl(

@@ -1364,6 +1364,56 @@ mod tests {
         assert_eq!(status, StatusCode::CREATED, "{created}");
         let session_on_b = created["session_id"].as_str().unwrap().to_string();
 
+        // Even on its own machine a device token stays automated on the
+        // browser URLs. It cannot reopen Done, send to it, or claim a human
+        // sent input just by changing headers or attaching a file.
+        let (status, other) = send(
+            "POST".into(),
+            "/api/sessions/console".into(),
+            mint("mac-b").await,
+            json!({"device_id": "mac-b", "provider": "claude", "cwd": "/tmp"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{other}");
+        let done = other["session_id"].as_str().unwrap();
+        let (status, result) = send(
+            "PATCH".into(),
+            format!("/api/agents/sessions/{done}/preferences"),
+            mint("mac-b").await,
+            json!({"done": true}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        for namespace in ["timeline", "agents"] {
+            let (status, result) = send(
+                "PATCH".into(),
+                format!("/api/{namespace}/sessions/{done}/preferences"),
+                mint("mac-b").await,
+                json!({"done": false}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{namespace} {result}");
+        }
+        for (endpoint, body) in [
+            ("input", json!({"text": "test", "client_request_id": "device-json"})),
+            ("inputs-multipart", Value::String(
+                "--b\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\ntest\r\n\
+                 --b\r\nContent-Disposition: form-data; name=\"client_request_id\"\r\n\r\ndevice-file\r\n\
+                 --b\r\nContent-Disposition: form-data; name=\"attachments\"; filename=\"a.gif\"\r\n\
+                 Content-Type: image/gif\r\n\r\nGIF89a\r\n--b--\r\n".into())),
+            ("send-live", json!({"message": "test"})),
+        ] {
+            let (status, result) = send(
+                "POST".into(),
+                format!("/api/sessions/{done}/{endpoint}"),
+                mint("mac-b").await,
+                body,
+            ).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{endpoint} {result}");
+            assert_eq!(result["detail"]["code"], "session_done", "{endpoint} {result}");
+        }
+        assert!(commands_to_b.lock().unwrap().is_empty());
+
         // A turn is running on mac-b, so there is something to interrupt.
         let start_turn = send(
             "POST".into(),
