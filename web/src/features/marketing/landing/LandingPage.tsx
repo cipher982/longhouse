@@ -31,8 +31,8 @@ export default function LandingPage() {
   usePageMeta({
     title: pricingOnly ? "Pricing | Longhouse" : "Longhouse | Search and control coding sessions across machines",
     description: pricingOnly
-      ? "Start free during the alpha. Hosted costs $20 a month if you subscribe. Self-host for free."
-      : "Search Claude Code, Codex CLI, Cursor, OpenCode, Pi, Oh My Pi, Antigravity, and Grok Build sessions across machines. Control the ones you launch with Longhouse from your browser or phone. Self-host or try the free alpha.",
+      ? "Hosted costs $20/month starting at checkout. Self-hosting is free."
+      : "Search Claude Code, Codex CLI, Cursor, OpenCode, Pi, Oh My Pi, Antigravity, and Grok Build sessions across machines. Control the ones you launch with Longhouse from your browser or phone. Self-host for free or use Hosted for $20/month.",
   });
 
   // Auth only matters when it can redirect us to /timeline. When no redirect

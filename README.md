@@ -37,7 +37,7 @@ curl -fsSL https://get.longhouse.ai/install.sh | LONGHOUSE_URL='<your Longhouse 
 
 Replace `<your Longhouse address>` with your Runtime Host's address. It installs the native device pair (`longhouse` and `longhouse-engine`), asks what existing history to import, stores the Runtime Host address, opens a browser to approve this machine, and starts the Machine Agent. On macOS it also installs `Longhouse.app` into `/Applications` when the account can write there.
 
-**No Runtime Host yet?** Get a free hosted one during the alpha: sign up at https://longhouse.ai/signup, verify your email, and launch your free Longhouse from the dashboard. When it is ready, its address is `https://yourname.longhouse.ai`; run the installer above with it. To try the Rust server and web app locally, install the signed 0.1.105 release candidate. It includes both device commands.
+**Need a server?** Self-host for free or sign up for Hosted at https://longhouse.ai/signup. Verify your email, choose an address and subscribe for $20/month. We set up your workspace after checkout. Use its address, `https://yourname.longhouse.ai`, in the installer above. To try the Rust server and web app locally, install the signed 0.1.105 release candidate. It includes both device commands.
 
 ```bash
 curl -fsSL 'https://control.longhouse.ai/install.sh?ref=v0.1.105' | LONGHOUSE_INSTALL_VERSION=0.1.105 bash
@@ -98,7 +98,7 @@ longhouse-server config show --json
 
 ## Self-host on an always-on box
 
-A laptop Runtime Host stops when the laptop sleeps. For durability, run it on a VPS, homelab, or Mac mini and point your dev machines at it. Start free at https://longhouse.ai/signup. You can stay free during the alpha or subscribe to Hosted for $20 a month at https://longhouse.ai/dashboard?manage=1.
+A laptop Runtime Host stops when the laptop sleeps. For durability, run it on a VPS, homelab, or Mac mini and point your dev machines at it. Hosted costs $20/month from checkout at https://longhouse.ai/signup. Manage your subscription at https://longhouse.ai/dashboard?manage=1.
 
 On the always-on box:
 

@@ -179,12 +179,12 @@ describe("prerendered routes", () => {
     expect(html.indexOf('id="execution"')).toBeLessThan(html.indexOf("Search across agents"));
     expect(html).toContain('src="/images/landing/longhouse.webp');
     expect(html).not.toContain('src="/src/');
-    expect(html).toContain("Get started free");
+    expect(html).toContain("Get Hosted · $20/month");
     expect(html).toContain("https://longhouse.ai/signup");
     expect(html).toContain('<h2>How it works</h2>');
-    expect(html).toContain("Create your free account");
-    // A signup only sends a verification email; the user launches from the dashboard.
-    expect(html).toContain("verify your email and launch your workspace from the dashboard");
+    expect(html).toContain("Sign up for Hosted");
+    expect(html).toContain("verify your email and subscribe for $20/month");
+    expect(html).not.toMatch(/free alpha|free during|no card required|switch to paid/i);
     expect(html).toContain("Mac app (Apple silicon, macOS 14+)");
     expect(html).toContain("On your computer");
     expect(html).toContain("On your phone");

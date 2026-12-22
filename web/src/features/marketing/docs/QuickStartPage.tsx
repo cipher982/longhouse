@@ -19,13 +19,12 @@ export default function QuickStartPage() {
 
       <h2>0. Get a Longhouse address</h2>
       <p>
-        <a href={SIGNUP_URL}>Sign up for free</a>, verify your email and launch your
-        workspace at <code>yourname.longhouse.ai</code>. Then skip to step 1.
-        After you see your first session, you can stay free during the alpha or
-        open <a href={BILLING_URL}>Plan and billing</a> and choose <strong>Switch to paid</strong>.
-        Hosted costs $20 a month from the day you subscribe. You keep the same workspace.
+        <a href={SIGNUP_URL}>Sign up for Hosted</a>, verify your email and choose your
+        address at <code>yourname.longhouse.ai</code>. Pay $20 at checkout to start your
+        workspace, then skip to step 1. Your subscription renews monthly. You can cancel
+        in <a href={BILLING_URL}>Plan and billing</a>.
       </p>
-      <h3 id="self-host">Try the Runtime Host on Linux or macOS</h3>
+      <h3 id="self-host">Self-host for free on Linux or macOS</h3>
       <p>
         This example uses the signed 0.1.105 release candidate. It includes
         the Rust server, the web app and both device commands. If you already

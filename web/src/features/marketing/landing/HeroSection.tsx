@@ -22,7 +22,7 @@ export function HeroSection() {
                 surface: "landing", placement: "hero", plan: "hosted_starter",
               })}
             >
-              Get started free
+              Get Hosted · $20/month
             </a>
             <a href="#execution">How it works</a>
           </div>

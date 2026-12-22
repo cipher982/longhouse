@@ -54,7 +54,7 @@ const captions: Record<Edit | (typeof cards)[number], string[]> = {
   ],
   Source: [
     "Longhouse is an open source app for finding and continuing your coding sessions.",
-    "You can run Longhouse on your own server or try the free hosted alpha.",
+    "You can self-host Longhouse for free or subscribe to Hosted for twenty dollars a month.",
   ],
 };
 

@@ -15,7 +15,7 @@ describe("PricingSection", () => {
   it("sends hosted to signup and self-hosted to the server guide, as links that work before hydration", () => {
     render(<PricingSection />);
 
-    expect(card("Hosted").getByRole("link", { name: "Get started free" })).toHaveAttribute(
+    expect(card("Hosted").getByRole("link", { name: "Get Hosted" })).toHaveAttribute(
       "href",
       "https://longhouse.ai/signup",
     );
@@ -24,11 +24,13 @@ describe("PricingSection", () => {
       "href",
       "https://longhouse.ai/dashboard?manage=1",
     );
-    expect(card("Hosted").getByText("Switch to paid")).toBeInTheDocument();
+    expect(card("Hosted").getByText(/Pay \$20 at checkout/)).toBeInTheDocument();
+    expect(card("Hosted").queryByText(/free|alpha|switch to paid/i)).not.toBeInTheDocument();
     expect(card("Hosted").getByText(/access ends after the paid month/)).toBeInTheDocument();
     expect(card("Hosted").getByText(/6.25 GiB of storage/)).toBeInTheDocument();
     // The Mac app is a client; it cannot run the server the Self-Hosted card sells.
     const selfHost = card("Self-Hosted");
+    expect(selfHost.getByText("Free")).toBeInTheDocument();
     expect(selfHost.getByRole("link", { name: "Read the self-host guide" })).toHaveAttribute("href", "/docs/quickstart");
     expect(selfHost.queryByRole("link", { name: /Mac app/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button")).not.toBeInTheDocument();

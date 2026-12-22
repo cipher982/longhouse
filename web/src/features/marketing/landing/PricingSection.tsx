@@ -21,24 +21,22 @@ export function PricingSection({ standalone = false }: { standalone?: boolean })
   const tiers: PricingTier[] = [
     {
       name: "Hosted",
-      callout: "$20/month · Free to try during the alpha",
+      callout: "$20/month",
       description:
-        "Start free at yourname.longhouse.ai. No card required. We’ll email you before the alpha ends so you can subscribe or export your history.",
+        "Choose your address at yourname.longhouse.ai. Pay $20 at checkout and we’ll set up your workspace. Your subscription renews monthly.",
       features: [
-        "Launch your workspace and connect an Apple silicon Mac, Linux computer or Windows with WSL",
+        "Connect an Apple silicon Mac, Linux computer or Windows with WSL",
         "Choose what to upload. Press 2 at setup for new sessions only. Enter selects all history.",
         "6.25 GiB of storage per workspace, including up to 2.5 GiB of imported history",
         "Read your first session in the browser",
       ],
       note: (
         <>
-          Already have a workspace? Open <a href={BILLING_URL}>Plan and billing</a> and
-          choose <strong>Switch to paid</strong> to keep it after the alpha. Stripe charges
-          your card when you subscribe. If you cancel, access ends after the paid month,
-          even during the alpha. You have 30 days to resubscribe before we erase your data.
+          Cancel anytime in <a href={BILLING_URL}>Plan and billing</a>. Your access ends after the paid month.
+          You have 30 days to resubscribe before we erase your data.
         </>
       ),
-      ctaText: "Get started free",
+      ctaText: "Get Hosted",
       ctaHref: SIGNUP_URL,
       onCtaClick: () =>
         trackAcquisitionEvent("hosted_signup_click", {

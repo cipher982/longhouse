@@ -46,8 +46,8 @@ export function MachineSurfaceSection() {
           <p>
             <a href={SIGNUP_URL} onClick={() => trackAcquisitionEvent("hosted_signup_click", {
               surface: "landing", placement: "setup", plan: "hosted_starter",
-            })}>Create your free account</a>, verify your email and launch your workspace from the dashboard.
-            We’ll email you a setup link to open on your computer.
+            })}>Sign up for Hosted</a>, verify your email and subscribe for $20/month.
+            We’ll email setup instructions for your computer.
           </p>
           <p>
             Run the setup command or install the{" "}
