@@ -80,13 +80,21 @@ pub(super) async fn recover_all_console_turns(
         Ok(_) => {}
         Err(error) => tracing::warn!(%error, "Failed to reconcile OMP Console turn claims"),
     }
-    match crate::antigravity_acp::recover_antigravity_acp_turns_with_mode(
-        &config.machine_name,
-        config.db_path.clone(),
-        include_unrecorded_spawns,
-    )
-    .await
-    {
+    let agy_result = if include_unrecorded_spawns {
+        crate::antigravity_acp::recover_antigravity_acp_turns(
+            &config.machine_name,
+            config.db_path.clone(),
+        )
+        .await
+    } else {
+        crate::antigravity_acp::recover_antigravity_acp_turns_with_mode(
+            &config.machine_name,
+            config.db_path.clone(),
+            false,
+        )
+        .await
+    };
+    match agy_result {
         Ok(count) if count > 0 => {
             tracing::info!(count, "Recovered Antigravity Console turn monitors")
         }

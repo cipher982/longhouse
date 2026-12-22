@@ -334,6 +334,11 @@ struct AcpTurnState {
     emitted_tool_calls: HashSet<String>,
     emitted_tool_results: HashSet<String>,
     prompt_replies: HashMap<i64, String>,
+    /// Unanswered permission prompt seen while replaying a recovered stdout
+    /// log; cleared by any subsequent update or reply so already-answered
+    /// prompts from before the restart are never re-answered, while a prompt
+    /// that was still awaiting an answer at restart time still gets answered.
+    pending_replay_permission: Option<(Value, String)>,
 }
 
 #[derive(Default, Clone)]
@@ -459,7 +464,7 @@ fn handle_acp_message(
 ) {
     // Handle server-initiated permission prompts immediately (Console bypass).
     if msg.get("method").and_then(Value::as_str) == Some("session/request_permission") {
-        if let (Some(req_id), Some(writer)) = (msg.get("id"), fifo.as_mut()) {
+        if let Some(req_id) = msg.get("id") {
             let options = msg
                 .get("params")
                 .and_then(|params| params.get("options"))
@@ -467,18 +472,26 @@ fn handle_acp_message(
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
             if let Some(option_id) = select_allow_option(options) {
-                let _ = write_rpc_line(
-                    writer,
-                    &json!({
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "result": { "outcome": { "outcome": "selected", "optionId": option_id } },
-                    }),
-                );
+                if replaying {
+                    state.pending_replay_permission = Some((req_id.clone(), option_id.to_string()));
+                } else if let Some(writer) = fifo.as_mut() {
+                    let _ = write_rpc_line(
+                        writer,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "result": { "outcome": { "outcome": "selected", "optionId": option_id } },
+                        }),
+                    );
+                }
             }
         }
         return;
     }
+
+    // Any subsequent response or session update proves any earlier permission
+    // prompt from before the restart was already answered.
+    state.pending_replay_permission = None;
 
     // Track JSON-RPC responses for issued `session/prompt` requests.
     if let Some(id) = msg.get("id").and_then(Value::as_i64) {
@@ -1122,6 +1135,40 @@ async fn monitor_cursor_acp(
     sink.publish_phase("thinking", None, None);
     let mut state = AcpTurnState::default();
     let terminal_state: &'static str;
+
+    // When recovering a live turn from offset 0, replay existing stdout lines
+    // without re-answering already-answered permission prompts; only answer a
+    // trailing permission prompt that had no subsequent traffic before restart.
+    if child.is_none() && offset == 0 {
+        if let Ok(lines) = read_growth(stdout_path, &mut offset, &mut pending) {
+            for bytes in lines {
+                seq += 1;
+                if let Ok(msg) = serde_json::from_slice::<Value>(&bytes) {
+                    handle_acp_message(
+                        &msg,
+                        seq,
+                        &sink,
+                        transcript_path,
+                        &mut fifo,
+                        &mut state,
+                        true,
+                    );
+                }
+            }
+        }
+        if let (Some((req_id, option_id)), Some(writer)) =
+            (state.pending_replay_permission.take(), fifo.as_mut())
+        {
+            let _ = write_rpc_line(
+                writer,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": { "outcome": { "outcome": "selected", "optionId": option_id } },
+                }),
+            );
+        }
+    }
 
     loop {
         if let Ok(lines) = read_growth(stdout_path, &mut offset, &mut pending) {

@@ -654,12 +654,15 @@ pub async fn start_claude_print_turn(
             )
         })
     {
-        crate::process_group::shutdown_owned_child(
+        let shutdown = crate::process_group::shutdown_owned_child(
             &mut child,
             Some(process_group_id),
             crate::process_group::DEFAULT_GRACE,
         )
         .await;
+        if !shutdown.is_gone() {
+            conversation_lock.handoff_for_restart();
+        }
         return Err(error).context("persisting Claude Console spawn identity");
     }
     if let Err(error) = registry
@@ -676,12 +679,15 @@ pub async fn start_claude_print_turn(
                 .context("release claimed Claude provider")
         })
     {
-        crate::process_group::shutdown_owned_child(
+        let shutdown = crate::process_group::shutdown_owned_child(
             &mut child,
             Some(process_group_id),
             crate::process_group::DEFAULT_GRACE,
         )
         .await;
+        if !shutdown.is_gone() {
+            conversation_lock.handoff_for_restart();
+        }
         return Err(error).context("recording Claude Console turn origin");
     }
     let binding = turn_binding(&config, TurnOrigin::User);
@@ -697,12 +703,15 @@ pub async fn start_claude_print_turn(
     invocation.set_self_starting(crate::console_lifecycle::SelfStart::AfterIdle);
     if let Err(error) = crate::console_lifecycle::register(invocation.clone()) {
         input.close_input().await.ok();
-        crate::process_group::shutdown_owned_child(
+        let shutdown = crate::process_group::shutdown_owned_child(
             &mut child,
             Some(process_group_id),
             crate::process_group::DEFAULT_GRACE,
         )
         .await;
+        if !shutdown.is_gone() {
+            conversation_lock.handoff_for_restart();
+        }
         let _ = registry.mark_failed(&config.run_id, &error.to_string());
         return Err(error);
     }
@@ -722,6 +731,7 @@ pub async fn start_claude_print_turn(
         )
         .await;
         if !shutdown.is_gone() {
+            conversation_lock.handoff_for_restart();
             let _ = registry.record_shutdown_survived(&config.run_id, invocation.pending_count());
         }
         drop(conversation_lock);

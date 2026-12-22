@@ -1777,6 +1777,15 @@ async fn wait_until_not_responding(invocation: &ConsoleInvocation, wait: Duratio
     }
 }
 
+async fn wait_until_wake_finished(invocation: &ConsoleInvocation, wait: Duration) {
+    let deadline = tokio::time::Instant::now() + wait;
+    while invocation.state() == InvocationState::Responding
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 async fn start_new_codex_exec(config: CodexExecRunConfig) -> Result<CodexExecRunSummary> {
     let mut conversation_lock =
         crate::conversation_lock::ConversationLock::acquire_after_own_release(
@@ -1839,12 +1848,16 @@ async fn start_new_codex_exec(config: CodexExecRunConfig) -> Result<CodexExecRun
             )
         })
     {
-        let _ = shutdown_worker_process_group(&mut worker.child, worker.pgid).await;
+        if !shutdown_worker_process_group_verified(&mut worker.child, worker.pgid).await {
+            conversation_lock.handoff_for_restart();
+        }
         unregister_active_worker(Some(pid)).await;
         return Err(error);
     }
     if !register_active_worker(&worker, &launch_id).await {
-        shutdown_worker_process_group(&mut worker.child, worker.pgid).await?;
+        if !shutdown_worker_process_group_verified(&mut worker.child, worker.pgid).await {
+            conversation_lock.handoff_for_restart();
+        }
         unregister_active_worker(Some(pid)).await;
         anyhow::bail!("Codex Console worker rejected because the Machine Agent is shutting down");
     }
@@ -1864,7 +1877,9 @@ async fn start_new_codex_exec(config: CodexExecRunConfig) -> Result<CodexExecRun
     let runtime = match start_runtime_turn(&config) {
         Ok(runtime) => runtime,
         Err(error) => {
-            shutdown_worker_process_group(&mut worker.child, worker.pgid).await?;
+            if !shutdown_worker_process_group_verified(&mut worker.child, worker.pgid).await {
+                conversation_lock.handoff_for_restart();
+            }
             unregister_active_worker(worker.pid).await;
             return Err(error);
         }
@@ -1997,6 +2012,35 @@ async fn bind_codex_wake_turn(
     let is_user_turn = config.origin == "user";
     let input = codex_console_input(&invocation.launch_id)
         .context("parked Codex invocation has no app-server input channel")?;
+    if is_user_turn {
+        let changes_settings = {
+            let current_applied = input
+                .applied_settings
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            codex_request_changes_applied_settings(&current_applied, &config)
+        };
+        if changes_settings {
+            // Codex already started this native wake turn on the previous
+            // model/effort, and `turn/steer` cannot change them. Never steer
+            // the user's message into a wake running on the wrong config: wait
+            // briefly for the wake to finish so we can start a fresh turn with
+            // the requested settings, or refuse explicitly without killing the
+            // live wake.
+            wait_until_wake_finished(&invocation, PARK_WAIT).await;
+            return match invocation.state() {
+                InvocationState::Parked => adopt_parked_codex_turn(config, invocation).await,
+                InvocationState::Closed => {
+                    invocation.wait_stopped().await;
+                    crate::console_lifecycle::unregister(&invocation.launch_id);
+                    start_new_codex_exec(config).await
+                }
+                InvocationState::Responding => anyhow::bail!(
+                    "Cannot apply the requested model or reasoning effort while a Codex background wake turn is still running; retry once it finishes."
+                ),
+            };
+        }
+    }
     if invocation.pending_wake_id().as_deref() != Some(wake_id) {
         return if is_user_turn {
             retry_codex_user_after_wake_miss(config, invocation).await
@@ -2968,6 +3012,16 @@ async fn start_app_server_thread(
     ))
 }
 
+fn codex_request_changes_applied_settings(
+    applied_settings: &crate::console_rpc::AppliedSettings,
+    config: &CodexExecRunConfig,
+) -> bool {
+    let req_model = normalized_optional(&config.model);
+    let req_effort = normalized_optional(&config.effort).map(|effort| effort.to_ascii_lowercase());
+    applied_settings.model != crate::console_rpc::AppliedSetting::Known(req_model)
+        || applied_settings.effort != crate::console_rpc::AppliedSetting::Known(req_effort)
+}
+
 /// Resolve the wire `(model, effort)` to pass in Codex `turn/start`.
 ///
 /// Codex persists `model` and `effort` across subsequent turns on the same
@@ -3267,6 +3321,21 @@ async fn run_codex_invocation(
                     next_start_reply.take(),
                     next_starting.take(),
                     resumed_turn_id.take(),
+                    is_fresh_turn.then(|| {
+                        let req_model = req_model.clone();
+                        let req_effort = req_effort.clone();
+                        let shared = shared_applied_settings.clone();
+                        let run_dir = run_dir.map(Path::to_path_buf);
+                        Box::new(move || {
+                            let mut guard =
+                                shared.lock().unwrap_or_else(|error| error.into_inner());
+                            guard.model = crate::console_rpc::AppliedSetting::Known(req_model);
+                            guard.effort = crate::console_rpc::AppliedSetting::Known(req_effort);
+                            if let Some(dir) = run_dir.as_deref() {
+                                let _ = guard.save(dir);
+                            }
+                        }) as Box<dyn FnOnce() + Send>
+                    }),
                 )
                 .await?;
                 if is_fresh_turn {
@@ -3689,6 +3758,7 @@ async fn run_app_server_turn(
     mut start_reply: Option<tokio::sync::oneshot::Sender<std::result::Result<(), String>>>,
     starting: Option<ConsoleStartingGuard>,
     existing_turn_id: Option<String>,
+    mut on_turn_started: Option<Box<dyn FnOnce() + Send>>,
 ) -> Result<BoundarySource> {
     let starting_new_turn = existing_turn_id.is_none();
     rpc.checkpoint_for(&sink.run_id);
@@ -3804,7 +3874,14 @@ async fn run_app_server_turn(
         )
         .await;
         match json_string(&turn_response, &["turn", "id"]) {
-            Some(turn_id) => turn_id,
+            Some(turn_id) => {
+                // Persist the newly active model/effort as soon as `turn/start`
+                // is acknowledged so a daemon restart mid-turn never loses it.
+                if let Some(record_started) = on_turn_started.take() {
+                    record_started();
+                }
+                turn_id
+            }
             None => {
                 let error = anyhow::anyhow!("Codex app-server turn/start omitted turn.id");
                 if let Some(reply) = start_reply.take() {
@@ -4002,7 +4079,7 @@ fn retain_surviving_codex_invocation(launch_id: &str) {
     }
 }
 
-async fn shutdown_worker_process_group(child: &mut Child, pgid: Option<i32>) -> Result<()> {
+async fn shutdown_worker_process_group_verified(child: &mut Child, pgid: Option<i32>) -> bool {
     let outcome = crate::process_group::shutdown_owned_child(
         child,
         pgid,
@@ -4016,6 +4093,11 @@ async fn shutdown_worker_process_group(child: &mut Child, pgid: Option<i32>) -> 
             "Codex worker process group survived SIGKILL"
         );
     }
+    outcome.is_gone()
+}
+
+async fn shutdown_worker_process_group(child: &mut Child, pgid: Option<i32>) -> Result<()> {
+    let _ = shutdown_worker_process_group_verified(child, pgid).await;
     Ok(())
 }
 
@@ -6731,6 +6813,9 @@ for line in sys.stdin:
             stream.write("goal cleared\n")
         emit({"id": msg["id"], "result": {}})
     elif method == "turn/steer":
+        if scenario == "NativeWakeSlow":
+            with open(input_log, "a", encoding="utf-8") as stream:
+                stream.write("UNEXPECTED_STEER\n")
         assert msg["params"]["expectedTurnId"] == "B"
         emit({"id":msg["id"],"result":{}})
         emit({"method":"thread/goal/updated","params":{"goal":{"status":"complete"}}})
@@ -6761,6 +6846,11 @@ for line in sys.stdin:
         if scenario == "NativeWake" and list_count == 2:
             complete_item("exec-1")
             emit({"method":"turn/started","params":{"turn":{"id":"B","status":"inProgress"}}})
+            emit({"method":"turn/completed","params":{"turn":{"id":"B","status":"completed"}}})
+        if scenario == "NativeWakeSlow" and list_count == 2:
+            complete_item("exec-1")
+            emit({"method":"turn/started","params":{"turn":{"id":"B","status":"inProgress"}}})
+            time.sleep(0.35)
             emit({"method":"turn/completed","params":{"turn":{"id":"B","status":"completed"}}})
         if scenario == "WakePending" and list_count == 2:
             complete_item("exec-1")
@@ -8871,6 +8961,7 @@ elif method == "golden/bye":
                 None,
                 Some(starting),
                 None,
+                None,
             )
             .await
             .map(|_| Value::Null);
@@ -8981,6 +9072,7 @@ elif method == "turn/start":
                 &mut projection,
                 false,
                 std::time::Instant::now(),
+                None,
                 None,
                 None,
                 None,
@@ -9178,5 +9270,53 @@ for raw in sys.stdin:
             Some(value) => unsafe { std::env::set_var("CODEX_HOME", value) },
             None => unsafe { std::env::remove_var("CODEX_HOME") },
         }
+    }
+
+    #[tokio::test]
+    async fn codex_user_send_with_changed_model_during_pending_wake_never_steers_old_model() {
+        let _guard = crate::console_adapter::agent_state_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let _home = IsolatedLonghouseHome::set(&temp.path().join("longhouse"));
+        let (fake, log) = fake_app_server_for_scenario(temp.path(), "NativeWakeSlow");
+        let (url, mut received) = spawn_runtime_capture_server().await;
+
+        let mut turn1 = scenario_run_config(temp.path(), &url, &fake, "turn one");
+        turn1.model = Some("gpt-5.4-mini".to_string());
+        turn1.effort = Some("high".to_string());
+        let session_id = turn1.session_id.clone();
+        let thread_id = turn1.thread_id.clone();
+        claim_codex_test_run(&turn1);
+        let run1 = start_codex_exec_once(turn1).await.unwrap();
+        let mut events = Vec::new();
+        wait_for_captured_event(&mut received, &mut events, |event| {
+            event["kind"] == "wake_signal"
+        })
+        .await;
+
+        // While the native wake is actively running on `gpt-5.4-mini`/`high`,
+        // send a user turn asking for a DIFFERENT model (`gpt-5.4`). It must
+        // NEVER steer into the wake turn on `gpt-5.4-mini`; it waits for the
+        // wake to finish and runs as a fresh turn on `gpt-5.4`.
+        let mut turn2 = scenario_run_config(temp.path(), &url, &fake, "user changed model");
+        turn2.session_id = session_id;
+        turn2.thread_id = thread_id;
+        turn2.resume_thread_id = Some("provider-thread".to_string());
+        turn2.model = Some("gpt-5.4".to_string());
+        turn2.effort = Some("high".to_string());
+        claim_codex_test_run(&turn2);
+        let run2 = start_codex_exec_once(turn2).await.unwrap();
+        let final_terminal = wait_for_captured_event(&mut received, &mut events, |event| {
+            event["run_id"] == run2.run_id && event["kind"] == "terminal_signal"
+        })
+        .await;
+        assert_eq!(final_terminal["payload"]["terminal_state"], "run_completed");
+        assert_fake_process_group_gone(run1.process_group_id.unwrap()).await;
+        assert_fake_process_group_gone(run2.process_group_id.unwrap()).await;
+        let recorded = fs::read_to_string(log).unwrap();
+        assert!(
+            !recorded.contains("UNEXPECTED_STEER"),
+            "changed-model user send must never steer into a pending wake: {recorded}"
+        );
+        assert_eq!(recorded, "turn one\nuser changed model\n");
     }
 }

@@ -432,25 +432,19 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
     // Cold `--resume` on stock OMP restores the session file's last model and
     // thinking level when flags are omitted. When resuming with Default
     // (`None`), explicitly pass OMP's configured defaults from `config.yml`
-    // so the resumed turn never silently keeps the prior override.
+    // whenever configured so the resumed turn resets cleanly, while keeping
+    // `initial_settings` as `Known(None)` (not `Unknown`) so ordinary Default
+    // follow-ups on a config without a `:effort` suffix are never treated as
+    // an active explicit override.
     let (mut launch_model, mut launch_effort) = (initial_model.clone(), initial_effort.clone());
-    let mut initial_settings =
-        AppliedSettings::initial(initial_model.clone(), initial_effort.clone());
+    let initial_settings = AppliedSettings::initial(initial_model.clone(), initial_effort.clone());
     if session_file.is_some() && (launch_model.is_none() || launch_effort.is_none()) {
         let (default_model, default_effort) = crate::provider_models::configured_default("omp");
         if launch_model.is_none() {
-            if let Some(model) = default_model {
-                launch_model = Some(model);
-            } else {
-                initial_settings.model = AppliedSetting::Unknown;
-            }
+            launch_model = default_model;
         }
         if launch_effort.is_none() {
-            if let Some(effort) = default_effort {
-                launch_effort = Some(effort);
-            } else {
-                initial_settings.effort = AppliedSetting::Unknown;
-            }
+            launch_effort = default_effort;
         }
     }
     let _ = initial_settings.save(&run_dir);
@@ -498,6 +492,10 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
             return Err(error);
         }
     }
+    // Claim the monitor lease BEFORE spawn so a periodic recovery pass can
+    // never race between `mark_spawned_invocation` and `deliver_omp_turn` and
+    // treat this live start as an undelivered orphan.
+    let monitor = crate::turn_claims::register_monitor(&config.run_id);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -622,9 +620,6 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
         config.run_id.clone(),
         launch_id.clone(),
     ));
-    // This process owns the run from spawn: recovery and a replayed start
-    // see an active monitor, not an orphaned claim.
-    let monitor = crate::turn_claims::register_monitor(&config.run_id);
     let delivery = tokio::spawn(deliver_omp_turn(OmpDelivery {
         config,
         monitor,
@@ -882,10 +877,13 @@ async fn prepare_omp_delivery(
 async fn abandon_delivery(
     child: &mut Child,
     sink: &OmpPrintSink,
+    conversation_lock: &mut crate::conversation_lock::ConversationLock,
     fresh_source_reserved: bool,
     error: anyhow::Error,
 ) -> Result<OmpPrintRunSummary> {
-    let _ = cleanup_owned_child(child, &sink.run_id).await;
+    if !cleanup_owned_child(child, &sink.run_id).await {
+        conversation_lock.handoff_for_restart();
+    }
     if fresh_source_reserved {
         let _ = crate::managed_source_claim::release(&sink.session_id);
     }
@@ -926,11 +924,25 @@ async fn deliver_omp_turn(delivery: OmpDelivery) -> Result<OmpPrintRunSummary> {
     {
         Ok(ready) => ready,
         Err(error) => {
-            return abandon_delivery(&mut child, &sink, fresh_source_reserved, error).await;
+            return abandon_delivery(
+                &mut child,
+                &sink,
+                &mut conversation_lock,
+                fresh_source_reserved,
+                error,
+            )
+            .await;
         }
     };
     if let Err(error) = conversation_lock.bind_native(&ready.provider_thread_id) {
-        return abandon_delivery(&mut child, &sink, fresh_source_reserved, error).await;
+        return abandon_delivery(
+            &mut child,
+            &sink,
+            &mut conversation_lock,
+            fresh_source_reserved,
+            error,
+        )
+        .await;
     }
     let registry = match crate::turn_claims::default_registry().and_then(|registry| {
         registry.record_invocation_turn(&config.run_id, "user", false)?;
@@ -941,6 +953,7 @@ async fn deliver_omp_turn(delivery: OmpDelivery) -> Result<OmpPrintRunSummary> {
             return abandon_delivery(
                 &mut child,
                 &sink,
+                &mut conversation_lock,
                 fresh_source_reserved,
                 error.context("recording OMP Console turn origin"),
             )
@@ -964,7 +977,14 @@ async fn deliver_omp_turn(delivery: OmpDelivery) -> Result<OmpPrintRunSummary> {
         invocation.replace_pending(vec![async_work_placeholder_item()], vec![]);
     }
     if let Err(error) = crate::console_lifecycle::register(invocation.clone()) {
-        return abandon_delivery(&mut child, &sink, fresh_source_reserved, error).await;
+        return abandon_delivery(
+            &mut child,
+            &sink,
+            &mut conversation_lock,
+            fresh_source_reserved,
+            error,
+        )
+        .await;
     }
     // Not "thinking" yet: the monitor says so when OMP acknowledges the
     // prompt. The write has no stall clock: it holds no reply, and OMP taking
@@ -980,6 +1000,7 @@ async fn deliver_omp_turn(delivery: OmpDelivery) -> Result<OmpPrintRunSummary> {
         return abandon_delivery(
             &mut child,
             &sink,
+            &mut conversation_lock,
             fresh_source_reserved,
             error.context("writing the prompt to OMP"),
         )
@@ -1543,6 +1564,7 @@ async fn queue_responding_turn(
         let reason = if cleanup_verified {
             error.to_string()
         } else {
+            invocation.handoff_conversation_lock_for_restart();
             format!("{error}; OMP Console process-group cleanup was not verified")
         };
         settle_omp_invocation_turns(&invocation, &sink, "run_failed", &reason, None).await;
@@ -1567,6 +1589,7 @@ async fn queue_responding_turn(
         let reason = if cleanup_verified {
             format!("could not persist queued OMP invocation: {error}")
         } else {
+            invocation.handoff_conversation_lock_for_restart();
             format!(
                 "could not persist queued OMP invocation: {error}; process-group cleanup was not verified"
             )
@@ -1928,7 +1951,9 @@ async fn adopt_parked_turn(
             // caller loops and binds to the live run instead.
             return Err(error).context("parked OMP invocation changed state before the send");
         }
-        let _ = cleanup_live_claim(&config.run_id).await;
+        if !cleanup_live_claim(&config.run_id).await {
+            invocation.handoff_conversation_lock_for_restart();
+        }
         invocation.close_input().await.ok();
         settle_omp_invocation_turns(
             &invocation,
@@ -1988,7 +2013,9 @@ async fn bind_wake_turn(
             .await
         {
             invocation.close_input().await.ok();
-            let _ = cleanup_live_claim(&config.run_id).await;
+            if !cleanup_live_claim(&config.run_id).await {
+                invocation.handoff_conversation_lock_for_restart();
+            }
             settle_omp_invocation_turns(
                 &invocation,
                 &sink,
@@ -2646,6 +2673,7 @@ async fn monitor_omp_print(
             )
             .await;
             if !cleanup_verified {
+                invocation.handoff_conversation_lock_for_restart();
                 if let Ok(claims) = crate::turn_claims::default_registry() {
                     let binding = invocation.latest_turn();
                     let _ = claims
@@ -3428,6 +3456,7 @@ async fn fail_omp_invocation(
         error
     };
     if !cleanup_verified {
+        invocation.handoff_conversation_lock_for_restart();
         reason.push_str("; owned process-group cleanup was not verified");
     }
     settle_omp_invocation_turns(invocation, sink, terminal_state, &reason, exit_code).await;
@@ -10518,5 +10547,221 @@ for line in sys.stdin:
         );
         let _ = child.kill().await;
         let _ = child.wait().await;
+    }
+
+    #[tokio::test]
+    async fn omp_cold_resume_parked_default_followup_works_without_effort_suffix() {
+        let _guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let prev_home = std::env::var_os("LONGHOUSE_HOME");
+        let prev_user_home = std::env::var_os("HOME");
+        let user_home = temp.path().join("userhome");
+        std::fs::create_dir_all(user_home.join(".omp/agent")).unwrap();
+        // Shape matching real `~/.omp/agent/config.yml` without a `:effort` suffix.
+        std::fs::write(
+            user_home.join(".omp/agent/config.yml"),
+            "modelRoles:\n  default: anthropic/claude-opus-5-5\n",
+        )
+        .unwrap();
+        unsafe {
+            std::env::set_var("LONGHOUSE_HOME", temp.path().join("longhouse"));
+            std::env::set_var("HOME", &user_home);
+        }
+        struct RestoreEnv(Option<std::ffi::OsString>, Option<std::ffi::OsString>);
+        impl Drop for RestoreEnv {
+            fn drop(&mut self) {
+                unsafe {
+                    match &self.0 {
+                        Some(v) => std::env::set_var("LONGHOUSE_HOME", v),
+                        None => std::env::remove_var("LONGHOUSE_HOME"),
+                    }
+                    match &self.1 {
+                        Some(v) => std::env::set_var("HOME", v),
+                        None => std::env::remove_var("HOME"),
+                    }
+                }
+            }
+        }
+        let _restore = RestoreEnv(prev_home, prev_user_home);
+
+        let fake = temp.path().join("fake-omp");
+        write_fake_omp(&fake);
+        let session_dir = temp.path().join("omp-sessions");
+        let session_id = Uuid::new_v4().to_string();
+        let thread_id = Uuid::new_v4().to_string();
+        let registry = crate::turn_claims::default_registry().unwrap();
+
+        let make_cfg = |run_id: &str,
+                        prompt: &str,
+                        resume_id: Option<String>,
+                        resume_file: Option<PathBuf>,
+                        model: Option<&str>,
+                        effort: Option<&str>| OmpPrintRunConfig {
+            session_id: session_id.clone(),
+            thread_id: thread_id.clone(),
+            turn_id: None,
+            run_id: run_id.to_string(),
+            client_request_id: None,
+            cwd: temp.path().to_path_buf(),
+            omp_bin: fake.to_string_lossy().to_string(),
+            prompt: prompt.to_string(),
+            image_paths: Vec::new(),
+            model: model.map(str::to_string),
+            effort: effort.map(str::to_string),
+            profile: None,
+            session_dir: Some(session_dir.clone()),
+            resume_provider_thread_id: resume_id,
+            resume_session_file: resume_file,
+            origin: "user".to_string(),
+            wake_id: None,
+            invocation_id: None,
+            machine_name: "omp-resume-default-test".to_string(),
+            local_db_path: None,
+        };
+
+        let wait_claim = |run_id: String, expected_inv: &'static str| {
+            let reg = crate::turn_claims::default_registry().unwrap();
+            async move {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                loop {
+                    let claim = reg.read(&run_id).unwrap();
+                    if claim.state == "terminal"
+                        && claim.invocation_state.as_deref() == Some(expected_inv)
+                    {
+                        return claim;
+                    }
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "run {run_id} never reached {expected_inv}: {claim:?}"
+                    );
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            }
+        };
+
+        // Turn 1: fresh session with Default model/effort completes and closes.
+        let run1 = Uuid::new_v4().to_string();
+        registry
+            .claim(&run1, &session_id, &thread_id, None, None, "omp")
+            .unwrap();
+        let first = start_omp_print_turn(make_cfg(&run1, "scenario=plain", None, None, None, None))
+            .await
+            .unwrap();
+        let claim1 = wait_claim(run1.clone(), "closed").await;
+        crate::console_lifecycle::stop_test_monitor(&first.launch_id).await;
+        let native_id = claim1.provider_thread_id.clone().unwrap();
+        let session_file = PathBuf::from(claim1.source_path.clone().unwrap());
+
+        // Turn 2: cold resume with Default model/effort parks on background work.
+        let run2 = Uuid::new_v4().to_string();
+        registry
+            .claim(&run2, &session_id, &thread_id, None, None, "omp")
+            .unwrap();
+        let second = start_omp_print_turn(make_cfg(
+            &run2,
+            "scenario=user",
+            Some(native_id.clone()),
+            Some(session_file.clone()),
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+        wait_claim(run2.clone(), "parked").await;
+
+        // Turn 3: ordinary follow-up with Default model/effort on the parked
+        // resumed session must succeed even though config.yml has no `:effort`.
+        let run3 = Uuid::new_v4().to_string();
+        registry
+            .claim(&run3, &session_id, &thread_id, None, None, "omp")
+            .unwrap();
+        start_omp_print_turn(make_cfg(
+            &run3,
+            "scenario=keep-parked",
+            Some(native_id.clone()),
+            Some(session_file.clone()),
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+        wait_claim(run3.clone(), "parked").await;
+
+        // Turn 4: switching model while effort stays Default must also succeed
+        // and not leave effort as Unknown for Turn 5.
+        let run4 = Uuid::new_v4().to_string();
+        registry
+            .claim(&run4, &session_id, &thread_id, None, None, "omp")
+            .unwrap();
+        start_omp_print_turn(make_cfg(
+            &run4,
+            "scenario=keep-parked",
+            Some(native_id.clone()),
+            Some(session_file.clone()),
+            Some("openai/gpt-5.4"),
+            None,
+        ))
+        .await
+        .unwrap();
+        wait_claim(run4.clone(), "parked").await;
+
+        // Turn 5: setting an explicit effort works, then resetting back to
+        // Default refuses cleanly because no default effort is known.
+        let run5 = Uuid::new_v4().to_string();
+        registry
+            .claim(&run5, &session_id, &thread_id, None, None, "omp")
+            .unwrap();
+        start_omp_print_turn(make_cfg(
+            &run5,
+            "scenario=keep-parked",
+            Some(native_id.clone()),
+            Some(session_file.clone()),
+            Some("openai/gpt-5.4"),
+            Some("high"),
+        ))
+        .await
+        .unwrap();
+        wait_claim(run5.clone(), "parked").await;
+
+        let run6 = Uuid::new_v4().to_string();
+        registry
+            .claim(&run6, &session_id, &thread_id, None, None, "omp")
+            .unwrap();
+        let reset_err = start_omp_print_turn(make_cfg(
+            &run6,
+            "scenario=parked_reset_refused",
+            Some(native_id.clone()),
+            Some(session_file.clone()),
+            Some("openai/gpt-5.4"),
+            None,
+        ))
+        .await
+        .unwrap_err();
+        assert!(
+            format!("{reset_err:#}").contains("reasoning effort"),
+            "expected explicit refusal when resetting explicit effort without known default: {reset_err:#}"
+        );
+
+        let _ = crate::console_lifecycle::lookup("omp", &native_id)
+            .expect("parked OMP worker must stay live after reset refusal");
+
+        // Follow-up with explicit effort finishes cleanly on the same live worker.
+        let run7 = Uuid::new_v4().to_string();
+        registry
+            .claim(&run7, &session_id, &thread_id, None, None, "omp")
+            .unwrap();
+        let final_turn = start_omp_print_turn(make_cfg(
+            &run7,
+            "finish now",
+            Some(native_id.clone()),
+            Some(session_file.clone()),
+            Some("openai/gpt-5.4"),
+            Some("high"),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(final_turn.pid, second.pid);
+        wait_claim(run7, "closed").await;
+        crate::console_lifecycle::stop_test_monitor(&second.launch_id).await;
     }
 }

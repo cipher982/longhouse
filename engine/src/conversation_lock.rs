@@ -1410,7 +1410,10 @@ mod tests {
 
     #[test]
     fn published_owner_registry_tracks_live_pids_and_preserves_concurrent_shutdown_publications() {
-        let _guard = crate::console_adapter::longhouse_home_test_guard();
+        static HANDOFF_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = HANDOFF_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         struct ResetHandoff;
         impl Drop for ResetHandoff {
             fn drop(&mut self) {
