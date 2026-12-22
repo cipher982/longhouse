@@ -1311,17 +1311,45 @@ fn enqueue_console_wake_turn(
         ],
     )
     .map_err(StoreError::from)?;
-    let wake_effort: Option<String> = conn
+    // A provider wake runs inside the already-running parked invocation, so
+    // it executes on the model and effort of that invocation's previous turn
+    // (NOT on any unsent composer dropdown PATCH on the thread).
+    let prev_invocation_config: Option<(Option<String>, Option<String>)> = conn
         .query_row(
-            "SELECT provider_config_json FROM live_session_threads WHERE id = ?1 LIMIT 1",
-            [tid],
-            |r| r.get::<_, Option<String>>(0),
+            "SELECT model, effort FROM live_console_turns \
+             WHERE thread_id = ?1 AND invocation_id = ?2 \
+             ORDER BY created_at DESC, id DESC LIMIT 1",
+            params![tid, invocation_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
-        .map_err(StoreError::from)?
-        .flatten()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .and_then(|v| v.get("effort").and_then(Value::as_str).map(str::to_string));
+        .map_err(StoreError::from)?;
+    let (wake_model, wake_effort) = match prev_invocation_config {
+        Some((model, effort)) => (model, effort),
+        None => {
+            let pconf: Option<Value> = conn
+                .query_row(
+                    "SELECT provider_config_json FROM live_session_threads WHERE id = ?1 LIMIT 1",
+                    [tid],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .optional()
+                .map_err(StoreError::from)?
+                .flatten()
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+            let model = pconf
+                .as_ref()
+                .and_then(|v| v.get("model").and_then(Value::as_str))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let effort = pconf
+                .as_ref()
+                .and_then(|v| v.get("effort").and_then(Value::as_str))
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty());
+            (model, effort)
+        }
+    };
     let resume_id = Some(provider_thread_id.to_string());
     conn.execute(
         "INSERT INTO live_console_turns \
@@ -1337,7 +1365,7 @@ fn enqueue_console_wake_turn(
             provider,
             device_id,
             cwd,
-            None::<String>,
+            wake_model,
             wake_effort,
             turn_state,
             resume_id,

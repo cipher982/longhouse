@@ -634,6 +634,58 @@ mod tests {
     }
 
     #[test]
+    fn wake_turn_inherits_previous_invocation_model_and_effort_not_unsent_patch() {
+        let mut desk = Desk::new();
+        let turn1 = desk.enqueue(
+            "human-t1",
+            json!({
+                "model": "claude-sonnet-4-5",
+                "effort": "low",
+            }),
+        );
+        let run1 = turn1["turn"]["run_id"].as_str().unwrap().to_string();
+        desk.store
+            .conn
+            .execute(
+                "UPDATE live_console_turns SET state = 'completed', invocation_id = 'invocation-1' \
+                 WHERE run_id = ?1",
+                params![run1],
+            )
+            .unwrap();
+        desk.name_provider_thread();
+
+        // Simulate an unsent composer dropdown PATCH on the thread while the
+        // invocation is parked.
+        let patch_ts = format_sqlite_naive_utc(desk.clock + chrono::Duration::seconds(5));
+        desk.store
+            .conn
+            .execute(
+                "UPDATE live_session_threads \
+                 SET provider_config_json = ?1, config_updated_at = ?2 \
+                 WHERE id = ?3",
+                params![
+                    json!({"model": "claude-opus-5-5", "effort": "max"}).to_string(),
+                    patch_ts,
+                    desk.thread,
+                ],
+            )
+            .unwrap();
+
+        let wakes = desk.wake("w-cfg");
+        assert_eq!(wakes.len(), 1, "{wakes:?}");
+        let wake_turn = &wakes[0]["turn"];
+        assert_eq!(wake_turn["origin"], "wake", "{wake_turn}");
+        assert_eq!(
+            wake_turn["provider_config"]["model"], "claude-sonnet-4-5",
+            "wake turn must inherit previous invocation model, not NULL or unsent PATCH"
+        );
+        assert_eq!(
+            wake_turn["provider_config"]["effort"], "low",
+            "wake turn must inherit previous invocation effort, not unsent PATCH"
+        );
+    }
+
+    #[test]
     fn a_done_target_refuses_an_agents_message_but_replays_an_earlier_one() {
         let mut desk = Desk::new();
         desk.finished_turn("human");

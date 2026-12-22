@@ -746,19 +746,32 @@ pub(super) async fn steer_console_session_input(
         return steer_refused(STEER_REQUIRES_ACTIVE_TURN, crid);
     };
 
+    let effective_thread_config = cur
+        .get("effective_thread_config")
+        .filter(|v| v.is_object());
+
     // Only a genuine model or effort change needs a fresh turn; echoing the
     // running turn's own model/effort (e.g. from a client retry or config echo)
-    // still enters the running turn as a steer.
-    if req.intent == INPUT_INTENT_AUTO
-        && console_request_changes_active_turn_config(
-            turn,
-            req.model_specified,
-            req.model.as_deref(),
-            req.effort_specified,
-            requested_effort.as_deref(),
-        )
-    {
-        return enqueue_console_turn_input(state, session, owner_id, req, uploads, None).await;
+    // still enters the running turn as a steer. Comparing against the thread's
+    // effective config catches a dropdown PATCH followed by a send that omits
+    // `model`/`effort` on the request body.
+    if console_request_changes_active_turn_config(
+        turn,
+        effective_thread_config,
+        req.model_specified,
+        req.model.as_deref(),
+        req.effort_specified,
+        requested_effort.as_deref(),
+    ) {
+        if req.intent == INPUT_INTENT_AUTO {
+            return enqueue_console_turn_input(state, session, owner_id, req, uploads, None).await;
+        }
+        return rejected_input_err(
+            StatusCode::CONFLICT,
+            "steer_config_mismatch",
+            "Cannot steer a running turn with a different model or reasoning effort; send it as a follow-up instead.",
+            crid,
+        );
     }
 
     let provider = str_field(turn, "provider").unwrap_or(&session.provider);
@@ -1736,6 +1749,7 @@ pub(super) fn command_reply(data: &Value) -> Option<Value> {
 
 pub(super) fn console_request_changes_active_turn_config(
     turn: &Value,
+    effective_thread_config: Option<&Value>,
     model_specified: bool,
     requested_model: Option<&str>,
     effort_specified: bool,
@@ -1747,15 +1761,35 @@ pub(super) fn console_request_changes_active_turn_config(
     let active_effort = ptr_str(turn, "/provider_config/effort")
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty());
-    let norm_model = requested_model.map(str::trim).filter(|s| !s.is_empty());
-    let model_same = match (norm_model, active_model) {
+
+    let effective_model = if model_specified {
+        requested_model.map(str::trim).filter(|s| !s.is_empty())
+    } else if let Some(cfg) = effective_thread_config {
+        cfg.get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    } else {
+        active_model
+    };
+    let effective_effort = if effort_specified {
+        resolved_effort.map(str::to_ascii_lowercase)
+    } else if let Some(cfg) = effective_thread_config {
+        cfg.get("effort")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+    } else {
+        active_effort.clone()
+    };
+
+    let model_same = match (effective_model, active_model) {
         (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
         (None, None) => true,
         _ => false,
     };
-    let model_changed = model_specified && !model_same;
-    let effort_changed = effort_specified && resolved_effort != active_effort.as_deref();
-    model_changed || effort_changed
+    let effort_same = effective_effort.as_deref() == active_effort.as_deref();
+    !model_same || !effort_same
 }
 
 #[cfg(test)]

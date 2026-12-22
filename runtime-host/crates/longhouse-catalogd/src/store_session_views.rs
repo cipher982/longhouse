@@ -1231,14 +1231,33 @@ impl CatalogReadStore {
                 )
                 .optional()
                 .map_err(StoreError::from)?;
-            let thread_provider_config: Option<Option<String>> = conn
+            let thread_config_row: Option<(Option<String>, Option<String>)> = conn
                 .query_row(
-                    "SELECT provider_config_json FROM live_session_threads WHERE id = ?1",
+                    "SELECT provider_config_json, config_updated_at FROM live_session_threads WHERE id = ?1",
                     params![turn.thread_id],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()
                 .map_err(StoreError::from)?;
+            let (thread_provider_config, effective_thread_config) = match thread_config_row {
+                Some((pconf_raw, config_updated_at_raw)) => {
+                    let (eff_model, eff_effort) =
+                        crate::store_console_turns::resolve_effective_thread_config(
+                            conn,
+                            &turn.thread_id,
+                            pconf_raw.as_deref(),
+                            config_updated_at_raw.as_deref(),
+                        )?;
+                    (
+                        Some(pconf_raw),
+                        Some(json!({
+                            "model": eff_model,
+                            "effort": eff_effort,
+                        })),
+                    )
+                }
+                None => (None, None),
+            };
             let brief = TurnBrief {
                 id: turn.id.clone(),
                 thread_id: turn.thread_id.clone(),
@@ -1275,6 +1294,7 @@ impl CatalogReadStore {
             Ok(json!({
                 "found": true,
                 "turn": dto,
+                "effective_thread_config": effective_thread_config,
             }))
         })
     }

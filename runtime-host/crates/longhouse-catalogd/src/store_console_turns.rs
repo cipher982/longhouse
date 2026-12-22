@@ -47,6 +47,69 @@ fn console_turn_attachments_digest(attachments_json: Option<&str>) -> Option<Str
         .map(str::to_string)
 }
 
+/// Resolve the effective `(model, effort)` a new Console turn on `thread_id`
+/// would inherit when a send omits `model` or `effort`.
+///
+/// Mirrors the precedence between `live_session_threads.provider_config_json`
+/// (written by `PATCH .../config` with `config_updated_at`) and the latest turn
+/// row: if `config_updated_at >= latest_turn.created_at`, the thread config
+/// wins (even when it clears a field back to `None`); otherwise the latest
+/// turn's own config wins with thread config as fallback.
+pub(crate) fn resolve_effective_thread_config(
+    conn: &Connection,
+    thread_id: &str,
+    pconf_raw: Option<&str>,
+    config_updated_at_raw: Option<&str>,
+) -> Result<(Option<String>, Option<String>), StoreError> {
+    let latest_turn_meta: Option<(Option<String>, Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT model, effort, created_at FROM live_console_turns \
+             WHERE thread_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 1",
+            [thread_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(StoreError::from)?;
+    let (latest_turn_model, latest_turn_effort, latest_turn_created_at) = match latest_turn_meta {
+        Some((m, e, c)) => (
+            m.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+            e.map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty()),
+            c.as_deref().and_then(parse_sqlite_utc),
+        ),
+        None => (None, None, None),
+    };
+    let config_updated_at = config_updated_at_raw.and_then(parse_sqlite_utc);
+    let config_is_authoritative = match (config_updated_at, latest_turn_created_at) {
+        (Some(cfg_dt), Some(turn_dt)) => cfg_dt >= turn_dt,
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
+    let pconf_parsed = pconf_raw.and_then(|s| serde_json::from_str::<Value>(s).ok());
+    let pconf_model = pconf_parsed
+        .as_ref()
+        .and_then(|v| v.get("model").and_then(|m| m.as_str()))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let pconf_effort = pconf_parsed
+        .as_ref()
+        .and_then(|v| v.get("effort").and_then(|e| e.as_str()))
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+
+    let thread_model = if config_is_authoritative {
+        pconf_model
+    } else {
+        latest_turn_model.or(pconf_model)
+    };
+    let thread_effort = if config_is_authoritative {
+        pconf_effort
+    } else {
+        latest_turn_effort.or(pconf_effort)
+    };
+    Ok((thread_model, thread_effort))
+}
+
 /// Mirrors `zerg.services.helm_ownership.thread_has_active_helm_ownership`.
 pub(crate) fn thread_has_active_helm_ownership(
     conn: &Connection,
@@ -614,57 +677,15 @@ impl CatalogWriteStore {
                 return Ok(Ok(json!({ "found": true, "unavailable": "execution_target_missing" })));
             };
 
-            let latest_turn_meta: Option<(Option<String>, Option<String>, Option<String>)> = conn
-                .query_row(
-                    "SELECT model, effort, created_at FROM live_console_turns \
-                     WHERE thread_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 1",
-                    [&thread_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .optional()
-                .map_err(StoreError::from)?;
-            let (latest_turn_model, latest_turn_effort, latest_turn_created_at) =
-                match latest_turn_meta {
-                    Some((m, e, c)) => (
-                        m.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
-                        e.map(|s| s.trim().to_ascii_lowercase())
-                            .filter(|s| !s.is_empty()),
-                        c.as_deref().and_then(parse_sqlite_utc),
-                    ),
-                    None => (None, None, None),
-                };
             let config_updated_at = config_updated_at_raw
                 .as_deref()
                 .and_then(parse_sqlite_utc);
-            let config_is_authoritative = match (config_updated_at, latest_turn_created_at) {
-                (Some(cfg_dt), Some(turn_dt)) => cfg_dt >= turn_dt,
-                (Some(_), None) => true,
-                (None, _) => false,
-            };
-            let pconf_parsed = pconf_raw
-                .as_deref()
-                .and_then(|s| serde_json::from_str::<Value>(s).ok());
-            let pconf_model = pconf_parsed
-                .as_ref()
-                .and_then(|v| v.get("model").and_then(|m| m.as_str()))
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            let pconf_effort = pconf_parsed
-                .as_ref()
-                .and_then(|v| v.get("effort").and_then(|e| e.as_str()))
-                .map(|s| s.trim().to_ascii_lowercase())
-                .filter(|s| !s.is_empty());
-
-            let thread_model = if config_is_authoritative {
-                pconf_model
-            } else {
-                latest_turn_model.or(pconf_model)
-            };
-            let thread_effort = if config_is_authoritative {
-                pconf_effort
-            } else {
-                latest_turn_effort.or(pconf_effort)
-            };
+            let (thread_model, thread_effort) = resolve_effective_thread_config(
+                conn,
+                &thread_id,
+                pconf_raw.as_deref(),
+                config_updated_at_raw.as_deref(),
+            )?;
             let turn_model = if has_model_key {
                 explicit_model.clone()
             } else {

@@ -905,6 +905,7 @@ fn console_steer_config_change_detects_only_actual_model_or_effort_deltas() {
     // Echoing the running turn's own model and effort does not block steer.
     assert!(!inputs::console_request_changes_active_turn_config(
         &turn,
+        None,
         true,
         Some("gpt-6.3-astra"),
         true,
@@ -913,6 +914,7 @@ fn console_steer_config_change_detects_only_actual_model_or_effort_deltas() {
     // Whitespace / case-normalized identical model and effort does not block steer.
     assert!(!inputs::console_request_changes_active_turn_config(
         &turn,
+        None,
         true,
         Some("  GPT-6.3-ASTRA "),
         true,
@@ -921,6 +923,7 @@ fn console_steer_config_change_detects_only_actual_model_or_effort_deltas() {
     // Changing model blocks steer so a new turn starts with the new model.
     assert!(inputs::console_request_changes_active_turn_config(
         &turn,
+        None,
         true,
         Some("gpt-6.3-sol"),
         false,
@@ -929,6 +932,7 @@ fn console_steer_config_change_detects_only_actual_model_or_effort_deltas() {
     // Explicitly clearing model when one is running blocks steer.
     assert!(inputs::console_request_changes_active_turn_config(
         &turn,
+        None,
         true,
         None,
         false,
@@ -937,14 +941,50 @@ fn console_steer_config_change_detects_only_actual_model_or_effort_deltas() {
     // Changing effort blocks steer.
     assert!(inputs::console_request_changes_active_turn_config(
         &turn,
+        None,
         false,
         None,
         true,
         Some("low"),
     ));
-    // Absent model and effort never block steer.
+    // Absent model and effort with no diverged thread config never block steer.
     assert!(!inputs::console_request_changes_active_turn_config(
         &turn,
+        None,
+        false,
+        None,
+        false,
+        None,
+    ));
+    // A thread config PATCHed to a new model or effort while the turn runs
+    // blocks steer even when the send omits `model`/`effort`.
+    assert!(inputs::console_request_changes_active_turn_config(
+        &turn,
+        Some(&json!({ "model": "gpt-6.3-sol", "effort": "high" })),
+        false,
+        None,
+        false,
+        None,
+    ));
+    assert!(inputs::console_request_changes_active_turn_config(
+        &turn,
+        Some(&json!({ "model": null, "effort": "high" })),
+        false,
+        None,
+        false,
+        None,
+    ));
+    assert!(inputs::console_request_changes_active_turn_config(
+        &turn,
+        Some(&json!({ "model": "gpt-6.3-astra", "effort": "low" })),
+        false,
+        None,
+        false,
+        None,
+    ));
+    assert!(!inputs::console_request_changes_active_turn_config(
+        &turn,
+        Some(&json!({ "model": "gpt-6.3-astra", "effort": "high" })),
         false,
         None,
         false,
@@ -1351,5 +1391,102 @@ async fn done_with_a_running_turn_is_a_conflict_that_advises_stop() {
     let (status, body) = json_response(app.clone().oneshot(reopen).await.unwrap()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     drop(app);
+    bench.close();
+}
+
+#[tokio::test]
+async fn patched_thread_config_queues_auto_send_and_rejects_explicit_steer_mid_turn() {
+    let bench = ConsoleBench::open("patch-mid-turn").await;
+
+    // Simulate the web composer's immediate PATCH when the user switches model
+    // while a turn is already running.
+    let patched = bench
+        .state
+        .catalog
+        .call(
+            "session.console.config.update.v2",
+            json!({"config": {
+                "session_id": bench.session_id,
+                "owner_id": 1,
+                "model": "claude-opus-5-5",
+                "effort": "high",
+                "updated_at": (Utc::now() + chrono::Duration::seconds(2)).to_rfc3339(),
+            }}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(patched["found"], true, "{patched}");
+
+    // An `auto` send that omits `model`/`effort` (because the client already
+    // persisted them via PATCH) must queue a fresh turn, never steer the
+    // running turn on the old model.
+    let auto_req = bench_request("after-patch-auto", false);
+    let (status, body) = bench.send(&auto_req).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["outcome"], "queued", "{body}");
+    assert_eq!(
+        bench.steers().len(),
+        0,
+        "mid-turn auto send after config PATCH must not steer the old model"
+    );
+    // Settling the active turn promotes the queued turn, which must carry
+    // the PATCHed model and effort.
+    bench.settle("completed").await;
+    let cur = bench
+        .state
+        .catalog
+        .call(
+            "session.console.turn.current.v2",
+            json!({
+                "session_id": bench.session_id,
+                "owner_id": 1,
+                "include_parked": false,
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cur["turn"]["provider_config"]["model"], "claude-opus-5-5", "{cur}");
+    assert_eq!(cur["turn"]["provider_config"]["effort"], "high", "{cur}");
+
+    // Re-open an active turn bench to verify explicit `steer` conflicts.
+    bench.close();
+    let bench = ConsoleBench::open("patch-mid-turn-steer").await;
+    bench
+        .state
+        .catalog
+        .call(
+            "session.console.config.update.v2",
+            json!({"config": {
+                "session_id": bench.session_id,
+                "owner_id": 1,
+                "model": "claude-opus-5-5",
+                "effort": "high",
+                "updated_at": (Utc::now() + chrono::Duration::seconds(2)).to_rfc3339(),
+            }}),
+        )
+        .await
+        .unwrap();
+
+    // An explicit `steer` while config differs (either via PATCH or inline)
+    // must be rejected with 409 `steer_config_mismatch`.
+    let mut explicit_steer = bench_request("after-patch-steer", false);
+    explicit_steer.intent = INPUT_INTENT_STEER.to_string();
+    let (status, body) = bench.send(&explicit_steer).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let detail = body.get("detail").unwrap_or(&body);
+    assert_eq!(detail["code"], "steer_config_mismatch");
+    assert_eq!(bench.steers().len(), 0);
+
+    // Inline model change on an explicit steer is also rejected with 409.
+    let mut inline_steer = bench_request("inline-model-steer", false);
+    inline_steer.intent = INPUT_INTENT_STEER.to_string();
+    inline_steer.model_specified = true;
+    inline_steer.model = Some("claude-sonnet-4-5".to_string());
+    let (status, body) = bench.send(&inline_steer).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let detail = body.get("detail").unwrap_or(&body);
+    assert_eq!(detail["code"], "steer_config_mismatch");
+    assert_eq!(bench.steers().len(), 0);
+
     bench.close();
 }
