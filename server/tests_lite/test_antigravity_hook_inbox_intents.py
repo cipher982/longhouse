@@ -23,7 +23,7 @@ SESSION_ID = "11111111-1111-4111-8111-111111111111"
 
 
 def _run_hook(tmp_path: Path, event: str, intent: str | None, text: str = "queued text") -> tuple[dict, dict | None]:
-    script = tmp_path / "hook.sh"
+    script = tmp_path / "longhouse-antigravity-hook.sh"
     script.write_text(_ANTIGRAVITY_HOOK_SCRIPT.replace("__LONGHOUSE_HOME__", str(tmp_path)), encoding="utf-8")
     script.chmod(0o755)
     inbox = tmp_path / "managed-local" / "antigravity" / "inbox" / SESSION_ID
@@ -45,6 +45,9 @@ def _run_hook(tmp_path: Path, event: str, intent: str | None, text: str = "queue
     resolver = tmp_path / "longhouse-engine"
     resolver.write_text(f"""#!/bin/sh
 [ "$*" = "managed-channel antigravity" ] || exit 1
+if [ -r "/proc/$PPID/comm" ]; then
+  [ "$(cat /proc/$PPID/comm)" = bash ] || exit 1
+fi
 echo '{{"sessionId":"{SESSION_ID}"}}'
 """)
     resolver.chmod(0o700)

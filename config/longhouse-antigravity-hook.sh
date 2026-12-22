@@ -1,4 +1,6 @@
-#!/bin/bash
+#!/usr/bin/env /bin/bash
+# Exec bash by its absolute path. A direct bash shebang gives the process
+# the script's name on Linux, so the engine cannot verify the shell hop.
 # Longhouse Antigravity hook - local presence/inbox boundary.
 INPUT=$(/bin/cat)
 EVENT="${1:-}"
