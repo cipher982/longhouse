@@ -48,6 +48,21 @@ fn orphan_group(owner: &ExecutionOwner, fact: &ProcessFact) -> Option<i32> {
     .then_some(group)
 }
 
+/// Sessions whose durable turn claim is still active or parked waiting on
+/// background work. A clean restart preserves parked processes for recovery;
+/// the janitor must never kill them if recovery skipped or has not yet run.
+fn protected_claim_sessions() -> anyhow::Result<HashSet<String>> {
+    let claims = crate::turn_claims::default_registry()?.list_all()?;
+    Ok(claims
+        .into_iter()
+        .filter(|claim| {
+            !matches!(claim.state.as_str(), "terminal" | "failed")
+                || claim.invocation_state.as_deref() == Some("parked")
+        })
+        .map(|claim| claim.session_id)
+        .collect())
+}
+
 pub fn find_orphan_processes(
     home: &Path,
     facts: &HashMap<u32, ProcessFact>,
@@ -60,9 +75,7 @@ pub fn find_orphan_processes(
     let Ok(providers) = std::fs::read_dir(root) else {
         return candidates;
     };
-    let Ok(claims) =
-        crate::turn_claims::default_registry().and_then(|registry| registry.list_nonterminal())
-    else {
+    let Ok(protected_sessions) = protected_claim_sessions() else {
         return candidates;
     };
     for provider in providers.flatten() {
@@ -82,9 +95,7 @@ pub fn find_orphan_processes(
                 continue;
             };
             if retained.contains(&owner.session_id)
-                || claims
-                    .iter()
-                    .any(|claim| claim.session_id == owner.session_id)
+                || protected_sessions.contains(&owner.session_id)
                 || !fact.start_time.is_some_and(|start| {
                     now.signed_duration_since(start)
                         .to_std()
@@ -127,15 +138,10 @@ pub async fn reconcile(orphans: &[OrphanProcess]) {
         {
             continue;
         }
-        let Ok(claims) =
-            crate::turn_claims::default_registry().and_then(|registry| registry.list_nonterminal())
-        else {
+        let Ok(protected_sessions) = protected_claim_sessions() else {
             continue;
         };
-        if claims
-            .iter()
-            .any(|claim| claim.session_id == item.session_id)
-        {
+        if protected_sessions.contains(&item.session_id) {
             continue;
         }
         let Some(fact) = crate::process_identity::try_collect_process_fact(item.pid) else {
@@ -194,5 +200,81 @@ mod tests {
         assert_eq!(orphan_group(&owner, &fact), None);
         let _ = child.kill();
         child.wait().unwrap();
+    }
+
+    #[test]
+    fn parked_console_claim_is_protected_from_janitor() {
+        use std::os::unix::process::CommandExt;
+        let _guard = crate::agent_state_guard::agent_state_guard();
+        let home = tempfile::tempdir().unwrap();
+        let previous = std::env::var_os("LONGHOUSE_HOME");
+        std::env::set_var("LONGHOUSE_HOME", home.path());
+
+        let mut child = std::process::Command::new("sleep")
+            .arg("20")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let session_id = uuid::Uuid::new_v4().to_string();
+        let run_id = uuid::Uuid::new_v4().to_string();
+
+        let mut lock = crate::conversation_lock::ConversationLock::acquire(
+            home.path(),
+            "claude",
+            &session_id,
+            None,
+        )
+        .unwrap();
+        lock.publish_owner(&run_id, pid).unwrap();
+        lock.handoff_for_restart();
+        drop(lock);
+
+        let path = home.path().join(format!(
+            "managed-local/conversation-locks/owners/claude/{pid}.json"
+        ));
+        let mut owner = ExecutionOwner::read(&path).unwrap();
+        owner.supervisor_start = "restarted-daemon".into();
+        std::fs::write(&path, serde_json::to_vec(&owner).unwrap()).unwrap();
+
+        let registry = crate::turn_claims::default_registry().unwrap();
+        let thread_id = uuid::Uuid::new_v4().to_string();
+        registry
+            .claim(&run_id, &session_id, &thread_id, None, None, "claude")
+            .unwrap();
+        registry
+            .mark_terminal(&run_id, "run_completed", None)
+            .unwrap();
+        registry
+            .record_invocation_state(&run_id, "parked", 1)
+            .unwrap();
+
+        let mut fact = crate::process_identity::try_collect_process_fact(pid).unwrap();
+        fact.stat = "S".into();
+        let mut facts = HashMap::new();
+        facts.insert(pid, fact);
+
+        let future = Utc::now() + chrono::Duration::seconds(120);
+        let found =
+            find_orphan_processes(home.path(), &facts, &HashSet::new(), future, ORPHAN_GRACE);
+        assert!(
+            found.is_empty(),
+            "parked Console claim must protect its live process from orphan reaping"
+        );
+
+        registry
+            .record_invocation_state(&run_id, "closed", 0)
+            .unwrap();
+        let after_close =
+            find_orphan_processes(home.path(), &facts, &HashSet::new(), future, ORPHAN_GRACE);
+        assert_eq!(after_close.len(), 1);
+
+        let _ = child.kill();
+        child.wait().unwrap();
+        if let Some(value) = previous {
+            std::env::set_var("LONGHOUSE_HOME", value);
+        } else {
+            std::env::remove_var("LONGHOUSE_HOME");
+        }
     }
 }

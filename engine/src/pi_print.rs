@@ -578,10 +578,6 @@ pub async fn recover_pi_print_turns(
                         continue;
                     }
                 };
-                if let Err(error) = conversation_lock.publish_owner(&claim.run_id, pid) {
-                    tracing::warn!(%error, run_id = %claim.run_id, "Cannot re-publish Pi owner during recovery");
-                    continue;
-                }
                 conversation_lock.ending_when(
                     crate::console_lifecycle::conversation_lock_ending_probe(
                         claim.run_id.clone(),
@@ -591,6 +587,20 @@ pub async fn recover_pi_print_turns(
                 if let Err(error) = crate::console_lifecycle::register(invocation.clone()) {
                     tracing::warn!(%error, run_id = %claim.run_id, "Cannot register recovered Pi Console invocation");
                     continue;
+                }
+                let main_pid_alive = inventory
+                    .as_ref()
+                    .and_then(|facts| facts.get(&pid))
+                    .is_some_and(|fact| {
+                        claim
+                            .process_start_time
+                            .as_deref()
+                            .is_none_or(|expected| fact.lstart == expected)
+                    });
+                if main_pid_alive {
+                    if let Err(error) = conversation_lock.publish_owner(&claim.run_id, pid) {
+                        tracing::warn!(%error, run_id = %claim.run_id, "Cannot re-publish Pi owner during recovery");
+                    }
                 }
                 invocation.hold_conversation_lock(conversation_lock);
                 crate::console_lifecycle::clear_stale_unmanaged_binding(

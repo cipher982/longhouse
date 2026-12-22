@@ -452,13 +452,14 @@ impl ConsoleInvocation {
     /// shuts down cleanly while leaving the live provider process for the next
     /// daemon to adopt.
     pub fn handoff_conversation_lock_for_restart(&self) {
-        if let Some(lock) = self
+        if let Some(mut lock) = self
             .conversation_lock
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .as_mut()
+            .take()
         {
             lock.handoff_for_restart();
+            drop(lock);
         }
         if let Some(flag) = self
             .restart_handoff_flag
@@ -1435,30 +1436,26 @@ pub fn lookup_launch(launch_id: &str) -> Option<Arc<ConsoleInvocation>> {
         .cloned()
 }
 
-/// Process IDs of all live (non-closed) Console invocations owned by this
-/// Machine Agent, used to keep unmanaged-terminal scanners from claiming them.
+/// Process IDs of all registered Console invocations owned by this Machine
+/// Agent (including closing ones whose process group has not yet been verified
+/// gone), used to keep unmanaged-terminal scanners from claiming them.
 pub fn live_process_ids() -> HashSet<u32> {
     invocations()
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .values()
-        .filter(|invocation| invocation.state() != InvocationState::Closed)
         .map(|invocation| invocation.process_identity().0)
         .collect()
 }
 
-/// Whether `pid` belongs to a live Console invocation owned by this Machine
-/// Agent for `provider`.
+/// Whether `pid` belongs to a registered Console invocation owned by this
+/// Machine Agent for `provider`.
 pub fn owns_pid(provider: &str, pid: u32) -> bool {
     invocations()
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .values()
-        .any(|invocation| {
-            invocation.provider == provider
-                && invocation.state() != InvocationState::Closed
-                && invocation.process_identity().0 == pid
-        })
+        .any(|invocation| invocation.provider == provider && invocation.process_identity().0 == pid)
 }
 
 /// Prepare every live Console invocation's conversation lock for a graceful
@@ -1483,11 +1480,19 @@ pub fn clear_stale_unmanaged_binding(local_db_path: Option<&Path>, provider: &st
     let Some(db_path) = local_db_path.filter(|path| path.is_file()) else {
         return;
     };
-    let Ok(conn) = crate::state::db::open_existing_connection(db_path) else {
-        return;
+    let conn = match crate::state::db::open_existing_connection(db_path) {
+        Ok(conn) => conn,
+        Err(error) => {
+            tracing::warn!(%error, provider, pid, "Failed to open local DB to clear stale unmanaged binding");
+            return;
+        }
     };
-    let _ = crate::state::unmanaged_process_binding::UnmanagedProcessBindingStore::new(&conn)
-        .delete_for_pid(provider, pid);
+    if let Err(error) =
+        crate::state::unmanaged_process_binding::UnmanagedProcessBindingStore::new(&conn)
+            .delete_for_pid(provider, pid)
+    {
+        tracing::warn!(%error, provider, pid, "Failed to clear stale unmanaged binding for Console PID");
+    }
 }
 
 pub fn unregister(launch_id: &str) {

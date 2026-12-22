@@ -2467,6 +2467,14 @@ async fn recover_live_codex_exec_claims(
         if !register_recovered_worker(pid, process_group_id, &launch_id).await {
             continue;
         }
+        let runtime = match start_runtime_turn(&config) {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                unregister_active_worker(Some(pid)).await;
+                tracing::warn!(%error, run_id = %claim.run_id, "Cannot restart Codex runtime event pump");
+                continue;
+            }
+        };
         let mut conversation_lock = match crate::config::get_longhouse_home().and_then(|home| {
             crate::conversation_lock::ConversationLock::adopt_recovered(
                 &home,
@@ -2478,12 +2486,14 @@ async fn recover_live_codex_exec_claims(
         }) {
             Ok(lock) => lock,
             Err(error) => {
+                finish_runtime_turn(runtime, &config.session_id, &config.run_id).await;
                 unregister_active_worker(Some(pid)).await;
                 tracing::warn!(%error, run_id = %claim.run_id, "Cannot re-acquire Codex conversation lock during recovery");
                 continue;
             }
         };
         if let Err(error) = conversation_lock.publish_owner(&claim.run_id, pid) {
+            finish_runtime_turn(runtime, &config.session_id, &config.run_id).await;
             unregister_active_worker(Some(pid)).await;
             tracing::warn!(%error, run_id = %claim.run_id, "Cannot re-publish Codex owner during recovery");
             continue;
@@ -2497,14 +2507,6 @@ async fn recover_live_codex_exec_claims(
             "codex",
             pid,
         );
-        let runtime = match start_runtime_turn(&config) {
-            Ok(runtime) => runtime,
-            Err(error) => {
-                unregister_active_worker(Some(pid)).await;
-                tracing::warn!(%error, run_id = %claim.run_id, "Cannot restart Codex runtime event pump");
-                continue;
-            }
-        };
         let resume = CodexInvocationResume {
             claim: claim.clone(),
             provider_thread_id: provider_thread_id.to_string(),

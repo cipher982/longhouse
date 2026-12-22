@@ -2082,10 +2082,6 @@ pub async fn recover_omp_print_turns(
                         continue;
                     }
                 };
-                if let Err(error) = conversation_lock.publish_owner(&claim.run_id, pid) {
-                    tracing::warn!(%error, run_id = %claim.run_id, "Cannot re-publish OMP owner during recovery");
-                    continue;
-                }
                 conversation_lock.ending_when(
                     crate::console_lifecycle::conversation_lock_ending_probe(
                         claim.run_id.clone(),
@@ -2095,6 +2091,23 @@ pub async fn recover_omp_print_turns(
                 if let Err(error) = crate::console_lifecycle::register(invocation.clone()) {
                     tracing::warn!(%error, run_id = %claim.run_id, "Cannot register recovered OMP Console invocation");
                     continue;
+                }
+                // `claim_liveness` can report `Live` when a recorded child is
+                // still running after the main OMP process exited; only
+                // publish an owner record when the main PID itself is live.
+                let main_pid_alive = inventory
+                    .as_ref()
+                    .and_then(|facts| facts.get(&pid))
+                    .is_some_and(|fact| {
+                        claim
+                            .process_start_time
+                            .as_deref()
+                            .is_none_or(|expected| fact.lstart == expected)
+                    });
+                if main_pid_alive {
+                    if let Err(error) = conversation_lock.publish_owner(&claim.run_id, pid) {
+                        tracing::warn!(%error, run_id = %claim.run_id, "Cannot re-publish OMP owner during recovery");
+                    }
                 }
                 invocation.hold_conversation_lock(conversation_lock);
                 crate::console_lifecycle::clear_stale_unmanaged_binding(
@@ -6776,14 +6789,30 @@ for line in sys.stdin:
             LifecycleScenario::Restart => {
                 assert_eq!(first_claim.invocation_state.as_deref(), Some("parked"));
                 assert!(crate::process_group::group_is_alive(first_pgid));
+                let owner_file = crate::config::get_longhouse_home()
+                    .unwrap()
+                    .join("managed-local/conversation-locks/owners/omp")
+                    .join(format!("{first_pid}.json"));
+                assert!(
+                    owner_file.is_file(),
+                    "live OMP Console process must have an owner file before restart"
+                );
                 crate::console_lifecycle::handoff_locks_for_daemon_restart();
                 crate::console_lifecycle::stop_test_monitor(&first.launch_id).await;
                 crate::console_lifecycle::unregister(&first.launch_id);
+                assert!(
+                    owner_file.is_file(),
+                    "graceful restart handoff must preserve OMP owner file"
+                );
                 assert_eq!(
                     recover_omp_print_turns("omp-lifecycle-test", None)
                         .await
                         .unwrap(),
                     1
+                );
+                assert!(
+                    owner_file.is_file(),
+                    "recovery must keep OMP owner file published"
                 );
                 assert!(
                     crate::process_group::group_is_alive(first_pgid),
@@ -6799,6 +6828,10 @@ for line in sys.stdin:
                         .expect("Stop after recovery should close the parked invocation");
                 assert_eq!(stopped.stopped[0].id, "job-1");
                 wait_for_process_group_exit(first_pgid).await;
+                assert!(
+                    !owner_file.exists(),
+                    "closing recovered OMP invocation must clean up its owner file"
+                );
                 let closed = wait_for_runtime_event(&session_id, "invocation_closed").await;
                 assert_eq!(closed["payload"]["reason"], "user_stop");
                 assert_eq!(closed["payload"]["stopped"][0]["id"], "job-1");
