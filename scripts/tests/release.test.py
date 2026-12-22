@@ -635,10 +635,10 @@ def test_the_release_workflows_never_upload_to_a_published_release() -> None:
     assert "verify-install-from-release" not in runtime
     sign = runtime[runtime.index("  sign-checksums:"):]
     assert "runs-on: ubuntu-latest" in sign and "environment: release-signing" in sign
-    assert "secrets.RELEASE_SIGNING_KEY" in sign and "sha256sum *" in sign
+    assert "secrets.RELEASE_SIGNING_KEY" in sign and "sha256sum -- *" in sign
     # Every attached file needs this tag's build provenance from this workflow before anything is signed.
     assert "gh attestation verify" in sign and "local-runtime-release.yml" in sign and 'refs/tags/$RELEASE_TAG' in sign
-    assert sign.index("gh attestation verify") < sign.index("sha256sum *") < sign.index("openssl dgst -sha256 -sign")
+    assert sign.index("gh attestation verify") < sign.index("sha256sum -- *") < sign.index("openssl dgst -sha256 -sign")
     assert "printf 'longhouse release %s\\n' \"$RELEASE_TAG\"" in sign
 
 
