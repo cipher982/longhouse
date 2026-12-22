@@ -1204,8 +1204,7 @@ fn directed_input_request_id(directed_input_id: i64) -> String {
 // gets a steer that falls back to the next turn only when it was definitely
 // refused; otherwise a durable turn start. A steer whose outcome is unknown is
 // never sent again. A cold session is never started or resumed just to deliver,
-// and a closed or Done target, or one past the automated-input limit, refuses
-// the message. Observe-only or unavailable targets keep the input durable
+// and a closed or Done target refuses the message. Observe-only or unavailable targets keep the input durable
 // without claiming an attempt. Inbound and outbound inputs are recovered by the
 // stable `after_id` cursor; replies correlate by `reply_to_id`, not
 // acknowledgement state, and only the target session may reply.
@@ -1445,7 +1444,7 @@ async fn deliver_directed_input(
     let detail = parsed.get("detail").unwrap_or(&parsed);
     matches!(
         str_field(detail, "code"),
-        Some("session_closed" | "session_done" | "automated_input_limit")
+        Some("session_closed" | "session_done")
     )
     .then(|| detail.clone())
 }

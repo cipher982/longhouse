@@ -9,18 +9,11 @@ use chrono::{DateTime, Duration, Utc};
 use longhouse_catalog_core::inputs::CONTROL_LEASE_TTL_SECS;
 use longhouse_catalog_core::time::format_sqlite_naive_utc;
 use longhouse_catalog_core::timeline::WORKING_RAW_PHASES_SORTED;
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{Connection, OptionalExtension, Row};
 use serde_json::{json, Value};
 
 use crate::store::StoreError;
 use crate::store_session_views::project_session_state_from_conn;
-
-/// Automated inputs (agent messages, machine-token sends, wakes) one session
-/// takes between two inputs from a human. Two agents answering each other, or a
-/// task that keeps waking its session, would otherwise spend without end while
-/// nobody watches. Twelve leaves room for a real exchange or a batch of
-/// background tasks reporting back.
-pub const AUTOMATED_INPUT_LIMIT: i64 = 12;
 
 /// `live_session_input_receipts.origin` of an input a machine sent. A wake has
 /// its own origin, `wake`; a human's is `user`.
@@ -47,36 +40,14 @@ impl InputRefusal {
         json!({ "code": self.code, "message": self.message })
     }
 
-    /// `error_json` of a receipt recorded only to show that its input was
-    /// refused. `refused` keeps it out of the automated-input count.
+    /// `error_json` of a receipt recorded only to show that its input was refused.
     pub fn receipt_error_json(&self) -> String {
-        json!({ "code": self.code, "message": self.message, "refused": true }).to_string()
+        self.to_json().to_string()
     }
 }
 
-/// Automated inputs this session took since a human last sent it one. An input
-/// that was refused, or cancelled before any delivery attempt, does not count.
-fn automated_inputs_since_human(conn: &Connection, session_id: &str) -> Result<i64, StoreError> {
-    conn.query_row(
-        "SELECT COUNT(*) FROM live_session_input_receipts r \
-         WHERE r.session_id = ?1 AND r.origin IN (?2, 'wake') \
-           AND (r.status != 'cancelled' OR r.delivery_request_id IS NOT NULL) \
-           AND CASE WHEN json_valid(r.error_json) \
-                    THEN COALESCE(json_extract(r.error_json, '$.refused'), 0) ELSE 0 END = 0 \
-           AND r.created_at > max( \
-               COALESCE((SELECT max(h.created_at) FROM live_session_input_receipts h \
-                         WHERE h.session_id = ?1 AND (h.origin IS NULL OR h.origin = 'user')), ''), \
-               COALESCE((SELECT c.last_user_input_at FROM live_session_catalog c \
-                         WHERE c.session_id = ?1), ''))",
-        params![session_id, ORIGIN_AUTOMATION],
-        |r| r.get(0),
-    )
-    .map_err(StoreError::from)
-}
-
 /// Whether a new automated input must be refused: the session is closed or
-/// Done, or it already took [`AUTOMATED_INPUT_LIMIT`] of them with no human
-/// input in between. Replays of an input already admitted never get here.
+/// Done. Replays of an input already admitted never get here.
 pub(crate) fn refuse_automated_input(
     conn: &Connection,
     session_id: &str,
@@ -91,16 +62,6 @@ pub(crate) fn refuse_automated_input(
                 message: message.to_string(),
             }));
         }
-    }
-    if automated_inputs_since_human(conn, session_id)? >= AUTOMATED_INPUT_LIMIT {
-        return Ok(Some(InputRefusal {
-            code: "automated_input_limit",
-            message: format!(
-                "This session already took {AUTOMATED_INPUT_LIMIT} automated messages or wakes \
-                 since its owner last sent it one. It accepts more after the owner sends it a \
-                 message from Longhouse."
-            ),
-        }));
     }
     Ok(None)
 }
@@ -233,6 +194,7 @@ mod tests {
     use std::path::PathBuf;
 
     use longhouse_catalog_core::runtime_events::RuntimeEventInput;
+    use rusqlite::params;
     use serde_json::Map;
     use uuid::Uuid;
 
@@ -458,64 +420,20 @@ mod tests {
     }
 
     #[test]
-    fn automated_inputs_stop_at_the_limit_until_a_human_sends_one() {
+    fn a_session_takes_any_number_of_automated_inputs_without_a_human() {
         let mut desk = Desk::new();
-        for n in 0..AUTOMATED_INPUT_LIMIT {
+        for n in 0..30 {
             let sent = desk.enqueue(&format!("agent-{n}"), json!({"automated": true}));
             assert_eq!(sent["created"], true, "input {n}: {sent}");
+            assert_eq!(
+                sent["receipt"]["origin"], "user",
+                "the wire contract has no `automation` origin"
+            );
         }
-        let refused = desk.enqueue("agent-over", json!({"automated": true}));
-        assert_eq!(refused["blocked"]["code"], "automated_input_limit");
-        assert_eq!(desk.receipts("agent-over"), 0);
-
-        // Every way in shares the one count.
-        let mut steer = desk.receipt("steer-over", "delivery-1");
-        steer.automated = true;
-        let refused = desk.store.upsert_input_receipt(&steer).unwrap().unwrap();
-        assert_eq!(refused["blocked"]["code"], "automated_input_limit");
-        assert_eq!(refused["created"], false);
-        let (other, _) = create_session(&mut desk.store, desk.clock);
-        let refused = desk
-            .store
-            .create_directed_input(
-                OWNER,
-                &other,
-                &desk.session,
-                "hi",
-                None,
-                "di-over",
-                Utc::now(),
-            )
-            .unwrap();
-        assert_eq!(refused["blocked"]["code"], "automated_input_limit");
-
-        // A retry of an input admitted before still gets its first answer.
         let replay = desk.enqueue("agent-3", json!({"automated": true}));
         assert_eq!(replay["created"], false);
         assert_eq!(replay["turn"]["client_request_id"], "agent-3");
         assert_eq!(desk.receipts("agent-3"), 1);
-
-        assert_eq!(desk.enqueue("human", json!({}))["created"], true);
-        let next = desk.enqueue("agent-after", json!({"automated": true}));
-        assert_eq!(next["created"], true);
-        assert_eq!(
-            next["receipt"]["origin"], "user",
-            "the wire contract has no `automation` origin"
-        );
-    }
-
-    #[test]
-    fn a_wake_past_the_limit_is_refused_on_its_own_receipt() {
-        let mut desk = Desk::new();
-        desk.finished_turn("human");
-        desk.name_provider_thread();
-        for n in 0..AUTOMATED_INPUT_LIMIT {
-            desk.enqueue(&format!("agent-{n}"), json!({"automated": true}));
-        }
-        assert!(desk.wake("w-1").is_empty());
-        let (status, origin, code) = desk.wake_receipt("w-1");
-        assert_eq!((status.as_str(), origin.as_str()), ("failed", "wake"));
-        assert_eq!(code.as_deref(), Some("automated_input_limit"));
     }
 
     #[test]

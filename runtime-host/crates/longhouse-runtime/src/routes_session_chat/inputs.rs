@@ -355,7 +355,7 @@ pub(super) struct NormalizedInputRequest {
     pub(super) effort_specified: bool,
     pub(super) effort: Option<String>,
     /// No human sent this (an agent, a machine token). The catalog refuses it
-    /// on a closed or Done session and past the automated-input limit.
+    /// on a closed or Done session.
     pub(super) automated: bool,
 }
 
@@ -2333,7 +2333,7 @@ pub struct SessionMessageRequest {
 
 /// Send text now. The request has no id to replay by, so a human's send leaves
 /// no receipt. An automated one is still admitted by the catalog, which keeps a
-/// receipt for it: it counts toward the automated-input limit like any other.
+/// receipt for it.
 pub(super) async fn send_live_impl(
     state: &AppState,
     owner_id: i64,

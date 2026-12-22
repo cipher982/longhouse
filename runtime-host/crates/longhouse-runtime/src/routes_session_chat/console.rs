@@ -777,9 +777,9 @@ pub async fn create_console_turn_agents_handler(
     {
         return resp;
     }
-    // The catalog refuses a closed or Done session and applies the
-    // automated-input limit when it admits the turn, after it has looked for a
-    // turn this request already created: a retry still gets its first answer.
+    // The catalog refuses a closed or Done session when it admits the turn,
+    // after it has looked for a turn this request already created: a retry
+    // still gets its first answer.
     let source = resolve_automated_input_source(body.source.as_deref(), &headers, &principal);
     let wrapped_message = wrap_automated_input_text(&body.message, &source);
     if let Err(msg) = validate_session_input_utf8_size(&wrapped_message) {
