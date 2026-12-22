@@ -618,7 +618,7 @@ async fn shadow_one_session(state: &AppState, session_id: &str) -> Result<Option
                 if let Ok(manifest) = sealed.map_err(anyhow::Error::from).and_then(|r| r) {
                     host_commit_objects.push(manifest);
                     host_generation = Some(generation.clone());
-                    if let Some(facts) = answer.get("facts").and_then(Value::as_array) {
+                    if let Some(facts) = render["facts"].as_array() {
                         let non_capture: Vec<Value> = facts
                             .iter()
                             .filter(|f| {
@@ -708,7 +708,7 @@ async fn shadow_one_session(state: &AppState, session_id: &str) -> Result<Option
         }
         for (source_epoch, facts) in rebuilt_facts_by_epoch {
             for chunk in facts.chunks(1_000) {
-                let _ = race_cancel(
+                let saved = race_cancel(
                     cancel,
                     state.catalog.call(
                         "session.provider_facts.insert.v2",
@@ -720,6 +720,14 @@ async fn shadow_one_session(state: &AppState, session_id: &str) -> Result<Option
                     ),
                 )
                 .await;
+                // The render is served either way; the next parser revision
+                // tries the facts again.
+                if let Some(Err(err)) = saved {
+                    tracing::warn!(
+                        "render shadow could not save {} fact(s) of session {session_id}: {err}",
+                        chunk.len()
+                    );
+                }
             }
         }
     }

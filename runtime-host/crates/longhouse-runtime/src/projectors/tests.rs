@@ -1016,6 +1016,11 @@ async fn raw_only_shadow_fixture(
                 "role": "user",
                 "content_text": "second",
                 "interaction_kind": "durable_user_message",
+            }], "facts": [{
+                "kind": "tool.executed",
+                "at": "2026-12-20T12:00:02Z",
+                "source_position": end,
+                "payload": {"command": "make test", "started_at_ms": 1},
             }]}}}),
             json!({"id": "ep", "envelope_count": 2, "elapsed_us": 1, "done": true, "revision": "engine-parser-v5+test", "generation": generation}),
         ],
@@ -1101,6 +1106,16 @@ async fn an_envelope_the_render_shadow_renders_joins_the_generation_the_timeline
         )
         .unwrap();
     assert_eq!(rendered_into, served.to_string());
+    // A fact a newer parser finds in stored bytes is saved with the render.
+    let command: String = db
+        .query_row(
+            "SELECT json_extract(payload_json, '$.command') FROM session_provider_facts \
+             WHERE kind = 'tool.executed'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(command, "make test");
 }
 
 /// A host render the catalog refuses is not served, so the shadow records the

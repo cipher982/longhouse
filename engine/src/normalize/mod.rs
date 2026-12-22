@@ -67,7 +67,9 @@ pub(crate) mod render;
 // retain worker labels. OpenCode resolves a
 // single child per task and OMP rejects a self-parent in its header.
 // v20: Codex's record of each command it ran is a `tool.executed` fact.
-pub(crate) const PARSER_REVISION: &str = "engine-parser-v20";
+// v21: same output as v20. Host rebuilds dropped every fact they parsed until
+// now, so stored sessions need another pass to get v20's.
+pub(crate) const PARSER_REVISION: &str = "engine-parser-v21";
 pub(crate) const ORDERING_REVISION: &str = "semantic-order-v2";
 // v7: failed/aborted managed prose remains inspectable as abandoned output,
 // without authorizing it as a committed head reply. Replay historical sources.
