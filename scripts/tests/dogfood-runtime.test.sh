@@ -108,7 +108,14 @@ bash -n "$AUTO_DIR/bootstrap.sh" || { echo "the bootstrap file is valid bash" >&
 # service module is gone. Record launchctl invocations without running it.
 (
   HOME="$unit_root" LH="$unit_root/.local/bin/longhouse"
-  launchctl() { echo "$*" >> "$unit_root/launches"; }
+  # A successful bootout can leave the old label busy for one bootstrap.
+  launchctl() {
+    echo "$*" >> "$unit_root/launches"
+    if [[ "$1" == bootstrap ]] && [[ ! -f "$unit_root/busy" ]]; then
+      touch "$unit_root/busy"
+      return 5
+    fi
+  }
   install_desktop_agent "https://example.invalid" "$HOME/.claude"
   python3 - "$HOME" <<'PYTHON'
 import plistlib, sys
@@ -118,8 +125,30 @@ plist = plistlib.loads((home / "Library/LaunchAgents/ai.longhouse.app.plist").re
 argv = plist["ProgramArguments"]
 assert argv[argv.index("--health-exec") + 1] == str(home / ".local/bin/longhouse")
 assert "local-health" in argv and "--json" in argv and "https://example.invalid" in argv
-assert (home / "launches").read_text().splitlines()[-1].startswith("bootstrap ")
+stop, first, retry = (home / "launches").read_text().splitlines()
+assert stop.startswith("bootout ") and first.startswith("bootstrap ") and retry == first
 PYTHON
+)
+(
+  # A real bootstrap error must still fail the refresh, with its original status.
+  sleep() { :; }
+  launchctl() {
+    [[ "$1" == bootout ]] && return 0
+    echo "still busy" >&2
+    return 5
+  }
+  result=0
+  reload_launch_agent gui/1 example test.plist 2>"$unit_root/error" || result=$?
+  [[ "$result" == 5 && "$(cat "$unit_root/error")" == 'still busy' ]] || exit 1
+  launchctl() {
+    [[ "$1" == bootout ]] && return 0
+    echo 'invalid' >&2
+    echo "$1" >>"$unit_root/attempts"
+    return 64
+  }
+  reload_launch_agent gui/1 example test.plist 2>"$unit_root/error" || result=$?
+  [[ "$result" == 64 && "$(cat "$unit_root/error")" == invalid ]] || exit 1
+  [[ "$(cat "$unit_root/attempts")" == bootstrap ]] || exit 1
 )
 # The timer can handle a release without installing anything.
 echo 1234567890abcdef >"$AUTO_DIR/handled"

@@ -433,6 +433,24 @@ run_refresh_exact() {
   log "longhouse-server exactly ${sha:0:8}: $("$LH_SERVER" version)"
 }
 
+reload_launch_agent() {
+  local domain="$1" label="$2" plist="$3" delay status error
+  # bootout can return while launchd still holds the old label. During
+  # that window bootstrap fails with EIO (5). Unload only once.
+  if launchctl bootout "$domain/$label" 2>/dev/null; then
+    for delay in 0.1 0.2 0.4 0.8 1.6; do
+      error="$(launchctl bootstrap "$domain" "$plist" 2>&1)" && return 0
+      status=$?
+      if [[ "$status" != 5 ]]; then
+        printf '%s\n' "$error" >&2
+        return "$status"
+      fi
+      sleep "$delay"
+    done
+  fi
+  launchctl bootstrap "$domain" "$plist"
+}
+
 install_desktop_agent() {
   local label=ai.longhouse.app domain="gui/$(id -u)" plist="$HOME/Library/LaunchAgents/ai.longhouse.app.plist"
   log "==> Reinstalling Longhouse.app launch agent"
@@ -454,8 +472,7 @@ tmp = dest.with_suffix(".plist.new")
 tmp.write_bytes(plistlib.dumps(settings))
 tmp.replace(dest)
 PYTHON
-  launchctl bootout "$domain/$label" 2>/dev/null || true
-  launchctl bootstrap "$domain" "$plist"
+  reload_launch_agent "$domain" "$label" "$plist"
 }
 
 run_refresh() {
@@ -716,8 +733,7 @@ run_autorefresh() {
       mkdir -p "$AUTO_DIR" "$(dirname "$AUTO_PLIST")"
       auto_plist "$ROOT_DIR" "$PATH" >"$AUTO_PLIST"
       plutil -lint -s "$AUTO_PLIST" || fail "Generated an invalid plist: $AUTO_PLIST"
-      launchctl bootout "$domain/$AUTO_LABEL" 2>/dev/null || true
-      launchctl bootstrap "$domain" "$AUTO_PLIST"
+      reload_launch_agent "$domain" "$AUTO_LABEL" "$AUTO_PLIST"
       log "==> Autorefresh on: every $((AUTO_INTERVAL_SECS / 60)) min ($AUTO_PLIST). Log: $AUTO_DIR/autorefresh.log"
       ;;
     off)
