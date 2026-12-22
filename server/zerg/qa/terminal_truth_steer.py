@@ -72,6 +72,7 @@ from zerg.qa.terminal_truth_pty import _tail_text
 from zerg.qa.terminal_truth_pty import _wait_ready
 from zerg.qa.terminal_truth_scenarios import _create_console_session
 from zerg.qa.terminal_truth_scenarios import build_pass
+from zerg.qa.terminal_truth_scenarios import end_codex_sessions
 from zerg.qa.terminal_truth_scenarios import stop_pass
 from zerg.qa.terminal_truth_verdicts import CellSpec
 
@@ -689,6 +690,10 @@ def run_steer_cell_in(pas: Any, plan: SteerPlan, *, ready_timeout: float, driver
     except Exception as exc:  # noqa: BLE001 - becomes the cell's failure reason
         out["error"] = f"{type(exc).__name__}: {exc}"
     finally:
+        # Closing the terminal detaches a Codex bridge. End this test's
+        # sessions first so the pass cleanup never has to kill the bridge.
+        if provider == "codex" and mode == "helm":
+            out.update(end_codex_sessions(pas, sorted(api.known_sessions)))
         if session is not None:
             session.close()
     out["checks"] = [{"stage": stage, "check": name, "ok": ok, "detail": detail} for stage, name, ok, detail in checks]
