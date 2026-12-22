@@ -94,6 +94,29 @@ def test_the_file_watcher_reads_only_where_it_was_pointed_and_follows_a_linked_f
     assert missing.first_path == {}
 
 
+def test_pass_stops_the_machine_agent_after_the_last_console_owner_releases(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from zerg.qa import terminal_truth_scenarios as scenarios
+
+    owner = tmp_path / "managed-local/conversation-locks/owners/example/123.json"
+    owner.parent.mkdir(parents=True)
+    owner.touch()
+    calls = []
+
+    def release(_seconds):
+        calls.append("release")
+        owner.unlink()
+
+    monkeypatch.setattr(scenarios, "time", SimpleNamespace(sleep=release, monotonic=lambda: 0))
+    monkeypatch.setattr(scenarios, "leaked_processes", lambda _root: [])
+    pas = Mock(root=tmp_path, environment={"LONGHOUSE_HOME": str(tmp_path)})
+    pas.shipper.stop.side_effect = lambda: calls.append("stop")
+    scenarios.stop_pass(pas, keep=True)
+    assert calls == ["release", "stop"]
+
+
 def test_a_process_left_behind_is_found_by_the_real_path_of_a_scratch_directory_reached_through_a_link(tmp_path) -> None:
     import subprocess
     import sys

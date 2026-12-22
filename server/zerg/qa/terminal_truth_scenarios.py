@@ -343,6 +343,13 @@ def leaked_processes(root: Path) -> list[str]:
 
 def stop_pass(pas: Pass, keep: bool) -> float:
     t0 = time.monotonic()
+    # The last check can finish as soon as the model receives a follow-up.
+    # Keep the supervisor alive through the reply and Console's idle grace
+    # period. A restart deliberately leaves running providers recoverable,
+    # but this pass is about to remove the only HOME that can recover them.
+    owners = Path(pas.environment["LONGHOUSE_HOME"]) / "managed-local/conversation-locks/owners"
+    while time.monotonic() - t0 < 6 and any(owners.glob("*/*.json")):
+        time.sleep(0.1)
     with contextlib.suppress(Exception):
         pas.shipper.stop()
     pas.proxy.close()
