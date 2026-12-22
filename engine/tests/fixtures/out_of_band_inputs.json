@@ -44,6 +44,9 @@
   "golden/codex/basic.jsonl@start": [
     "git_info"
   ],
+  "golden/codex/executed-commands.jsonl@start": [
+    "git_info"
+  ],
   "golden/codex/goal.jsonl@start": [
     "git_info"
   ],

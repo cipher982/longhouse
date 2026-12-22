@@ -206,6 +206,13 @@
   },
   {
    "provider": "codex",
+   "shape": "event_msg/item_completed/CommandExecution",
+   "version": null,
+   "classified": true,
+   "line": "{\"timestamp\":\"2026-12-20T12:00:06.000Z\",\"ordinal\":6,\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"thread_id\":\"t1\",\"turn_id\":\"u1\",\"item\":{\"type\":\"CommandExecution\",\"id\":\"exec-6\",\"process_id\":\"41003\",\"command\":[\"/usr/bin/zsh\",\"-lc\",\"pwd\"],\"cwd\":\"file:///repo\",\"parsed_cmd\":[],\"source\":\"unified_exec_startup\",\"stdout\":\"\",\"stderr\":\"\",\"aggregated_output\":\"ok\\n\",\"exit_code\":0,\"duration\":{\"secs\":1,\"nanos\":0},\"formatted_output\":\"\",\"status\":\"completed\"},\"completed_at_ms\":1797768006000}}"
+  },
+  {
+   "provider": "codex",
    "shape": "event_msg/stream_error",
    "version": null,
    "classified": true,
@@ -245,6 +252,20 @@
    "version": null,
    "classified": true,
    "line": "{\"timestamp\":\"2026-11-15T11:01:02.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"turn_aborted\",\"turn_id\":\"turn_2\",\"reason\":\"interrupted\"}}"
+  },
+  {
+   "provider": "codex",
+   "shape": "response_item/custom_tool_call",
+   "version": null,
+   "classified": true,
+   "line": "{\"timestamp\":\"2026-12-20T12:00:01.000Z\",\"ordinal\":1,\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call\",\"status\":\"completed\",\"call_id\":\"call_1\",\"name\":\"exec\",\"input\":\"text(await eval(load(\\\"sh\\\"))(`git show ${sha}`))\"}}"
+  },
+  {
+   "provider": "codex",
+   "shape": "response_item/custom_tool_call_output",
+   "version": null,
+   "classified": true,
+   "line": "{\"timestamp\":\"2026-12-20T12:00:02.010Z\",\"ordinal\":3,\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call_output\",\"call_id\":\"call_1\",\"output\":\"ok\"}}"
   },
   {
    "provider": "codex",

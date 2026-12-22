@@ -16,9 +16,10 @@ use crate::turn_index::{
 
 use super::content::{redact_secrets, split_engine_suffixes, strip_noise};
 use super::cursor::{render_detail_cursor_token, render_event_tag, RenderDetailCursor};
+use super::executed::{codex_script_evidence, ScriptRow};
 use super::tools::{
-    is_description_intent_tool, is_final_answer_tool, project_tool_presentation, resolve_call_text,
-    CallText,
+    is_description_intent_tool, is_final_answer_tool, project_recorded_tool_presentation,
+    resolve_call_text, CallText,
 };
 use super::{sha256_hex_bytes, DecodedRenderObject, RenderObjectSpec, RenderRecord, DETAIL_LITE};
 
@@ -1599,6 +1600,20 @@ pub fn project_page_items(
 
     let turn_ends = project_turn_ends_by_event(facts, events, page_is_tail, provider);
     let facts_by_pos = index_facts_by_pos(facts);
+    let scripts = if provider.is_some_and(|name| name.eq_ignore_ascii_case("codex")) {
+        codex_script_evidence(
+            events.iter().map(|event| ScriptRow {
+                role: event.get("role").and_then(Value::as_str).unwrap_or(""),
+                tool_name: event.get("tool_name").and_then(Value::as_str),
+                tool_call_id: event.get("tool_call_id").and_then(Value::as_str),
+                at_ms: parse_iso_utc(event.get("timestamp")).map(|at| at.timestamp_millis()),
+            }),
+            facts,
+            page_is_tail,
+        )
+    } else {
+        HashMap::new()
+    };
 
     // Media refs grouped by (envelope_id, source_position)
     let mut media_by_owner: HashMap<(String, i64), Vec<Value>> = HashMap::new();
@@ -1780,8 +1795,12 @@ pub fn project_page_items(
             .and_then(Value::as_i64);
         let pos_facts = pos.and_then(|p| facts_by_pos.get(&p));
 
-        let presentation =
-            project_tool_presentation(tool_name, event.get("tool_input_json"), provider);
+        let presentation = project_recorded_tool_presentation(
+            tool_name,
+            event.get("tool_input_json"),
+            provider,
+            tool_call_id.and_then(|id| scripts.get(id)),
+        );
         let call_text = if presentation.is_some() {
             let raw_item_intent = item_facts
                 .and_then(|m| m.get("intent"))
@@ -1789,11 +1808,16 @@ pub fn project_page_items(
             let fact_intent = tool_name
                 .filter(|n| is_description_intent_tool(n))
                 .and_then(|_| pos_facts.and_then(|pf| fact_tool_intent(pf, tool_call_id)));
-            resolve_call_text(
+            let text = resolve_call_text(
                 presentation.as_ref(),
                 &[raw_item_intent, fact_intent.as_deref()],
                 None,
-            )
+            );
+            if tool_call_state == Some("running") {
+                text
+            } else {
+                text.finished()
+            }
         } else {
             CallText::default()
         };

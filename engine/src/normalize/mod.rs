@@ -66,7 +66,8 @@ pub(crate) mod render;
 // v19: Claude retains worker ids without a sidecar. Codex and OpenCode
 // retain worker labels. OpenCode resolves a
 // single child per task and OMP rejects a self-parent in its header.
-pub(crate) const PARSER_REVISION: &str = "engine-parser-v19";
+// v20: Codex's record of each command it ran is a `tool.executed` fact.
+pub(crate) const PARSER_REVISION: &str = "engine-parser-v20";
 pub(crate) const ORDERING_REVISION: &str = "semantic-order-v2";
 // v7: failed/aborted managed prose remains inspectable as abandoned output,
 // without authorizing it as a committed head reply. Replay historical sources.

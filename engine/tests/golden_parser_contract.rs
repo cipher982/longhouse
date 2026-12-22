@@ -947,6 +947,18 @@ fn golden_codex_checklist_facts() {
     );
 }
 
+/// Codex writes the exact text of every command it ran beside the script that
+/// ran it. A record with no start time cannot be joined to a script, and an
+/// empty command says nothing: neither is a fact.
+#[test]
+fn golden_codex_executed_command_facts() {
+    let base = fixtures_dir().join("golden").join("codex");
+    run_golden_facts_test(
+        &base.join("executed-commands.jsonl"),
+        &base.join("executed-commands.facts.expected.json"),
+    );
+}
+
 // Cursor's checklist facts need the store's session anchor, which this CLI
 // harness cannot supply: src/pipeline/source.rs
 // cursor_checklist_facts_order_from_the_store_anchor.

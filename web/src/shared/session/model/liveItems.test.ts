@@ -249,4 +249,21 @@ describe("a live call from a provider that saves within seconds", () => {
     const rows = [prompt, first];
     expect(withLiveOutput(rows, call("a", "ls", 5, "completed", { tool_output_text: "x" }))).toBe(rows);
   });
+
+  it("names the command running in a script that names none", () => {
+    const script = row("assistant", 4, {
+      tool_name: "exec", tool_call_id: "script", tool_call_state: "running" as never, tool_input_json: "text(await run())",
+      tool_intent: "Running a script", tool_presentation: { rule_id: "codex:exec:script", label: "Script" } as never,
+    });
+    const live = call("live", "cd /repo && make check", 5, "running", { tool_name: "shell", tool_intent: "make check", tool_intent_source: "derived" });
+    expect(withLiveOutput([prompt, script], live)[1].event).toMatchObject({
+      tool_name: "shell", tool_intent: "make check", tool_target: "cd /repo && make check", tool_presentation: null, tool_input_json: "text(await run())",
+    });
+    // A command an earlier script left running is not this one's.
+    const rows = [prompt, script];
+    expect(withLiveOutput(rows, call("live", "make check", 3))).toBe(rows);
+    // A row the server named keeps its own words.
+    const named = [prompt, savedCall("a", "ls", 4)];
+    expect(withLiveOutput(named, live)).toBe(named);
+  });
 });

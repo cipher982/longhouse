@@ -12,6 +12,7 @@
 
 pub mod content;
 pub mod cursor;
+pub mod executed;
 pub mod input_rows;
 pub mod projection;
 mod shell_headline;
@@ -22,6 +23,7 @@ mod tests;
 
 pub use content::*;
 pub use cursor::*;
+pub use executed::*;
 pub use input_rows::*;
 pub use projection::*;
 pub use tools::*;

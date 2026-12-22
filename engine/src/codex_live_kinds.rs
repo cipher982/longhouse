@@ -56,6 +56,16 @@ fn clip(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
 
+/// The app-server joins a command's argv into one quoted line
+/// (`/bin/zsh -lc 'make test'`). The saved record keeps only what the shell was
+/// given (`extract_codex_executed_command`), so the live line does too.
+fn shell_text(command: &str) -> String {
+    match shlex::split(command).as_deref() {
+        Some([_, flag, text]) if flag == "-lc" || flag == "-c" => text.trim().to_string(),
+        _ => command.to_string(),
+    }
+}
+
 /// The tool or subagent behind an `item/started` or `item/completed` item, or `None` for any other item type
 /// (messages, reasoning, plans).
 pub fn live_tool_item(item: &Value) -> Option<LiveToolItem> {
@@ -63,7 +73,9 @@ pub fn live_tool_item(item: &Value) -> Option<LiveToolItem> {
     let (name, summary) = match item.get("type").and_then(Value::as_str)? {
         "commandExecution" => (
             "shell".to_string(),
-            string_field(item, "command").unwrap_or_default(),
+            string_field(item, "command")
+                .map(|command| shell_text(&command))
+                .unwrap_or_default(),
         ),
         "fileChange" => (
             "edit".to_string(),
@@ -148,6 +160,24 @@ mod tests {
             ("shell", "ls -la")
         );
         assert_eq!(crate::status_slot::tool_preview_kind(&tool.name), "tool");
+    }
+
+    #[test]
+    fn a_command_reads_without_the_shell_codex_runs_it_in() {
+        let summary = |command: &str| {
+            let item = json!({"id": "x", "type": "commandExecution", "command": command});
+            live_tool_item(&item).unwrap().summary
+        };
+        assert_eq!(
+            summary(r#"/bin/zsh -lc 'cd /repo && echo "it'"'"'s"'"#),
+            r#"cd /repo && echo "it's""#
+        );
+        // Not a whole quoted line: shown as it came.
+        assert_eq!(
+            summary("/bin/zsh -lc for n in 1"),
+            "/bin/zsh -lc for n in 1"
+        );
+        assert_eq!(summary("echo 'open"), "echo 'open");
     }
 
     #[test]

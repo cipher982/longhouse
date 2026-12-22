@@ -43,6 +43,7 @@ longhouse-core = { path = "crates/longhouse-core" }
 # Serialization
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+shlex = "2"
 
 # Compression (zlib-rs backend is fastest per flate2 docs; default miniz_oxide is pure Rust but slower)
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }

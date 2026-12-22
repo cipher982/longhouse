@@ -256,21 +256,18 @@ fn read_session_provider_facts_tx(
             facts.push(r.map_err(StoreError::from)?);
         }
 
-        // Load step.api_error on its own budget so high-volume step.thinking
-        // and tool.intent facts can never evict provider failures on older pages.
-        let mut err_stmt = conn
-            .prepare(
-                "SELECT kind, at, source_epoch, source_position, payload_json, commit_seq \
-                 FROM session_provider_facts \
-                 WHERE session_id = ?1 AND kind = 'step.api_error' \
-                 ORDER BY at DESC, source_position DESC, id DESC LIMIT 256",
-            )
-            .map_err(StoreError::from)?;
-        let err_rows = err_stmt
-            .query_map([session_id], provider_fact_row_dto)
-            .map_err(StoreError::from)?;
-        for r in err_rows {
-            facts.push(r.map_err(StoreError::from)?);
+        // Kinds with their own budget, so high-volume step.thinking and
+        // tool.intent facts never evict them on older pages. step.api_error:
+        // provider failures. tool.executed: one per Codex command, about 750
+        // bytes each; the busiest tenth of sessions ran 810 or more, and 2 of
+        // 98 ran past this limit, where the oldest pages say "Ran a script".
+        for (kind, limit) in [("step.api_error", 256i64), ("tool.executed", 2000)] {
+            let rows = latest_stmt
+                .query_map(params![session_id, kind, limit], provider_fact_row_dto)
+                .map_err(StoreError::from)?;
+            for r in rows {
+                facts.push(r.map_err(StoreError::from)?);
+            }
         }
     }
 

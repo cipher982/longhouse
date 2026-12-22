@@ -105,76 +105,244 @@ fn tool_presentation_covers_exact_mcp_codex_exec_and_shell_summary() {
     assert_eq!(codex_text.tool_intent.as_deref(), Some("src/main.rs"));
     assert_eq!(codex_text.tool_intent_source.as_deref(), Some("derived"));
 
-    // Nothing in the script names a call: its first line is all there is.
-    let raw_script = "const rows = await query()\nconsole.log(rows)";
-    let raw = codex_exec(raw_script);
-    assert_eq!(raw["label"], "Shell");
+    // Nothing in the script names a call: the row says so, and shows no code.
+    let raw = codex_exec("const rows = await query()\nconsole.log(rows)");
+    assert_eq!(raw["label"], "Script");
     let raw_text = resolve_call_text(Some(&raw), &[], None);
-    assert_eq!(
-        raw_text.tool_intent.as_deref(),
-        Some("const rows = await query()")
-    );
-    assert_eq!(raw_text.tool_intent_source.as_deref(), Some("derived"));
-    assert_eq!(raw_text.tool_target.as_deref(), Some(raw_script));
+    assert_eq!(raw_text.tool_intent.as_deref(), Some("Running a script"));
+    assert_eq!(raw_text.tool_target, None);
+    let done = raw_text.finished();
+    assert_eq!(done.tool_intent.as_deref(), Some("Ran a script"));
 }
 
 fn codex_exec(source: &str) -> Value {
     project_tool_presentation(Some("exec"), Some(&json!(source)), Some("codex")).unwrap()
 }
 
+fn ran(command: &str, started: i64, ended: i64, process: i64) -> Value {
+    json!({"kind": "tool.executed", "at": "2026-12-20T12:00:00Z", "source_position": started,
+        "payload": {"command": command, "cwd": "/repo", "started_at_ms": started,
+            "completed_at_ms": ended, "process_id": process.to_string()}})
+}
+
+/// Scripts as (id, start, end, source) and their served rows' call text.
+fn codex_rows(
+    scripts: &[(&str, i64, Option<i64>, &str)],
+    facts: &[Value],
+) -> Vec<(Value, CallText)> {
+    let mut rows = Vec::new();
+    for (id, start, end, _) in scripts {
+        let row = |role, tool_name, at_ms| ScriptRow {
+            role,
+            tool_name,
+            tool_call_id: Some(id),
+            at_ms: Some(at_ms),
+        };
+        rows.push(row("assistant", Some("exec"), *start));
+        rows.extend(end.map(|end| row("tool", None, end)));
+    }
+    let evidence = codex_script_evidence(rows, facts, true);
+    scripts
+        .iter()
+        .map(|(id, _, _, source)| {
+            let shown = project_recorded_tool_presentation(
+                Some("exec"),
+                Some(&json!(source)),
+                Some("codex"),
+                evidence.get(*id),
+            )
+            .unwrap();
+            let text = resolve_call_text(Some(&shown), &[], None);
+            (shown, text)
+        })
+        .collect()
+}
+
 #[test]
-fn a_codex_stored_helper_reads_as_the_command_it_was_given() {
-    let text = |source: &str| {
-        let shown = codex_exec(source);
-        let text = resolve_call_text(Some(&shown), &[], None);
-        (shown, text)
-    };
-    let (one, one_text) = text("text(await eval(load('sh'))(`cd /repo && make check`))");
+fn a_codex_script_reads_as_the_commands_codex_recorded() {
+    let rows = codex_rows(
+        &[
+            ("one", 1_000, Some(2_000), "text(await eval(load('sh'))(sha))"),
+            ("loop", 3_000, Some(4_000), "for (const c of cmds) await tools.exec_command({cmd: c})"),
+            ("mixed", 5_000, Some(6_000),
+             "await tools.exec_command({cmd: `git show ${sha}`}); await tools.view_image({path: '/a.png'})"),
+            ("poll", 7_000, Some(8_000), "text(await eval(load('poll'))(4123))"),
+            ("quiet", 9_500, Some(9_900), "text(await eval(load('poll'))(4123))"),
+        ],
+        &[
+            // Written out of order, and one twice.
+            ran("make test", 5_100, 9_000, 4123),
+            ran("cd /repo && make check", 990, 1_900, 1),
+            ran("ls src", 3_100, 3_200, 2),
+            ran("git status", 3_300, 3_400, 3),
+            ran("git status", 3_300, 3_400, 3),
+            // Between two scripts: nobody's.
+            ran("orphan", 4_500, 4_600, 5),
+        ],
+    );
+    let (one, text) = &rows[0];
     assert_eq!(one["wrapper_recedes"], true);
     assert_eq!(one["tool_name"], "exec_command");
-    assert_eq!(one_text.tool_intent.as_deref(), Some("make check"));
-    assert_eq!(
-        one_text.tool_target.as_deref(),
-        Some("cd /repo && make check")
+    assert_eq!(one["rule_id"], "codex:exec:ran:single-child:v1");
+    assert_eq!(one["tool_input_json"]["workdir"], "/repo");
+    assert_eq!(text.tool_intent.as_deref(), Some("make check"));
+    assert_eq!(text.tool_target.as_deref(), Some("cd /repo && make check"));
+
+    assert_eq!(rows[1].0["label"], "Called 2 tools");
+    assert_eq!(rows[1].1.tool_target.as_deref(), Some("ls src\ngit status"));
+
+    let mixed = rows[2].0["children"].as_array().unwrap();
+    assert_eq!(mixed[0]["tool_input_json"]["cmd"], "make test");
+    assert_eq!(mixed[1]["tool_name"], "view_image");
+
+    // `make test` was still going: a wait on it. Later the number means nothing.
+    assert_eq!(rows[3].0["label"], "Wait");
+    assert_eq!(rows[3].0["tool_input_json"]["session_id"], 4123);
+    assert_eq!(rows[4].0["label"], "Script");
+}
+
+#[test]
+fn a_codex_record_wins_over_the_request_and_is_never_shown_twice() {
+    let source = r"await tools.exec_command({cmd: `printf 'a\\n'`, yield_time_ms: 5}); await tools.exec_command({cmd: 'ls'})";
+    let rows = codex_rows(
+        &[
+            ("a", 1_000, Some(2_000), source),
+            ("b", 3_000, None, source),
+        ],
+        &[
+            ran("ls", 1_200, 1_300, 1),
+            ran("printf 'a\\n'", 1_100, 1_150, 2),
+        ],
     );
+    let children = rows[0].0["children"].as_array().unwrap();
+    assert_eq!(children.len(), 2);
+    assert_eq!(children[0]["tool_input_json"]["cmd"], "printf 'a\\n'");
+    assert_eq!(children[0]["tool_input_json"]["yield_time_ms"], 5);
+    assert_eq!(children[1]["tool_input_json"]["cmd"], "ls");
+    // Still running, nothing recorded: what the script spells out.
+    assert_eq!(rows[1].0["children"].as_array().unwrap().len(), 2);
+    assert_eq!(rows[1].0["rule_id"], "codex:exec:multi-child:v1");
+}
 
-    // A `${...}` cannot be filled in: the wrapper stays, and the row still names the command.
-    let (partial, partial_text) = text("await eval(load(\"sh\"))(`git show ${sha} --stat`)");
-    assert_eq!(partial["wrapper_recedes"], false);
-    assert_eq!(partial["label"], "Shell");
-    assert_eq!(
-        partial_text.tool_intent.as_deref(),
-        Some("git show ${sha} --stat")
+#[test]
+fn a_codex_page_names_each_script_by_what_ran_in_it() {
+    let row = |role: &str, id: &str, second: u32| {
+        json!({
+            "event_id": format!("{role}-{id}"), "served_id": format!("{role}-{id}"), "cursor": "c",
+            "timestamp": format!("2026-12-20T12:00:{second:02}Z"), "role": role,
+            "tool_name": (role == "assistant").then_some("exec"), "tool_call_id": id,
+            "tool_input_json": (role == "assistant").then_some("text(await eval(load('sh'))(c))"),
+            "tool_output_text": (role == "tool").then_some("ok"),
+            "raw_locator": {"source_position": second, "event_subordinal": 0}
+        })
+    };
+    let page = RenderPageResult {
+        session_id: "s".to_string(),
+        generation_id: "g".to_string(),
+        branch_mode: "head".to_string(),
+        events: vec![
+            row("assistant", "a", 1),
+            row("tool", "a", 3),
+            row("assistant", "b", 4),
+            row("tool", "b", 5),
+            row("assistant", "c", 6),
+        ],
+        total: 5,
+        has_more: false,
+        next_cursor: None,
+        abandoned_events: 0,
+    };
+    let base = 1_797_768_000_000;
+    let (items, _) = project_page_items(
+        Uuid::nil(),
+        Some("codex"),
+        false,
+        false,
+        Some(&page),
+        "tail",
+        None,
+        &[ran("make test", base + 2_000, base + 2_900, 7)],
+        &[],
+        &[],
+        None,
+        &HashMap::new(),
     );
+    let text = |index: usize| {
+        let event = &items[index]["event"];
+        (event["tool_intent"].as_str(), event["tool_target"].as_str())
+    };
+    assert_eq!(text(0), (Some("make test"), Some("make test")));
+    assert_eq!(text(2), (Some("Ran a script"), None));
+    assert_eq!(text(4), (Some("Running a script"), None));
+}
 
-    let (many, many_text) = text("await eval(load('par'))(['ls src', \"git status\", 'ls src'])");
-    assert_eq!(many["label"], "Called 3 tools");
+#[test]
+fn an_open_codex_script_takes_no_commands_from_a_later_page() {
+    let row = || ScriptRow {
+        role: "assistant",
+        tool_name: Some("exec"),
+        tool_call_id: Some("cut"),
+        at_ms: Some(1_000),
+    };
+    let facts = [ran("ls", 90_000, 90_100, 1)];
+    assert!(codex_script_evidence([row()], &facts, false).is_empty());
     assert_eq!(
-        many_text.tool_intent.as_deref(),
-        Some("ls src · git status · ls src")
+        codex_script_evidence([row()], &facts, true)["cut"]
+            .ran
+            .len(),
+        1
     );
-    let ids: std::collections::HashSet<_> = many["children"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|child| child["child_id"].to_string())
-        .collect();
-    assert_eq!(ids.len(), 3);
+}
 
-    let (poll, _) = text("await eval(load('poll'))(4123)");
-    assert_eq!(poll["label"], "Wait");
-    assert_eq!(poll["tool_input_json"]["session_id"], 4123);
+#[test]
+fn codex_script_code_never_reads_as_a_command() {
+    for source in [
+        "await eval(load('sh'))(`git show ${sha} --stat`)",
+        "await tools.exec_command({cmd: `git show ${sha}`})",
+        "await tools.exec_command({cmd: command, workdir: '/repo'})",
+        "await tools.exec_command({cmd})",
+        "console.log(\"eval(load('sh'))('ls')\")",
+    ] {
+        let shown = codex_exec(source);
+        assert_eq!(shown["label"], "Script", "{source}");
+        assert_eq!(shown["children"], json!([]), "{source}");
+        assert_eq!(resolve_call_text(Some(&shown), &[], None).tool_target, None);
+    }
+    // An unknown option does not hide a command that is spelled out.
+    let known = codex_exec("await tools.exec_command({cmd: 'ls', yield_time_ms: wait})");
+    let text = resolve_call_text(Some(&known), &[], None);
+    assert_eq!(text.tool_target.as_deref(), Some("ls"));
+}
 
-    let (_, mixed) = text("await eval(load('poll'))(4123); await eval(load('sh'))('make test')");
-    assert_eq!(mixed.tool_intent.as_deref(), Some("make test"));
-
-    let (named, named_text) = text("await eval(load('report'))(rows, 3)");
-    assert_eq!(named["label"], "report");
-    assert_eq!(named_text.tool_intent.as_deref(), Some("rows, 3"));
-
-    // Text that only mentions the idiom is not a call.
-    let (quoted, _) = text("console.log(\"eval(load('sh'))('ls')\")");
-    assert_eq!(quoted["rule_id"], "codex:exec:unparsed");
+#[test]
+fn a_sealed_codex_agent_message_names_the_agent() {
+    let sealed = format!("gAAAAAB{}", "x9_-".repeat(40));
+    let intent =
+        |tool: &str, input: Value| extract_derived_tool_intent(Some(tool), Some(&input), None);
+    assert_eq!(
+        intent(
+            "spawn_agent",
+            json!({"task_name": "prior_art", "message": sealed})
+        )
+        .as_deref(),
+        Some("prior_art")
+    );
+    assert_eq!(
+        intent(
+            "send_message",
+            json!({"target": "/root", "message": sealed})
+        )
+        .as_deref(),
+        Some("/root")
+    );
+    assert_eq!(
+        intent(
+            "followup_task",
+            json!({"target": "backups", "message": "Go on"})
+        )
+        .as_deref(),
+        Some("Go on")
+    );
 }
 
 #[test]

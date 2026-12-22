@@ -14,9 +14,9 @@ use uuid::Uuid;
 
 use crate::http_util::{i64_field, json_err, str_field};
 use crate::transcript_render::{
-    decode_render_detail_cursor_token, project_render_events_page, project_tool_presentation,
-    read_render_object, render_event_tag, DecodedRenderObject, ObjectReadError, RenderDetailCursor,
-    RenderPageResult,
+    codex_script_evidence, decode_render_detail_cursor_token, project_recorded_tool_presentation,
+    project_render_events_page, read_render_object, render_event_tag, DecodedRenderObject,
+    ObjectReadError, RenderDetailCursor, RenderPageResult, ScriptRow,
 };
 use crate::AppState;
 
@@ -375,16 +375,54 @@ pub(super) async fn read_storage_v2_event_bodies(
         )
     })?;
 
+    // What Codex recorded while each script ran, so a loaded body keeps the
+    // commands its row was drawn with.
+    let is_codex = decoded_objects
+        .iter()
+        .any(|obj| obj.spec.provider.as_str() == "codex");
+    let scripts = if is_codex {
+        let session = state
+            .catalog
+            .call(
+                "storage.session.read.v2",
+                json!({"session_id": session_id.to_string(), "scope": "page"}),
+            )
+            .await
+            .map_err(|err| {
+                json_err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    format!("catalogd session read failed: {err}"),
+                )
+            })?;
+        let facts = session["provider_facts"].as_array();
+        codex_script_evidence(
+            decoded_objects
+                .iter()
+                .flat_map(|obj| &obj.spec.records)
+                .map(|rec| ScriptRow {
+                    role: &rec.role,
+                    tool_name: rec.tool_name.as_deref(),
+                    tool_call_id: rec.tool_call_id.as_deref(),
+                    at_ms: Some(rec.order_time_us / 1_000),
+                }),
+            facts.map(Vec::as_slice).unwrap_or_default(),
+            false,
+        )
+    } else {
+        HashMap::new()
+    };
+
     // Index all decoded records by (source_epoch, source_position, event_subordinal)
     let mut by_key: HashMap<(Uuid, u64, u32), Vec<(String, Value)>> = HashMap::new();
     for obj in &decoded_objects {
         let epoch = obj.spec.source_epoch;
         let provider = obj.spec.provider.as_str();
         for rec in &obj.spec.records {
-            let presentation = project_tool_presentation(
+            let presentation = project_recorded_tool_presentation(
                 rec.tool_name.as_deref(),
                 rec.tool_input_json.as_ref(),
                 Some(provider),
+                rec.tool_call_id.as_deref().and_then(|id| scripts.get(id)),
             );
             let entry = json!({
                 "id": rec.event_id,

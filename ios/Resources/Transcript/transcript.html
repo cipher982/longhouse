@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-7H777Q+4BbxBTv2JvJXghKnQrXRc9EMrQVI/BW+nqJs='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-pOX2pEfkb8bcWvvTwQxG4YMMLOb/GLCte0XK8G1Fnck='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -10604,21 +10604,36 @@ summary:has(> .run-dot) {
 		out.push(...before.get(items.length) ?? []);
 		return out;
 	}
+	/** A Codex script whose commands nothing names yet: Codex records a command only when it ends (`codex:exec:script`). */
+	var isUnnamedScript = (event) => event.tool_presentation?.rule_id === "codex:exec:script";
 	/**
-	* The rows with the live call's output so far on the saved row that runs it:
-	* the row with its id, else the one with its words, else the only one running.
+	* The rows with what the live call says on the saved row that runs it: its
+	* output so far, and, for a script that names no command, the command running
+	* in it. The row is the one with the call's id, else its words, else the only
+	* one running.
 	*/
 	function withLiveOutput(items, preview) {
-		const output = preview?.tool_output_text;
-		if (!preview || !output?.trim() || !isCall(preview) || preview.tool_call_state !== "running" || preview.is_stale) return items;
+		if (!preview || !isCall(preview) || preview.tool_call_state !== "running" || preview.is_stale) return items;
 		const running = items.filter(({ event }) => event?.role === "assistant" && event.tool_call_state === "running" && event.tool_name);
 		const target = running.find(({ event }) => event.tool_call_id === preview.tool_call_id) ?? running.filter(({ event }) => callText(event) === callText(preview)).at(-1) ?? (running.length === 1 ? running[0] : void 0);
-		if (!target || target.event.tool_output_text === output) return items;
+		if (!target) return items;
+		const event = target.event;
+		const over = {};
+		const output = preview.tool_output_text;
+		if (output?.trim() && output !== event.tool_output_text) over.tool_output_text = output;
+		if (isUnnamedScript(event) && preview.tool_target && at(preview.timestamp) >= at(event.timestamp)) {
+			over.tool_name = preview.tool_name;
+			over.tool_presentation = null;
+			over.tool_intent = preview.tool_intent ?? null;
+			over.tool_intent_source = preview.tool_intent_source ?? null;
+			over.tool_target = preview.tool_target;
+		}
+		if (Object.keys(over).length === 0) return items;
 		return items.map((item) => item === target ? {
 			...item,
 			event: {
-				...item.event,
-				tool_output_text: output
+				...event,
+				...over
 			}
 		} : item);
 	}

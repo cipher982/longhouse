@@ -53,6 +53,7 @@ pub const PROVIDER_FACT_KINDS: &[&str] = &[
     "step.api_error",
     "message.phase",
     "tool.intent",
+    "tool.executed",
     "input.queue",
     "context.compaction",
     "delegation.metadata",

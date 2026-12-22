@@ -701,6 +701,75 @@ fn extract_codex_delegation_activity(
         );
     }
 }
+/// Command text kept per record. The host shows at most this much of a call's
+/// target (`TARGET_CHARS`), and a whole page's records travel in one read.
+const MAX_EXECUTED_COMMAND_CHARS: usize = 2_000;
+
+/// Codex's own record of a command it ran, as a `tool.executed` fact. The
+/// model's request is JavaScript, often a helper it saved earlier, so the
+/// command cannot be read from it; this record holds the exact shell text. It
+/// names no tool call: the host joins it to the script that was running when
+/// the command started. Written when the command ends.
+fn extract_codex_executed_command(
+    obj: &RawLine,
+    payload: &serde_json::Map<String, Value>,
+    line_offset: u64,
+    facts: &mut Vec<ParsedProviderFact>,
+) {
+    let Some(at) = obj.timestamp.as_deref().and_then(parse_timestamp) else {
+        return;
+    };
+    let Some(item) = payload.get("item").and_then(Value::as_object) else {
+        return;
+    };
+    let Some(started_at_ms) = payload.get("started_at_ms").and_then(Value::as_i64) else {
+        return;
+    };
+    let argv: Vec<&str> = item
+        .get("command")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    // `[shell, "-lc", text]` ran `text`; any other argv is shown as it is.
+    let command = match argv.as_slice() {
+        [_, "-lc" | "-c", text] => text.to_string(),
+        other => other.join(" "),
+    };
+    let command = command.trim();
+    if command.is_empty() {
+        return;
+    }
+    let mut fact = serde_json::Map::new();
+    fact.insert(
+        "command".to_string(),
+        Value::from(bounded_text(command, MAX_EXECUTED_COMMAND_CHARS)),
+    );
+    if command.chars().count() > MAX_EXECUTED_COMMAND_CHARS {
+        fact.insert("command_truncated".to_string(), Value::from(true));
+    }
+    fact.insert("started_at_ms".to_string(), Value::from(started_at_ms));
+    if let Some(ended) = payload.get("completed_at_ms").and_then(Value::as_i64) {
+        fact.insert("completed_at_ms".to_string(), Value::from(ended));
+    }
+    if let Some(cwd) = item.get("cwd").and_then(Value::as_str) {
+        let cwd = cwd.strip_prefix("file://").unwrap_or(cwd);
+        fact.insert("cwd".to_string(), Value::from(bounded_text(cwd, 500)));
+    }
+    for key in ["process_id", "status", "exit_code"] {
+        if let Some(value) = item.get(key).filter(|value| !value.is_null()) {
+            fact.insert(key.to_string(), value.clone());
+        }
+    }
+    facts.push(ParsedProviderFact {
+        kind: "tool.executed".to_string(),
+        at,
+        source_offset: line_offset,
+        payload: Value::Object(fact),
+    });
+}
+
 /// Codex provider facts. Only the handful of line shapes that carry a signal
 /// are parsed as a JSON tree; `response_item` rows, the transcript hot path,
 /// never reach this point.
@@ -770,6 +839,10 @@ pub(super) fn extract_codex_provider_facts(
                 .and_then(Value::as_str);
             if item_type == Some("CollabAgentToolCall") {
                 extract_codex_collab_spawn(obj, payload, line_offset, facts);
+                return;
+            }
+            if item_type == Some("CommandExecution") {
+                extract_codex_executed_command(obj, payload, line_offset, facts);
                 return;
             }
             if item_type != Some("SubAgentActivity") {

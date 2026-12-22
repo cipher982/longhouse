@@ -411,18 +411,35 @@ export function withLive(
   return out;
 }
 
+/** A Codex script whose commands nothing names yet: Codex records a command only when it ends (`codex:exec:script`). */
+const isUnnamedScript = (event: AgentEvent) => event.tool_presentation?.rule_id === "codex:exec:script";
+
 /**
- * The rows with the live call's output so far on the saved row that runs it:
- * the row with its id, else the one with its words, else the only one running.
+ * The rows with what the live call says on the saved row that runs it: its
+ * output so far, and, for a script that names no command, the command running
+ * in it. The row is the one with the call's id, else its words, else the only
+ * one running.
  */
 export function withLiveOutput(items: AgentSessionProjectionItem[], preview: Preview | null | undefined): AgentSessionProjectionItem[] {
-  const output = preview?.tool_output_text;
-  if (!preview || !output?.trim() || !isCall(preview) || preview.tool_call_state !== "running" || preview.is_stale) return items;
+  if (!preview || !isCall(preview) || preview.tool_call_state !== "running" || preview.is_stale) return items;
   const running = items.filter(({ event }) => event?.role === "assistant" && event.tool_call_state === "running" && event.tool_name);
   const target =
     running.find(({ event }) => event!.tool_call_id === preview.tool_call_id) ??
     running.filter(({ event }) => callText(event!) === callText(preview)).at(-1) ??
     (running.length === 1 ? running[0] : undefined);
-  if (!target || target.event!.tool_output_text === output) return items;
-  return items.map((item) => (item === target ? { ...item, event: { ...item.event!, tool_output_text: output } } : item));
+  if (!target) return items;
+  const event = target.event!;
+  const over: Partial<AgentEvent> = {};
+  const output = preview.tool_output_text;
+  if (output?.trim() && output !== event.tool_output_text) over.tool_output_text = output;
+  // A command started before the script is an earlier script's, still going in the background.
+  if (isUnnamedScript(event) && preview.tool_target && at(preview.timestamp) >= at(event.timestamp)) {
+    over.tool_name = preview.tool_name;
+    over.tool_presentation = null;
+    over.tool_intent = preview.tool_intent ?? null;
+    over.tool_intent_source = preview.tool_intent_source ?? null;
+    over.tool_target = preview.tool_target;
+  }
+  if (Object.keys(over).length === 0) return items;
+  return items.map((item) => (item === target ? { ...item, event: { ...event, ...over } } : item));
 }

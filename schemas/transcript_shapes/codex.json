@@ -122,7 +122,7 @@
    "evidence": "spawn_agent with status completed becomes a delegation.spawn fact (extract_codex_collab_spawn); other collab tools name existing children"
   },
   "event_msg/item_completed/CommandExecution": {
-   "classification": "transcript",
+   "classification": "signal:tool.executed",
    "first_seen_version": "0.151.0",
    "last_seen_version": "0.174.0",
    "entrypoints": [

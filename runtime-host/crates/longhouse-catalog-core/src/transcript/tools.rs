@@ -27,6 +27,10 @@
 //!   cleaner invented label. Rejected: raw-only display, imitating a provider's
 //!   terminal chrome, persisting universal semantics, LLM intent inference.
 //!   When unsure, show more raw, never prettier lies.
+//! - What ran beats what was asked for. Where a provider records the commands
+//!   it executed (Codex, `executed.rs`), rows use that record. JavaScript is
+//!   never read for a command it does not spell out: that row says "Ran a
+//!   script" and keeps the code one level down.
 
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -34,6 +38,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use uuid::Uuid;
 
+use super::executed::{ExecutedCommand, ScriptEvidence};
 use super::shell_headline::shell_headline;
 use super::{sha256_hex_bytes, PRESENTATION_VERSION};
 
@@ -933,11 +938,6 @@ fn split_property(text: &str) -> Option<(String, String)> {
     None
 }
 
-/// A template literal's text; a `${...}` stays as the author wrote it.
-fn template_text(raw: &str) -> String {
-    raw[1..raw.len() - 1].replace("\\`", "`")
-}
-
 fn parse_js_string(raw: &str) -> Option<String> {
     let bytes = raw.as_bytes();
     if bytes.len() < 2 {
@@ -948,7 +948,7 @@ fn parse_js_string(raw: &str) -> Option<String> {
         return None;
     }
     if q == b'`' {
-        return (!raw.contains("${")).then(|| template_text(raw));
+        return (!raw.contains("${")).then(|| raw[1..raw.len() - 1].replace("\\`", "`"));
     }
     if q == b'"' {
         return serde_json::from_str::<String>(raw).ok();
@@ -978,37 +978,37 @@ fn parse_js_string(raw: &str) -> Option<String> {
     Some(out)
 }
 
-fn parse_js_literal(raw: &str, depth: usize) -> (Value, bool) {
+/// The literal a piece of JavaScript spells out, and whether it was all
+/// literal. A variable, a call or a `${...}` has no value here: it is left out,
+/// so code never reads as a command, a path or a name.
+fn parse_js_literal(raw: &str, depth: usize) -> (Option<Value>, bool) {
     let value = raw.trim();
     if depth > MAX_LITERAL_DEPTH || value.is_empty() {
-        return (Value::String(value.to_string()), false);
+        return (None, false);
     }
     if let Some(s) = parse_js_string(value) {
-        return (Value::String(s), true);
-    }
-    if value.len() >= 2 && value.starts_with('`') && scan_quoted(value, 0) == Some(value.len()) {
-        return (Value::String(template_text(value)), false);
+        return (Some(Value::String(s)), true);
     }
     match value {
-        "true" => return (Value::Bool(true), true),
-        "false" => return (Value::Bool(false), true),
-        "null" => return (Value::Null, true),
-        "undefined" => return (Value::Null, false),
+        "true" => return (Some(Value::Bool(true)), true),
+        "false" => return (Some(Value::Bool(false)), true),
+        "null" => return (Some(Value::Null), true),
+        "undefined" => return (None, false),
         _ => {}
     }
     if let Ok(n) = value.parse::<i64>() {
-        return (Value::Number(n.into()), true);
+        return (Some(Value::Number(n.into())), true);
     }
     if value.contains('.') || value.contains('e') || value.contains('E') {
         if let Ok(f) = value.parse::<f64>() {
             if let Some(num) = serde_json::Number::from_f64(f) {
-                return (Value::Number(num), true);
+                return (Some(Value::Number(num)), true);
             }
         }
     }
     if value.starts_with('{') && value.ends_with('}') {
         let Some(parts) = split_top_level(&value[1..value.len() - 1], b',') else {
-            return (Value::String(value.to_string()), false);
+            return (None, false);
         };
         let mut map = Map::new();
         let mut complete = true;
@@ -1032,28 +1032,30 @@ fn parse_js_literal(raw: &str, depth: usize) -> (Value, bool) {
                 continue;
             };
             let (val, ok) = parse_js_literal(&raw_v, depth + 1);
-            map.insert(key, val);
+            if let Some(val) = val {
+                map.insert(key, val);
+            }
             complete = complete && ok;
         }
-        return (Value::Object(map), complete);
+        return (Some(Value::Object(map)), complete);
     }
     if value.starts_with('[') && value.ends_with(']') {
         let Some(parts) = split_top_level(&value[1..value.len() - 1], b',') else {
-            return (Value::String(value.to_string()), false);
+            return (None, false);
         };
         let mut arr = Vec::new();
-        let mut complete = true;
         for part in parts {
             if part.is_empty() {
                 continue;
             }
-            let (val, ok) = parse_js_literal(&part, depth + 1);
-            arr.push(val);
-            complete = complete && ok;
+            match parse_js_literal(&part, depth + 1) {
+                (Some(val), true) => arr.push(val),
+                _ => return (None, false),
+            }
         }
-        return (Value::Array(arr), complete);
+        return (Some(Value::Array(arr)), true);
     }
-    (Value::String(value.to_string()), false)
+    (None, false)
 }
 
 fn wrapper_result_is_forwarded(source: &str, call_start: usize, call_end: usize) -> bool {
@@ -1100,113 +1102,14 @@ pub struct WrapperCall {
     pub tool_name: String,
     pub tool_input_json: Value,
     pub input_complete: bool,
-    pub source_span: [usize; 2],
+    /// Where the script spells the call out; none for one only a record names.
+    pub source_span: Option<[usize; 2]>,
     pub result_forwarded: bool,
 }
 
-/// `eval(load("name"))(args)`: Codex runs a function it stored in an earlier
-/// call. On real sessions the function is nearly always a wrapper around one
-/// shell command (or a poll of one), and prints the result itself.
-struct StoredHelper<'a> {
-    name: String,
-    start: usize,
-    args_start: usize,
-    args: &'a str,
-    end: usize,
-}
-
-fn scan_stored_helper(source: &str, start: usize) -> Option<StoredHelper<'_>> {
-    let bytes = source.as_bytes();
-    if !bytes[start..].starts_with(b"eval") || (start > 0 && is_js_ident_cont(bytes[start - 1])) {
-        return None;
-    }
-    let skip_ws = |mut at: usize| {
-        while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
-            at += 1;
-        }
-        at
-    };
-    let eval_open = skip_ws(start + "eval".len());
-    let eval_close = scan_balanced(source, eval_open, b'(', b')')?;
-    let loaded = source[eval_open + 1..eval_close - 1].trim();
-    let name = loaded
-        .strip_prefix("load")?
-        .trim()
-        .strip_prefix('(')?
-        .strip_suffix(')')?;
-    let name = parse_js_string(name.trim())?;
-    let args_open = skip_ws(eval_close);
-    let end = scan_balanced(source, args_open, b'(', b')')?;
-    Some(StoredHelper {
-        name,
-        start,
-        args_start: args_open + 1,
-        args: &source[args_open + 1..end - 1],
-        end,
-    })
-}
-
-impl StoredHelper<'_> {
-    /// The calls its arguments name, and whether all of them were read in full.
-    fn calls(&self, source: &str) -> (Vec<WrapperCall>, bool) {
-        let first = split_top_level(self.args, b',')
-            .and_then(|parts| parts.into_iter().next())
-            .unwrap_or_else(|| self.args.trim().to_string());
-        let (value, input_complete) = parse_js_literal(&first, 0);
-        let call =
-            |tool: &str, input: Value, input_complete: bool, source_span: [usize; 2]| WrapperCall {
-                tool_name: tool.to_string(),
-                tool_input_json: input,
-                input_complete,
-                source_span,
-                result_forwarded: true,
-            };
-        let span = [self.start, self.end];
-        let is_literal =
-            first.starts_with(['"', '\'', '`']) && scan_quoted(&first, 0) == Some(first.len());
-        let calls = match value {
-            Value::String(cmd) if is_literal => vec![call(
-                "exec_command",
-                json!({"cmd": cmd}),
-                input_complete,
-                span,
-            )],
-            Value::Number(id) => vec![call("write_stdin", json!({"session_id": id}), true, span)],
-            Value::Object(ref map) if shell_command_from_input(map).is_some() => {
-                vec![call("exec_command", value, input_complete, span)]
-            }
-            Value::Array(ref items)
-                if input_complete && !items.is_empty() && items.iter().all(Value::is_string) =>
-            {
-                let mut at = self.args_start;
-                let elements =
-                    split_top_level(&first[1..first.len() - 1], b',').unwrap_or_default();
-                let elements = elements.iter().filter(|element| !element.is_empty());
-                items
-                    .iter()
-                    .zip(elements)
-                    .map(|(cmd, element)| {
-                        let start = source[at..self.end]
-                            .find(element.as_str())
-                            .map_or(at, |found| at + found);
-                        at = start + element.len();
-                        call("exec_command", json!({"cmd": cmd}), true, [start, at])
-                    })
-                    .collect()
-            }
-            // Arguments that are not a command: name the helper, show what it was given.
-            _ => vec![call(
-                &self.name,
-                json!({"command": self.args.trim()}),
-                false,
-                span,
-            )],
-        };
-        let complete = calls.iter().all(|call| call.input_complete);
-        (calls, complete)
-    }
-}
-
+/// The calls a script spells out itself, as `tools.name({...})`. A script that
+/// runs a saved helper (`eval(load("sh"))(...)`) names none: what it ran comes
+/// from [`ScriptEvidence`], never from reading the JavaScript.
 pub fn extract_codex_wrapper_calls(source: &str) -> (Vec<WrapperCall>, bool) {
     if source.is_empty() || source.len() > MAX_WRAPPER_CHARS {
         return (Vec::new(), false);
@@ -1242,17 +1145,6 @@ pub fn extract_codex_wrapper_calls(source: &str) -> (Vec<WrapperCall>, bool) {
                 None => return (calls, false),
             }
         }
-        if let Some(helper) = scan_stored_helper(source, i) {
-            let (helper_calls, helper_complete) = helper.calls(source);
-            i = helper.end;
-            complete = complete && helper_complete;
-            calls.extend(helper_calls);
-            if calls.len() >= MAX_WRAPPER_CALLS {
-                calls.truncate(MAX_WRAPPER_CALLS);
-                return (calls, false);
-            }
-            continue;
-        }
         if !bytes[i..].starts_with(b"tools.") {
             i += 1;
             continue;
@@ -1284,7 +1176,8 @@ pub fn extract_codex_wrapper_calls(source: &str) -> (Vec<WrapperCall>, bool) {
         let first_arg = split_top_level(arguments, b',')
             .and_then(|mut v| v.drain(..).next())
             .unwrap_or_else(|| arguments.to_string());
-        let (mut tool_input, input_complete) = parse_js_literal(&first_arg, 0);
+        let (literal, input_complete) = parse_js_literal(&first_arg, 0);
+        let mut tool_input = literal.unwrap_or(Value::Null);
         if method.eq_ignore_ascii_case("apply_patch") && input_complete {
             if let Value::String(patch) = tool_input {
                 tool_input = json!({"patch": patch});
@@ -1295,7 +1188,7 @@ pub fn extract_codex_wrapper_calls(source: &str) -> (Vec<WrapperCall>, bool) {
             tool_name: method,
             tool_input_json: tool_input,
             input_complete,
-            source_span: [i, end],
+            source_span: Some([i, end]),
             result_forwarded: forwarded,
         });
         if calls.len() >= MAX_WRAPPER_CALLS {
@@ -1420,6 +1313,131 @@ pub fn project_tool_presentation(
     tool_input_json: Option<&Value>,
     provider: Option<&str>,
 ) -> Option<Value> {
+    project_recorded_tool_presentation(tool_name, tool_input_json, provider, None)
+}
+
+/// A Codex script whose commands nothing names: the text on its row. Its code
+/// stays in the detail.
+const CODEX_SCRIPT_RULE: &str = "codex:exec:script";
+const RUNNING_SCRIPT: &str = "Running a script";
+const RAN_SCRIPT: &str = "Ran a script";
+
+/// Whether Codex records this call when it runs: a shell command.
+fn is_recorded_command(call: &WrapperCall) -> bool {
+    tool_rules()
+        .shell_tools_lower
+        .contains(&call.tool_name.to_ascii_lowercase())
+}
+
+fn requested_command(call: &WrapperCall) -> Option<String> {
+    let command = shell_command_from_input(call.tool_input_json.as_object()?)?;
+    Some(command.trim().chars().take(TARGET_CHARS).collect())
+}
+
+/// The calls a script made. Codex's record of what ran wins over the request
+/// for shell commands; calls to other tools, and a command it has no record of
+/// (still running, or refused), stand as requested. `None` when a command ran
+/// or will run that neither names.
+fn codex_script_calls(source: &str, evidence: &ScriptEvidence) -> Option<(Vec<WrapperCall>, bool)> {
+    let (requested, complete) = extract_codex_wrapper_calls(source);
+    if evidence.ran.is_empty() {
+        let unnamed = requested
+            .iter()
+            .any(|call| is_recorded_command(call) && requested_command(call).is_none());
+        if !requested.is_empty() && !unnamed {
+            return Some((requested, complete));
+        }
+        // It started nothing: a script naming a process that was still going
+        // is a wait on that process.
+        let polled = source
+            .split(|c: char| !is_js_ident_char(c))
+            .filter_map(|word| word.parse::<i64>().ok())
+            .find(|id| evidence.in_flight.contains(id))?;
+        return Some((
+            vec![WrapperCall {
+                tool_name: "write_stdin".to_string(),
+                tool_input_json: json!({"session_id": polled}),
+                input_complete: true,
+                source_span: None,
+                result_forwarded: true,
+            }],
+            true,
+        ));
+    }
+
+    let mut left: Vec<Option<&ExecutedCommand>> = evidence.ran.iter().map(Some).collect();
+    // Same words first, then in order: escapes can make a request differ from
+    // the text the shell got.
+    let mut record_of: Vec<Option<&ExecutedCommand>> = requested
+        .iter()
+        .map(|call| {
+            let command = is_recorded_command(call).then(|| requested_command(call))??;
+            left.iter_mut()
+                .find(|ran| ran.is_some_and(|ran| ran.command == command))?
+                .take()
+        })
+        .collect();
+    for (call, record) in requested.iter().zip(&mut record_of) {
+        if record.is_none() && is_recorded_command(call) {
+            *record = left.iter_mut().find_map(Option::take);
+        }
+    }
+    let mut calls = Vec::new();
+    let mut rest_at = None;
+    for (call, record) in requested.into_iter().zip(record_of) {
+        match record {
+            Some(ran) => {
+                calls.push(ran_call(ran, Some(call)));
+                rest_at = Some(calls.len());
+            }
+            None if is_recorded_command(&call) && requested_command(&call).is_none() => {}
+            None => calls.push(call),
+        }
+    }
+    let at = rest_at.unwrap_or(calls.len());
+    calls.splice(
+        at..at,
+        left.into_iter().flatten().map(|ran| ran_call(ran, None)),
+    );
+    calls.truncate(MAX_WRAPPER_CALLS);
+    let complete = calls.iter().all(|call| call.input_complete);
+    Some((calls, complete))
+}
+
+fn is_js_ident_char(c: char) -> bool {
+    c.is_ascii() && is_js_ident_cont(c as u8)
+}
+
+fn ran_call(ran: &ExecutedCommand, requested: Option<WrapperCall>) -> WrapperCall {
+    let mut call = requested.unwrap_or(WrapperCall {
+        tool_name: "exec_command".to_string(),
+        tool_input_json: Value::Null,
+        input_complete: true,
+        source_span: None,
+        // A saved helper prints its own result.
+        result_forwarded: true,
+    });
+    let mut input = match call.tool_input_json {
+        Value::Object(input) => input,
+        _ => Map::new(),
+    };
+    input.remove("command");
+    input.insert("cmd".into(), json!(ran.command));
+    if let Some(cwd) = &ran.cwd {
+        input.entry("workdir").or_insert_with(|| json!(cwd));
+    }
+    call.tool_input_json = Value::Object(input);
+    call.input_complete = !ran.truncated;
+    call
+}
+
+/// [`project_tool_presentation`] with what Codex recorded while the call ran.
+pub fn project_recorded_tool_presentation(
+    tool_name: Option<&str>,
+    tool_input_json: Option<&Value>,
+    provider: Option<&str>,
+    evidence: Option<&ScriptEvidence>,
+) -> Option<Value> {
     let name = tool_name.filter(|s| !s.is_empty())?;
     let input_val = tool_input_json.cloned().unwrap_or(Value::Null);
     let mut base = base_projection(name, input_val.clone());
@@ -1482,16 +1500,28 @@ pub fn project_tool_presentation(
         return Some(attach_shell_summary(base));
     };
 
-    let (calls, complete) = extract_codex_wrapper_calls(source_str);
-    if calls.is_empty() {
-        base.insert("disposition".into(), json!("unknown"));
-        base.insert("rule_id".into(), json!("codex:exec:unparsed"));
+    let recorded = evidence.is_some_and(|evidence| !evidence.ran.is_empty());
+    let unrecorded = ScriptEvidence::default();
+    let Some((calls, complete)) = codex_script_calls(source_str, evidence.unwrap_or(&unrecorded))
+    else {
+        for (key, value) in [
+            ("disposition", "unknown"),
+            ("label", "Script"),
+            ("icon", "S"),
+            ("rule_id", CODEX_SCRIPT_RULE),
+        ] {
+            base.insert(key.into(), json!(value));
+        }
         return Some(Value::Object(base));
-    }
+    };
+    let rule = |shape: &str| match recorded {
+        true => format!("codex:exec:ran:{shape}:v1"),
+        false => format!("codex:exec:{shape}:v1"),
+    };
 
     let source_digest = &sha256_hex_bytes(source_str.as_bytes())[..16];
     let mut children = Vec::with_capacity(calls.len());
-    for call in &calls {
+    for (index, call) in calls.iter().enumerate() {
         let mut child = base_projection(&call.tool_name, call.tool_input_json.clone());
         if call.tool_name.eq_ignore_ascii_case("write_stdin") {
             if let Some(m) = call.tool_input_json.as_object() {
@@ -1506,14 +1536,14 @@ pub fn project_tool_presentation(
                 }
             }
         }
-        child.insert(
-            "child_id".into(),
-            json!(format!(
-                "{source_digest}:{}:{}",
-                call.source_span[0], call.source_span[1]
-            )),
-        );
-        child.insert("source_span".into(), json!(call.source_span));
+        let child_id = match call.source_span {
+            Some([start, end]) => {
+                child.insert("source_span".into(), json!([start, end]));
+                format!("{source_digest}:{start}:{end}")
+            }
+            None => format!("{source_digest}:ran:{index}"),
+        };
+        child.insert("child_id".into(), json!(child_id));
         child.insert("input_complete".into(), json!(call.input_complete));
         child.insert("result_forwarded".into(), json!(call.result_forwarded));
         children.push(Value::Object(child));
@@ -1539,7 +1569,7 @@ pub fn project_tool_presentation(
             base.insert("execution_method".into(), json!("exec"));
             base.insert("wrapper_recedes".into(), json!(true));
             base.insert("children".into(), Value::Array(children));
-            base.insert("rule_id".into(), json!("codex:exec:single-child:v1"));
+            base.insert("rule_id".into(), json!(rule("single-child")));
             return Some(attach_shell_summary(base));
         }
     }
@@ -1554,7 +1584,7 @@ pub fn project_tool_presentation(
     base.insert("execution_method".into(), json!("exec"));
     base.insert("wrapper_recedes".into(), json!(false));
     base.insert("children".into(), Value::Array(children));
-    base.insert("rule_id".into(), json!("codex:exec:multi-child:v1"));
+    base.insert("rule_id".into(), json!(rule("multi-child")));
     Some(Value::Object(base))
 }
 
@@ -1732,6 +1762,15 @@ fn patch_source(tool_input: Option<&Value>, parsed: Option<&Map<String, Value>>)
     None
 }
 
+/// A Fernet token: version byte 0x80 and a 64-bit time, in URL-safe base64.
+fn is_sealed_text(text: &str) -> bool {
+    text.len() >= 100
+        && text.starts_with("gAAAAA")
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'='))
+}
+
 pub fn extract_derived_tool_intent(
     tool_name: Option<&str>,
     tool_input_json: Option<&Value>,
@@ -1814,6 +1853,11 @@ pub fn extract_derived_tool_intent(
         }
         Some("Agent") => {
             let prompt = first_text_key(&map, &["prompt", "Prompt", "message", "task"])?;
+            // Codex encrypts what one agent tells another: name the agent.
+            if is_sealed_text(&prompt) {
+                return first_text_key(&map, &["task_name", "target"])
+                    .and_then(|name| compact_str(Some(&name), INTENT_CHARS));
+            }
             let line = first_line(&prompt)?;
             return Some(line.chars().take(INTENT_CHARS).collect());
         }
@@ -1972,6 +2016,16 @@ pub fn call_text(
     resolve_call_text(presentation.as_ref(), provider_intents, None)
 }
 
+impl CallText {
+    /// The same text once the call is over.
+    pub fn finished(mut self) -> Self {
+        if self.tool_intent.as_deref() == Some(RUNNING_SCRIPT) {
+            self.tool_intent = Some(RAN_SCRIPT.to_string());
+        }
+        self
+    }
+}
+
 pub fn resolve_call_text(
     presentation: Option<&Value>,
     provider_intents: &[Option<&str>],
@@ -1980,6 +2034,13 @@ pub fn resolve_call_text(
     let Some(pres) = presentation.and_then(Value::as_object) else {
         return CallText::default();
     };
+    if pres.get("rule_id").and_then(Value::as_str) == Some(CODEX_SCRIPT_RULE) {
+        return CallText {
+            tool_intent: Some(RUNNING_SCRIPT.to_string()),
+            tool_intent_source: Some("derived".to_string()),
+            tool_target: None,
+        };
+    }
     let name = pres.get("tool_name").and_then(Value::as_str).unwrap_or("");
     let tool_input = pres.get("tool_input_json");
     let children = pres.get("children").and_then(Value::as_array);
