@@ -417,28 +417,16 @@ async fn run_cli_capture(
     extra_env: &[(&str, &str)],
     cwd: Option<&Path>,
 ) -> Result<(i32, String, String), String> {
-    // no managed identity: read-only model catalog refresh or isolated model
-    // probe; intentionally strips managed-session env vars so it never creates
-    // or binds a Longhouse session.
     let mut cmd = tokio::process::Command::new(binary);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    // Strip managed-session variables so probes and refreshes never look like
-    // active managed sessions or attach coordination headers.
-    for key in [
-        "LONGHOUSE_MANAGED_SESSION_ID",
-        "LONGHOUSE_RUN_ID",
-        "LONGHOUSE_COORDINATION_TOKEN",
-        "LONGHOUSE_MANAGED_PROVIDER",
-    ] {
-        cmd.env_remove(key);
-    }
     for (k, v) in extra_env {
         cmd.env(k, v);
     }
+    crate::managed_identity::ManagedIdentity::scrub(&mut cmd);
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }

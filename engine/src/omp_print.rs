@@ -3217,8 +3217,6 @@ async fn settle_recovered_dead_claim(
 /// mtime), not on the name: `omp` on PATH changes under a running engine when
 /// OMP is updated or a Nix profile switches, and the old answer must not survive.
 fn omp_supports_no_ui(omp_bin: &str) -> bool {
-    // no managed identity: this only runs `omp --help` to read the flag list. It
-    // starts no agent and no session, so there is nothing for the overlay to claim.
     const TTL: Duration = Duration::from_secs(600);
     type ExecutableIdentity = (PathBuf, u64, SystemTime);
     static CACHE: std::sync::OnceLock<
@@ -3236,7 +3234,9 @@ fn omp_supports_no_ui(omp_bin: &str) -> bool {
             }
         }
     }
-    let supported = std::process::Command::new(omp_bin)
+    let mut probe = std::process::Command::new(omp_bin);
+    ManagedIdentity::scrub(&mut probe);
+    let supported = probe
         .arg("--help")
         .stdin(Stdio::null())
         .stderr(Stdio::null())

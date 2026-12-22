@@ -113,11 +113,9 @@ pub async fn start(contract: &Value, binary: OsString) -> Result<Value, SignInEr
     // One login per provider: a second start replaces the first.
     cancel_provider(&provider);
 
-    // no managed identity: this runs the provider's own login command, not a
-    // session. It produces no transcript for Longhouse to attribute and ends
-    // when the provider has stored its credential.
-
-    let mut child: Child = Command::new(&binary)
+    let mut command = Command::new(&binary);
+    crate::managed_identity::ManagedIdentity::scrub(&mut command);
+    let mut child: Child = command
         .args(&argv)
         .env("NO_COLOR", "1")
         .env("TERM", "dumb")

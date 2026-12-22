@@ -73,8 +73,8 @@ pub struct SessionPhaseSignal {
     pub tool_name: Option<String>,
     pub source: String,
     pub observed_at: DateTime<Utc>,
-    /// The run this phase was observed in, from the producer's own evidence
-    /// (`LONGHOUSE_RUN_ID` in the provider environment). A row that carries its
+    /// The run this phase was observed in, from the producer's verified launch
+    /// or native runtime events. A row that carries its
     /// own run needs no timestamp join to be attributed, so an overlapping or
     /// resumed run cannot inherit the previous run's trailing phase.
     pub run_id: Option<String>,

@@ -21,7 +21,19 @@ CONTRACT = "managed_identity_contract.rs"
 
 # A launcher may only name these keys through the overlay. Hand-writing them is
 # how each site drifted from the others in the first place.
-GUARDED = ("LONGHOUSE_MANAGED_SESSION_ID", "LONGHOUSE_MANAGED_PROVIDER", "LONGHOUSE_RUN_ID")
+GUARDED = (
+    "LONGHOUSE_MANAGED_SESSION_ID",
+    "LONGHOUSE_MANAGED_PROVIDER",
+    "LONGHOUSE_RUN_ID",
+    "LONGHOUSE_SESSION_ID",
+    "LONGHOUSE_PROVIDER_SESSION_ID",
+    "LONGHOUSE_CHANNEL_SESSION_ID",
+    "LONGHOUSE_CLAUDE_LIVE_SOCKET",
+    "LONGHOUSE_CURSOR_LAUNCH_ID",
+    "LONGHOUSE_CURSOR_REGISTRATION_READY",
+    "LONGHOUSE_PI_HELM_CHANNEL_TOKEN",
+    "LONGHOUSE_OMP_HELM_CHANNEL_TOKEN",
+)
 
 # A provider binary is spawned through a variable naming it: `config.claude_bin`,
 # `codex_bin`, `binary`. Matching the spawn rather than the module means a new
@@ -95,7 +107,7 @@ def _functions(body: str) -> dict[str, str]:
 
 
 def _applies(fn_body: str) -> bool:
-    return ".apply(" in fn_body or ".apply_to_pairs(" in fn_body
+    return ".apply(" in fn_body or ".apply_to_pairs(" in fn_body or "ManagedIdentity::scrub(" in fn_body
 
 
 def _enclosing(functions: dict[str, str], body: str, offset: int) -> tuple[str, str] | None:
@@ -223,7 +235,12 @@ def main() -> int:
                     )
 
     assets = ROOT / "engine/assets"
-    for path in [*assets.glob("longhouse-*.ts"), ROOT / "config/longhouse-antigravity-hook.sh", ROOT / "server/zerg/provider_contract/hook_scripts.py"]:
+    for path in [
+        *assets.glob("longhouse-*.ts"),
+        assets / "claude-mod/hooks/register.js",
+        ROOT / "config/longhouse-antigravity-hook.sh",
+        ROOT / "server/zerg/provider_contract/hook_scripts.py",
+    ]:
         if not path.name.endswith(".test.ts"):
             for key in GUARDED:
                 if key in path.read_text():
