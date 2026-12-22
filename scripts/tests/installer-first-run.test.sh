@@ -9,7 +9,9 @@
 #   4. a placeholder LONGHOUSE_URL copied from the docs stops the install before anything else;
 #   5. a Linux C library the release binaries cannot run on (musl, glibc below the floor) is refused
 #      in one sentence before anything downloads;
-#   6. DO_NOT_TRACK accepts the common truthy values, not only 1.
+#   6. DO_NOT_TRACK accepts the common truthy values, not only 1;
+#   7. an install that connects nothing (the demo) records no import choice, and the "all" an older
+#      installer saved without asking is not honoured by a later connect.
 # A Mac account that cannot write /Applications is covered in installer-release-signature.test.sh,
 # which serves a fake release (the native pair must still install there).
 set -euo pipefail
@@ -23,6 +25,7 @@ mkdir -p "$SOURCE_DIR"
 # A native pair whose facade answers just enough of the device CLI for a first run.
 cat > "$SOURCE_DIR/longhouse" <<'EOF'
 #!/usr/bin/env bash
+echo "$*" >> "$HOME/calls"
 case "${1:-}" in
     verify-pair) exit 0 ;;
     build-identity) echo "fake 0.0.0 (test)" ;;
@@ -192,5 +195,38 @@ for dnt in true YES on; do
     ! grep -q "127.0.0.1:1/events" "$TEST_ROOT/curl.log" || fail "posted telemetry although DO_NOT_TRACK=$dnt" dnt
     rm -rf "$TEST_ROOT/home-dnt"
 done
+
+# 7. what history may sync is decided when connecting, never by an install nobody answered
+RECOVERED="The local Machine Agent is running again (service_recovered)"
+SILENT_ALL='{\n  "schema_version": 1,\n  "since": null,\n  "projects": [],\n  "chosen_via": "cli"\n}\n'
+scope_calls() { grep -c "^machine scope --since $2" "$TEST_ROOT/home-$1/calls" || true; }
+seed_scope() { mkdir -p "$TEST_ROOT/home-$1/.longhouse/machine"; printf "$2" > "$TEST_ROOT/home-$1/.longhouse/machine/import-scope.json"; }
+
+seed_scope demo "$SILENT_ALL"
+run_installer demo LONGHOUSE_NATIVE_BIN_DIR="$SOURCE_DIR" LONGHOUSE_TEST_REPAIR_VERDICT="$RECOVERED"
+[[ "$STATUS" == 0 ]] || fail "a plain install failed" demo
+! grep -q "^machine scope" "$TEST_ROOT/home-demo/calls" || fail "an install that connects nothing recorded an import choice" demo
+[[ ! -e "$TEST_ROOT/home-demo/.longhouse/machine/import-scope.json" ]] || fail "kept an everything nobody chose" demo
+! grep -qi "importing everything" "$TEST_ROOT/demo.log" || fail "announced an import before anything was connected" demo
+
+seed_scope silent "$SILENT_ALL"
+run_installer silent LONGHOUSE_NATIVE_BIN_DIR="$SOURCE_DIR" LONGHOUSE_URL=http://127.0.0.1:1 LONGHOUSE_DEVICE_TOKEN=t \
+    LONGHOUSE_TEST_REPAIR_VERDICT="$RECOVERED" </dev/null
+[[ "$STATUS" == 0 && "$(scope_calls silent now)" == 1 && "$(scope_calls silent all)" == 0 ]] \
+    || fail "a connect nobody could answer must import only new sessions" silent
+
+seed_scope chosen "${SILENT_ALL/cli/prompt}"
+run_installer chosen LONGHOUSE_NATIVE_BIN_DIR="$SOURCE_DIR" LONGHOUSE_URL=http://127.0.0.1:1 LONGHOUSE_DEVICE_TOKEN=t \
+    LONGHOUSE_TEST_REPAIR_VERDICT="$RECOVERED"
+[[ "$(scope_calls chosen now)" == 0 && -e "$TEST_ROOT/home-chosen/.longhouse/machine/import-scope.json" ]] \
+    || fail "a choice the owner made was replaced" chosen
+
+run_installer explicit LONGHOUSE_NATIVE_BIN_DIR="$SOURCE_DIR" LONGHOUSE_IMPORT_SCOPE=all LONGHOUSE_TEST_REPAIR_VERDICT="$RECOVERED"
+[[ "$(scope_calls explicit all)" == 1 ]] || fail "LONGHOUSE_IMPORT_SCOPE was ignored" explicit
+
+run_installer device LONGHOUSE_NATIVE_BIN_DIR="$SOURCE_DIR" LONGHOUSE_COMPONENTS=device LONGHOUSE_URL=http://127.0.0.1:1 \
+    LONGHOUSE_TEST_REPAIR_VERDICT="$RECOVERED"
+[[ "$STATUS" == 0 ]] || fail "the app's own install failed" device
+! grep -Eq "^(auth|machine)" "$TEST_ROOT/home-device/calls" || fail "the app's own install connected or chose something" device
 
 echo "installer first-run: ok"

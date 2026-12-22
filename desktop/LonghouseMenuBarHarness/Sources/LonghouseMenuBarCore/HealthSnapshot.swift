@@ -70,6 +70,8 @@ public struct HealthSnapshot: Codable, Equatable, Sendable {
 
     public struct MachineSetup: Codable, Equatable, Sendable {
         public var configured: Bool?
+        /// Projects ticked in setup; nil when this Mac chose by date.
+        public var chosenProjects: Int?
     }
 
     public struct Realtime: Codable, Equatable, Sendable {

@@ -824,7 +824,7 @@ describe("SessionsPage", () => {
       { device_id: "desk-1", machine_name: "Desk", online: true, launch: { providers: [{ provider: "codex" }] }, status: {} },
     ] });
     renderSessionsPage("/timeline", client);
-    expect(await screen.findByText("longhouse machine scope")).toBeInTheDocument();
+    expect(await screen.findByText(/select Choose projects/)).toHaveTextContent("Longhouse menu bar icon on Desk");
     await userEvent.setup().click(screen.getByRole("button", { name: "Start a session" }));
     expect(navigate).toHaveBeenCalledWith("/timeline/new?machine=desk-1");
   });

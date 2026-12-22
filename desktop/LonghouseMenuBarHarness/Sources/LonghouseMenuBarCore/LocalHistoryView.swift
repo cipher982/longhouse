@@ -11,8 +11,11 @@ private func agentName(_ key: String) -> String {
 
 struct LocalHistoryView: View {
     @ObservedObject var history: LocalHistory
+    /// Go on to syncing, from the project of the conversation on screen if any.
+    /// Absent on a Mac that is already connected.
+    var sync: ((String?) -> Void)?
     @State private var query = ""
-    @State private var opened: LocalMatch?
+    @State var opened: LocalMatch?
     @State private var scrollID: UUID?
 
     var body: some View {
@@ -33,15 +36,29 @@ struct LocalHistoryView: View {
                 Text("Some folders or files couldn’t be read. Check permissions and scan again.")
                     .foregroundStyle(.secondary).padding(8)
             }
+            if let opened, let sync {
+                Divider()
+                HStack {
+                    Label("Nothing has left this Mac.", systemImage: "lock").foregroundStyle(.secondary)
+                    Spacer()
+                    Button(opened.conversation.folder == nil ? "Sync to your phone…" : "Sync \(opened.conversation.project) to your phone…") {
+                        sync(opened.conversation.folder)
+                    }.buttonStyle(.borderedProminent)
+                }.padding(12)
+            }
             if opened == nil && (history.counts != nil || history.reading || history.failure != nil) {
                 Divider()
                 HStack {
-                    Label("This scan stays on your Mac.", systemImage: "lock")
+                    Label("Nothing has left this Mac.", systemImage: "lock")
                         .foregroundStyle(.secondary)
                     Spacer()
                     if history.reading {
                         if history.counts != nil { ProgressView().controlSize(.small) }
                         Button("Cancel") { history.clear() }
+                    } else if let sync, history.counts != nil {
+                        Button("Scan again") { scrollID = nil; history.scan() }
+                        Button("Sync to your phone…") { sync(nil) }.buttonStyle(.borderedProminent)
+                            .accessibilityIdentifier("history.sync")
                     } else {
                         Button("Scan again") { scrollID = nil; history.scan() }
                     }
@@ -63,13 +80,18 @@ struct LocalHistoryView: View {
                 Text("Search works with conversations saved by Codex or Claude Code on this Mac.")
             } else if history.failure == nil {
                 Text("Find a past conversation").font(.largeTitle.bold())
-                Text("Search your Codex and Claude Code conversations together. Longhouse also counts sessions from other coding agents.")
+                Text("Search everything Claude Code and Codex did on this Mac.")
                     .foregroundStyle(.secondary).frame(maxWidth: 390)
-                Button("Scan this Mac") { history.scan() }
+                Button("Look on this Mac") { history.scan() }
                     .keyboardShortcut(.defaultAction).controlSize(.large)
                     .accessibilityIdentifier("history.scan")
-                Label("This scan stays on your Mac. No account needed.", systemImage: "lock")
+                Label("Stays on this Mac. Free, no account.", systemImage: "lock")
                     .foregroundStyle(.secondary)
+                if let sync {
+                    Text("Syncing to your phone is $20 a month, or free if you host it yourself.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Button("I already have a Longhouse") { sync(nil) }.buttonStyle(.link)
+                }
             }
         }.multilineTextAlignment(.center).padding(24)
     }
@@ -80,7 +102,14 @@ private struct Inventory: View {
     var body: some View {
         let agents = (history.counts ?? [:]).filter { $0.value > 0 }
             .sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
-        Text(agents.map { "\(agentName($0.key)) \($0.value.formatted())" }.joined(separator: "   ·   "))
+        // A Cursor user who searches and finds nothing must know why.
+        let searchable = agents.filter { LocalHistory.searchable.contains($0.key) }
+        let counted = agents.filter { !LocalHistory.searchable.contains($0.key) }
+        let list = { (agents: [(key: String, value: Int)]) in
+            agents.map { "\(agentName($0.key)) \($0.value.formatted())" }.joined(separator: "   ·   ")
+        }
+        Text([list(searchable), counted.isEmpty ? "" : "Also here, not searchable yet: " + list(counted)]
+            .filter { !$0.isEmpty }.joined(separator: "\n"))
             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -101,7 +130,7 @@ private struct LocalResults: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(history.total == 1 ? "1 session on this Mac" : "\(history.total.formatted()) sessions on this Mac")
+            Text(history.available == 1 ? "1 conversation to search" : "\(history.available.formatted()) conversations to search")
                 .font(.title.bold())
             Inventory(history: history)
             TextField("Search Codex and Claude Code", text: $query)

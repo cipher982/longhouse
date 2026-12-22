@@ -1,12 +1,12 @@
 import { Link } from "react-router";
 import { usePageMeta } from "@/shared/hooks/usePageMeta";
 import { CodeBlock } from "./CodeBlock";
-import { BILLING_URL, SIGNUP_URL } from "../landing/links";
+import { BILLING_URL, MAC_DOWNLOAD_URL, SIGNUP_URL } from "../landing/links";
 
 export default function QuickStartPage() {
   usePageMeta({
     title: "Quick Start - Longhouse Docs",
-    description: "Connect a machine to Longhouse, import your history and find your first session.",
+    description: "Search your past coding agent sessions on your Mac, then sync the projects you choose.",
   });
 
   return (
@@ -24,14 +24,14 @@ export default function QuickStartPage() {
         workspace, then skip to step 1. Your subscription renews monthly. You can cancel
         in <a href={BILLING_URL}>Plan and billing</a>.
       </p>
-      <h3 id="self-host">Self-host for free on Linux or macOS</h3>
+      <h3 id="self-host">Self-host for free</h3>
       <p>
-        This example uses the signed 0.1.105 release candidate. It includes
-        the Rust server, the web app and both device commands. If you already
-        have a hosted workspace, skip to step 1.
+        This installs the server, the web app and the device commands, and opens
+        the Mac app. Try the server with sample sessions first. If you already have a hosted workspace, skip
+        to step 1.
       </p>
       <CodeBlock title="terminal">
-        {`curl -fsSL 'https://control.longhouse.ai/install.sh?ref=v0.1.105' | LONGHOUSE_INSTALL_VERSION=0.1.105 bash
+        {`curl -fsSL https://get.longhouse.ai/install.sh | bash
 export PATH="$HOME/.local/bin:$PATH"
 longhouse-server serve --demo`}
       </CodeBlock>
@@ -70,77 +70,50 @@ longhouse machine repair --repair-service`}
         <code>https://</code>.
       </p>
 
-      <h2>1. Connect a machine</h2>
+      <h2>1. Install the Mac app</h2>
       <p>
-        Run this on the machine where you use Claude Code, Codex, or another
-        coding agent (Apple silicon Mac, Linux or WSL), with your Longhouse address in
-        place of the example. An empty timeline shows this line with its own
-        address filled in.
+        On the Mac where you use Claude Code, Codex or another coding agent,{" "}
+        <a href={MAC_DOWNLOAD_URL}>download Longhouse for Mac</a> (Apple silicon,
+        macOS 14 or later), move it to Applications and open it. Select{" "}
+        <strong>Look on this Mac</strong> to search your past Claude Code and
+        Codex conversations. That needs no account, and nothing leaves your Mac.
       </p>
-      <p>
-        On Linux and Windows with WSL, the background service needs a systemd user session.
-        Browser approval needs a local display and <code>xdg-open</code>. If you connect over
-        SSH or have no browser there, open Settings → Devices in your workspace, create a
-        server command and run it on that computer. Without systemd, keep
-        {" "}<code>longhouse-engine connect</code> running after pairing.
-      </p>
-      <p>
-        <strong>Before you connect, decide what to upload.</strong> Old transcripts
-        can contain code and secrets. Enter <code>2</code> at the import prompt
-        to sync only new sessions. Pressing Enter selects all history, newest first.
-        A fresh install without an interactive terminal also selects all history
-        unless you set <code>LONGHOUSE_IMPORT_SCOPE=now</code> for the installer.
-      </p>
+      <p>Prefer Terminal? This installs the app and opens it on your address:</p>
       <CodeBlock title="terminal">
         {`curl -fsSL https://get.longhouse.ai/install.sh | LONGHOUSE_URL=https://you.longhouse.ai bash`}
       </CodeBlock>
+
+      <h2>2. Connect</h2>
       <p>
-        It installs Longhouse (on a Mac, also <code>Longhouse.app</code>), opens
-        your Longhouse in the browser to approve the machine, and starts its
-        Machine Agent. No Python runtime and no sudo needed.
-      </p>
-      <p>
-        No browser on that machine, such as a server over SSH? In{" "}
-        <strong>Settings → Devices</strong>, create a token; the page gives you
-        one line that connects the server without a browser.
+        Select <strong>Sync to your phone</strong>, enter your Longhouse address
+        and approve the Mac in your browser. Your empty timeline also has an{" "}
+        <strong>Open in Longhouse</strong> link that fills in the address.
       </p>
 
-      <h2>2. Finish later</h2>
+      <h2>3. Choose which projects sync</h2>
       <p>
-        If you skipped the approval or installed without an address, open{" "}
-        <code>Longhouse.app</code> on a Mac and choose{" "}
-        <strong>Sign in to connect this Mac</strong>. Anywhere else:
+        The app lists the projects your agents worked in. Nothing is selected for
+        you. Transcripts can contain code and secrets, and Longhouse does not
+        remove them, so select only projects you are happy to store in your
+        workspace.
       </p>
-      <CodeBlock title="terminal">
-        {`longhouse auth --url https://you.longhouse.ai
-longhouse machine repair --repair-service`}
-      </CodeBlock>
+      <ul>
+        <li>A project you select syncs from then on. <strong>Include past sessions</strong> adds its history, newest first.</li>
+        <li>A project you leave out never uploads, old sessions or new.</li>
+        <li>When an agent starts in a new project, the menu bar icon tells you, and it stays on your Mac until you choose it.</li>
+        <li>A session you start through Longhouse syncs even in a project you left out. Only that session does.</li>
+      </ul>
       <p>
-        This laptop setup is the fast proof path. When you want Longhouse to
-        stay reachable while the laptop sleeps, move the Runtime Host to a
-        machine that stays on and keep the Machine Agent on the dev machine
-        where work happens.
+        Change your choice at any time with <strong>Choose projects</strong> in the
+        menu bar. Sessions already uploaded stay in your workspace until you
+        delete them there. To remove Longhouse from a computer and revoke its
+        token, run <code>longhouse uninstall</code>.
       </p>
-
-      <h2>3. Choose what history to import</h2>
       <p>
-        Setup asks what to do with sessions your agents already saved on this
-        computer. The installer imports <strong>everything, newest first</strong> by default.
-        A hosted workspace stops at its import limit, so there is room for the
-        sessions you start next, and the rest stays on your computer. Old
-        transcripts can hold code and secrets from any project you ever ran an
-        agent in, so you can choose only sessions from now on, or a date:
-      </p>
-      <CodeBlock title="terminal">
-        {`longhouse machine scope                        # what is imported, what is left out
-longhouse machine scope --since now            # only sessions you start from now on
-longhouse machine scope --since 2026-09-01     # sessions since a date
-longhouse machine scope --since all            # everything, newest first (the default)`}
-      </CodeBlock>
-      <p>
-        Changing the scope backfills what became eligible; nothing older than
-        your choice is uploaded until then. To remove Longhouse from a computer
-        (and revoke its token), run <code>longhouse uninstall</code>.
+        To connect a server you reach over SSH, open{" "}
+        <strong>Settings → Devices</strong> and create a server command. It syncs
+        sessions that start from then on; see{" "}
+        <Link to="/docs/cli">longhouse machine scope</Link> to change that.
       </p>
 
       <h2>4. Find a session</h2>
@@ -152,9 +125,8 @@ longhouse machine scope --since all            # everything, newest first (the d
       <div className="docs-callout">
         <p>
           <strong>No sessions yet?</strong> An empty timeline fills when a
-          session starts or an import finishes. The installer&apos;s import
-          prompt copies history that is already on the machine into the
-          timeline.
+          session starts in a project you chose, or an import finishes. Check
+          your choice with <strong>Choose projects</strong> in the menu bar.
         </p>
       </div>
       <div className="docs-callout">

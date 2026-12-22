@@ -49,6 +49,15 @@
       ]
     },
     {
+      "path": "desktop/LonghouseMenuBarHarness/Sources/LonghouseMenuBarCore/SetupSamples.swift",
+      "providers": [
+        "claude",
+        "codex",
+        "cursor",
+        "opencode"
+      ]
+    },
+    {
       "path": "desktop/LonghouseMenuBarHarness/Tests/LonghouseMenuBarCoreTests/LocalHistoryTests.swift",
       "providers": [
         "claude",

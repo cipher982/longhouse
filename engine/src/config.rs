@@ -932,7 +932,7 @@ fn state_has_shipped_history(conn: &rusqlite::Connection) -> Result<bool> {
 /// "history" would import a stranger's whole archive and guessing "none" would
 /// narrow a machine that already shipped. The daemon refuses to start on an
 /// unreadable state database anyway, so this only stops sooner and says why.
-fn open_canonical_state(machine_dir: &Path) -> Result<Option<rusqlite::Connection>> {
+pub(crate) fn open_canonical_state(machine_dir: &Path) -> Result<Option<rusqlite::Connection>> {
     let Some(home) = machine_dir.parent() else {
         return Ok(None);
     };

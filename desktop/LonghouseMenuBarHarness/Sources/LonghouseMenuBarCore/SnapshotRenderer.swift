@@ -12,6 +12,10 @@ public enum SnapshotRenderer {
         guard let outputURL = config.outputURL else {
             throw HealthSourceError.invalidArguments("Pass --output <png-path> to render the panel")
         }
+        if let screen = config.setupScreen {
+            try SetupSamples.render(screen, to: outputURL, appearance: config.appearance)
+            return outputURL
+        }
         let store = StatusStore(source: config.source)
         if config.source.isLive {
             store.readNow()

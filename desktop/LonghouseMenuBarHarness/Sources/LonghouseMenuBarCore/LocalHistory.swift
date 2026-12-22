@@ -11,9 +11,11 @@ struct LocalConversation: Decodable, Identifiable, Sendable {
     let project: String
     let modified: Int64
     let turns: [LocalTurn]
+    /// The project this ran in, as the setup list names it.
+    var folder: String?
     // Never persist source paths or expose them as row identifiers.
     var id = UUID()
-    enum CodingKeys: CodingKey { case provider, project, modified, turns }
+    enum CodingKeys: CodingKey { case provider, project, modified, turns, folder }
 
     var title: String {
         let first = turns.first { $0.role == "user" } ?? turns.first
@@ -142,7 +144,9 @@ final class LocalHistory: ObservableObject {
     private var generation = UUID()
 
     var total: Int { counts?.values.reduce(0, +) ?? 0 }
-    var available: Int { (counts?["codex"] ?? 0) + (counts?["claude"] ?? 0) }
+    /// The agents whose conversations `device local-history` can read.
+    nonisolated static let searchable: Set<String> = ["claude", "codex"]
+    var available: Int { (counts ?? [:]).filter { Self.searchable.contains($0.key) }.values.reduce(0, +) }
 
     func clear() {
         generation = UUID()

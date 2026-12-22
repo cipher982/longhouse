@@ -50,10 +50,10 @@ export function MachineSurfaceSection() {
             We’ll email setup instructions for your computer.
           </p>
           <p>
-            Run the setup command or install the{" "}
+            Install the{" "}
             <a href={MAC_DOWNLOAD_URL} onClick={() => trackAcquisitionEvent("mac_download_click", {
               surface: "landing", placement: "hero_steps", method: "direct_download",
-            })}>Mac app (Apple silicon, macOS 14+)</a>. Choose how much history to import and approve the connection.
+            })}>Mac app (Apple silicon, macOS 14+)</a>. Search your past sessions right away, then connect and choose which projects sync.
             Once connected, start a new session in your browser or the{" "}
             <a href={IOS_TESTFLIGHT_URL} onClick={() => trackAcquisitionEvent("ios_download_click", {
               surface: "landing", placement: "hero_steps", method: "testflight",

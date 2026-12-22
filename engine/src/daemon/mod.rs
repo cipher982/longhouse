@@ -2164,6 +2164,13 @@ fn maybe_start_unmanaged_binding_refresh(
                     &excluded_managed_pids,
                     process_inventory,
                 )
+            })
+            .map(|mut bindings| {
+                // A heartbeat names the folder of every agent it sees running.
+                // A project the owner did not tick is not named either.
+                let scope = crate::config::import_scope();
+                bindings.retain(|binding| scope.admits_folder(binding.cwd.as_deref()));
+                bindings
             });
         UnmanagedBindingRefreshResult {
             generation,

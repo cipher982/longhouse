@@ -1075,6 +1075,16 @@ fn native_auth(args: AuthArgs) -> anyhow::Result<()> {
         }
     };
     println!("Stored native Longhouse credentials for {machine_name}");
+    // The engine's answer when nobody chose (`config::resolve_import_scope`).
+    let never_chose = !import_scope::ImportScope::path(&machine_dir).exists()
+        && machine_dir
+            .parent()
+            .is_some_and(|home| !home.join("agent").join("longhouse-shipper.db").exists());
+    if never_chose {
+        println!(
+            "Only sessions that start after syncing begins will upload. For older ones: longhouse machine scope --since all (or a date, or --project FOLDER)"
+        );
+    }
     Ok(())
 }
 

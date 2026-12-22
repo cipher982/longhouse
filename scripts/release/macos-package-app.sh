@@ -168,6 +168,8 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 cp "$ENGINE_PATH" "$MACOS_DIR/longhouse-engine"
 cp "$BINARY_PATH" "${MACOS_DIR}/${EXEC_NAME}"
 chmod +x "${MACOS_DIR}/${EXEC_NAME}"
+# Setup installs the command-line pair with the installer of this same release.
+cp "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/install.sh" "$RESOURCES_DIR/install.sh"
 
 BINARY_DIR="$(cd "$(dirname "$BINARY_PATH")" && pwd)"
 while IFS= read -r -d '' RESOURCE_BUNDLE; do
@@ -257,12 +259,23 @@ cat > "${CONTENTS_DIR}/Info.plist" <<EOF
   <string>${CATEGORY}</string>
   <key>LSMinimumSystemVersion</key>
   <string>${MIN_MACOS}</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>${BUNDLE_ID}.connect</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>longhouse</string>
+      </array>
+    </dict>
+  </array>
   <key>LSUIElement</key>
   ${LSUIELEMENT_XML}
   <key>LSMultipleInstancesProhibited</key>
   <true/>
   <key>NSAppleEventsUsageDescription</key>
-  <string>Longhouse opens Terminal so you can sign in and connect this Mac.</string>
+  <string>Longhouse opens Terminal to show details about this Mac.</string>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSPrincipalClass</key>

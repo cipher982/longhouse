@@ -149,6 +149,9 @@ public struct ControlCenterView: View {
     private var moreMenu: some View {
         Menu {
             Button(PanelAction.searchHistory.title + "…") { perform(.searchHistory) }
+            if model.card?.action != .connect {
+                Button(PanelAction.chooseProjects.title + "…") { perform(.chooseProjects) }
+            }
             Divider()
             Button(PanelAction.showDetails.title) { perform(.showDetails) }
             Button(PanelAction.openLogs.title) { perform(.openLogs) }

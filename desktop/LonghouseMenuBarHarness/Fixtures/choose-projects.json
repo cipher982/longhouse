@@ -1,0 +1,65 @@
+{
+  "build": {
+    "engine_restart_pending": false,
+    "running_engine": {
+      "channel": "stable",
+      "commit_short": "1f798482",
+      "version": "0.1.108"
+    }
+  },
+  "collected_at": "2026-12-19T18:14:18.207622+00:00",
+  "collection_tier": "native",
+  "engine_status": {
+    "exists": false,
+    "fresh": false,
+    "path": "/Users/example/.longhouse/agent/engine-status.json",
+    "payload": null
+  },
+  "headline": "Longhouse engine service is stopped",
+  "health_state": "broken",
+  "heartbeat_transport": {
+    "evidence_state": "applied",
+    "state": "healthy"
+  },
+  "host_link": {
+    "claim": null,
+    "fresh_horizon_secs": 120,
+    "state": "serving"
+  },
+  "machine_setup": {
+    "configured": true,
+    "device_token_present": true,
+    "machine_name_present": true,
+    "machine_state_present": true,
+    "runtime_url_present": true,
+    "chosen_projects": 0
+  },
+  "managed_sessions": [],
+  "managed_summary": {
+    "attached_count": 0,
+    "degraded_count": 0,
+    "detached_count": 0
+  },
+  "realtime": {
+    "machine_name": "laptop",
+    "runtime_url": "https://example.longhouse.ai",
+    "token_path": "/Users/example/.longhouse/machine/device-token"
+  },
+  "reasons": [
+    "service_not_installed",
+    "engine_status_missing"
+  ],
+  "schema_version": 1,
+  "severity": "red",
+  "suggested_action_ids": [
+    "repair_machine"
+  ],
+  "suggested_actions": [
+    "Run: longhouse machine repair --json"
+  ],
+  "transport": {
+    "status": "healthy",
+    "status_reason": "healthy",
+    "status_summary": "Shipping healthy."
+  }
+}

@@ -39,6 +39,9 @@ public final class StatusStore: ObservableObject {
     @Published public private(set) var now: Date
     @Published public private(set) var isRefreshing = false
     @Published public private(set) var feedback: ActionFeedback?
+    /// Names of projects held until the owner chooses (see `checkProjects`).
+    @Published private(set) var newProjects: [String] = []
+    private var projectsCheckedAt = Date.distantPast
 
     public let source: any HealthSource
     private let idleInterval: TimeInterval
@@ -57,6 +60,32 @@ public final class StatusStore: ObservableObject {
         now = Date()
         refresh()
         restartPolling()
+        checkProjects()
+    }
+
+    /// Look for projects the owner has not been asked about, when the panel
+    /// opens. The scan reads every transcript's first lines, so at most every
+    /// ten minutes, and never on a Mac that did not choose by project.
+    private func checkProjects() {
+        guard (snapshot?.machineSetup?.chosenProjects ?? 0) > 0,
+              Date().timeIntervalSince(projectsCheckedAt) > 600 else { return }
+        projectsCheckedAt = Date()
+        Task {
+            guard let list = try? await LiveSetup().projects() else { return }
+            showNew(in: list)
+        }
+    }
+
+    func showNew(in list: LocalProjects, defaults: UserDefaults = .standard) {
+        let reviewed = Set(defaults.stringArray(forKey: SetupModel.reviewedKey) ?? [])
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        newProjects = list.unseen(reviewed: reviewed).map { $0.name(home: home) }
+    }
+
+    /// The owner has just seen the whole list.
+    func projectsReviewed() {
+        newProjects = []
+        projectsCheckedAt = Date()
     }
 
     public func panelDidDisappear() {
@@ -82,7 +111,7 @@ public final class StatusStore: ObservableObject {
     }
 
     public var model: ControlCenterModel {
-        ControlCenterModel.make(snapshot: snapshot, load: load, now: now)
+        ControlCenterModel.make(snapshot: snapshot, load: load, now: now, newProjects: newProjects)
     }
 
     /// Begin polling a live source. Safe to call more than once.

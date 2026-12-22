@@ -376,10 +376,11 @@ jobs:
           RESOURCE_BUNDLE="$RUNNER_TEMP/macos-app-bundles/Longhouse.app/Contents/Resources/LonghouseMenuBarHarness_LonghouseMenuBarCore.bundle"
           # SwiftPM from Xcode 27 nests a resource bundle's files under Contents/Resources;
           # older toolchains left them flat. Either layout is a good bundle.
-          for resource in LonghouseMenuIcon.png desktop-app-setup.sh; do
+          for resource in LonghouseMenuIcon.png; do
             test -n "$(find "$RESOURCE_BUNDLE" -type f -name "$resource" | head -1)" \
               || { echo "resource bundle lacks $resource: $RESOURCE_BUNDLE" >&2; exit 1; }
           done
+          test -f "$RUNNER_TEMP/macos-app-bundles/Longhouse.app/Contents/Resources/install.sh"
           "$RUNNER_TEMP/macos-app-bundles/Longhouse.app/Contents/MacOS/Longhouse" \
             --input desktop/LonghouseMenuBarHarness/Fixtures/healthy.json \
             --quit-after 1
@@ -406,6 +407,7 @@ jobs:
           reader="$RUNNER_TEMP/macos-app-bundles/Longhouse.app/Contents/MacOS/longhouse-engine"
           codesign --verify --strict "$reader"
           env -i HOME="$scratch" "$reader" device local-history | grep -q '"kind":"done"'
+          env -i HOME="$scratch" "$reader" device projects | grep -q '"projects":\[\]'
           test ! -e "$scratch/.longhouse"
 
       - name: Initialize macOS packaging manifest

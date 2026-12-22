@@ -210,7 +210,7 @@ export default function DevicesPage() {
         {!connectOutcome && connectRequest?.challenge && (
           <div className="device-setup">
             <h1>Connect {connectRequest.device}</h1>
-            <p className="token-reveal-hint">Only approve this request if you started setup on this computer. Longhouse will import the sessions you selected and let you run agents on this machine.</p>
+            <p className="token-reveal-hint">Only approve this request if you started setup on this computer. You can then run agents on this machine from Longhouse. You choose on that computer which sessions sync.</p>
             <Button
               variant="primary"
               onClick={() => connectDevice.mutate(connectRequest)}

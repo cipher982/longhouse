@@ -53,7 +53,7 @@ export function TimelineSetup({ refreshSessions }: { refreshSessions: () => Prom
     return (
       <section className="sessions-hero-empty">
         <h1>Waiting for your machine</h1>
-        <p>Leave the terminal open until setup finishes. This page will update when your machine connects.</p>
+        <p>Finish on your computer: choose which projects sync. This page updates when it connects.</p>
         <div className="sessions-guided-actions">
           {refresh}
           <Button variant="ghost" size="sm" onClick={() => setShowInstaller(true)}>Show setup instructions</Button>
@@ -67,7 +67,7 @@ export function TimelineSetup({ refreshSessions }: { refreshSessions: () => Prom
     return (
       <section className="sessions-hero-empty">
         <h1>Connect your first machine</h1>
-        <p>Longhouse runs tasks on the computer where you use your coding agents. You choose how much history to bring over.</p>
+        <p>Longhouse runs tasks on the computer where you use your coding agents. You choose which projects sync.</p>
         <div className="sessions-guided-steps"><ConnectMachine /></div>
         <div className="sessions-guided-actions">
           <span role="status">
@@ -101,8 +101,8 @@ export function TimelineSetup({ refreshSessions }: { refreshSessions: () => Prom
       ) : !online ? (
         <p>{hint || "Open Longhouse on your computer to reconnect. Your sessions will appear here when they sync."}</p>
       ) : (
-        <p>New sessions appear here automatically. To check which older sessions you chose to import, run{" "}
-          <code>longhouse machine scope</code> on {machine.machine_name}.</p>
+        <p>Sessions from the projects you chose appear here automatically. To change them, open the Longhouse
+          menu bar icon on {machine.machine_name} and select Choose projects.</p>
       )}
       {directory.isError || history.isError ? <p role="status">Couldn’t refresh the connection or import status.</p> : null}
       {ready ? (

@@ -25,8 +25,8 @@ export function PricingSection({ standalone = false }: { standalone?: boolean })
       description:
         "Choose your address at yourname.longhouse.ai. Pay $20 at checkout and we’ll set up your workspace. Your subscription renews monthly.",
       features: [
-        "Connect an Apple silicon Mac, Linux computer or Windows with WSL",
-        "Choose what to upload. Press 2 at setup for new sessions only. Enter selects all history.",
+        "Connect any Apple silicon Mac with macOS 14 or later",
+        "Choose which projects sync. The rest never leave your Mac",
         "6.25 GiB of storage per workspace, including up to 2.5 GiB of imported history",
         "Read your first session in the browser",
       ],

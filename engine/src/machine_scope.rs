@@ -1,8 +1,9 @@
 //! `longhouse machine scope`: choose which local history the Machine Agent may
 //! import (see `import_scope`).
 //!
-//! The installers call this before the agent starts, so a stranger's old
-//! transcripts are imported only after they say so. It can be run again at any
+//! The installer asks this when it connects a machine, before the agent starts,
+//! so a stranger's old transcripts are imported only after they say so.
+//! Longhouse.app asks by project instead (`--select`). It can be run again at any
 //! time: widening the scope backfills what became eligible, narrowing it stops
 //! importing more (what already reached the Runtime Host stays there).
 
@@ -14,7 +15,7 @@ use anyhow::{bail, Context};
 use chrono::{DateTime, Utc};
 use clap::Args;
 
-use crate::import_scope::{parse_since, ImportScope};
+use crate::import_scope::{parse_since, ImportScope, SelectedProject};
 use longhouse_core::accounts::{find_other_accounts, AccountHome};
 
 #[derive(Args)]
@@ -39,6 +40,11 @@ pub struct MachineScopeArgs {
     /// Stop importing every second account.
     #[arg(long, conflicts_with = "accounts")]
     pub no_accounts: bool,
+    /// Sync only the projects given as JSON on standard input, old and new, and
+    /// nothing else: `{"projects":[{"path":"/Users/me/app","past":true}]}`. An
+    /// empty list syncs nothing. Longhouse.app writes the owner's ticks here.
+    #[arg(long, hide = true, conflicts_with_all = ["since", "projects", "no_projects", "prompt"])]
+    pub select: bool,
     /// Ask what to import. Needs a terminal.
     #[arg(long, conflicts_with_all = ["since", "projects", "no_projects", "accounts", "no_accounts"])]
     pub prompt: bool,
@@ -57,6 +63,7 @@ pub fn run(args: MachineScopeArgs) -> anyhow::Result<()> {
     };
     let machine_dir = home.join("machine");
     let changing = args.prompt
+        || args.select
         || args.since.is_some()
         || !args.projects.is_empty()
         || args.no_projects
@@ -68,7 +75,14 @@ pub fn run(args: MachineScopeArgs) -> anyhow::Result<()> {
     let stored = ImportScope::load(&machine_dir)?;
     let now = Utc::now();
     let user_home = PathBuf::from(std::env::var_os("HOME").context("HOME not set")?);
-    let next = if args.prompt {
+    let next = if args.select {
+        let mut chosen = selection(std::io::stdin().lock(), stored.as_ref(), now)?;
+        chosen.accounts = stored
+            .as_ref()
+            .map(|scope| scope.accounts.clone())
+            .unwrap_or_default();
+        chosen
+    } else if args.prompt {
         if !crate::interactive_stdio() {
             bail!(
                 "no terminal to ask on. Choose with --since now|all|DATE (and --project PATH for older folders)."
@@ -101,6 +115,8 @@ pub fn run(args: MachineScopeArgs) -> anyhow::Result<()> {
         println!(
             "Sessions already uploaded stay on your Runtime Host; this only stops importing more."
         );
+    } else if next.selected.is_some() {
+        println!("Everything else on this computer stays local.");
     } else if !next.is_unrestricted() && next.projects.is_empty() {
         println!("Older sessions on this computer stay local and are never uploaded.");
         println!("Import history later with: longhouse machine scope --since all");
@@ -117,6 +133,50 @@ pub fn run(args: MachineScopeArgs) -> anyhow::Result<()> {
         println!("{note}");
     }
     Ok(())
+}
+
+#[derive(serde::Deserialize)]
+struct Ticks {
+    projects: Vec<Tick>,
+}
+
+#[derive(serde::Deserialize)]
+struct Tick {
+    path: PathBuf,
+    /// Whether the project's past sessions sync too.
+    past: bool,
+}
+
+/// The scope for a set of ticked projects. One that already syncs from a date
+/// keeps that date, so ticking another project does not leave a gap in it.
+fn selection(
+    input: impl std::io::Read,
+    stored: Option<&ImportScope>,
+    now: DateTime<Utc>,
+) -> anyhow::Result<ImportScope> {
+    let ticks: Ticks = serde_json::from_reader(input).context("read the chosen projects")?;
+    let mut selected: Vec<SelectedProject> = Vec::new();
+    for tick in ticks.projects {
+        if !tick.path.is_absolute() {
+            bail!("{} is not a full path", tick.path.display());
+        }
+        let path = tick.path.components().collect::<PathBuf>();
+        if path.parent().is_none() {
+            bail!("refusing to select the whole file system as a project");
+        }
+        let known = stored
+            .and_then(|scope| scope.selected.as_ref())
+            .and_then(|list| list.iter().find(|project| project.path == path));
+        let since = match (tick.past, known) {
+            (true, _) => None,
+            (false, Some(project)) if project.since.is_some() => project.since,
+            (false, _) => Some(now),
+        };
+        if !selected.iter().any(|project| project.path == path) {
+            selected.push(SelectedProject { path, since });
+        }
+    }
+    Ok(ImportScope::only(selected, now, "app"))
 }
 
 /// What to say about second accounts nobody turned on.
@@ -142,7 +202,10 @@ fn scope_from_flags(
     user_home: &Path,
     now: DateTime<Utc>,
 ) -> anyhow::Result<ImportScope> {
+    // A date or a folder list replaces a choice by project; an account adds to it.
+    let by_date = args.since.is_some() || !args.projects.is_empty() || args.no_projects;
     let mut next = stored
+        .filter(|scope| !(by_date && scope.selected.is_some()))
         .cloned()
         .unwrap_or_else(|| ImportScope::starting(now, "cli"));
     if let Some(since) = &args.since {
@@ -164,7 +227,7 @@ fn scope_from_flags(
             next.accounts.push(account);
         }
     }
-    if next.since.is_none() {
+    if next.is_unrestricted() {
         if !args.projects.is_empty() {
             bail!(
                 "--project narrows nothing while the scope is `all` (every session is imported). \
@@ -205,6 +268,20 @@ fn narrows(old: &ImportScope, next: &ImportScope) -> bool {
         .any(|account| !next.accounts.contains(account))
     {
         return true;
+    }
+    match (&old.selected, &next.selected) {
+        (None, None) => {}
+        (Some(_), None) => return false,
+        (None, Some(_)) => return true,
+        (Some(old), Some(next)) => {
+            return old.iter().any(|project| {
+                !next.iter().any(|kept| {
+                    kept.path == project.path
+                        && (kept.since.is_none()
+                            || project.since.is_some_and(|since| kept.since <= Some(since)))
+                })
+            })
+        }
     }
     match (old.since, next.since) {
         // Everything is the widest scope there is, whatever projects were listed.
@@ -310,8 +387,8 @@ fn prompt_for_scope(
 the sessions you start next; whatever did not fit stays on this computer. Old sessions can hold code and\n\
 secrets from any project you ever ran an agent in.\n\
 What should Longhouse import?\n\
-  1) Everything on this computer, newest first (recommended)\n\
-  2) Nothing old: only sessions you start from now on\n\
+  1) Nothing old: only sessions you start from now on\n\
+  2) Everything on this computer, newest first\n\
   3) Nothing old, plus the full history of project folders you name\n\
   4) Sessions since a date"
     )?;
@@ -328,8 +405,8 @@ What should Longhouse import?\n\
         }
     };
     match choice.as_str() {
-        "" | "1" => scope.since = None,
-        "2" => {}
+        "" | "1" => {}
+        "2" => scope.since = None,
         "3" => {
             let mut folders: Vec<PathBuf> = Vec::new();
             loop {
@@ -405,6 +482,7 @@ mod tests {
             no_projects: false,
             accounts: Vec::new(),
             no_accounts: false,
+            select: false,
             prompt: false,
             json: false,
             state_root: None,
@@ -513,6 +591,53 @@ mod tests {
     }
 
     #[test]
+    fn ticked_projects_replace_every_other_rule_and_keep_their_dates() {
+        let earlier = now() - chrono::Duration::days(9);
+        let stored = ImportScope::only(
+            vec![SelectedProject {
+                path: "/w/a".into(),
+                since: Some(earlier),
+            }],
+            earlier,
+            "app",
+        );
+        let json = br#"{"projects":[{"path":"/w/a/","past":false},{"path":"/w/b","past":true},{"path":"/w/c","past":false}]}"#;
+        let next = selection(&json[..], Some(&stored), now()).unwrap();
+        let chosen = next.selected.clone().unwrap();
+        assert_eq!(
+            chosen[0].since,
+            Some(earlier),
+            "no gap in a project already syncing"
+        );
+        assert_eq!(chosen[1].since, None);
+        assert_eq!(chosen[2].since, Some(now()));
+        assert!(!narrows(&stored, &next));
+        assert!(narrows(&next, &stored));
+        assert!(narrows(&ImportScope::all("cli"), &next));
+        let none = selection(&br#"{"projects":[]}"#[..], None, now()).unwrap();
+        assert_eq!(none.selected, Some(Vec::new()));
+        for bad in [
+            r#"{"projects":[{"path":"rel","past":true}]}"#,
+            r#"{"projects":[{"path":"/","past":true}]}"#,
+            "{}",
+        ] {
+            assert!(selection(bad.as_bytes(), None, now()).is_err(), "{bad}");
+        }
+
+        // Choosing by date again drops the ticks; turning on an account keeps them.
+        let mut by_date = args();
+        by_date.since = Some("now".into());
+        let dated =
+            scope_from_flags(Some(&next), &by_date, Path::new("/nonexistent"), now()).unwrap();
+        assert!(dated.selected.is_none());
+        let mut account = args();
+        account.no_accounts = true;
+        let kept =
+            scope_from_flags(Some(&next), &account, Path::new("/nonexistent"), now()).unwrap();
+        assert_eq!(kept.selected, next.selected);
+    }
+
+    #[test]
     fn narrowing_is_detected_and_widening_is_not() {
         let from_now = ImportScope::starting(now(), "cli");
         let all = ImportScope::all("cli");
@@ -553,11 +678,11 @@ mod tests {
     }
 
     #[test]
-    fn the_default_answer_imports_everything_newest_first_and_says_what_that_means() {
+    fn the_default_answer_imports_nothing_old_and_says_what_is_there() {
         let summary = serde_json::json!({"total_in_scope": 0, "total_outside_scope": 1203});
         let (scope, shown) = scripted("\n", Some(summary));
         let scope = scope.unwrap();
-        assert!(scope.is_unrestricted());
+        assert_eq!(scope.since, Some(now()));
         assert_eq!(scope.chosen_via, "prompt");
         assert!(shown.contains("1203 coding-agent sessions"), "{shown}");
         assert!(
@@ -587,13 +712,13 @@ mod tests {
         );
 
         let (scope, _) = scripted("2\n", None);
-        assert_eq!(scope.unwrap().since, Some(now()));
+        assert!(scope.unwrap().is_unrestricted());
     }
 
     #[test]
     fn the_prompt_refuses_an_unknown_choice_and_ended_input() {
         assert!(scripted("", None).0.is_err());
-        let (scope, shown) = scripted("all\n2\n", None);
+        let (scope, shown) = scripted("all\n1\n", None);
         assert_eq!(scope.unwrap().since, Some(now()));
         assert!(shown.contains("`all` is not one of the choices"), "{shown}");
     }

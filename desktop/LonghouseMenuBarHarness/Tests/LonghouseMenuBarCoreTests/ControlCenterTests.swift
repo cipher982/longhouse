@@ -79,6 +79,29 @@ struct ControlCenterTests {
         #expect(m.iconBadge == nil, "A Mac that is not set up yet is not broken")
     }
 
+    @Test func aConnectedMacWithNoChoiceAsksForOneInsteadOfReportingAFault() throws {
+        let m = try model("choose-projects")
+        #expect(m.title == "Choose what to sync")
+        #expect(m.card?.action == .chooseProjects)
+        #expect(m.card?.detail.contains("Nothing syncs until you choose projects") == true)
+        #expect(m.iconBadge == nil)
+    }
+
+    @Test func aNewProjectIsNamedWhileSyncingAndNeverHidesAProblem() throws {
+        func make(_ fixture: String, _ names: [String]) throws -> ControlCenterModel {
+            let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+                .appendingPathComponent("../../Fixtures/\(fixture).json")
+            let snapshot = try HealthSnapshot.decode(Data(contentsOf: url))
+            return ControlCenterModel.make(snapshot: snapshot, now: snapshot.collectedAtDate ?? Date(), newProjects: names)
+        }
+        let one = try make("healthy", ["acme-v2"])
+        #expect(one.title == "Syncing" && one.iconBadge == nil)
+        #expect(one.card?.detail == "acme-v2 is new here and isn’t syncing.")
+        #expect(one.card?.action == .chooseProjects)
+        #expect(try make("healthy", ["a", "b", "c"]).card?.detail == "a and 2 other projects are new here and aren’t syncing.")
+        #expect(try make("not-running", ["acme-v2"]).card?.action == .repair)
+    }
+
     @Test func noInstalledCommandMeansSetup() {
         let m = ControlCenterModel.make(snapshot: .notInstalled, load: .loaded(at: Date()), now: Date())
         #expect(m.title == "Not connected yet")

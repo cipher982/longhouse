@@ -200,6 +200,9 @@ pub(crate) fn failure_presence(
             run_id,
             managed,
         } => (session_id.as_str(), run_id.as_deref(), *managed),
+        // Names no folder, so a machine that syncs chosen projects cannot tell
+        // whose it is.
+        Owner::Shadow if crate::config::import_scope().selected.is_some() => return None,
         Owner::Shadow => (conversation, None, false),
     };
     let mut failure = json!({"error": error.error});

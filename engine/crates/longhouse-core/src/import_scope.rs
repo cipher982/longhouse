@@ -17,8 +17,15 @@
 //! - `accounts`: folders of further Claude and Codex accounts whose sessions
 //!   are imported at all, under the two rules above (see `accounts`).
 //!
-//! Sessions that start after the scope was chosen are always in scope, so
-//! choosing "from now on" never hides new work. The engine enforces the scope
+//! - `selected`: when present, the owner ticked projects (Longhouse.app does
+//!   this) and nothing else is in scope, old or new. A project is a repository
+//!   root (`project_key`), matched exactly, so ticking a folder never brings in
+//!   the projects inside it. A session with no recorded folder, or in a project
+//!   first seen later, is held until the owner says so. Only a session launched
+//!   through Longhouse is admitted regardless (`discovery::launched_source`).
+//!
+//! Without `selected`, sessions that start after the scope was chosen are always
+//! in scope, so choosing "from now on" never hides new work. The engine enforces the scope
 //! at the seams where a source enters shipping (discovery, watcher events, the
 //! OpenCode session walk, Claude presence hooks); the `longhouse` facade
 //! writes it. Providers that keep a conversation's start and folder in their own
@@ -36,12 +43,11 @@
 //!
 //! Decisions behind the shape (do not relax them without a reason as strong):
 //!
-//! - Default: the installer, Desktop setup and `longhouse-server onboard` record
-//!   "all" (everything on the machine, newest first, a hosted workspace stops at
-//!   its import budget and the rest stays on the machine); an install with no
-//!   terminal also takes "all". An abandoned question at the install prompt
-//!   (Ctrl-C, ended input) records "from now on", so a person who did not answer
-//!   never imports old work. The engine alone, with no machine choice recorded
+//! - Default: old history is imported only when a person picks it. Installing
+//!   chooses nothing; connecting asks (Longhouse.app by project, the installer in
+//!   a terminal), and a connect nobody can answer takes "from now on". An
+//!   earlier default of "all" was saved by demo installs with no terminal and then
+//!   silently honoured by a later connect. The engine alone, with no machine choice recorded
 //!   (a bare `longhouse-engine connect`), still starts "from now on".
 //! - Fail closed: an unreadable scope file or state database never resolves to
 //!   "everything". Guessing "history" would import a stranger's archive;
@@ -60,7 +66,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Local, NaiveDate, TimeZone, Utc};
@@ -70,6 +76,9 @@ use crate::accounts::AccountHome;
 
 pub const FILE_NAME: &str = "import-scope.json";
 const SCHEMA_VERSION: u8 = 1;
+/// A scope with `selected`. An engine that predates it refuses the file instead
+/// of ignoring the field and shipping every new session.
+const SELECTION_SCHEMA_VERSION: u8 = 2;
 
 /// Bytes read from the front of a transcript to find its working directory.
 /// Provider transcripts state `cwd` in their first records; Codex puts a long
@@ -89,13 +98,37 @@ pub struct ImportScope {
     /// Second accounts the owner turned on. Canonical folders.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accounts: Vec<AccountHome>,
+    /// The projects the owner ticked; nothing else is in scope. An empty list is
+    /// a machine that is connected but has not chosen yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected: Option<Vec<SelectedProject>>,
     pub chosen_at: DateTime<Utc>,
     /// Who chose: `cli`, `prompt`, `default` (the engine's first-run answer) or
     /// `legacy` (a machine that shipped everything before scopes existed).
     pub chosen_via: String,
 }
 
+/// One ticked project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectedProject {
+    /// As `project_key` names it.
+    pub path: PathBuf,
+    /// Sessions started at or after this instant; `None` includes past ones.
+    #[serde(default)]
+    pub since: Option<DateTime<Utc>>,
+}
+
 impl ImportScope {
+    /// Only the ticked projects. `since` is also set at the top level, so a
+    /// reader that somehow misses `selected` still never imports history.
+    pub fn only(selected: Vec<SelectedProject>, now: DateTime<Utc>, via: &str) -> Self {
+        Self {
+            schema_version: SELECTION_SCHEMA_VERSION,
+            selected: Some(selected),
+            ..Self::starting(now, via)
+        }
+    }
+
     /// All local history, present and future.
     pub fn all(via: &str) -> Self {
         Self {
@@ -103,6 +136,7 @@ impl ImportScope {
             since: None,
             projects: Vec::new(),
             accounts: Vec::new(),
+            selected: None,
             chosen_at: Utc::now(),
             chosen_via: via.to_string(),
         }
@@ -115,13 +149,43 @@ impl ImportScope {
             since: Some(now),
             projects: Vec::new(),
             accounts: Vec::new(),
+            selected: None,
             chosen_at: Utc::now(),
             chosen_via: via.to_string(),
         }
     }
 
     pub fn is_unrestricted(&self) -> bool {
-        self.since.is_none()
+        self.since.is_none() && self.selected.is_none()
+    }
+
+    /// Whether a session in `cwd` that began at `started` is in a ticked
+    /// project. `None` when the owner did not choose by project.
+    fn selection_admits(
+        &self,
+        started: Option<DateTime<Utc>>,
+        cwd: impl FnOnce() -> Option<String>,
+    ) -> Option<bool> {
+        let selected = self.selected.as_ref()?;
+        Some(
+            !selected.is_empty()
+                && cwd().is_some_and(|cwd| {
+                    let key = project_key(&cwd);
+                    selected.iter().any(|project| {
+                        project.path == key
+                            && match (project.since, started) {
+                                (Some(since), Some(started)) => started >= since,
+                                _ => true,
+                            }
+                    })
+                }),
+        )
+    }
+
+    /// Whether activity in this folder may be reported at all.
+    pub fn admits_folder(&self, cwd: Option<&str>) -> bool {
+        self.selection_admits(None, || cwd.map(str::to_string))
+            .unwrap_or(true)
     }
 
     /// Stable text for change detection and cache keys.
@@ -140,6 +204,18 @@ impl ImportScope {
         for account in &self.accounts {
             signature.push('|');
             signature.push_str(&account.home.display().to_string());
+        }
+        if let Some(selected) = &self.selected {
+            signature.push_str("|only");
+            for project in selected {
+                signature.push_str(&format!(
+                    "\u{1f}{}@{}",
+                    project.path.display(),
+                    project
+                        .since
+                        .map_or_else(|| "all".to_string(), |t| t.to_rfc3339())
+                ));
+            }
         }
         signature
     }
@@ -160,8 +236,17 @@ impl ImportScope {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        let mut described = base;
-        if self.since.is_some() && !self.projects.is_empty() {
+        let mut described = match &self.selected {
+            Some(selected) if selected.is_empty() => {
+                "nothing yet; no projects are chosen".to_string()
+            }
+            Some(selected) => format!(
+                "only these projects: {}",
+                list(selected.iter().map(|project| &project.path).collect())
+            ),
+            None => base,
+        };
+        if self.selected.is_none() && self.since.is_some() && !self.projects.is_empty() {
             described.push_str(&format!(
                 ", plus the full history of: {}",
                 list(self.projects.iter().collect())
@@ -185,6 +270,12 @@ impl ImportScope {
         started: Option<DateTime<Utc>>,
         cwd: impl FnOnce() -> Option<String>,
     ) -> bool {
+        let mut cwd = Some(cwd);
+        if let Some(admitted) =
+            self.selection_admits(started, || cwd.take().and_then(|read| read()))
+        {
+            return admitted;
+        }
         let Some(since) = self.since else {
             return true;
         };
@@ -196,7 +287,8 @@ impl ImportScope {
         if self.projects.is_empty() {
             return false;
         }
-        cwd().is_some_and(|cwd| self.project_contains(&cwd))
+        cwd.and_then(|read| read())
+            .is_some_and(|cwd| self.project_contains(&cwd))
     }
 
     /// Whether a transcript file is in scope.
@@ -209,6 +301,13 @@ impl ImportScope {
     /// no creation time all make an old session look new. A file that does not
     /// exist yet is new.
     pub fn admits_file(&self, path: &Path) -> bool {
+        if self.selected.is_some() {
+            // Unlike age, a folder nobody has read yet proves nothing: hold it.
+            let anchor = session_anchor(path);
+            return self
+                .selection_admits(file_started_at(path), || file_cwd(&anchor))
+                .unwrap_or(false);
+        }
         let Some(since) = self.since else {
             return true;
         };
@@ -244,6 +343,10 @@ impl ImportScope {
         recorded_start: impl FnOnce() -> Option<DateTime<Utc>>,
         cwd: impl FnOnce() -> Option<String>,
     ) -> bool {
+        if self.selected.is_some() {
+            let started = recorded_start().or_else(|| file_time(path));
+            return self.selection_admits(started, cwd).unwrap_or(false);
+        }
         let Some(since) = self.since else {
             return true;
         };
@@ -261,6 +364,9 @@ impl ImportScope {
     /// Whether the file system alone says this source began before the scope:
     /// the cheap first question, asked before anything is looked up.
     pub fn file_is_older(&self, path: &Path) -> bool {
+        if self.selected.is_some() {
+            return false; // each ticked project has its own bound
+        }
         match (self.since, file_time(path)) {
             (Some(since), Some(file_time)) => file_time < since,
             _ => false,
@@ -293,9 +399,13 @@ impl ImportScope {
         };
         let scope: Self = serde_json::from_slice(&raw)
             .with_context(|| format!("{} is not a valid import scope", path.display()))?;
-        if scope.schema_version != SCHEMA_VERSION {
+        let expected = match scope.selected {
+            Some(_) => SELECTION_SCHEMA_VERSION,
+            None => SCHEMA_VERSION,
+        };
+        if scope.schema_version != expected {
             bail!(
-                "{} has schema version {}, this build understands {SCHEMA_VERSION}",
+                "{} has schema version {}, this build understands {expected}",
                 path.display(),
                 scope.schema_version
             );
@@ -440,7 +550,7 @@ pub fn file_started_at(path: &Path) -> Option<DateTime<Utc>> {
 }
 
 /// `<projects>/<dir>/<session>/subagents/**/x.jsonl` -> `<projects>/<dir>/<session>.jsonl`.
-fn session_anchor(path: &Path) -> PathBuf {
+pub fn session_anchor(path: &Path) -> PathBuf {
     let mut ancestor = path.parent();
     while let Some(dir) = ancestor {
         if dir.file_name().is_some_and(|name| name == "subagents") {
@@ -455,6 +565,85 @@ fn session_anchor(path: &Path) -> PathBuf {
         ancestor = dir.parent();
     }
     path.to_path_buf()
+}
+
+/// The project a session's folder belongs to: its repository root, with a
+/// worktree counted as its main repository, or the folder itself outside git.
+///
+/// Read from the recorded path upwards. The home folder never claims what is
+/// below it, so a dotfiles repository in `~` is not every project. Folders macOS
+/// guards with a permission dialog are named without being opened: a surprise
+/// "wants to access your Documents" is worse than a subfolder listed on its own.
+pub fn project_key(cwd: &str) -> PathBuf {
+    type Known = Mutex<HashMap<String, (Instant, PathBuf)>>;
+    static KNOWN: LazyLock<Known> = LazyLock::new(Default::default);
+    const FRESH: Duration = Duration::from_secs(60);
+    if let Ok(known) = KNOWN.lock() {
+        if let Some((read_at, key)) = known.get(cwd) {
+            if read_at.elapsed() < FRESH {
+                return key.clone();
+            }
+        }
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let key = project_key_below(Path::new(cwd), home.as_deref());
+    if let Ok(mut known) = KNOWN.lock() {
+        if known.len() >= HEAD_CACHE_MAX_ENTRIES {
+            known.clear();
+        }
+        known.insert(cwd.to_string(), (Instant::now(), key.clone()));
+    }
+    key
+}
+
+/// Whether a project's folder is still there, without raising a macOS
+/// permission dialog: a guarded folder counts as there, except on a drive that
+/// is not mounted.
+pub fn folder_may_exist(path: &Path) -> bool {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    if let Ok(on_volume) = path.strip_prefix("/Volumes") {
+        return on_volume
+            .components()
+            .next()
+            .is_some_and(|volume| Path::new("/Volumes").join(volume).exists());
+    }
+    guarded_below(path, home.as_deref()) || path.is_dir()
+}
+
+fn guarded_below(path: &Path, home: Option<&Path>) -> bool {
+    path.starts_with("/Volumes")
+        || home.is_some_and(|home| {
+            ["Desktop", "Documents", "Downloads", "Library"]
+                .iter()
+                .any(|name| path.starts_with(home.join(name)))
+        })
+}
+
+fn project_key_below(cwd: &Path, home: Option<&Path>) -> PathBuf {
+    // Drops a trailing slash and `.` parts, so one folder has one name.
+    let cwd: PathBuf = cwd.components().collect();
+    if guarded_below(&cwd, home) {
+        return cwd;
+    }
+    for dir in cwd.ancestors() {
+        if Some(dir) == home || dir.parent().is_none() {
+            break;
+        }
+        let git = dir.join(".git");
+        let Ok(meta) = std::fs::symlink_metadata(&git) else {
+            continue;
+        };
+        if meta.is_file() {
+            let main = std::fs::read_to_string(&git).ok().and_then(|text| {
+                let target = text.trim().strip_prefix("gitdir:")?.trim().to_string();
+                let (main, _) = target.split_once("/.git/worktrees/")?;
+                Some(PathBuf::from(main))
+            });
+            return main.unwrap_or_else(|| dir.to_path_buf());
+        }
+        return dir.to_path_buf();
+    }
+    cwd
 }
 
 /// What a transcript's first records say about its session.
@@ -591,7 +780,6 @@ fn record_timestamp(record: &serde_json::Value) -> Option<DateTime<Utc>> {
 mod tests {
     use super::*;
     use std::fs;
-    use std::time::Duration;
 
     fn at(value: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(value)
@@ -605,6 +793,7 @@ mod tests {
             since: Some(at(since)),
             projects: projects.iter().map(PathBuf::from).collect(),
             accounts: Vec::new(),
+            selected: None,
             chosen_at: at("2026-09-30T00:00:00Z"),
             chosen_via: "cli".to_string(),
         }
@@ -655,6 +844,128 @@ mod tests {
         assert!(
             !scope.admits(old, || None),
             "no recorded folder is never opted in"
+        );
+    }
+
+    fn ticked(path: &Path, since: Option<&str>) -> SelectedProject {
+        SelectedProject {
+            path: path.to_path_buf(),
+            since: since.map(at),
+        }
+    }
+
+    #[test]
+    fn an_unticked_project_never_ships_old_or_new() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for repo in ["mine", "client"] {
+            fs::create_dir_all(root.join(repo).join(".git")).unwrap();
+        }
+        let scope = ImportScope::only(
+            vec![ticked(&root.join("mine"), None), ticked(&root, None)],
+            at("2026-12-22T00:00:00Z"),
+            "app",
+        );
+        let cwd = |name: &str| Some(root.join(name).display().to_string());
+        let new = Some(at("2027-01-01T00:00:00Z"));
+        let old = Some(at("2025-01-01T00:00:00Z"));
+        for started in [None, old, new] {
+            assert!(scope.admits(started, || cwd("mine")));
+            assert!(scope.admits(started, || cwd("mine/src/deep")));
+            assert!(!scope.admits(started, || cwd("client")));
+            assert!(!scope.admits(started, || cwd("client/src")));
+            assert!(!scope.admits(started, || cwd("cloned-later")));
+            assert!(!scope.admits(started, || None), "no folder is held");
+        }
+        assert!(scope.admits_folder(cwd("mine").as_deref()));
+        assert!(!scope.admits_folder(cwd("client").as_deref()));
+        assert!(!scope.admits_folder(None));
+        assert!(!scope.is_unrestricted());
+    }
+
+    #[test]
+    fn a_ticked_project_can_leave_its_past_behind() {
+        let project = Path::new("/nonexistent/app");
+        let scope = ImportScope::only(
+            vec![ticked(project, Some("2026-12-22T00:00:00Z"))],
+            at("2026-12-22T00:00:00Z"),
+            "app",
+        );
+        let cwd = || Some("/nonexistent/app".to_string());
+        assert!(!scope.admits(Some(at("2026-12-01T00:00:00Z")), cwd));
+        assert!(scope.admits(Some(at("2026-12-23T00:00:00Z")), cwd));
+    }
+
+    #[test]
+    fn a_transcript_is_held_until_it_names_a_ticked_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("s.jsonl");
+        let scope = ImportScope::only(
+            vec![ticked(Path::new("/nonexistent/app"), None)],
+            at("2026-12-22T00:00:00Z"),
+            "app",
+        );
+        assert!(!scope.admits_file(&file), "not written yet");
+        fs::write(&file, "{\"type\":\"summary\"}\n").unwrap();
+        assert!(!scope.admits_file(&file), "no folder recorded yet");
+        fs::write(
+            &file,
+            "{\"type\":\"summary\"}\n{\"cwd\":\"/nonexistent/app\",\"timestamp\":\"2025-01-01T00:00:00Z\"}\n",
+        )
+        .unwrap();
+        assert!(scope.admits_file(&file));
+        let none = ImportScope::only(Vec::new(), at("2026-12-22T00:00:00Z"), "app");
+        assert!(!none.admits_file(&file), "connected but not chosen");
+    }
+
+    #[test]
+    fn a_project_is_its_repository_and_a_worktree_is_its_main_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let repo = home.join("git/app");
+        fs::create_dir_all(repo.join(".git/worktrees/fix")).unwrap();
+        fs::create_dir_all(home.join(".git")).unwrap();
+        let tree = home.join("trees/fix");
+        fs::create_dir_all(&tree).unwrap();
+        fs::write(
+            tree.join(".git"),
+            format!("gitdir: {}\n", repo.join(".git/worktrees/fix").display()),
+        )
+        .unwrap();
+        let key = |path: PathBuf| project_key_below(&path, Some(&home));
+        assert_eq!(key(repo.join("gone/deleted")), repo);
+        assert_eq!(key(tree.join("src")), repo);
+        assert_eq!(key(home.join("git/")), home.join("git"));
+        assert_eq!(key(home.join("notes")), home.join("notes"));
+        assert_eq!(key(home.clone()), home);
+        // Guarded folders are named, not opened.
+        fs::create_dir_all(home.join("Documents/app/.git")).unwrap();
+        assert_eq!(
+            key(home.join("Documents/app/src")),
+            home.join("Documents/app/src")
+        );
+    }
+
+    #[test]
+    fn a_selection_round_trips_and_older_engines_refuse_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let scope = ImportScope::only(
+            vec![ticked(Path::new("/a"), None)],
+            at("2026-12-22T00:00:00Z"),
+            "app",
+        );
+        scope.save(dir.path()).unwrap();
+        assert_eq!(ImportScope::load(dir.path()).unwrap(), Some(scope.clone()));
+        let raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(ImportScope::path(dir.path())).unwrap()).unwrap();
+        assert_eq!(raw["schema_version"], 2);
+        assert!(
+            raw["since"].is_string(),
+            "a reader that misses `selected` imports no history"
+        );
+        assert_ne!(
+            scope.signature(),
+            ImportScope::only(vec![], at("2026-12-22T00:00:00Z"), "app").signature()
         );
     }
 

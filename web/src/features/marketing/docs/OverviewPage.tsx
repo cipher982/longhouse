@@ -45,10 +45,9 @@ export default function OverviewPage() {
       <h3>The core loop</h3>
       <ol>
         <li>
-          <strong>Import.</strong> The installer selects all session history by default.
-          Old transcripts can contain code and secrets. At the import prompt,
-          enter <code>2</code> to sync only new sessions. Pressing Enter
-          without a choice selects all history, newest first.
+          <strong>Choose.</strong> The Mac app finds your coding agents and lists the
+          projects they worked in. Nothing is selected for you, and a project you
+          leave out never uploads.
         </li>
         <li>
           <strong>Find:</strong> Full-text search across every conversation,

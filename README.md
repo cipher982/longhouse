@@ -27,7 +27,7 @@ The system map and vocabulary (Shadow, Helm, Console, recall, wall) are in [`ARC
 
 ## Install
 
-Longhouse runs on macOS (Apple silicon), Linux (x64 and arm64, glibc 2.28 or newer), and Windows through WSL. Linux distributions built on musl, such as Alpine, are not supported.
+Longhouse is for Apple silicon Macs with macOS 14 or later. [Download Longhouse for Mac](https://github.com/cipher982/longhouse/releases/latest/download/Longhouse-macos-arm64.dmg), open it and search your past Claude Code and Codex conversations. That needs no account, and nothing leaves your Mac. The server also runs on Linux (x64 and arm64, glibc 2.28 or newer).
 
 **Shell installer**:
 
@@ -35,21 +35,23 @@ Longhouse runs on macOS (Apple silicon), Linux (x64 and arm64, glibc 2.28 or new
 curl -fsSL https://get.longhouse.ai/install.sh | LONGHOUSE_URL='<your Longhouse address>' bash
 ```
 
-Replace `<your Longhouse address>` with your Runtime Host's address. It installs the native device pair (`longhouse` and `longhouse-engine`), asks what existing history to import, stores the Runtime Host address, opens a browser to approve this machine, and starts the Machine Agent. On macOS it also installs `Longhouse.app` into `/Applications` when the account can write there.
+Replace `<your Longhouse address>` with your Runtime Host's address. On a Mac it installs `Longhouse.app` and the native device pair (`longhouse` and `longhouse-engine`), then opens the app, which connects in your browser and asks which projects may sync.
 
-**Need a server?** Self-host for free or sign up for Hosted at https://longhouse.ai/signup. Verify your email, choose an address and subscribe for $20/month. We set up your workspace after checkout. Use its address, `https://yourname.longhouse.ai`, in the installer above. To try the Rust server and web app locally, install the signed 0.1.105 release candidate. It includes both device commands.
+**Need a server?** Self-host for free or sign up for Hosted at https://longhouse.ai/signup. Verify your email, choose an address and subscribe for $20/month. We set up your workspace after checkout. Use its address, `https://yourname.longhouse.ai`, in the installer above. To try the server and web app locally with sample sessions:
 
 ```bash
-curl -fsSL 'https://control.longhouse.ai/install.sh?ref=v0.1.105' | LONGHOUSE_INSTALL_VERSION=0.1.105 bash
+curl -fsSL https://get.longhouse.ai/install.sh | bash
 export PATH="$HOME/.local/bin:$PATH"
 longhouse-server serve --demo   # open http://127.0.0.1:8080
 ```
 
 `serve --demo` opens a loopback server with sample sessions and no sign-in, and stops when you press Ctrl-C. For a persistent local Runtime Host with your own data, set `LONGHOUSE_PASSWORD` and run `longhouse-server serve` (see Configuration in the docs).
 
-### What gets imported
+### What gets uploaded
 
-Old transcripts can hold code and secrets from any project you ever ran an agent in. A new machine imports everything on it by default, newest first. A hosted workspace stops at its import limit (half of the plan's storage, so new sessions still fit) and the rest stays on your computer; imported images are shrunk. The installer asks and shows what will import; choose "from now on" or a date instead if you prefer, and it imports everything without a terminal. `LONGHOUSE_IMPORT_SCOPE=now|all|2026-09-01` answers it non-interactively. Machines that were already shipping before scopes existed keep shipping everything.
+Transcripts can hold code and secrets, and Longhouse does not remove them. Longhouse.app lists the projects your agents worked in, with nothing selected. A project you leave out never uploads, old sessions or new, and a project you start later is held until you choose it. Change your choice with **Choose projects** in the menu bar. A session you start through Longhouse uploads even in a project you left out; only that session does. A hosted workspace stops importing history at its import limit, so new sessions still fit.
+
+A computer connected without the app syncs only sessions that start from then on. `LONGHOUSE_IMPORT_SCOPE=now|all|2026-09-01` answers for the installer, and the commands below change it later. Setting a date replaces a choice of projects.
 
 ```bash
 longhouse machine scope                        # current scope and what it leaves out
@@ -103,7 +105,7 @@ A laptop Runtime Host stops when the laptop sleeps. For durability, run it on a 
 On the always-on box:
 
 ```bash
-curl -fsSL 'https://control.longhouse.ai/install.sh?ref=v0.1.105' | LONGHOUSE_INSTALL_VERSION=0.1.105 bash
+curl -fsSL https://get.longhouse.ai/install.sh | bash
 export PATH="$HOME/.local/bin:$PATH"
 export LONGHOUSE_PASSWORD_HASH="$(longhouse-server hash-password)"
 export JWT_SECRET="$(openssl rand -hex 32)"
@@ -116,7 +118,7 @@ Put those variables in the environment file of whatever service manager runs the
 On each dev machine:
 
 ```bash
-curl -fsSL https://get.longhouse.ai/install.sh | bash   # asks what history to import
+curl -fsSL https://get.longhouse.ai/install.sh | bash
 longhouse auth --url https://longhouse.example.com
 longhouse machine repair --repair-service
 ```

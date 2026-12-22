@@ -6,8 +6,8 @@ Targets live here, beside the step mapping, so the report and the target cannot 
 failed run counts at the stage where it stopped, which for a robot is the drop-off. A person's end-to-end target is 15
 minutes to the second value moment (own history seen, then an agent steered from the phone), checked by watching real
 testers, not here. Design rule behind the stages: value before decisions. Every question asked before the history appears
-(address, payment, import scope) costs people, so the default answer is the one most people want and the question moves
-later or goes away.
+(address, payment, import scope) costs people, so the question moves later or goes away. The one that stays is which
+projects may sync: Longhouse.app shows and searches them locally first, and asks once there is somewhere to send them.
 
 Stages in order: find Longhouse (no robot), sign up, get a Longhouse, connect a computer, see your history (value 1),
 steer from the phone (value 2), come back on a later day (real testers only), pay (paid path only), leave. What a newcomer

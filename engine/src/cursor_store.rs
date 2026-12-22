@@ -1068,6 +1068,26 @@ pub(crate) fn source_in_import_scope(scope: &ImportScope, path: &Path) -> bool {
     })
 }
 
+/// The conversation a store or projection belongs to.
+pub(crate) fn conversation_id(path: &Path) -> Option<Uuid> {
+    let name = if is_cursor_store_database_path(path) {
+        path.parent()?.file_name()?
+    } else {
+        path.file_stem()?
+    };
+    Uuid::parse_str(name.to_str()?).ok()
+}
+
+/// The folder a conversation ran in. Stores that disagree name none.
+pub(crate) fn source_cwd(path: &Path) -> Option<String> {
+    let dirs = conversation_dirs(path);
+    let mut folders = dirs.iter().map(|dir| conversation_cwd(dir));
+    match folders.next() {
+        None => crate::import_scope::file_cwd(path),
+        Some(first) => folders.all(|other| other == first).then_some(first)?,
+    }
+}
+
 /// The directories (`store.db` and `meta.json`) of the conversation a source
 /// belongs to.
 fn conversation_dirs(path: &Path) -> Vec<PathBuf> {

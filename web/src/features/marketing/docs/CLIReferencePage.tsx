@@ -142,22 +142,21 @@ longhouse machine repair --repair-service`}
 
       <h3>longhouse machine scope</h3>
       <p>
-        Choose which existing session history the Machine Agent may import.
-        The installer imports everything on the computer, newest first, unless you
-        choose otherwise (connecting by hand with <code>longhouse auth</code>
-        starts from now on until you choose). Hosted imports stop when the original
+        Choose which sessions the Machine Agent may upload. On a Mac, use{" "}
+        <strong>Choose projects</strong> in the menu bar instead; setting a date here
+        replaces that choice. A computer connected from the command line syncs only
+        sessions that start from then on until you choose. Hosted imports stop when the original
         session data reaches 40% of the storage limit (2.5 GiB on a fresh 6.25 GiB
         workspace). Older sessions stay on your computer. Old transcripts can hold
-        code and secrets from any project you ever ran an agent in, so you can
-        choose only sessions that <em>start</em> from now on, or a date.
-        Sessions you start later always ship. Changing the scope later
+        code and secrets from any project you ever ran an agent in. With a date,
+        sessions you start later always upload, whatever their folder. Changing the scope later
         backfills whatever became eligible.
       </p>
       <CodeBlock title="terminal">
         {`longhouse machine scope                      # show the scope and what it leaves out
-longhouse machine scope --since now          # only new sessions
+longhouse machine scope --since now          # only new sessions (the default)
 longhouse machine scope --since 2026-09-01   # sessions started on or after a date
-longhouse machine scope --since all          # everything on this computer, newest first (the default)
+longhouse machine scope --since all          # everything on this computer, newest first
 longhouse machine scope --project ~/git/app  # also the full history of a folder
 longhouse machine scope --no-projects        # drop the per-folder opt-ins
 longhouse machine scope --account ~/.claude-work  # also a second Claude or Codex account

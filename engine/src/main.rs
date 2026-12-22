@@ -978,6 +978,10 @@ enum DeviceCommands {
         json: bool,
     },
 
+    /// Print the projects agents have worked in here, as JSON, for Longhouse.app
+    #[command(hide = true)]
+    Projects,
+
     /// Print the machine's import scope and how much local history it covers
     ImportScope {
         /// Emit the scope and per-provider counts as JSON
@@ -2349,6 +2353,7 @@ fn main() -> anyhow::Result<()> {
                 device::cmd_shipping_discard(&source_epoch, confirm)?;
             }
             DeviceCommands::LocalHistory => local_history::run()?,
+            DeviceCommands::Projects => discovery::cmd_projects()?,
             DeviceCommands::ImportScope { json } => {
                 discovery::cmd_import_scope(json)?;
             }

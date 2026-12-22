@@ -16,6 +16,8 @@ public enum EffectMode: String, Sendable {
 @MainActor
 public final class ActionRunner {
     public static let openHistoryNotification = Notification.Name("Longhouse.OpenLocalHistory")
+    public static let connectNotification = Notification.Name("Longhouse.Connect")
+    public static let chooseProjectsNotification = Notification.Name("Longhouse.ChooseProjects")
 
     private let effectMode: EffectMode
     private let logURL: URL?
@@ -39,21 +41,9 @@ public final class ActionRunner {
         case .refresh:
             store.refresh()
         case .connect:
-            // Sign-in is interactive (an address prompt, then approval in the
-            // browser), so it runs where the user can see it.
-            if let command = LonghouseCLI.setupTerminalCommand(), Self.openTerminal(command: command) {
-                store.setFeedback(ActionFeedback(
-                    style: .info,
-                    title: "Sign-in opened in Terminal",
-                    detail: "Enter your Longhouse address there and approve this Mac in the browser."
-                ))
-            } else {
-                store.setFeedback(ActionFeedback(
-                    style: .failure,
-                    title: "Terminal didn't open",
-                    detail: "Run: longhouse auth --url <your-longhouse-url> && longhouse machine repair --repair-service"
-                ))
-            }
+            NotificationCenter.default.post(name: Self.connectNotification, object: nil)
+        case .chooseProjects:
+            NotificationCenter.default.post(name: Self.chooseProjectsNotification, object: nil)
         case .repair:
             startRepair(snapshot: snapshot, store: store)
         case .openStorageSettings:

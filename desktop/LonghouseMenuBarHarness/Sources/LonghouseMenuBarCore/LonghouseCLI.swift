@@ -3,7 +3,6 @@ import Foundation
 enum LonghouseCLI {
     private static let executableName = "longhouse"
     private static let engineExecutableName = "longhouse-engine"
-    private static let setupScriptName = "desktop-app-setup"
     private static let standardPathEntries = [
         "/opt/homebrew/bin",
         "/usr/local/bin",
@@ -87,30 +86,10 @@ enum LonghouseCLI {
         "service_machine_name_mismatch", "service_state_hash_mismatch",
     ]
 
-    static func setupInvocation() -> (launchPath: String, arguments: [String])? {
-        guard let scriptURL = LonghouseResourceLocator.url(forResource: setupScriptName, withExtension: "sh") else {
-            return nil
-        }
-        return ("/bin/zsh", [scriptURL.path])
-    }
-
-    /// The setup script as one shell line for a visible Terminal window.
-    static func setupTerminalCommand() -> String? {
-        setupInvocation().map(terminalCommand(for:))
-    }
-
     static func terminalCommand(for invocation: (launchPath: String, arguments: [String])) -> String {
         ([invocation.launchPath] + invocation.arguments)
             .map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }
             .joined(separator: " ")
-    }
-
-    static func setupInvocation(resourceBundle: Bundle) -> (launchPath: String, arguments: [String])? {
-        guard let scriptURL = resourceBundle.url(forResource: setupScriptName, withExtension: "sh") else {
-            return nil
-        }
-
-        return ("/bin/zsh", [scriptURL.path])
     }
 
     static func environment(prependingExecutablePath executablePath: String? = nil) -> [String: String] {

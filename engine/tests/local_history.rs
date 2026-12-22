@@ -42,11 +42,16 @@ fn local_history_offline_and_read_only() {
     assert!(output.stderr.is_empty());
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(!text.contains("PRIVATE_TOOL_OUTPUT"));
-    assert!(!text.contains("/tmp/"));
-    let rows: Vec<Value> = text
+    let mut rows: Vec<Value> = text
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
+    // The app matches `folder` to its project list. No other field carries a path.
+    for (agent, folder) in [("claude", "/tmp/sample"), ("codex", "/tmp/gateway")] {
+        let row = rows.iter_mut().find(|r| r["provider"] == agent).unwrap();
+        assert_eq!(row["folder"].take(), folder);
+    }
+    assert!(!serde_json::to_string(&rows).unwrap().contains("/tmp/"));
     assert_eq!(rows[0]["counts"]["claude"], 2);
     assert_eq!(rows[0]["counts"]["codex"], 1);
     assert_eq!(rows.len(), 4, "{text}");

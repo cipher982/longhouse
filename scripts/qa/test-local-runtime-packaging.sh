@@ -138,11 +138,12 @@ required_names = {
     "Longhouse.app/Contents/MacOS/Longhouse",
     "Longhouse.app/Contents/MacOS/longhouse-engine",
     "Longhouse.app/Contents/Resources/AppIcon.icns",
+    "Longhouse.app/Contents/Resources/install.sh",
 }
 # SwiftPM from Xcode 27 nests a resource bundle's files under Contents/Resources; older toolchains
 # left them flat. Either layout is a good bundle.
 resource_bundle = "Longhouse.app/Contents/Resources/LonghouseMenuBarHarness_LonghouseMenuBarCore.bundle"
-for resource in ("LonghouseMenuIcon.png", "desktop-app-setup.sh"):
+for resource in ("LonghouseMenuIcon.png",):
     if not {f"{resource_bundle}/{resource}", f"{resource_bundle}/Contents/Resources/{resource}"} & names:
         required_names.add(f"{resource_bundle}/{resource}")
 missing = sorted(required_names - names)

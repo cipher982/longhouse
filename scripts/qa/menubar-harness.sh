@@ -308,7 +308,7 @@ xcode_ui_exec() (
   return "$command_status"
 )
 
-SMOKE_ACTIONS="refresh,connect,repair,openStorageSettings,showDetails,openLonghouse,searchHistory,openLogs,copyDiagnostics,revealApp"
+SMOKE_ACTIONS="refresh,connect,chooseProjects,repair,openStorageSettings,showDetails,openLonghouse,searchHistory,openLogs,copyDiagnostics,revealApp"
 
 verify_action_log() {
   local log_path="$1"
@@ -323,6 +323,7 @@ label = sys.argv[2]
 expected = {
     "refresh",
     "connect",
+    "chooseProjects",
     "repair",
     "openStorageSettings",
     "showDetails",
@@ -390,6 +391,13 @@ case "$cmd" in
           --input "$fixture_json" --appearance "$appearance"
       done
     done < <(find "$PKG_PATH/Fixtures" -maxdepth 1 -name '*.json' -print | sort)
+    # The setup window, with sample data (SetupSamples.swift).
+    for screen in welcome found read address approve projects projects-ticked projects-empty syncing synced waiting failed; do
+      for appearance in dark light; do
+        render_offscreen "$snapshot_bin" "$ARTIFACT_DIR/setup-${screen}-${appearance}.png" \
+          --setup-screen "$screen" --appearance "$appearance"
+      done
+    done
     ;;
   render-trust-states)
     # What the panel says when it cannot read this Mac. Driven by a real

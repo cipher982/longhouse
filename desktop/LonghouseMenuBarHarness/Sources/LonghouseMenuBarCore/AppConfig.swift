@@ -16,6 +16,8 @@ public struct AppConfig {
     /// Opened by hand (no `--live`, no fixture): show the window, not only
     /// the menu bar icon.
     public let showWindowOnLaunch: Bool
+    /// Render one setup screen with sample data instead of the panel.
+    public let setupScreen: String?
 
     public static func parse(arguments: [String]) throws -> AppConfig {
         var inputURL: URL?
@@ -30,6 +32,7 @@ public struct AppConfig {
         var healthExecutable: String?
         var healthArguments: [String] = []
         var explicitLive = false
+        var setupScreen: String?
 
         var iterator = arguments.makeIterator()
         func value(after flag: String) throws -> String {
@@ -87,6 +90,8 @@ public struct AppConfig {
                 healthExecutable = try value(after: argument)
             case "--health-arg":
                 healthArguments.append(try value(after: argument))
+            case "--setup-screen":
+                setupScreen = try value(after: argument)
             case "--live":
                 explicitLive = true
             case "-ApplePersistenceIgnoreState":
@@ -115,7 +120,8 @@ public struct AppConfig {
             quitAfterSeconds: quitAfterSeconds,
             idleRefreshSeconds: idleRefreshSeconds,
             appearance: appearance,
-            showWindowOnLaunch: inputURL == nil && !explicitLive
+            showWindowOnLaunch: inputURL == nil && !explicitLive,
+            setupScreen: setupScreen
         )
     }
 }

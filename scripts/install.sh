@@ -680,7 +680,7 @@ WRAPPER
     mv -f "$wrapper_tmp" "$wrapper"
     rm -rf "$tmp_dir"
     export PATH="$native_bin_dir:$PATH"
-    success "Runtime Host installed: longhouse-server $("$native_bin_dir/longhouse-server" version 2>/dev/null | head -1 || echo "$version")"
+    success "Runtime Host installed: $("$native_bin_dir/longhouse-server" version 2>/dev/null | head -1 || echo "$version")"
 }
 
 download_and_install_macos_app_release_asset() {
@@ -1131,18 +1131,23 @@ print_success() {
         echo "  On a desktop: longhouse auth --url ${CONNECT_PENDING_URL} && longhouse machine repair --repair-service"
         echo "  On a server:  run the command from ${CONNECT_PENDING_URL}/settings/devices"
     elif [[ "$is_macos" == "1" && "$MACOS_APP_SKIPPED" != "1" ]]; then
-        echo "Next:"
-        echo "  1. Open ${LONGHOUSE_MACOS_APP_INSTALL_DIR:-/Applications}/Longhouse.app"
-        echo "  2. Choose 'Sign in to connect this Mac'"
-        echo "  3. Start a session in any coding agent; it appears in the timeline (existing sessions import newest first up to your workspace's import limit; change with: longhouse machine scope)"
-        echo "  (No Longhouse address yet? Try the local Runtime Host with sample sessions:"
-        echo "   longhouse-server serve --demo)"
+        if [[ "$APP_OPENED" == "1" ]]; then
+            echo "Longhouse.app is open. Continue there:"
+        else
+            echo "Next, open ${LONGHOUSE_MACOS_APP_INSTALL_DIR:-/Applications}/Longhouse.app:"
+        fi
+        echo "  Search this Mac's past sessions, or connect and choose which projects sync."
+        echo "  Nothing uploads until you choose."
+        echo ""
+        echo "To look around with sample sessions instead: longhouse-server serve --demo"
     else
-        echo "Next:"
+        echo "Try it with sample sessions:"
+        echo "  longhouse-server serve --demo      then open http://127.0.0.1:8080"
+        echo ""
+        echo "Connect your own when you are ready. Nothing uploads until you do:"
         echo "  1. Run longhouse auth --url <your Longhouse address>"
         echo "  2. Run longhouse machine repair --repair-service"
-        echo "  (No Longhouse address yet? Try the local Runtime Host with sample sessions:"
-        echo "   longhouse-server serve --demo)"
+        echo "  Only sessions you start after that sync. For older ones: longhouse machine scope --since all"
         if has_command claude; then
             # Claude Console turns stay unavailable until the native lifecycle
             # hook is installed; nothing else tells a Linux user that.
@@ -1184,6 +1189,7 @@ print_success() {
 # Devices page's server line also passed LONGHOUSE_DEVICE_TOKEN, otherwise
 # through the browser approval of `longhouse auth` when a browser can open here.
 CONNECTED_THIS_MACHINE=0
+APP_OPENED=0
 AGENT_UNCONFIRMED=0
 CONNECT_PENDING_URL=""
 # Set when connecting failed: the address, and the one command that finishes it.
@@ -1217,6 +1223,10 @@ connect_this_machine() {
     # A bad address must not undo an install that already worked.
     if [[ ! "$url" =~ ^https?://[^[:space:]\"\\]+$ ]]; then
         warn "Ignoring LONGHOUSE_URL, which is not an http(s) address: ${LONGHOUSE_URL}"
+        return 0
+    fi
+    if app_finishes_setup; then
+        remember_runtime_url "$url" || warn "Could not store ${url} in this machine's Longhouse state"
         return 0
     fi
     step "Connecting this machine to ${url}"
@@ -1301,32 +1311,54 @@ connect_this_machine() {
     fi
 }
 
-# Choose which existing local history the Machine Agent may import. This runs
-# before the agent can start, so a stranger's old transcripts (which can hold
-# code and secrets from any project they ever ran an agent in) are imported only
-# once they say so. Order of authority: an explicit LONGHOUSE_IMPORT_SCOPE
-# (now, all, or a date), a previous choice on this machine, a question when a
-# terminal is available, and otherwise everything, newest first (a hosted
-# workspace stops at its import limit; the rest stays on this computer).
+# Longhouse.app finishes setup on a Mac someone is sitting at: it connects in the
+# browser and asks, project by project, what may sync. Not over SSH, not with a
+# device token, not where the app could not be installed, and not on a Mac that
+# is already connected.
+app_finishes_setup() {
+    [[ "$(uname -s)" == "Darwin" && "$MACOS_APP_SKIPPED" != "1" && -n "$INSTALL_RELEASE_VERSION" ]] || return 1
+    [[ -z "${LONGHOUSE_DEVICE_TOKEN:-}" && -z "${LONGHOUSE_IMPORT_SCOPE:-}" ]] || return 1
+    [[ ! -e "${LONGHOUSE_HOME:-$HOME/.longhouse}/machine/device-token" ]] || return 1
+    can_approve_in_browser && [[ -t 1 ]]
+}
+
+# Choose which existing local history the Machine Agent may import, before it
+# can start: old transcripts can hold code and secrets from any project someone
+# ever ran an agent in. An installation that connects nothing has nowhere to
+# send them, so it neither asks nor records an answer. Order of authority: an
+# explicit LONGHOUSE_IMPORT_SCOPE (now, all, or a date), a choice made here
+# before, Longhouse.app, a question when a terminal is available, and otherwise
+# only sessions that start from now on.
 choose_import_scope() {
     CURRENT_INSTALL_STAGE="import_scope"
     local longhouse_bin="$HOME/.local/bin/longhouse"
     local state_home="${LONGHOUSE_HOME:-$HOME/.longhouse}"
-    step "Choosing what history to import"
-    if ! "$longhouse_bin" machine scope --help >/dev/null 2>&1; then
-        warn "This Longhouse release predates import scopes: it imports ALL existing session history once connected."
-        warn "Install a newer release before connecting a computer whose old sessions you do not want uploaded."
-        return 0
-    fi
+    local scope_file="$state_home/machine/import-scope.json"
     if [[ -n "${LONGHOUSE_IMPORT_SCOPE:-}" ]]; then
+        step "Choosing what history to import"
         if "$longhouse_bin" machine scope --since "$LONGHOUSE_IMPORT_SCOPE"; then
             return 0
         fi
         error "LONGHOUSE_IMPORT_SCOPE must be now, all, or a date like 2026-09-01"
         return 1
     fi
-    if [[ -f "$state_home/machine/import-scope.json" || -f "$state_home/agent/longhouse-shipper.db" ]]; then
-        info "Keeping this machine's existing choice. See it with: longhouse machine scope"
+    [[ ! -f "$state_home/agent/longhouse-shipper.db" ]] || return 0
+    if [[ -f "$scope_file" ]]; then
+        # Until v0.1.111 an install with no terminal recorded "all" for a person
+        # who was never asked, and a later connect kept it. A machine that has
+        # sent nothing yet is asked properly instead.
+        if grep -q '"since": null' "$scope_file" && grep -q '"chosen_via": "cli"' "$scope_file"; then
+            rm -f "$scope_file"
+        else
+            return 0
+        fi
+    fi
+    [[ -n "${LONGHOUSE_URL:-}" ]] || return 0
+    ! app_finishes_setup || return 0
+    step "Choosing what history to import"
+    if ! "$longhouse_bin" machine scope --help >/dev/null 2>&1; then
+        warn "This Longhouse release predates import scopes: it imports ALL existing session history once connected."
+        warn "Install a newer release before connecting a computer whose old sessions you do not want uploaded."
         return 0
     fi
     # `curl | bash` reads the script from stdin, so ask on the terminal itself.
@@ -1334,13 +1366,10 @@ choose_import_scope() {
         if "$longhouse_bin" machine scope --prompt < /dev/tty; then
             return 0
         fi
-        warn "Could not record a choice; only sessions you start from now on will be imported. Change it: longhouse machine scope --since all"
-        "$longhouse_bin" machine scope --since now || true
-        return 0
+        warn "No choice recorded."
     fi
-    if "$longhouse_bin" machine scope --since all; then
-        info "Importing everything on this computer, newest first. A hosted workspace stops at its import limit and the rest stays here."
-        info "Change it any time: longhouse machine scope --since now|all|DATE  (or set LONGHOUSE_IMPORT_SCOPE before installing)"
+    if "$longhouse_bin" machine scope --since now; then
+        info "To import older sessions too: longhouse machine scope --since all  (or a date, or --project FOLDER)"
     else
         warn "Could not write the import choice. The Machine Agent will import only sessions that start from now on."
     fi
@@ -1377,14 +1406,23 @@ BANNER
     check_macos_app_destination
 
     install_native_pair
-    install_runtime_host
-    install_macos_app
+    # Longhouse.app runs its own bundled copy of this script for the command-line
+    # pair alone, and does the rest of setup itself.
+    if [[ "${LONGHOUSE_COMPONENTS:-}" != "device" ]]; then
+        install_runtime_host
+        install_macos_app
+    fi
 
     # Update PATH in shell profile
     update_shell_profile
 
     # Verify everything works
     verify_installation
+
+    if [[ "${LONGHOUSE_COMPONENTS:-}" == "device" ]]; then
+        INSTALL_COMPLETED=1
+        return 0
+    fi
 
     # Decide what history may leave this machine before the agent can start.
     choose_import_scope
@@ -1400,6 +1438,10 @@ BANNER
     fi
 
     INSTALL_COMPLETED=1
+    if app_finishes_setup; then
+        APP_OPENED=1
+        open "${LONGHOUSE_MACOS_APP_INSTALL_DIR:-/Applications}/Longhouse.app" || APP_OPENED=0
+    fi
     print_success
     if [[ "$connect_status" != 0 ]]; then
         error "Longhouse is installed, but connecting this machine to ${CONNECT_FAILED_URL:-${LONGHOUSE_URL:-its Runtime Host}} failed; the steps above finish it."

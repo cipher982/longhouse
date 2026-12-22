@@ -518,11 +518,98 @@ pub fn source_in_import_scope(
     provider: &str,
     path: &Path,
 ) -> bool {
-    match provider {
+    let admitted = match provider {
         "opencode" => true,
         "cursor" | "grok" => crate::cursor_store::source_in_import_scope(scope, path),
+        "antigravity" if scope.selected.is_some() => scope
+            .admits(crate::import_scope::file_started_at(path), || {
+                source_cwd(provider, path)
+            }),
         _ => scope.admits_file(path),
+    };
+    admitted || (scope.selected.is_some() && launched_source(path))
+}
+
+/// Whether Longhouse launched the session this transcript belongs to: from
+/// `longhouse claude` and its siblings, or from the web or phone. Launching is
+/// consent for that one session, even in a project the owner did not tick; it
+/// says nothing about the project.
+///
+/// Launchers bind the transcript in the shipper database before it grows
+/// (`state::session_binding`), and the set is small, so it is read whole and
+/// kept briefly: a scan asks this for every source the scope refuses. A binding
+/// that lands late is seen by the next event or scan. An unreadable database
+/// admits nothing new.
+pub fn launched_source(path: &Path) -> bool {
+    type Known = Option<(
+        PathBuf,
+        std::time::Instant,
+        std::collections::HashSet<PathBuf>,
+    )>;
+    static KNOWN: std::sync::Mutex<Known> = std::sync::Mutex::new(None);
+    const FRESH: std::time::Duration = std::time::Duration::from_secs(2);
+    let (Ok(machine_dir), Ok(mut known)) = (crate::config::get_machine_dir(), KNOWN.lock()) else {
+        return false;
+    };
+    let fresh = matches!(&*known, Some((dir, read_at, _)) if *dir == machine_dir && read_at.elapsed() < FRESH);
+    if !fresh {
+        let read = || -> anyhow::Result<std::collections::HashSet<PathBuf>> {
+            let Some(conn) = crate::config::open_canonical_state(&machine_dir)? else {
+                return Ok(Default::default());
+            };
+            let bindings = crate::state::session_binding::SessionBinding::new(&conn);
+            Ok(bindings
+                .list_bindings()?
+                .into_iter()
+                .map(|binding| PathBuf::from(binding.path))
+                .collect())
+        };
+        match read() {
+            Ok(paths) => *known = Some((machine_dir, std::time::Instant::now(), paths)),
+            Err(error) => {
+                tracing::warn!(error = %format!("{error:#}"), "Cannot read which sessions Longhouse launched");
+                if !matches!(&*known, Some((dir, ..)) if *dir == machine_dir) {
+                    return false;
+                }
+            }
+        }
     }
+    let Some((_, _, paths)) = &*known else {
+        return false;
+    };
+    let anchor = crate::import_scope::session_anchor(path);
+    paths.contains(&anchor)
+        || anchor
+            .canonicalize()
+            .is_ok_and(|physical| paths.contains(&physical))
+}
+
+/// The folder a transcript's session ran in, from wherever its provider keeps
+/// it. The project list and the import scope both ask here, so a session is
+/// never offered under one project and judged by another. OpenCode answers per
+/// session (`OpenCodeSessionCandidate::directory`).
+pub fn source_cwd(provider: &str, path: &Path) -> Option<String> {
+    match provider {
+        "cursor" | "grok" => crate::cursor_store::source_cwd(path),
+        "antigravity" => antigravity_cwd(path),
+        _ => crate::import_scope::file_cwd(path),
+    }
+}
+
+/// Antigravity records the folder beside the transcript, in a database. A
+/// session's folder never changes, so one that is found is not read again.
+fn antigravity_cwd(path: &Path) -> Option<String> {
+    static KNOWN: LazyLock<Mutex<HashMap<PathBuf, String>>> = LazyLock::new(Default::default);
+    if let Some(cwd) = KNOWN.lock().ok().and_then(|known| known.get(path).cloned()) {
+        return Some(cwd);
+    }
+    // `brain/<conversation>/.system_generated/logs/transcript.jsonl`
+    let conversation = path.ancestors().nth(3)?.file_name()?.to_str()?;
+    let cwd = crate::antigravity_workspace::antigravity_workspace(path, conversation)?.cwd;
+    if let Ok(mut known) = KNOWN.lock() {
+        known.insert(path.to_path_buf(), cwd.clone());
+    }
+    Some(cwd)
 }
 
 /// Discover sources and build a path-free provider inventory in one traversal.
@@ -863,6 +950,128 @@ pub fn scope_summary(
         stored,
         providers,
     }
+}
+
+/// One project on this machine, as Longhouse.app lists it before anything syncs.
+#[derive(Debug, Default, serde::Serialize)]
+pub struct LocalProject {
+    pub path: PathBuf,
+    /// Sessions per agent.
+    pub agents: BTreeMap<String, u64>,
+    pub sessions: u64,
+    pub bytes: u64,
+    pub last_used_ms: i64,
+    /// Whether the folder is still there: test runs and deleted worktrees leave
+    /// hundreds that are not. A folder macOS guards is not checked.
+    pub exists: bool,
+    /// Whether the stored scope syncs this project, and with its past sessions.
+    pub selected: bool,
+    pub past: bool,
+}
+
+#[derive(Debug, Default, serde::Serialize)]
+pub struct LocalProjects {
+    /// Most recently used first.
+    pub projects: Vec<LocalProject>,
+    /// Sessions that record no folder. They are never offered, so never sync.
+    pub unplaced: u64,
+    pub errors: u64,
+    /// Whether the owner has chosen by project on this machine.
+    pub chosen: bool,
+    pub other_accounts: Vec<OtherAccount>,
+}
+
+/// Every project coding agents have worked in here. Reads transcript heads and
+/// provider metadata; sends nothing and writes nothing.
+pub fn local_projects(
+    providers: &[ProviderConfig],
+    scope: &crate::import_scope::ImportScope,
+) -> LocalProjects {
+    let everything = crate::import_scope::ImportScope::all("preview");
+    let scan = discover_files_in_scope(providers, &everything);
+    let mut result = LocalProjects {
+        errors: scan.inventory.scan_error_count,
+        chosen: scope.selected.as_ref().is_some_and(|list| !list.is_empty()),
+        other_accounts: other_accounts(scope),
+        ..LocalProjects::default()
+    };
+    let mut projects: BTreeMap<PathBuf, LocalProject> = BTreeMap::new();
+    let mut add = |provider: &str, cwd: Option<String>, bytes: u64, used_ms: i64| {
+        let Some(cwd) = cwd else {
+            return false;
+        };
+        let key = crate::import_scope::project_key(&cwd);
+        if key.parent().is_none() {
+            return false; // the whole disk is not a project
+        }
+        let project = projects.entry(key.clone()).or_default();
+        project.path = key;
+        *project.agents.entry(provider.to_string()).or_default() += 1;
+        project.sessions += 1;
+        project.bytes += bytes;
+        project.last_used_ms = project.last_used_ms.max(used_ms);
+        true
+    };
+    // Cursor can keep a store and a projection of one conversation; the scan
+    // is newest first, and either names the same folder.
+    let mut cursor_seen = std::collections::HashSet::new();
+    for file in &scan.files {
+        if is_subagent_transcript(&file.path) {
+            continue;
+        }
+        if file.provider == "opencode" {
+            match crate::opencode_db::list_opencode_sessions_page(&file.path, usize::MAX >> 1, 0) {
+                Ok(sessions) => {
+                    for session in sessions {
+                        if !add("opencode", session.directory, 0, session.updated_ms) {
+                            result.unplaced += 1;
+                        }
+                    }
+                }
+                Err(_) => result.errors += 1,
+            }
+            continue;
+        }
+        let is_cursor = matches!(file.provider, "cursor" | "grok");
+        if is_cursor
+            && crate::cursor_store::conversation_id(&file.path)
+                .is_some_and(|id| !cursor_seen.insert((file.provider, id)))
+        {
+            continue;
+        }
+        let cwd = source_cwd(file.provider, &file.path);
+        let bytes = file.path.metadata().map(|meta| meta.len()).unwrap_or(0);
+        if !add(file.provider, cwd, bytes, file.modified_at_ms) {
+            result.unplaced += 1;
+        }
+    }
+    for project in projects.values_mut() {
+        project.exists = crate::import_scope::folder_may_exist(&project.path);
+        if let Some(ticked) = scope
+            .selected
+            .iter()
+            .flatten()
+            .find(|ticked| ticked.path == project.path)
+        {
+            project.selected = true;
+            project.past = ticked.since.is_none();
+        }
+    }
+    result.projects = projects.into_values().collect();
+    result
+        .projects
+        .sort_by_key(|project| std::cmp::Reverse(project.last_used_ms));
+    result
+}
+
+/// `longhouse-engine device projects`: what Longhouse.app offers to sync.
+pub fn cmd_projects() -> anyhow::Result<()> {
+    let (scope, _) = crate::config::preview_import_scope(&crate::config::get_machine_dir()?)?;
+    println!(
+        "{}",
+        serde_json::to_string(&local_projects(&get_providers(), &scope))?
+    );
+    Ok(())
 }
 
 /// `longhouse-engine device import-scope`: print the scope in force (or the one
@@ -1464,6 +1673,75 @@ mod tests {
         names.sort();
         assert_eq!(names, vec!["new.jsonl", "old.jsonl"]);
         assert_eq!(scan.excluded_by_scope.get("claude"), Some(&1));
+    }
+
+    /// The whole promise of choosing by project: an unticked one is listed and
+    /// never discovered, unless Longhouse launched that very session.
+    #[test]
+    fn unticked_projects_are_listed_but_only_launched_sessions_of_theirs_ship() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().canonicalize().unwrap();
+        let sessions = home.join("projects");
+        fs::create_dir_all(sessions.join("bare/subagents")).unwrap();
+        let line =
+            |cwd: &str| format!("{{\"cwd\":\"{cwd}\",\"timestamp\":\"2026-01-01T00:00:00Z\"}}\n");
+        for (name, cwd) in [
+            ("mine", "/w/mine"),
+            ("bare", "/w/client"),
+            ("launched", "/w/client"),
+        ] {
+            fs::write(sessions.join(format!("{name}.jsonl")), line(cwd)).unwrap();
+        }
+        fs::write(
+            sessions.join("bare/subagents/agent-1.jsonl"),
+            line("/w/mine"),
+        )
+        .unwrap();
+        fs::write(sessions.join("nowhere.jsonl"), "{\"type\":\"summary\"}\n").unwrap();
+        let state = home.join(".longhouse");
+        fs::create_dir_all(state.join("agent")).unwrap();
+        let conn =
+            crate::state::db::open_db(Some(&state.join("agent/longhouse-shipper.db"))).unwrap();
+        let launched = sessions.join("launched.jsonl");
+        crate::state::session_binding::SessionBinding::new(&conn)
+            .bind(&launched.to_string_lossy(), "managed", "claude")
+            .unwrap();
+        let scope = ImportScope::only(
+            vec![crate::import_scope::SelectedProject {
+                path: "/w/mine".into(),
+                since: None,
+            }],
+            chrono::Utc::now(),
+            "app",
+        );
+        let providers = claude_root(&sessions);
+        temp_env::with_vars(
+            [
+                ("HOME", Some(home.as_os_str())),
+                ("LONGHOUSE_HOME", Some(state.as_os_str())),
+            ],
+            || {
+                let scan = discover_files_in_scope(&providers, &scope);
+                let mut names: Vec<_> = scan
+                    .files
+                    .iter()
+                    .map(|file| file.path.file_name().unwrap().to_string_lossy().to_string())
+                    .collect();
+                names.sort();
+                assert_eq!(names, vec!["launched.jsonl", "mine.jsonl"]);
+
+                let listed = local_projects(&providers, &scope);
+                assert!(listed.chosen);
+                assert_eq!(listed.unplaced, 1);
+                let rows: Vec<_> = listed
+                    .projects
+                    .iter()
+                    .map(|p| (p.path.to_str().unwrap(), p.sessions, p.selected, p.past))
+                    .collect();
+                assert!(rows.contains(&("/w/mine", 1, true, true)), "{rows:?}");
+                assert!(rows.contains(&("/w/client", 2, false, false)), "{rows:?}");
+            },
+        );
     }
 
     #[test]

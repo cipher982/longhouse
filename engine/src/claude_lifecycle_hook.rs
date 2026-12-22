@@ -498,10 +498,12 @@ fn evaluate_input_outcome(
     // session's folder and tool names. A session Longhouse launched is the
     // owner's own doing and always reports.
     let admit_presence = if managed_session_id.is_none() {
-        transcript_path
-            .as_deref()
-            .map(|path| presence_is_in_scope(Path::new(path)))
-            .unwrap_or(true)
+        // The hook names the folder itself, before the transcript has a record.
+        crate::config::import_scope().admits_folder(string(input, "cwd").as_deref())
+            && transcript_path
+                .as_deref()
+                .map(|path| presence_is_in_scope(Path::new(path)))
+                .unwrap_or(true)
     } else {
         true
     };

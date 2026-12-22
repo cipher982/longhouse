@@ -33,6 +33,10 @@ enum Row {
     Session {
         provider: &'static str,
         project: String,
+        /// The project as `device projects` names it, so the app can offer to
+        /// sync the one being read.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        folder: Option<std::path::PathBuf>,
         modified: i64,
         turns: Vec<Turn>,
     },
@@ -57,14 +61,18 @@ fn conversation(file: &DiscoveredFile) -> Result<Row> {
     ensure!(data.len() as u64 <= INPUT_LIMIT, "oversize input");
     let identity = SourceIdentity::from_path(&crate::compressed_source::uncompressed_path(path));
     let source = MemorySource::at(identity, 0, data);
-    // Never follow transcript references to projects, attachments or repositories.
+    // Never read what a transcript refers to. `project_key` below only checks
+    // which folder is the repository's root.
     let parsed = parse_source(&source, &NoWitness, 0, None, Some(file.provider))?;
     ensure!(!parsed.metadata.is_sidechain, "child session");
-    let project = parsed
+    let folder = parsed
         .metadata
         .cwd
         .as_deref()
-        .and_then(|p| Path::new(p).file_name())
+        .map(crate::import_scope::project_key);
+    let project = folder
+        .as_deref()
+        .and_then(Path::file_name)
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     let turns: Vec<_> = parsed
@@ -88,6 +96,7 @@ fn conversation(file: &DiscoveredFile) -> Result<Row> {
     Ok(Row::Session {
         provider: file.provider,
         project,
+        folder,
         modified: file.modified_at_ms,
         turns,
     })

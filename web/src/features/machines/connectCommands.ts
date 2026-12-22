@@ -46,6 +46,14 @@ export function connectMachineCommand(origin: string = thisOrigin()): string {
   return `${INSTALLER} | ${urlEnv(origin)} bash`;
 }
 
+/**
+ * Opens Longhouse.app with this address filled in. The app still shows the
+ * address and waits for Connect, because any page can open such a link.
+ */
+export function openInAppLink(origin: string = thisOrigin()): string {
+  return `longhouse://connect?url=${encodeURIComponent(origin)}`;
+}
+
 /** A machine with no browser: install and connect headlessly as `deviceId`. */
 export function connectServerCommand(deviceId: string, token: string, origin: string = thisOrigin()): string {
   return (

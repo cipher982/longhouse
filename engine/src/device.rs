@@ -152,6 +152,10 @@ struct NativeMachineSetupStatus {
     runtime_url_present: bool,
     machine_name_present: bool,
     device_token_present: bool,
+    /// How many projects the owner ticked, when they chose by project. Zero is a
+    /// signed-in machine that syncs nothing until they do.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chosen_projects: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
@@ -1131,6 +1135,10 @@ fn collect_native_machine_setup(state_path: &Path, token_path: &Path) -> NativeM
         runtime_url_present: state.runtime_url_present,
         machine_name_present: state.machine_name_present,
         device_token_present,
+        chosen_projects: state_path
+            .parent()
+            .and_then(|machine_dir| crate::import_scope::ImportScope::load(machine_dir).ok()?)
+            .and_then(|scope| Some(scope.selected?.len())),
         error: state.error.or(token_error),
     }
 }

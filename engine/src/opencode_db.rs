@@ -55,6 +55,13 @@ pub struct OpenCodeSessionCandidate {
 impl OpenCodeSessionCandidate {
     /// Whether the machine's import scope lets this session be shipped.
     pub fn in_import_scope(&self, scope: &crate::import_scope::ImportScope) -> bool {
+        // Launching a session through Longhouse is consent for that session
+        // (`discovery::launched_source`); OpenCode's launches are bound by id.
+        if scope.selected.is_some()
+            && managed_longhouse_session_id_for_opencode(&self.provider_session_id).is_some()
+        {
+            return true;
+        }
         // A row with no creation time is not known to be new, so it is old.
         scope.admits(
             Some(

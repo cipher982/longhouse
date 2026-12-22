@@ -3,14 +3,14 @@ import { Link } from "react-router";
 import { sendUsage } from "@/shared/api/telemetry";
 import { useVisibleUsage } from "@/shared/lib/useVisibleUsage";
 import { copyToClipboard } from "@/shared/lib/clipboard";
-import { connectMachineCommand, insecureHttpNote } from "./connectCommands";
+import { connectMachineCommand, insecureHttpNote, openInAppLink } from "./connectCommands";
 import { Button } from "@/shared/ui";
 import { useMediaQuery } from "@/shared/hooks/useMediaQuery";
 import { servedByHostedRuntime } from "./machinePresentation";
 import { MAC_DOWNLOAD_URL } from "@/features/marketing/landing/links";
 import "./ConnectMachine.css";
 
-function CopyLine({ terminal, handoff = false }: { terminal: boolean; handoff?: boolean }) {
+function CopyLine({ terminal }: { terminal: boolean }) {
   const value = terminal ? connectMachineCommand() : window.location.origin;
   const [result, setResult] = useState<"idle" | "copied" | "failed">("idle");
   const label = terminal ? "command" : "address";
@@ -34,9 +34,9 @@ function CopyLine({ terminal, handoff = false }: { terminal: boolean; handoff?: 
       </div>
       <div role="status" className="connect-machine-feedback">
         {result === "failed" && `Select the ${label} above and copy it manually.`}
-        {result === "copied" && (handoff ? "Address copied. Open it in a browser on your computer." : terminal
+        {result === "copied" && (terminal
           ? "Command copied. Paste it into your terminal and press Enter."
-          : "Address copied. Paste it into the Longhouse app.")}
+          : "Address copied. Open it in a browser on your computer.")}
       </div>
     </>
   );
@@ -62,7 +62,7 @@ export default function ConnectMachine() {
   return (
     <div className="connect-machine connect-handoff">
       <strong>Open this address on your computer</strong>
-      <CopyLine terminal={false} handoff />
+      <CopyLine terminal={false} />
       {typeof navigator.share === "function" && (
         <Button variant="secondary" onClick={shareAddress}>Share setup link</Button>
       )}
@@ -70,7 +70,7 @@ export default function ConnectMachine() {
       {servedByHostedRuntime() && (
         <p>You can also open the email “Your Longhouse is ready” on your computer.</p>
       )}
-      <p>Sign in there, follow the install steps and choose which sessions to import. Approve the connection in your browser.</p>
+      <p>Sign in there, install the Mac app and choose which projects sync.</p>
       <p>Then come back here. Keep your computer awake to start a task or send another instruction.</p>
       <details>
         <summary>Show computer setup instructions</summary>
@@ -81,57 +81,32 @@ export default function ConnectMachine() {
 }
 
 function Installer() {
-  const [terminal, setTerminal] = useState(true);
   const insecureNote = insecureHttpNote();
-  const historyChoice = (
-    <li>
-      <strong>Choose which sessions to upload</strong>
-      <p>Old sessions can contain code and secrets. At the import prompt, enter 2 for new sessions only.
-        A blank answer selects all history.</p>
-      {terminal && <p>A fresh install without an interactive terminal defaults to all history.</p>}
-    </li>
-  );
 
   return (
     <div className="connect-machine">
-      <div className="connect-machine-choices" role="group" aria-label="Installation method">
-        <button type="button" aria-pressed={terminal} onClick={() => setTerminal(true)}>Terminal</button>
-        <button type="button" aria-pressed={!terminal} onClick={() => setTerminal(false)}>Mac app</button>
+      <ol className="connect-machine-steps" data-testid="connect-machine-mac-app">
+        <li>
+          <strong>Download the <a href={MAC_DOWNLOAD_URL} onClick={() => sendUsage("mac_download")}>Longhouse app</a></strong>
+          <p>For an Apple silicon Mac with macOS 14 or later. Move it to Applications and open it once.</p>
+        </li>
+        <li>
+          <strong><a href={openInAppLink()}>Open in Longhouse</a></strong>
+          <p>The app fills in this address. Select Connect, then approve your Mac in the browser.</p>
+        </li>
+        <li>
+          <strong>Choose which projects sync</strong>
+          <p>Nothing is selected for you, and projects you leave out never upload.</p>
+        </li>
+      </ol>
+      <div className="connect-machine-terminal">
+        <strong>Prefer Terminal?</strong>
+        <p className="connect-machine-hint">Run this on the computer where you code. On a Mac it installs the app and opens it.</p>
+        <CopyLine terminal />
+        {insecureNote && <p data-testid="insecure-http-note">{insecureNote}</p>}
       </div>
-      {terminal ? (
-        <ol className="connect-machine-steps">
-          <li>
-            <strong>Run this on the computer where you code</strong>
-            <p>Use a terminal on Linux, an Apple silicon Mac or Windows with WSL.</p>
-            <CopyLine key="command" terminal />
-            {insecureNote && <p data-testid="insecure-http-note">{insecureNote}</p>}
-          </li>
-          {historyChoice}
-          <li>
-            <strong>Approve the machine in your browser</strong>
-            <p>Select “Connect this device” to start importing your newest sessions first.</p>
-          </li>
-        </ol>
-      ) : (
-        <ol className="connect-machine-steps" data-testid="connect-machine-mac-app">
-          <li>
-            <strong>Download the <a href={MAC_DOWNLOAD_URL} onClick={() => sendUsage("mac_download")}>Longhouse app</a></strong>
-            <p>For an Apple silicon Mac with macOS 14 or later. Open the disk image and move Longhouse to Applications.</p>
-          </li>
-          <li>
-            <strong>Open Longhouse and select “Sign in to connect this Mac”</strong>
-            <p>macOS may ask to let Longhouse control Terminal. The app uses Terminal to run setup.
-              If you prefer to run it yourself, use the Terminal tab above.</p>
-          </li>
-          {historyChoice}
-          <li>
-            <strong>Enter this address in Terminal and approve this Mac in your browser</strong>
-            <CopyLine key="address" terminal={false} />
-          </li>
-        </ol>
-      )}
       <p className="connect-machine-hint">
-        No browser? <Link to="/settings/devices">Create a server command</Link>
+        No browser on that computer? <Link to="/settings/devices">Create a server command</Link>
       </p>
     </div>
   );

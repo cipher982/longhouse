@@ -28,6 +28,7 @@ public enum PanelTone: String, Equatable, Sendable {
 public enum PanelAction: String, CaseIterable, Codable, Sendable {
     case refresh
     case connect
+    case chooseProjects
     case repair
     case openStorageSettings
     case showDetails
@@ -42,6 +43,7 @@ public enum PanelAction: String, CaseIterable, Codable, Sendable {
         switch self {
         case .refresh: "Try again"
         case .connect: "Connect this Mac"
+        case .chooseProjects: "Choose projects"
         case .repair: "Repair"
         case .openStorageSettings: "Open Storage Settings"
         case .showDetails: "Show details"
@@ -92,7 +94,11 @@ public struct ControlCenterModel: Equatable, Sendable {
     public var tooltip: String { "Longhouse: \(title)" }
     public var iconBadge: PanelTone? { tone.badgesIcon ? tone : nil }
 
-    public static func make(snapshot: HealthSnapshot?, load: LoadState, now: Date) -> ControlCenterModel {
+    /// `newProjects`: names of projects agents started in since the owner last
+    /// chose. They are held, and the panel is where the owner finds out.
+    public static func make(
+        snapshot: HealthSnapshot?, load: LoadState, now: Date, newProjects: [String] = []
+    ) -> ControlCenterModel {
         switch load {
         case .checking where snapshot == nil:
             return ControlCenterModel(
@@ -116,10 +122,10 @@ public struct ControlCenterModel: Equatable, Sendable {
         guard let snapshot else {
             return unavailable(message: "No status reading yet.", command: nil)
         }
-        return make(snapshot: snapshot, now: now)
+        return make(snapshot: snapshot, now: now, newProjects: newProjects)
     }
 
-    static func make(snapshot: HealthSnapshot, now: Date) -> ControlCenterModel {
+    static func make(snapshot: HealthSnapshot, now: Date, newProjects: [String] = []) -> ControlCenterModel {
         let footer = footer(for: snapshot)
 
         if let path = snapshot.installLocationBlockedPath {
@@ -143,7 +149,7 @@ public struct ControlCenterModel: Equatable, Sendable {
                 title: "Not connected yet",
                 subtitle: nil,
                 card: PanelCard(
-                    detail: "Sign in to sync this Mac's Claude Code, Codex and other agent history to Longhouse. You can search it here first.",
+                    detail: "Search this Mac's Claude Code and Codex conversations here, or sync the projects you choose to your phone.",
                     action: .connect,
                     secondaryAction: .searchHistory
                 ),
@@ -154,6 +160,22 @@ public struct ControlCenterModel: Equatable, Sendable {
 
         let facts = [uploadsFact(snapshot, now: now), historyFact(snapshot)].compactMap { $0 }
         let server = snapshot.serverLabel ?? "your Longhouse"
+        if snapshot.machineSetup?.chosenProjects == 0 {
+            // Setup stopped before the choice: the service is not running
+            // because there is nothing to run it for, which is not a fault.
+            return ControlCenterModel(
+                tone: .info,
+                title: "Choose what to sync",
+                subtitle: nil,
+                card: PanelCard(
+                    detail: "This Mac is connected to \(server). Nothing syncs until you choose projects.",
+                    action: .chooseProjects,
+                    secondaryAction: .searchHistory
+                ),
+                facts: [],
+                footer: footer
+            )
+        }
         let reasons = snapshot.reasonSet
         let offline = snapshot.engineStatus?.payload?.isOffline == true
             || !reasons.isDisjoint(with: ["reported_offline", "engine_offline"])
@@ -209,8 +231,18 @@ public struct ControlCenterModel: Equatable, Sendable {
             )
         }
         return ControlCenterModel(
-            tone: .ok, title: "Syncing", subtitle: server, card: nil, facts: facts, footer: footer
+            tone: .ok, title: "Syncing", subtitle: server, card: newProjectsCard(newProjects), facts: facts, footer: footer
         )
+    }
+
+    private static func newProjectsCard(_ names: [String]) -> PanelCard? {
+        guard let first = names.first else { return nil }
+        let detail = switch names.count {
+        case 1: "\(first) is new here and isn’t syncing."
+        case 2: "\(first) and \(names[1]) are new here and aren’t syncing."
+        default: "\(first) and \(names.count - 1) other projects are new here and aren’t syncing."
+        }
+        return PanelCard(detail: detail, action: .chooseProjects, secondaryAction: nil)
     }
 
     private static func unavailable(message: String, command: String?) -> ControlCenterModel {
