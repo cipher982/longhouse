@@ -6,11 +6,8 @@
 //! - less frequent server heartbeats to `/api/agents/heartbeat`
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-#[cfg(target_os = "linux")]
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::path::Path;
-#[cfg(target_os = "macos")]
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::{LazyLock, OnceLock};
 use std::time::{Duration, Instant};
