@@ -253,14 +253,15 @@ pub fn stderr_tail(path: &Path) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
-/// Shut down a Console turn's process group, reporting anything that outlived
-/// SIGKILL. `shutdown_group` polls for group exit rather than assuming a fixed
-/// grace window, which is how orphans used to get left behind: a child in
+/// Shut down a Console turn's process group, reporting whether the group is
+/// proven gone (`true`) or a running member outlived SIGKILL (`false`).
+/// `shutdown_group` polls for group exit rather than assuming a fixed grace
+/// window, which is how orphans used to get left behind: a child in
 /// uninterruptible I/O outlives an ad-hoc SIGTERM/sleep/SIGKILL and nobody
 /// finds out. `tag` is the adapter's log prefix, e.g. `claude-print`.
-pub async fn cleanup_process_group(tag: &str, process_group_id: Option<i32>) {
+pub async fn cleanup_process_group(tag: &str, process_group_id: Option<i32>) -> bool {
     let Some(pgid) = process_group_id else {
-        return;
+        return true;
     };
     let outcome =
         crate::process_group::shutdown_group(pgid, crate::process_group::DEFAULT_GRACE).await;
@@ -268,7 +269,9 @@ pub async fn cleanup_process_group(tag: &str, process_group_id: Option<i32>) {
     // member was really left running.
     if !outcome.is_gone() && crate::process_group::running_member_off_runtime(pgid).await {
         eprintln!("[{tag}] process group {pgid} survived SIGKILL and was left running");
+        return false;
     }
+    true
 }
 
 /// Serializes tests that point the process-global `LONGHOUSE_HOME` at their

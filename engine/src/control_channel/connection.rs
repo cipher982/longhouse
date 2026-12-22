@@ -3,6 +3,99 @@
 
 use super::*;
 
+pub(super) async fn recover_all_console_turns(config: &ShipperConfig) {
+    match crate::codex_exec::recover_codex_exec_turns(&config.machine_name, config.db_path.clone())
+        .await
+    {
+        Ok(count) if count > 0 => {
+            tracing::info!(count, "Recovered Codex Console turn monitors")
+        }
+        Ok(_) => {}
+        Err(error) => tracing::warn!(%error, "Failed to reconcile Codex Console turn claims"),
+    }
+    match crate::cursor_print::recover_cursor_print_turns(
+        &config.machine_name,
+        config.db_path.clone(),
+    )
+    .await
+    {
+        Ok(count) if count > 0 => {
+            tracing::info!(count, "Recovered Cursor Console turn monitors")
+        }
+        Ok(_) => {}
+        Err(error) => tracing::warn!(%error, "Failed to reconcile Cursor Console turn claims"),
+    }
+    match crate::opencode_run::recover_opencode_run_turns(
+        &config.machine_name,
+        config.db_path.clone(),
+    )
+    .await
+    {
+        Ok(count) if count > 0 => {
+            tracing::info!(count, "Recovered OpenCode Console turn monitors")
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(%error, "Failed to reconcile OpenCode Console turn claims")
+        }
+    }
+    match crate::claude_print::recover_claude_print_turns(
+        &config.machine_name,
+        config.db_path.clone(),
+    )
+    .await
+    {
+        Ok(count) if count > 0 => {
+            tracing::info!(count, "Recovered Claude Console turn monitors")
+        }
+        Ok(_) => {}
+        Err(error) => tracing::warn!(%error, "Failed to reconcile Claude Console turn claims"),
+    }
+    match crate::pi_print::recover_pi_print_turns(&config.machine_name, config.db_path.clone())
+        .await
+    {
+        Ok(count) if count > 0 => {
+            tracing::info!(count, "Recovered Pi Console turn monitors")
+        }
+        Ok(_) => {}
+        Err(error) => tracing::warn!(%error, "Failed to reconcile Pi Console turn claims"),
+    }
+    match crate::omp_print::recover_omp_print_turns(&config.machine_name, config.db_path.clone())
+        .await
+    {
+        Ok(count) if count > 0 => {
+            tracing::info!(count, "Recovered OMP Console turn monitors")
+        }
+        Ok(_) => {}
+        Err(error) => tracing::warn!(%error, "Failed to reconcile OMP Console turn claims"),
+    }
+    match crate::antigravity_acp::recover_antigravity_acp_turns(
+        &config.machine_name,
+        config.db_path.clone(),
+    )
+    .await
+    {
+        Ok(count) if count > 0 => {
+            tracing::info!(count, "Recovered Antigravity Console turn monitors")
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(%error, "Failed to reconcile Antigravity Console turn claims")
+        }
+    }
+    match crate::cursor_acp::recover_cursor_acp_turns(&config.machine_name, config.db_path.clone())
+        .await
+    {
+        Ok(count) if count > 0 => {
+            tracing::info!(count, "Recovered Cursor ACP Console turn monitors")
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(%error, "Failed to reconcile Cursor ACP Console turn claims")
+        }
+    }
+}
+
 pub fn spawn_control_channel(
     config: ShipperConfig,
     status: ControlChannelStatus,
@@ -16,105 +109,21 @@ pub fn spawn_control_channel(
     status.set_disconnected(None, None, None, None);
 
     Some(tokio::spawn(async move {
-        match crate::codex_exec::recover_codex_exec_turns(
-            &config.machine_name,
-            config.db_path.clone(),
-        )
-        .await
-        {
-            Ok(count) if count > 0 => {
-                tracing::info!(count, "Recovered Codex Console turn monitors")
+        recover_all_console_turns(&config).await;
+        // Periodically retry recovery so claims skipped during a transient
+        // process-inventory or lock outage are reconciled without waiting for
+        // another daemon restart. Every adapter skips turns this daemon
+        // already owns.
+        let retry_config = config.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(60));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            interval.tick().await; // initial pass already ran above
+            loop {
+                interval.tick().await;
+                recover_all_console_turns(&retry_config).await;
             }
-            Ok(_) => {}
-            Err(error) => tracing::warn!(%error, "Failed to reconcile Codex Console turn claims"),
-        }
-        match crate::cursor_print::recover_cursor_print_turns(
-            &config.machine_name,
-            config.db_path.clone(),
-        )
-        .await
-        {
-            Ok(count) if count > 0 => {
-                tracing::info!(count, "Recovered Cursor Console turn monitors")
-            }
-            Ok(_) => {}
-            Err(error) => tracing::warn!(%error, "Failed to reconcile Cursor Console turn claims"),
-        }
-        match crate::opencode_run::recover_opencode_run_turns(
-            &config.machine_name,
-            config.db_path.clone(),
-        )
-        .await
-        {
-            Ok(count) if count > 0 => {
-                tracing::info!(count, "Recovered OpenCode Console turn monitors")
-            }
-            Ok(_) => {}
-            Err(error) => {
-                tracing::warn!(%error, "Failed to reconcile OpenCode Console turn claims")
-            }
-        }
-        match crate::claude_print::recover_claude_print_turns(
-            &config.machine_name,
-            config.db_path.clone(),
-        )
-        .await
-        {
-            Ok(count) if count > 0 => {
-                tracing::info!(count, "Recovered Claude Console turn monitors")
-            }
-            Ok(_) => {}
-            Err(error) => tracing::warn!(%error, "Failed to reconcile Claude Console turn claims"),
-        }
-        match crate::pi_print::recover_pi_print_turns(&config.machine_name, config.db_path.clone())
-            .await
-        {
-            Ok(count) if count > 0 => {
-                tracing::info!(count, "Recovered Pi Console turn monitors")
-            }
-            Ok(_) => {}
-            Err(error) => tracing::warn!(%error, "Failed to reconcile Pi Console turn claims"),
-        }
-        match crate::omp_print::recover_omp_print_turns(
-            &config.machine_name,
-            config.db_path.clone(),
-        )
-        .await
-        {
-            Ok(count) if count > 0 => {
-                tracing::info!(count, "Recovered OMP Console turn monitors")
-            }
-            Ok(_) => {}
-            Err(error) => tracing::warn!(%error, "Failed to reconcile OMP Console turn claims"),
-        }
-        match crate::antigravity_acp::recover_antigravity_acp_turns(
-            &config.machine_name,
-            config.db_path.clone(),
-        )
-        .await
-        {
-            Ok(count) if count > 0 => {
-                tracing::info!(count, "Recovered Antigravity Console turn monitors")
-            }
-            Ok(_) => {}
-            Err(error) => {
-                tracing::warn!(%error, "Failed to reconcile Antigravity Console turn claims")
-            }
-        }
-        match crate::cursor_acp::recover_cursor_acp_turns(
-            &config.machine_name,
-            config.db_path.clone(),
-        )
-        .await
-        {
-            Ok(count) if count > 0 => {
-                tracing::info!(count, "Recovered Cursor ACP Console turn monitors")
-            }
-            Ok(_) => {}
-            Err(error) => {
-                tracing::warn!(%error, "Failed to reconcile Cursor ACP Console turn claims")
-            }
-        }
+        });
         crate::provider_models_refresh::spawn_background_refresh_loop();
         run_reconnect_loop(config, status, host_link).await;
     }))

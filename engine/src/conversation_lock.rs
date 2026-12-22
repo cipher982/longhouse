@@ -11,10 +11,10 @@
 //! initial claim until a live owner is published, then serializes changes to it.
 //! A launcher without a published owner keeps both locks until it exits.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -135,7 +135,67 @@ impl Drop for HeldFile {
 }
 
 #[derive(Debug)]
+struct PublishedOwnerEntry {
+    provider: String,
+    pid: u32,
+    preserve_on_drop: Arc<AtomicBool>,
+}
+
+static NEXT_PUBLICATION_ID: AtomicU64 = AtomicU64::new(1);
+static DAEMON_RESTART_HANDOFF_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+fn published_owners() -> &'static Mutex<HashMap<u64, PublishedOwnerEntry>> {
+    static OWNERS: OnceLock<Mutex<HashMap<u64, PublishedOwnerEntry>>> = OnceLock::new();
+    OWNERS.get_or_init(Default::default)
+}
+
+/// Process IDs currently published via a live [`ConversationLock`] in this
+/// process, across all Console adapters (persistent and one-shot alike).
+pub fn published_live_process_ids() -> HashSet<u32> {
+    published_owners()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .values()
+        .map(|entry| entry.pid)
+        .collect()
+}
+
+/// Whether `pid` is currently published via a live [`ConversationLock`] in this
+/// process for `provider`.
+pub fn published_owns_pid(provider: &str, pid: u32) -> bool {
+    published_owners()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .values()
+        .any(|entry| entry.provider == provider && entry.pid == pid)
+}
+
+/// Mark every currently published [`ConversationLock`] in this process so its
+/// owner record on disk is preserved when dropped during a daemon restart.
+pub fn handoff_all_published_for_daemon_restart() {
+    let entries = published_owners()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    for entry in entries.values() {
+        entry.preserve_on_drop.store(true, Ordering::Release);
+    }
+}
+
+/// Enter graceful daemon shutdown mode: preserve every currently published
+/// owner record AND any owner published concurrently before the process exits.
+pub fn begin_daemon_restart_handoff() {
+    DAEMON_RESTART_HANDOFF_ACTIVE.store(true, Ordering::Release);
+    handoff_all_published_for_daemon_restart();
+}
+
+#[cfg(test)]
+pub fn reset_daemon_restart_handoff_for_test() {
+    DAEMON_RESTART_HANDOFF_ACTIVE.store(false, Ordering::Release);
+}
+
+#[derive(Debug)]
 struct Publication {
+    registry_id: u64,
     path: PathBuf,
     generation: String,
     preserve_on_drop: Arc<AtomicBool>,
@@ -143,7 +203,14 @@ struct Publication {
 
 impl Drop for Publication {
     fn drop(&mut self) {
-        if self.generation.is_empty() || self.preserve_on_drop.load(Ordering::Acquire) {
+        published_owners()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&self.registry_id);
+        if self.generation.is_empty()
+            || self.preserve_on_drop.load(Ordering::Acquire)
+            || DAEMON_RESTART_HANDOFF_ACTIVE.load(Ordering::Acquire)
+        {
             return;
         }
         // A delayed drop must never unlink the record of a recycled PID.
@@ -457,10 +524,26 @@ impl ConversationLock {
         }
         owner.publish(&path)?;
         drop(update);
+        let preserve_on_drop = Arc::new(AtomicBool::new(
+            DAEMON_RESTART_HANDOFF_ACTIVE.load(Ordering::Acquire),
+        ));
+        let registry_id = NEXT_PUBLICATION_ID.fetch_add(1, Ordering::Relaxed);
+        published_owners()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(
+                registry_id,
+                PublishedOwnerEntry {
+                    provider: self.provider.clone(),
+                    pid,
+                    preserve_on_drop: Arc::clone(&preserve_on_drop),
+                },
+            );
         held.published = Some(Publication {
+            registry_id,
             path,
             generation: owner.generation,
-            preserve_on_drop: Arc::new(AtomicBool::new(false)),
+            preserve_on_drop,
         });
         // The published PID now excludes competing acquisitions. A hook runs
         // in another process and must be able to lock this id again if the
@@ -511,17 +594,6 @@ impl ConversationLock {
                 publication.generation.clear();
             }
         }
-    }
-
-    /// Return a handle that preserves this lock's published owner record on
-    /// drop when flipped to `true` during graceful daemon shutdown. Used by
-    /// adapters (like Codex) whose monitor task holds the lock outside
-    /// `ConsoleInvocation`.
-    pub fn restart_handoff_flag(&self) -> Option<Arc<AtomicBool>> {
-        self._session_lock
-            .published
-            .as_ref()
-            .map(|publication| Arc::clone(&publication.preserve_on_drop))
     }
 
     /// Re-acquire the shared conversation lock when a restarted Machine Agent
@@ -1334,5 +1406,54 @@ mod tests {
         drop(adopted);
         assert!(lookup("native-1").is_none());
         ConversationLock::acquire(home, "claude", "sess-1", Some("native-1")).unwrap();
+    }
+
+    #[test]
+    fn published_owner_registry_tracks_live_pids_and_preserves_concurrent_shutdown_publications() {
+        let _guard = crate::console_adapter::longhouse_home_test_guard();
+        struct ResetHandoff;
+        impl Drop for ResetHandoff {
+            fn drop(&mut self) {
+                reset_daemon_restart_handoff_for_test();
+            }
+        }
+        let _reset = ResetHandoff;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let pid = std::process::id();
+        let owner_file = home
+            .join("managed-local/conversation-locks/owners/cursor")
+            .join(format!("{pid}.json"));
+
+        let mut first =
+            ConversationLock::acquire(home, "cursor", "sess-a", Some("native-a")).unwrap();
+        first.publish_owner("run-a", pid).unwrap();
+        assert!(published_owns_pid("cursor", pid));
+        assert!(published_live_process_ids().contains(&pid));
+        assert!(owner_file.is_file());
+
+        // Enter daemon shutdown mode: both the existing publication AND a
+        // concurrent publication created during shutdown must survive Drop.
+        begin_daemon_restart_handoff();
+        drop(first);
+        assert!(!published_owns_pid("cursor", pid));
+        assert!(
+            owner_file.is_file(),
+            "existing publication must survive daemon shutdown drop"
+        );
+
+        let mut second =
+            ConversationLock::acquire(home, "opencode", "sess-b", Some("native-b")).unwrap();
+        second.publish_owner("run-b", pid).unwrap();
+        let second_file = home
+            .join("managed-local/conversation-locks/owners/opencode")
+            .join(format!("{pid}.json"));
+        assert!(second_file.is_file());
+        drop(second);
+        assert!(
+            second_file.is_file(),
+            "publication made after shutdown handoff started must also survive Drop"
+        );
     }
 }

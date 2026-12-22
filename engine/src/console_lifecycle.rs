@@ -383,9 +383,6 @@ pub struct ConsoleInvocation {
     /// marked stopped and before anyone waiting on that wakes. A caller that
     /// saw the invocation stop can then take the conversation at once.
     conversation_lock: Mutex<Option<crate::conversation_lock::ConversationLock>>,
-    /// Optional restart-handoff flag for adapters that hold `ConversationLock`
-    /// outside `ConsoleInvocation` until after process-group shutdown.
-    restart_handoff_flag: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 impl ConsoleInvocation {
@@ -426,7 +423,6 @@ impl ConsoleInvocation {
             stopped: AtomicBool::new(false),
             stopped_notify: tokio::sync::Notify::new(),
             conversation_lock: Mutex::new(None),
-            restart_handoff_flag: Mutex::new(None),
         }
     }
 
@@ -437,15 +433,6 @@ impl ConsoleInvocation {
             .conversation_lock
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(lock);
-    }
-
-    /// Register a restart-handoff flag for a `ConversationLock` held outside
-    /// this `ConsoleInvocation`.
-    pub fn register_restart_handoff(&self, flag: Arc<AtomicBool>) {
-        *self
-            .restart_handoff_flag
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some(flag);
     }
 
     /// Preserve any published owner record on disk when this Machine Agent
@@ -460,14 +447,6 @@ impl ConsoleInvocation {
         {
             lock.handoff_for_restart();
             drop(lock);
-        }
-        if let Some(flag) = self
-            .restart_handoff_flag
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .as_ref()
-        {
-            flag.store(true, Ordering::Release);
         }
     }
     pub fn from_claim(
@@ -1436,21 +1415,30 @@ pub fn lookup_launch(launch_id: &str) -> Option<Arc<ConsoleInvocation>> {
         .cloned()
 }
 
-/// Process IDs of all registered Console invocations owned by this Machine
-/// Agent (including closing ones whose process group has not yet been verified
-/// gone), used to keep unmanaged-terminal scanners from claiming them.
+/// Process IDs of all Console processes owned by this Machine Agent across
+/// both persistent [`ConsoleInvocation`]s (including closing ones whose
+/// process group has not yet been verified gone) and active published
+/// [`crate::conversation_lock::ConversationLock`]s (including one-shot
+/// adapters), used to keep unmanaged-terminal scanners from claiming them.
 pub fn live_process_ids() -> HashSet<u32> {
-    invocations()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .values()
-        .map(|invocation| invocation.process_identity().0)
-        .collect()
+    let mut pids = crate::conversation_lock::published_live_process_ids();
+    pids.extend(
+        invocations()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .values()
+            .map(|invocation| invocation.process_identity().0),
+    );
+    pids
 }
 
-/// Whether `pid` belongs to a registered Console invocation owned by this
-/// Machine Agent for `provider`.
+/// Whether `pid` belongs to a Console process owned by this Machine Agent for
+/// `provider` (via either a published [`crate::conversation_lock::ConversationLock`]
+/// or a registered [`ConsoleInvocation`]).
 pub fn owns_pid(provider: &str, pid: u32) -> bool {
+    if crate::conversation_lock::published_owns_pid(provider, pid) {
+        return true;
+    }
     invocations()
         .lock()
         .unwrap_or_else(|error| error.into_inner())
@@ -1458,10 +1446,11 @@ pub fn owns_pid(provider: &str, pid: u32) -> bool {
         .any(|invocation| invocation.provider == provider && invocation.process_identity().0 == pid)
 }
 
-/// Prepare every live Console invocation's conversation lock for a graceful
+/// Prepare every live Console conversation lock in this process for a graceful
 /// daemon restart so published owner records survive until the next daemon
 /// adopts them.
 pub fn handoff_locks_for_daemon_restart() {
+    crate::conversation_lock::handoff_all_published_for_daemon_restart();
     let live: Vec<Arc<ConsoleInvocation>> = invocations()
         .lock()
         .unwrap_or_else(|error| error.into_inner())
@@ -1472,6 +1461,118 @@ pub fn handoff_locks_for_daemon_restart() {
     for invocation in live {
         invocation.handoff_conversation_lock_for_restart();
     }
+}
+
+/// Enter graceful daemon shutdown mode: preserve every currently published
+/// Console owner record AND any owner published concurrently before the daemon
+/// process exits.
+pub fn begin_daemon_restart_handoff() {
+    crate::conversation_lock::begin_daemon_restart_handoff();
+    handoff_locks_for_daemon_restart();
+}
+
+fn publish_recovered_owner_if_alive(
+    conversation_lock: &mut crate::conversation_lock::ConversationLock,
+    claim: &crate::turn_claims::TurnClaim,
+    pid: u32,
+    inventory: Option<&HashMap<u32, crate::process_identity::ProcessFact>>,
+    channel: Option<Value>,
+) {
+    // `claim_liveness` can report `Live` when a recorded child is still
+    // running after the main provider process exited; only publish an owner
+    // record when the main PID itself is live with its recorded start time.
+    let main_pid_alive = inventory
+        .and_then(|facts| facts.get(&pid))
+        .is_some_and(|fact| {
+            claim
+                .process_start_time
+                .as_deref()
+                .is_none_or(|expected| fact.lstart == expected)
+        });
+    if !main_pid_alive {
+        return;
+    }
+    let publish_result = match channel {
+        Some(ch) => conversation_lock.publish_channel(&claim.run_id, pid, ch),
+        None => conversation_lock.publish_owner(&claim.run_id, pid),
+    };
+    if let Err(error) = publish_result {
+        tracing::warn!(
+            %error,
+            provider = %claim.provider,
+            run_id = %claim.run_id,
+            "Cannot re-publish Console owner record during recovery"
+        );
+    }
+}
+
+/// Re-acquire the shared [`crate::conversation_lock::ConversationLock`],
+/// refresh its owner record (when the main provider PID is live), install its
+/// ending probe, and clear any stale unmanaged-terminal binding for a
+/// recovered Console turn.
+#[allow(clippy::too_many_arguments)]
+pub fn adopt_recovered_owner(
+    provider: &str,
+    claim: &crate::turn_claims::TurnClaim,
+    provider_thread_id: Option<&str>,
+    pid: u32,
+    inventory: Option<&HashMap<u32, crate::process_identity::ProcessFact>>,
+    local_db_path: Option<&Path>,
+    channel: Option<Value>,
+    launch_id_for_ending_probe: &str,
+) -> Result<crate::conversation_lock::ConversationLock> {
+    let home = crate::config::get_longhouse_home()?;
+    let mut conversation_lock = crate::conversation_lock::ConversationLock::adopt_recovered(
+        &home,
+        provider,
+        &claim.session_id,
+        provider_thread_id,
+        pid,
+    )?;
+    conversation_lock.ending_when(conversation_lock_ending_probe(
+        claim.run_id.clone(),
+        launch_id_for_ending_probe.to_string(),
+    ));
+    publish_recovered_owner_if_alive(&mut conversation_lock, claim, pid, inventory, channel);
+    clear_stale_unmanaged_binding(local_db_path, provider, pid);
+    Ok(conversation_lock)
+}
+
+/// Re-acquire the shared [`crate::conversation_lock::ConversationLock`],
+/// register `invocation`, refresh its owner record (when the main PID is live),
+/// hand the lock to `invocation`, and clear any stale unmanaged binding.
+///
+/// Acquires the lock before registering `invocation` and publishes the owner
+/// record only after registration succeeds, so a failed registration never
+/// unlinks a live owner file on disk.
+#[allow(clippy::too_many_arguments)]
+pub fn adopt_recovered_invocation(
+    provider: &str,
+    claim: &crate::turn_claims::TurnClaim,
+    provider_thread_id: Option<&str>,
+    invocation: &Arc<ConsoleInvocation>,
+    inventory: Option<&HashMap<u32, crate::process_identity::ProcessFact>>,
+    local_db_path: Option<&Path>,
+    channel: Option<Value>,
+) -> Result<()> {
+    let (pid, _) = invocation.process_identity();
+    let home = crate::config::get_longhouse_home()?;
+    let mut conversation_lock = crate::conversation_lock::ConversationLock::adopt_recovered(
+        &home,
+        provider,
+        &claim.session_id,
+        provider_thread_id,
+        pid,
+    )?;
+    conversation_lock.ending_when(conversation_lock_ending_probe(
+        claim.run_id.clone(),
+        invocation.launch_id.clone(),
+    ));
+    register(invocation.clone())?;
+    publish_recovered_owner_if_alive(&mut conversation_lock, claim, pid, inventory, channel);
+    invocation.hold_conversation_lock(conversation_lock);
+    clear_stale_unmanaged_binding(local_db_path, provider, pid);
+    Ok(())
 }
 
 /// Remove any stale unmanaged-terminal binding recorded for a PID this Machine

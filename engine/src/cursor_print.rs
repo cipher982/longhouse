@@ -2,7 +2,6 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -230,7 +229,6 @@ pub async fn start_cursor_print_turn(
         .await?;
     let state_root = cursor_managed_root()?;
     let runtime_events_outbox_dir = crate::config::get_agent_runtime_events_outbox_dir()?;
-    let lock = acquire_conversation_lock(&state_root, &provider_thread_id)?;
     reserve_binding(
         &state_root,
         &config.session_id,
@@ -364,9 +362,17 @@ pub async fn start_cursor_print_turn(
         config.run_id.clone(),
         launch_id.clone(),
     ));
+    let monitor = crate::turn_claims::register_monitor(&config.run_id);
     let monitor_task = tokio::spawn(async move {
-        let _conversation_lock = conversation_lock;
-        monitor_cursor_print(&mut child, &monitor_path, &monitor_stderr, sink, lock).await;
+        monitor_cursor_print(
+            &mut child,
+            &monitor_path,
+            &monitor_stderr,
+            sink,
+            conversation_lock,
+        )
+        .await;
+        drop(monitor);
     });
     #[cfg(test)]
     crate::console_lifecycle::track_test_monitor(monitor_launch_id, monitor_task);
@@ -397,7 +403,10 @@ pub async fn recover_cursor_print_turns(
     let inventory = crate::process_identity::try_collect_process_facts_by_pid();
     let mut recovered = 0;
     for claim in registry.list_nonterminal()? {
-        if claim.adapter.as_deref() != Some(CURSOR_PRINT_ADAPTER) || claim.state != "spawned" {
+        if claim.adapter.as_deref() != Some(CURSOR_PRINT_ADAPTER)
+            || claim.state != "spawned"
+            || crate::turn_claims::monitor_is_active(&claim.run_id)
+        {
             continue;
         }
         let Some(stdout_path) = claim.stdout_path.as_deref().map(PathBuf::from) else {
@@ -450,11 +459,39 @@ pub async fn recover_cursor_print_turns(
         }
         match liveness {
             ClaimLiveness::Live => {
-                let lock = acquire_conversation_lock(&cursor_managed_root()?, &provider_thread_id)?;
+                let Some(pid) = claim.pid else {
+                    tracing::warn!(run_id = %claim.run_id, "Leaving live Cursor Console claim without PID untouched");
+                    continue;
+                };
+                let conversation_lock = match crate::console_lifecycle::adopt_recovered_owner(
+                    "cursor",
+                    &claim,
+                    Some(&provider_thread_id),
+                    pid,
+                    inventory.as_ref(),
+                    local_db_path.as_deref(),
+                    None,
+                    &sink.launch_id,
+                ) {
+                    Ok(lock) => lock,
+                    Err(error) => {
+                        tracing::warn!(%error, run_id = %claim.run_id, "Cannot adopt recovered Cursor Console ownership");
+                        continue;
+                    }
+                };
+                let monitor = crate::turn_claims::register_monitor(&claim.run_id);
                 #[cfg(test)]
                 let monitor_launch_id = sink.launch_id.clone();
                 let monitor_task = tokio::spawn(async move {
-                    monitor_recovered_claim(claim, stdout_path, stderr_path, sink, lock).await;
+                    monitor_recovered_claim(
+                        claim,
+                        stdout_path,
+                        stderr_path,
+                        sink,
+                        conversation_lock,
+                    )
+                    .await;
+                    drop(monitor);
                 });
                 #[cfg(test)]
                 crate::console_lifecycle::track_test_monitor(monitor_launch_id, monitor_task);
@@ -570,7 +607,7 @@ async fn monitor_cursor_print(
     stdout_path: &Path,
     stderr_path: &Path,
     sink: CursorPrintSink,
-    _lock: File,
+    mut conversation_lock: crate::conversation_lock::ConversationLock,
 ) {
     sink.post_phase("thinking", None).await;
     let mut offset = 0_u64;
@@ -608,7 +645,9 @@ async fn monitor_cursor_print(
                 // here without this abandoned a live provider group that
                 // nothing else owned — the same leak that accumulated 430
                 // orphans on the author's machine.
-                cleanup_process_group(sink.process_group_id).await;
+                if !cleanup_process_group(sink.process_group_id).await {
+                    conversation_lock.handoff_for_restart();
+                }
                 sink.post_terminal("run_failed", None, Some(error.to_string()))
                     .await;
                 return;
@@ -664,7 +703,9 @@ async fn monitor_cursor_print(
                 // being gone is not sufficient evidence that this Console
                 // turn released all of its resources, so reap the group for
                 // every terminal outcome before publishing the claim.
-                cleanup_process_group(sink.process_group_id).await;
+                if !cleanup_process_group(sink.process_group_id).await {
+                    conversation_lock.handoff_for_restart();
+                }
                 let detail = stream_error_detail
                     .or_else(|| stderr_tail(stderr_path))
                     .or(no_result_detail);
@@ -677,7 +718,9 @@ async fn monitor_cursor_print(
                 // here without this abandoned a live provider group that
                 // nothing else owned — the same leak that accumulated 430
                 // orphans on the author's machine.
-                cleanup_process_group(sink.process_group_id).await;
+                if !cleanup_process_group(sink.process_group_id).await {
+                    conversation_lock.handoff_for_restart();
+                }
                 sink.post_terminal("run_failed", None, Some(error.to_string()))
                     .await;
                 return;
@@ -691,7 +734,7 @@ async fn monitor_recovered_claim(
     stdout_path: PathBuf,
     stderr_path: PathBuf,
     sink: CursorPrintSink,
-    _lock: File,
+    mut conversation_lock: crate::conversation_lock::ConversationLock,
 ) {
     let mut offset = claim.projected_stdout_offset;
     let mut pending = Vec::new();
@@ -726,8 +769,10 @@ async fn monitor_recovered_claim(
                     "run_failed".to_string()
                 }
             });
-            if recovered_group_can_be_signalled(&claim) {
-                cleanup_process_group(sink.process_group_id).await;
+            if recovered_group_can_be_signalled(&claim)
+                && !cleanup_process_group(sink.process_group_id).await
+            {
+                conversation_lock.handoff_for_restart();
             }
             sink.post_terminal(&terminal, None, stderr_tail(&stderr_path))
                 .await;
@@ -783,8 +828,8 @@ fn persist_projection_checkpoint(run_id: &str, read_offset: u64, pending_len: us
     }
 }
 
-async fn cleanup_process_group(process_group_id: Option<i32>) {
-    crate::console_adapter::cleanup_process_group("cursor-print", process_group_id).await;
+async fn cleanup_process_group(process_group_id: Option<i32>) -> bool {
+    crate::console_adapter::cleanup_process_group("cursor-print", process_group_id).await
 }
 
 fn terminal_state_from_event(event: &Value) -> Option<String> {
@@ -1134,24 +1179,6 @@ fn cursor_managed_root() -> Result<PathBuf> {
     Ok(crate::config::get_longhouse_home()?
         .join("managed-local")
         .join("cursor-helm"))
-}
-
-fn acquire_conversation_lock(root: &Path, provider_thread_id: &str) -> Result<File> {
-    let locks = root.join("conversation-locks");
-    std::fs::create_dir_all(&locks)?;
-    set_private_dir(&locks)?;
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(locks.join(format!("{provider_thread_id}.lock")))?;
-    let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if result != 0 {
-        anyhow::bail!("Cursor conversation {provider_thread_id} already has an execution owner");
-    }
-    Ok(file)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1941,7 +1968,13 @@ elif prompt == "restart-mismatch":
             provider_thread_id: Uuid::new_v4().to_string(),
             live: Default::default(),
         };
-        let lock = File::create(temp.path().join("lock")).unwrap();
+        let lock = crate::conversation_lock::ConversationLock::acquire(
+            temp.path(),
+            "cursor",
+            &sink.session_id,
+            Some(&sink.provider_thread_id),
+        )
+        .unwrap();
         monitor_cursor_print(&mut child, &stdout_path, &stderr_path, sink, lock).await;
 
         crate::process_group::assert_group_gone(process_group_id, "stopped").await;

@@ -1929,7 +1929,7 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
     if let Some(task) = state.transcript_wake_task {
         task.abort();
     }
-    crate::console_lifecycle::handoff_locks_for_daemon_restart();
+    crate::console_lifecycle::begin_daemon_restart_handoff();
     crate::codex_exec::shutdown_codex_console_worker_pool().await;
     // A restart resumes console monitors from these; writing the held-back
     // ones keeps the replay after a clean restart short.

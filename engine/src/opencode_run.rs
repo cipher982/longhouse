@@ -414,11 +414,11 @@ fn prompt_body(config: &OpenCodeRunConfig) -> Result<Value> {
     let text = config.prompt.trim();
     let parts = crate::opencode_control::prompt_parts(text, &images)?;
     let mut body = json!({ "parts": parts });
-    if let Some(model) = normalized_optional(&config.model)
-        .as_deref()
-        .and_then(model_ref)
-    {
-        body["model"] = model;
+    if let Some(model) = normalized_optional(&config.model) {
+        let resolved = model_ref(&model).with_context(|| {
+            format!("OpenCode model {model:?} must be in 'provider/model' format")
+        })?;
+        body["model"] = resolved;
     }
     if let Some(variant) = normalized_optional(&config.effort) {
         body["variant"] = json!(variant);
@@ -1009,10 +1009,6 @@ pub async fn start_opencode_run_turn(config: OpenCodeRunConfig) -> Result<OpenCo
     )
     .await?;
     let state_root = opencode_console_root()?;
-    let lock_key = resume_provider_thread_id
-        .as_deref()
-        .unwrap_or(&config.session_id);
-    let lock = acquire_turn_lock(&state_root, lock_key)?;
     reserve_binding(
         &state_root,
         &config.session_id,
@@ -1028,7 +1024,6 @@ pub async fn start_opencode_run_turn(config: OpenCodeRunConfig) -> Result<OpenCo
         &config,
         resume_provider_thread_id,
         launch_id.clone(),
-        lock,
         conversation_lock,
     )
     .await
@@ -1045,7 +1040,6 @@ async fn start_reserved_turn(
     config: &OpenCodeRunConfig,
     resume_provider_thread_id: Option<String>,
     launch_id: String,
-    lock: File,
     mut conversation_lock: crate::conversation_lock::ConversationLock,
 ) -> Result<OpenCodeRunSummary> {
     let run_dir = crate::config::get_agent_dir()?
@@ -1154,6 +1148,7 @@ async fn start_reserved_turn(
         config.run_id.clone(),
         launch_id.clone(),
     ));
+    let monitor = crate::turn_claims::register_monitor(&config.run_id);
     #[cfg(test)]
     let test_monitor_launch_id = launch_id.clone();
     let monitor_task = tokio::spawn(async move {
@@ -1165,10 +1160,10 @@ async fn start_reserved_turn(
             stream,
             sink,
             turn_config,
-            lock,
             conversation_lock,
         )
         .await;
+        drop(monitor);
     });
     #[cfg(test)]
     crate::console_lifecycle::track_test_monitor(test_monitor_launch_id, monitor_task);
@@ -1197,7 +1192,6 @@ async fn drive_turn(
     mut stream: StreamLog,
     sink: OpenCodeRunSink,
     config: OpenCodeRunConfig,
-    _lock: File,
     mut conversation_lock: crate::conversation_lock::ConversationLock,
 ) {
     let (frames_tx, mut frames) = mpsc::channel::<Frame>(256);
@@ -1221,7 +1215,7 @@ async fn drive_turn(
                 pump.abort();
             }
             let session = state.provider_session_id.clone();
-            finish_turn(
+            if !finish_turn(
                 &server,
                 &sink,
                 &mut stream,
@@ -1232,7 +1226,10 @@ async fn drive_turn(
                 TurnOutcome::Failed(format!("{error:#}")),
                 &run_dir,
             )
-            .await;
+            .await
+            {
+                conversation_lock.handoff_for_restart();
+            }
             return;
         }
     };
@@ -1253,7 +1250,7 @@ async fn drive_turn(
     if let Some(pump) = pump {
         pump.abort();
     }
-    finish_turn(
+    if !finish_turn(
         &server,
         &sink,
         &mut stream,
@@ -1264,7 +1261,10 @@ async fn drive_turn(
         outcome,
         &run_dir,
     )
-    .await;
+    .await
+    {
+        conversation_lock.handoff_for_restart();
+    }
 }
 
 /// Readiness, the native session, the subscription, the prompt. Returns the
@@ -1377,9 +1377,10 @@ async fn submit_console_prompt(
         if served {
             let mut body = json!({"command": command.name, "arguments": command.args});
             // The command route takes the model as "provider/model".
-            if let Some(model) =
-                normalized_optional(&config.model).filter(|m| model_ref(m).is_some())
-            {
+            if let Some(model) = normalized_optional(&config.model) {
+                if model_ref(&model).is_none() {
+                    anyhow::bail!("OpenCode model {model:?} must be in 'provider/model' format");
+                }
                 body["model"] = json!(model);
             }
             if let Some(variant) = normalized_optional(&config.effort) {
@@ -1708,7 +1709,7 @@ async fn finish_turn(
     submitted: &[String],
     outcome: TurnOutcome,
     run_dir: &Path,
-) {
+) -> bool {
     // Whatever ended the turn, no steer may be posted from here on.
     close_turn(run_dir, &sink.run_id, None).await;
     if let Some(session_id) = provider_session_id {
@@ -1726,7 +1727,7 @@ async fn finish_turn(
             let _ = tokio::time::timeout(Duration::from_secs(10), child.wait()).await;
         }
     };
-    tokio::join!(cleanup_process_group(sink.process_group_id), reap);
+    let (group_gone, ()) = tokio::join!(cleanup_process_group(sink.process_group_id), reap);
     // A Console import can create the database after the watcher started.
     // Wake it on the final WAL flush, as the interactive bridge does.
     if let Some(native) = provider_session_id {
@@ -1748,6 +1749,7 @@ async fn finish_turn(
     sink.post_terminal_with_reason(terminal, terminal_reason, None, error, provider_session_id)
         .await;
     forget_steer_gate(&sink.run_id);
+    group_gone
 }
 
 // ---------------------------------------------------------------------------
@@ -1764,7 +1766,10 @@ pub async fn recover_opencode_run_turns(
     let inventory = crate::process_identity::try_collect_process_facts_by_pid();
     let mut recovered = 0;
     for claim in registry.list_nonterminal()? {
-        if claim.adapter.as_deref() != Some(OPENCODE_RUN_ADAPTER) || claim.state != "spawned" {
+        if claim.adapter.as_deref() != Some(OPENCODE_RUN_ADAPTER)
+            || claim.state != "spawned"
+            || crate::turn_claims::monitor_is_active(&claim.run_id)
+        {
             continue;
         }
         let Some(run_dir) = claim
@@ -1798,15 +1803,32 @@ pub async fn recover_opencode_run_turns(
         };
         match crate::console_adapter::claim_liveness(&claim, inventory.as_ref()) {
             ClaimLiveness::Live => {
-                let lock_key = claim
-                    .provider_thread_id
-                    .as_deref()
-                    .unwrap_or(&claim.session_id);
-                let lock = acquire_turn_lock(&opencode_console_root()?, lock_key)?;
+                let Some(pid) = claim.pid else {
+                    tracing::warn!(run_id = %claim.run_id, "Leaving live OpenCode Console claim without PID untouched");
+                    continue;
+                };
+                let conversation_lock = match crate::console_lifecycle::adopt_recovered_owner(
+                    "opencode",
+                    &claim,
+                    claim.provider_thread_id.as_deref(),
+                    pid,
+                    inventory.as_ref(),
+                    local_db_path.as_deref(),
+                    None,
+                    &sink.run.launch_id,
+                ) {
+                    Ok(lock) => lock,
+                    Err(error) => {
+                        tracing::warn!(%error, run_id = %claim.run_id, "Cannot adopt recovered OpenCode Console ownership");
+                        continue;
+                    }
+                };
+                let monitor = crate::turn_claims::register_monitor(&claim.run_id);
                 #[cfg(test)]
                 let test_monitor_launch_id = sink.run.launch_id.clone();
                 let monitor_task = tokio::spawn(async move {
-                    recover_turn(run_dir, sink, lock).await;
+                    recover_turn(run_dir, sink, conversation_lock).await;
+                    drop(monitor);
                 });
                 #[cfg(test)]
                 crate::console_lifecycle::track_test_monitor(test_monitor_launch_id, monitor_task);
@@ -1835,11 +1857,17 @@ pub async fn recover_opencode_run_turns(
 /// Reconnect to a turn whose server outlived the engine and settle it from what
 /// OpenCode recorded. Nothing is resubmitted: the prompt was either accepted
 /// (its message id is in the server state) or the turn never began.
-async fn recover_turn(run_dir: PathBuf, sink: OpenCodeRunSink, _lock: File) {
+async fn recover_turn(
+    run_dir: PathBuf,
+    sink: OpenCodeRunSink,
+    mut conversation_lock: crate::conversation_lock::ConversationLock,
+) {
     let state = match ServeState::load(&run_dir) {
         Ok(state) => state,
         Err(error) => {
-            cleanup_process_group(sink.process_group_id).await;
+            if !cleanup_process_group(sink.process_group_id).await {
+                conversation_lock.handoff_for_restart();
+            }
             sink.post_terminal("run_failed", None, Some(format!("{error:#}")), None)
                 .await;
             return;
@@ -1853,14 +1881,16 @@ async fn recover_turn(run_dir: PathBuf, sink: OpenCodeRunSink, _lock: File) {
     let mut stream = match StreamLog::reopen(&run_dir.join("stdout.jsonl")) {
         Ok(stream) => stream,
         Err(error) => {
-            cleanup_process_group(sink.process_group_id).await;
+            if !cleanup_process_group(sink.process_group_id).await {
+                conversation_lock.handoff_for_restart();
+            }
             sink.post_terminal("run_failed", None, Some(format!("{error:#}")), None)
                 .await;
             return;
         }
     };
     let Some(session_id) = session_id.filter(|_| !state.message_ids.is_empty()) else {
-        finish_turn(
+        if !finish_turn(
             &server,
             &sink,
             &mut stream,
@@ -1871,7 +1901,10 @@ async fn recover_turn(run_dir: PathBuf, sink: OpenCodeRunSink, _lock: File) {
             TurnOutcome::Failed("the engine restarted before the prompt was submitted".to_string()),
             &run_dir,
         )
-        .await;
+        .await
+        {
+            conversation_lock.handoff_for_restart();
+        }
         return;
     };
     let (frames_tx, mut frames) = mpsc::channel::<Frame>(256);
@@ -1892,7 +1925,7 @@ async fn recover_turn(run_dir: PathBuf, sink: OpenCodeRunSink, _lock: File) {
     )
     .await;
     pump.abort();
-    finish_turn(
+    if !finish_turn(
         &server,
         &sink,
         &mut stream,
@@ -1903,7 +1936,10 @@ async fn recover_turn(run_dir: PathBuf, sink: OpenCodeRunSink, _lock: File) {
         outcome,
         &run_dir,
     )
-    .await;
+    .await
+    {
+        conversation_lock.handoff_for_restart();
+    }
 }
 
 /// Stop the running turn: ask OpenCode to abort it. The turn's monitor then
@@ -2610,38 +2646,14 @@ fn validate_provider_thread_id(value: &str) -> Result<()> {
     Ok(())
 }
 
-async fn cleanup_process_group(process_group_id: Option<i32>) {
-    crate::console_adapter::cleanup_process_group("opencode-run", process_group_id).await;
+async fn cleanup_process_group(process_group_id: Option<i32>) -> bool {
+    crate::console_adapter::cleanup_process_group("opencode-run", process_group_id).await
 }
 
 fn opencode_console_root() -> Result<PathBuf> {
     Ok(crate::config::get_longhouse_home()?
         .join("managed-local")
         .join("opencode-console"))
-}
-
-fn acquire_turn_lock(root: &Path, key: &str) -> Result<File> {
-    use std::os::fd::AsRawFd;
-    let locks = root.join("turn-locks");
-    std::fs::create_dir_all(&locks)?;
-    set_private_dir(&locks)?;
-    let safe_key = key.replace(
-        |character: char| {
-            !character.is_ascii_alphanumeric() && character != '-' && character != '_'
-        },
-        "_",
-    );
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(locks.join(format!("{safe_key}.lock")))?;
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        anyhow::bail!("OpenCode session {key} already has an execution owner");
-    }
-    Ok(file)
 }
 
 fn atomic_write_json(path: &Path, value: &Value) -> Result<()> {
@@ -4914,5 +4926,30 @@ mod tests {
                 std::env::remove_var("LONGHOUSE_HOME");
             }
         }
+    }
+
+    #[test]
+    fn prompt_body_rejects_model_without_provider_slash_instead_of_dropping_it() {
+        let config = OpenCodeRunConfig {
+            session_id: Uuid::new_v4().to_string(),
+            thread_id: Uuid::new_v4().to_string(),
+            turn_id: None,
+            run_id: Uuid::new_v4().to_string(),
+            client_request_id: None,
+            cwd: PathBuf::from("/tmp"),
+            opencode_bin: "opencode".to_string(),
+            prompt: "hello".to_string(),
+            image_paths: Vec::new(),
+            model: Some("claude-sonnet-4-5".to_string()),
+            effort: None,
+            resume_provider_thread_id: None,
+            machine_name: "test".to_string(),
+            local_db_path: None,
+        };
+        let err = prompt_body(&config).unwrap_err();
+        assert!(
+            err.to_string().contains("provider/model"),
+            "unexpected error: {err}"
+        );
     }
 }

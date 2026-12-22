@@ -752,6 +752,15 @@ pub async fn start_cursor_acp_turn(config: CursorAcpRunConfig) -> Result<CursorA
     }
 
     let launch_id = Uuid::new_v4().to_string();
+    let mut conversation_lock =
+        crate::conversation_lock::ConversationLock::acquire_after_own_release(
+            &crate::config::get_longhouse_home()?,
+            "cursor",
+            &config.session_id,
+            resume_id.as_deref(),
+            crate::conversation_lock::OWN_RELEASE_WAIT,
+        )
+        .await?;
     let run_dir = acp_run_dir(&config.session_id, &config.run_id)?;
     std::fs::create_dir_all(&run_dir)?;
     set_private_dir(&run_dir)?;
@@ -793,6 +802,16 @@ pub async fn start_cursor_acp_turn(config: CursorAcpRunConfig) -> Result<CursorA
         .with_context(|| format!("spawning `{}` acp", config.cursor_bin))?;
     let pid = child.id().context("cursor-agent acp returned no pid")?;
     let process_group_id = i32::try_from(pid).context("Cursor pid exceeds process-group range")?;
+
+    if let Err(error) = conversation_lock.publish_owner(&config.run_id, pid) {
+        if !crate::console_adapter::cleanup_process_group("cursor-acp", Some(process_group_id))
+            .await
+        {
+            conversation_lock.handoff_for_restart();
+        }
+        let _ = child.kill().await;
+        return Err(error).context("publishing Cursor ACP owner record");
+    }
 
     let mut offset = 0_u64;
     let mut pending = Vec::new();
@@ -917,7 +936,7 @@ pub async fn start_cursor_acp_turn(config: CursorAcpRunConfig) -> Result<CursorA
                         "params": { "sessionId": provider_thread_id, "modelId": model_id },
                     }),
                 )?;
-                let _ = read_rpc_response(
+                read_rpc_response(
                     &stdout_path,
                     &mut offset,
                     &mut pending,
@@ -926,9 +945,11 @@ pub async fn start_cursor_acp_turn(config: CursorAcpRunConfig) -> Result<CursorA
                     HANDSHAKE_TIMEOUT,
                     &mut fifo,
                 )
-                .await;
+                .await
+                .with_context(|| format!("setting Cursor ACP model to {model_id}"))?;
             }
         }
+        conversation_lock.bind_native(&provider_thread_id)?;
         record_prompt_id(&run_dir, FIRST_PROMPT_ID, "initial")?;
         let blocks = prompt_blocks(&config.prompt, &config.image_paths)?;
         write_rpc_line(
@@ -950,8 +971,11 @@ pub async fn start_cursor_acp_turn(config: CursorAcpRunConfig) -> Result<CursorA
     let provider_thread_id = match handshake {
         Ok(id) => id,
         Err(error) => {
-            crate::console_adapter::cleanup_process_group("cursor-acp", Some(process_group_id))
-                .await;
+            if !crate::console_adapter::cleanup_process_group("cursor-acp", Some(process_group_id))
+                .await
+            {
+                conversation_lock.handoff_for_restart();
+            }
             let _ = child.kill().await;
             return Err(error);
         }
@@ -969,60 +993,82 @@ pub async fn start_cursor_acp_turn(config: CursorAcpRunConfig) -> Result<CursorA
     }
     let _ = append_private_line(&transcript_path, &user_line);
 
-    let runtime_events_outbox_dir = crate::config::get_agent_runtime_events_outbox_dir()?;
-    let sink = CursorAcpSink {
-        run: ConsoleRun {
-            provider: &CURSOR_ACP_CONSOLE,
-            session_id: config.session_id.clone(),
-            thread_id: config.thread_id.clone(),
-            turn_id: config.turn_id.clone(),
-            run_id: config.run_id.clone(),
-            client_request_id: config.client_request_id.clone(),
-            launch_id: launch_id.clone(),
-            process_group_id: Some(process_group_id),
-            machine_name: config.machine_name.clone(),
-            local_db_path: config.local_db_path.clone(),
-            runtime_events_outbox_dir,
-        },
-        provider_thread_id: provider_thread_id.clone(),
+    let setup_result: Result<CursorAcpSink> = (|| {
+        let runtime_events_outbox_dir = crate::config::get_agent_runtime_events_outbox_dir()?;
+        let sink = CursorAcpSink {
+            run: ConsoleRun {
+                provider: &CURSOR_ACP_CONSOLE,
+                session_id: config.session_id.clone(),
+                thread_id: config.thread_id.clone(),
+                turn_id: config.turn_id.clone(),
+                run_id: config.run_id.clone(),
+                client_request_id: config.client_request_id.clone(),
+                launch_id: launch_id.clone(),
+                process_group_id: Some(process_group_id),
+                machine_name: config.machine_name.clone(),
+                local_db_path: config.local_db_path.clone(),
+                runtime_events_outbox_dir,
+            },
+            provider_thread_id: provider_thread_id.clone(),
+        };
+
+        let result = json!({
+            "session_id": config.session_id,
+            "thread_id": config.thread_id,
+            "run_id": config.run_id,
+            "provider": "cursor",
+            "transport": CURSOR_ACP_ADAPTER,
+            "provider_thread_id": provider_thread_id,
+            "launch_id": launch_id,
+            "pid": pid,
+            "process_group_id": process_group_id,
+            "stdout_path": stdout_path,
+            "stderr_path": stderr_path,
+            "transcript_path": transcript_path,
+            "cwd": config.cwd,
+            "machine_name": config.machine_name,
+            "argv": argv,
+        });
+        crate::turn_claims::default_registry()?.mark_spawned_invocation(
+            &config.run_id,
+            pid,
+            process_group_id,
+            crate::turn_claims::process_start_time_for_pid(Some(pid)),
+            CURSOR_ACP_ADAPTER,
+            &launch_id,
+            Some(&provider_thread_id),
+            &stdout_path.to_string_lossy(),
+            &stderr_path.to_string_lossy(),
+            result,
+        )?;
+        Ok(sink)
+    })();
+    let sink = match setup_result {
+        Ok(sink) => sink,
+        Err(error) => {
+            if !crate::console_adapter::cleanup_process_group("cursor-acp", Some(process_group_id))
+                .await
+            {
+                conversation_lock.handoff_for_restart();
+            }
+            let _ = child.kill().await;
+            return Err(error);
+        }
     };
 
-    let result = json!({
-        "session_id": config.session_id,
-        "thread_id": config.thread_id,
-        "run_id": config.run_id,
-        "provider": "cursor",
-        "transport": CURSOR_ACP_ADAPTER,
-        "provider_thread_id": provider_thread_id,
-        "launch_id": launch_id,
-        "pid": pid,
-        "process_group_id": process_group_id,
-        "stdout_path": stdout_path,
-        "stderr_path": stderr_path,
-        "transcript_path": transcript_path,
-        "cwd": config.cwd,
-        "machine_name": config.machine_name,
-        "argv": argv,
-    });
-    crate::turn_claims::default_registry()?.mark_spawned_invocation(
-        &config.run_id,
-        pid,
-        process_group_id,
-        crate::turn_claims::process_start_time_for_pid(Some(pid)),
-        CURSOR_ACP_ADAPTER,
-        &launch_id,
-        Some(&provider_thread_id),
-        &stdout_path.to_string_lossy(),
-        &stderr_path.to_string_lossy(),
-        result,
-    )?;
-
+    conversation_lock.ending_when(crate::console_lifecycle::conversation_lock_ending_probe(
+        config.run_id.clone(),
+        launch_id.clone(),
+    ));
+    let monitor = crate::turn_claims::register_monitor(&config.run_id);
+    #[cfg(test)]
+    let monitor_launch_id = launch_id.clone();
     let monitor_sink = sink.clone();
     let monitor_stdout = stdout_path.clone();
     let monitor_stderr = stderr_path.clone();
     let monitor_transcript = transcript_path.clone();
     let monitor_run_dir = run_dir.clone();
-    tokio::spawn(async move {
+    let monitor_task = tokio::spawn(async move {
         monitor_cursor_acp(
             Some(&mut child),
             &monitor_run_dir,
@@ -1034,9 +1080,15 @@ pub async fn start_cursor_acp_turn(config: CursorAcpRunConfig) -> Result<CursorA
             seq,
             Some(fifo),
             monitor_sink,
+            conversation_lock,
         )
         .await;
+        drop(monitor);
     });
+    #[cfg(test)]
+    crate::console_lifecycle::track_test_monitor(monitor_launch_id, monitor_task);
+    #[cfg(not(test))]
+    drop(monitor_task);
 
     Ok(CursorAcpRunSummary {
         session_id: config.session_id,
@@ -1065,6 +1117,7 @@ async fn monitor_cursor_acp(
     mut seq: u64,
     mut fifo: Option<File>,
     sink: CursorAcpSink,
+    mut conversation_lock: crate::conversation_lock::ConversationLock,
 ) {
     sink.publish_phase("thinking", None, None);
     let mut state = AcpTurnState::default();
@@ -1164,7 +1217,9 @@ async fn monitor_cursor_acp(
         }
     }
     state.flush_all(transcript_path, &sink.run_id);
-    crate::console_adapter::cleanup_process_group("cursor-acp", sink.process_group_id).await;
+    if !crate::console_adapter::cleanup_process_group("cursor-acp", sink.process_group_id).await {
+        conversation_lock.handoff_for_restart();
+    }
     if let Some(proc_child) = child {
         let _ = proc_child.wait().await;
     }
@@ -1276,9 +1331,13 @@ pub async fn recover_cursor_acp_turns(
     local_db_path: Option<PathBuf>,
 ) -> Result<usize> {
     let registry = crate::turn_claims::default_registry()?;
+    let inventory = crate::process_identity::try_collect_process_facts_by_pid();
     let mut recovered = 0;
     for claim in registry.list_nonterminal()? {
-        if claim.adapter.as_deref() != Some(CURSOR_ACP_ADAPTER) || claim.state != "spawned" {
+        if claim.adapter.as_deref() != Some(CURSOR_ACP_ADAPTER)
+            || claim.state != "spawned"
+            || crate::turn_claims::monitor_is_active(&claim.run_id)
+        {
             continue;
         }
         let Some(stdout_path) = claim.stdout_path.as_deref().map(PathBuf::from) else {
@@ -1311,24 +1370,57 @@ pub async fn recover_cursor_acp_turns(
                 local_db_path: local_db_path.clone(),
                 runtime_events_outbox_dir: crate::config::get_agent_runtime_events_outbox_dir()?,
             },
-            provider_thread_id,
+            provider_thread_id: provider_thread_id.clone(),
         };
-        let liveness = claim_process_liveness(&claim);
-        if liveness == ClaimLiveness::Gone {
-            let final_state = if claim.cancel_requested_at.is_some() {
-                "run_cancelled"
-            } else {
-                "run_failed"
-            };
-            let stderr = stderr_tail(&stderr_path);
-            let mut payload =
-                sink.terminal_payload(final_state, final_state, None, stderr.as_deref());
-            payload["provider_thread_id"] = json!(sink.provider_thread_id);
-            sink.hand_off_terminal(final_state, payload);
-            recovered += 1;
-            continue;
+        match crate::console_adapter::claim_liveness(&claim, inventory.as_ref()) {
+            ClaimLiveness::Unknown => {
+                tracing::warn!(
+                    run_id = %claim.run_id,
+                    "Process inventory unavailable; leaving Cursor ACP turn claim for a later scan"
+                );
+                continue;
+            }
+            ClaimLiveness::Gone => {
+                let final_state = if claim.cancel_requested_at.is_some() {
+                    "run_cancelled"
+                } else {
+                    "run_failed"
+                };
+                let stderr = stderr_tail(&stderr_path);
+                let mut payload =
+                    sink.terminal_payload(final_state, final_state, None, stderr.as_deref());
+                payload["provider_thread_id"] = json!(sink.provider_thread_id);
+                sink.hand_off_terminal(final_state, payload);
+                recovered += 1;
+                continue;
+            }
+            ClaimLiveness::Live => {}
         }
-        tokio::spawn(async move {
+        let Some(pid) = claim.pid else {
+            tracing::warn!(run_id = %claim.run_id, "Leaving live Cursor ACP claim without PID untouched");
+            continue;
+        };
+        let conversation_lock = match crate::console_lifecycle::adopt_recovered_owner(
+            "cursor",
+            &claim,
+            (!provider_thread_id.is_empty()).then_some(provider_thread_id.as_str()),
+            pid,
+            inventory.as_ref(),
+            local_db_path.as_deref(),
+            None,
+            &sink.launch_id,
+        ) {
+            Ok(lock) => lock,
+            Err(error) => {
+                tracing::warn!(%error, run_id = %claim.run_id, "Cannot adopt recovered Cursor ACP ownership");
+                continue;
+            }
+        };
+        let fifo = open_fifo_rw(&run_dir.join("stdin.fifo")).ok();
+        let monitor = crate::turn_claims::register_monitor(&claim.run_id);
+        #[cfg(test)]
+        let monitor_launch_id = sink.launch_id.clone();
+        let monitor_task = tokio::spawn(async move {
             monitor_cursor_acp(
                 None,
                 &run_dir,
@@ -1338,11 +1430,17 @@ pub async fn recover_cursor_acp_turns(
                 0,
                 Vec::new(),
                 0,
-                None,
+                fifo,
                 sink,
+                conversation_lock,
             )
             .await;
+            drop(monitor);
         });
+        #[cfg(test)]
+        crate::console_lifecycle::track_test_monitor(monitor_launch_id, monitor_task);
+        #[cfg(not(test))]
+        drop(monitor_task);
         recovered += 1;
     }
     Ok(recovered)
@@ -1587,6 +1685,224 @@ for line in sys.stdin:
         let transcript2 = std::fs::read_to_string(&summary2.transcript_path).unwrap();
         assert!(transcript2.contains("ECHO:followup"));
         assert!(!transcript2.contains("REPLAYED_OLD"));
+
+        unsafe {
+            match previous_home {
+                Some(v) => std::env::set_var("LONGHOUSE_HOME", v),
+                None => std::env::remove_var("LONGHOUSE_HOME"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn fake_cursor_acp_fails_turn_when_set_model_is_rejected() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let previous_home = std::env::var_os("LONGHOUSE_HOME");
+        unsafe {
+            std::env::set_var("LONGHOUSE_HOME", temp.path().join("longhouse"));
+        }
+
+        let prompt_marker = temp.path().join("prompt-called");
+        let fake_bin = temp.path().join("fake-cursor-reject-model");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    rid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        out = {{"jsonrpc": "2.0", "id": rid, "result": {{"protocolVersion": 1, "authMethods": []}}}}
+    elif method == "session/new":
+        out = {{"jsonrpc": "2.0", "id": rid, "result": {{"sessionId": "22222222-2222-3333-4444-555555555555"}}}}
+    elif method == "session/set_model":
+        out = {{"jsonrpc": "2.0", "id": rid, "error": {{"code": -32602, "message": "unknown model bogus-model"}}}}
+    elif method == "session/prompt":
+        open({:?}, "w").write("should-not-run")
+        out = {{"jsonrpc": "2.0", "id": rid, "result": {{"stopReason": "end_turn"}}}}
+    else:
+        continue
+    sys.stdout.write(json.dumps(out) + "\n")
+    sys.stdout.flush()
+"#,
+            prompt_marker.to_string_lossy()
+        );
+        std::fs::write(&fake_bin, script).unwrap();
+        std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let session_id = Uuid::new_v4().to_string();
+        let thread_id = Uuid::new_v4().to_string();
+        let run_id = Uuid::new_v4().to_string();
+        crate::turn_claims::default_registry()
+            .unwrap()
+            .claim(&run_id, &session_id, &thread_id, None, None, "cursor")
+            .unwrap();
+        let err = start_cursor_acp_turn(CursorAcpRunConfig {
+            session_id: session_id.clone(),
+            thread_id,
+            turn_id: None,
+            run_id,
+            client_request_id: None,
+            cwd: temp.path().to_path_buf(),
+            cursor_bin: fake_bin.to_string_lossy().to_string(),
+            prompt: "hello".to_string(),
+            image_paths: Vec::new(),
+            resume_provider_thread_id: None,
+            model: Some("bogus-model".to_string()),
+            machine_name: "test".to_string(),
+            local_db_path: None,
+        })
+        .await
+        .unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("bogus-model") || msg.contains("set_model"),
+            "unexpected error: {msg}"
+        );
+        assert!(
+            !prompt_marker.exists(),
+            "session/prompt must never run after session/set_model fails"
+        );
+        // ConversationLock must have been released on error.
+        crate::conversation_lock::ConversationLock::acquire(
+            &temp.path().join("longhouse"),
+            "cursor",
+            &session_id,
+            None,
+        )
+        .expect("conversation lock should be released after set_model failure");
+
+        unsafe {
+            match previous_home {
+                Some(v) => std::env::set_var("LONGHOUSE_HOME", v),
+                None => std::env::remove_var("LONGHOUSE_HOME"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn fake_cursor_acp_preserves_owner_across_restart_and_recovers_with_fifo() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let longhouse_home = temp.path().join("longhouse");
+        let previous_home = std::env::var_os("LONGHOUSE_HOME");
+        unsafe {
+            std::env::set_var("LONGHOUSE_HOME", &longhouse_home);
+        }
+
+        let release_file = temp.path().join("release");
+        let fake_bin = temp.path().join("fake-cursor-restart");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys, time
+sid = "33333333-2222-3333-4444-555555555555"
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    rid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        out = {{"jsonrpc": "2.0", "id": rid, "result": {{"protocolVersion": 1, "authMethods": []}}}}
+    elif method == "session/new":
+        out = {{"jsonrpc": "2.0", "id": rid, "result": {{"sessionId": sid}}}}
+    elif method == "session/prompt":
+        while not os.path.exists({:?}):
+            time.sleep(0.05)
+        # Emit a permission request after restart to prove recovered monitor reopened stdin.fifo.
+        sys.stdout.write(json.dumps({{
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "session/request_permission",
+            "params": {{"options": [{{"optionId": "allow-once"}}]}}
+        }}) + "\n")
+        sys.stdout.flush()
+        perm_line = sys.stdin.readline()
+        perm_resp = json.loads(perm_line)
+        assert perm_resp.get("id") == 99
+        sys.stdout.write(json.dumps({{
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {{"sessionId": sid, "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "RECOVERED_OK"}}}}}}
+        }}) + "\n")
+        sys.stdout.flush()
+        out = {{"jsonrpc": "2.0", "id": rid, "result": {{"stopReason": "end_turn"}}}}
+    else:
+        continue
+    sys.stdout.write(json.dumps(out) + "\n")
+    sys.stdout.flush()
+"#,
+            release_file.to_string_lossy()
+        );
+        std::fs::write(&fake_bin, script).unwrap();
+        std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let session_id = Uuid::new_v4().to_string();
+        let thread_id = Uuid::new_v4().to_string();
+        let run_id = Uuid::new_v4().to_string();
+        let registry = crate::turn_claims::default_registry().unwrap();
+        registry
+            .claim(&run_id, &session_id, &thread_id, None, None, "cursor")
+            .unwrap();
+        let summary = start_cursor_acp_turn(CursorAcpRunConfig {
+            session_id: session_id.clone(),
+            thread_id,
+            turn_id: None,
+            run_id: run_id.clone(),
+            client_request_id: None,
+            cwd: temp.path().to_path_buf(),
+            cursor_bin: fake_bin.to_string_lossy().to_string(),
+            prompt: "hold".to_string(),
+            image_paths: Vec::new(),
+            resume_provider_thread_id: None,
+            model: None,
+            machine_name: "test".to_string(),
+            local_db_path: None,
+        })
+        .await
+        .unwrap();
+
+        let owner_path = longhouse_home
+            .join("managed-local/conversation-locks/owners/cursor")
+            .join(format!("{}.json", summary.pid));
+        assert!(owner_path.is_file(), "Cursor ACP must publish owner record");
+        assert!(crate::console_lifecycle::owns_pid("cursor", summary.pid));
+
+        // Simulate graceful daemon restart.
+        crate::console_lifecycle::handoff_locks_for_daemon_restart();
+        crate::console_lifecycle::stop_test_monitor(&summary.launch_id).await;
+        assert!(
+            owner_path.is_file(),
+            "Cursor ACP owner record must survive daemon restart handoff"
+        );
+
+        // Recovery must adopt ownership, reopen FIFO, and be idempotent on retry.
+        assert_eq!(recover_cursor_acp_turns("test", None).await.unwrap(), 1);
+        assert_eq!(recover_cursor_acp_turns("test", None).await.unwrap(), 0);
+        assert!(crate::console_lifecycle::owns_pid("cursor", summary.pid));
+
+        // Release the fake process so it asks permission and finishes cleanly.
+        std::fs::write(&release_file, b"go").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while registry.read(&run_id).unwrap().state != "terminal" {
+            assert!(
+                Instant::now() < deadline,
+                "recovered Cursor ACP turn did not finish"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let transcript = std::fs::read_to_string(&summary.transcript_path).unwrap();
+        assert!(transcript.contains("RECOVERED_OK"), "{transcript}");
+        crate::console_lifecycle::stop_test_monitor(&summary.launch_id).await;
 
         unsafe {
             match previous_home {

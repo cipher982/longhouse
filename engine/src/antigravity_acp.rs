@@ -382,15 +382,18 @@ pub async fn start_antigravity_acp_turn(
         config.run_id.clone(),
         launch_id.clone(),
     ));
+    let monitor = crate::turn_claims::register_monitor(&config.run_id);
     let monitor_task = tokio::spawn(async move {
-        let _conversation_lock = conversation_lock;
+        let mut conversation_lock = Some(conversation_lock);
         monitor_acp_turn(
             MonitorProcess::Live(&mut child),
             &monitor_stderr,
             sink,
             false,
+            &mut conversation_lock,
         )
         .await;
+        drop(monitor);
     });
     #[cfg(test)]
     crate::console_lifecycle::track_test_monitor(monitor_launch_id, monitor_task);
@@ -1102,7 +1105,9 @@ pub async fn recover_antigravity_acp_turns(
     for claim in registry.list_nonterminal()? {
         let unrecorded_spawn =
             claim.provider == "antigravity" && claim.state == "claimed" && claim.adapter.is_none();
-        if !unrecorded_spawn && (!is_antigravity_acp_claim(&claim) || claim.state != "spawned") {
+        if (!unrecorded_spawn && (!is_antigravity_acp_claim(&claim) || claim.state != "spawned"))
+            || crate::turn_claims::monitor_is_active(&claim.run_id)
+        {
             continue;
         }
         let stdout_path = claim_stdout_path(&claim, &agent_dir);
@@ -1148,11 +1153,39 @@ pub async fn recover_antigravity_acp_turns(
                         "Execution evidence unavailable; retrying Antigravity Console recovery"
                     );
                 }
+                let mut conversation_lock = if let Some(pid) = claim.pid {
+                    match crate::console_lifecycle::adopt_recovered_owner(
+                        "antigravity",
+                        &claim,
+                        claim.provider_thread_id.as_deref(),
+                        pid,
+                        inventory.as_ref(),
+                        local_db_path.as_deref(),
+                        None,
+                        &sink.launch_id,
+                    ) {
+                        Ok(lock) => Some(lock),
+                        Err(error) => {
+                            tracing::warn!(%error, run_id = %claim.run_id, "Cannot adopt recovered Antigravity Console ownership");
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
+                let monitor = crate::turn_claims::register_monitor(&claim.run_id);
                 #[cfg(test)]
                 let monitor_launch_id = sink.launch_id.clone();
                 let monitor_task = tokio::spawn(async move {
-                    monitor_acp_turn(MonitorProcess::Recovered(claim), &stderr_path, sink, true)
-                        .await;
+                    monitor_acp_turn(
+                        MonitorProcess::Recovered(claim),
+                        &stderr_path,
+                        sink,
+                        true,
+                        &mut conversation_lock,
+                    )
+                    .await;
+                    drop(monitor);
                 });
                 #[cfg(test)]
                 crate::console_lifecycle::track_test_monitor(monitor_launch_id, monitor_task);
@@ -1735,6 +1768,7 @@ async fn monitor_acp_turn(
     stderr_path: &Path,
     sink: AntigravityAcpSink,
     recovered: bool,
+    conversation_lock: &mut Option<crate::conversation_lock::ConversationLock>,
 ) {
     let mut current_phase: &'static str = "thinking";
     let mut current_tool: Option<String> = None;
@@ -1912,6 +1946,7 @@ async fn monitor_acp_turn(
             exit_code,
             stderr_path,
             gone,
+            conversation_lock,
         )
         .await;
         return;
@@ -1928,6 +1963,7 @@ fn claim_session(run_id: &str) -> Option<String> {
 /// End the turn: close the session politely, then reap the whole process
 /// group (agy leaks `run_command` children when signalled), drop the FIFO and
 /// report the terminal state.
+#[allow(clippy::too_many_arguments)]
 async fn finish_turn(
     process: &mut MonitorProcess<'_>,
     sink: &AntigravityAcpSink,
@@ -1936,6 +1972,7 @@ async fn finish_turn(
     exit_code: Option<i32>,
     stderr_path: &Path,
     process_gone: bool,
+    conversation_lock: &mut Option<crate::conversation_lock::ConversationLock>,
 ) {
     let fifo = fifo_of(&sink.stdout_path);
     let session = stream
@@ -1997,8 +2034,14 @@ async fn finish_turn(
             MonitorProcess::Live(_) => true,
             MonitorProcess::Recovered(claim) => recovered_group_can_be_signalled(claim),
         };
+    let mut group_gone = true;
     if reap {
-        cleanup_process_group(sink.process_group_id).await;
+        group_gone = cleanup_process_group(sink.process_group_id).await;
+    }
+    if !group_gone {
+        if let Some(lock) = conversation_lock.as_mut() {
+            lock.handoff_for_restart();
+        }
     }
     if let MonitorProcess::Live(child) = process {
         let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
@@ -2081,6 +2124,7 @@ async fn settle_recovered_dead_claim(
         None,
         stderr_path,
         true,
+        &mut None,
     )
     .await;
 }
@@ -2772,8 +2816,8 @@ impl AntigravityAcpSink {
     }
 }
 
-async fn cleanup_process_group(process_group_id: Option<i32>) {
-    crate::console_adapter::cleanup_process_group("antigravity-acp", process_group_id).await;
+async fn cleanup_process_group(process_group_id: Option<i32>) -> bool {
+    crate::console_adapter::cleanup_process_group("antigravity-acp", process_group_id).await
 }
 
 fn private_output_file(path: &Path) -> Result<File> {
@@ -3573,6 +3617,7 @@ mod tests {
             None,
             &sink.stdout_path.with_file_name("stderr.log"),
             true,
+            &mut None,
         )
         .await;
     }
