@@ -6602,8 +6602,9 @@ describe("SessionChat composer status", () => {
     expect(sentPaths[0].path).toBe("/sessions/sess-ask-mode-relocate/continuations");
   });
 
-  it("persists mid-session model and effort changes via PATCH /config, updates on server props, and keeps Default cleared despite usage_latest", async () => {
+  it("defers model and effort changes locally until Send, sends explicit null on Default reset, and never snaps back to usage_latest", async () => {
     const configPatches: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const postedInputs: Array<{ path: string; body: Record<string, unknown> }> = [];
     requestMock.mockImplementation((path: string, init?: RequestInit) => {
       if (String(path).endsWith("/lock")) return Promise.resolve({ locked: false, fork_available: false });
       if (String(path).endsWith("/machines/workbench/models")) {
@@ -6649,6 +6650,16 @@ describe("SessionChat composer status", () => {
           selected_effort: "effort" in parsed ? (parsed.effort as string | null) : null,
         });
       }
+      if (String(path).endsWith("/input") && init?.method === "POST") {
+        const parsed = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
+        postedInputs.push({ path: String(path), body: parsed });
+        return Promise.resolve({
+          outcome: "sent",
+          client_request_id: parsed.client_request_id,
+          intent: parsed.intent ?? "auto",
+          queued: [],
+        });
+      }
       return Promise.reject(new Error(`Unexpected request: ${path}`));
     });
 
@@ -6676,11 +6687,32 @@ describe("SessionChat composer status", () => {
     const reasoning = await screen.findByTestId("session-effort");
     await user.click(within(reasoning).getByRole("button", { name: "low" }));
 
-    await waitFor(() => expect(configPatches).toHaveLength(1));
-    expect(configPatches[0].path).toBe("/timeline/sessions/sess-config-sync/config");
-    expect(configPatches[0].body).toEqual({ effort: "low" });
+    // Changing the dropdown must NOT fire PATCH /config before the user clicks Send.
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(configPatches).toHaveLength(0);
+    expect(screen.getByTestId("session-model-select").querySelector("summary")).toHaveTextContent("low");
 
-    // Once persisted, server-authoritative session props update this tab cleanly.
+    // Unsent local selection must not be overwritten by server re-renders before Send.
+    view.rerender(
+      <QueryClientProvider client={view.queryClient}>
+        <SessionChat
+          chatMode="managed_local"
+          session={{ ...baseSession, selected_model: "opus", selected_effort: "high" }}
+          onOutboxChange={() => {}}
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByTestId("session-model-select").querySelector("summary")).toHaveTextContent("low");
+
+    // Clicking Send carries the explicit effort on POST /input (and still zero PATCH /config).
+    await user.type(screen.getByLabelText("Next instruction"), "switch effort now");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(postedInputs).toHaveLength(1));
+    expect(postedInputs[0].path).toBe("/sessions/sess-config-sync/input");
+    expect(postedInputs[0].body.effort).toBe("low");
+    expect(configPatches).toHaveLength(0);
+
+    // After send is accepted, server-authoritative session props update this tab cleanly.
     view.rerender(
       <QueryClientProvider client={view.queryClient}>
         <SessionChat
@@ -6693,15 +6725,21 @@ describe("SessionChat composer status", () => {
     await waitFor(() => {
       expect(screen.getByTestId("session-model-select").querySelector("summary")).toHaveTextContent("sonnet");
       expect(screen.getByTestId("session-model-select").querySelector("summary")).toHaveTextContent("xhigh");
-      expect(screen.getByTestId("session-effort")).toHaveTextContent("xhigh");
     });
 
-    // Clearing effort back to Default on a Console session must NOT snap back to usage_latest.effort ("high").
+    // Clearing effort back to Default stays local until Send, sends explicit `effort: null`,
+    // and never snaps back to usage_latest.effort ("high").
     const refreshedPicker = screen.getByTestId("session-model-select") as HTMLDetailsElement;
     if (!refreshedPicker.open) await user.click(refreshedPicker.querySelector("summary")!);
     await user.click(within(screen.getByTestId("session-effort")).getByRole("button", { name: "Default" }));
-    await waitFor(() => expect(configPatches).toHaveLength(2));
-    expect(configPatches[1].body).toEqual({ effort: null });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(configPatches).toHaveLength(0);
+
+    await user.type(screen.getByLabelText("Next instruction"), "back to default effort");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(postedInputs).toHaveLength(2));
+    expect(postedInputs[1].body).toHaveProperty("effort", null);
+    expect(configPatches).toHaveLength(0);
 
     view.rerender(
       <QueryClientProvider client={view.queryClient}>

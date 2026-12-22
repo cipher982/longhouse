@@ -49,6 +49,16 @@ protocol SessionWorkspaceClient: Sendable {
         model: String?,
         effort: String?
     ) async throws -> SessionInputResponse
+    func sendInput(
+        id: String,
+        text: String,
+        intent: String,
+        clientRequestId: String,
+        includeModel: Bool,
+        model: String?,
+        includeEffort: Bool,
+        effort: String?
+    ) async throws -> SessionInputResponse
     func sendInputMultipart(
         id: String,
         text: String,
@@ -71,6 +81,17 @@ protocol SessionWorkspaceClient: Sendable {
         attachments: [ComposerAttachment],
         clientRequestId: String,
         model: String?,
+        effort: String?
+    ) async throws -> SessionInputResponse
+    func sendInputMultipart(
+        id: String,
+        text: String,
+        intent: String,
+        attachments: [ComposerAttachment],
+        clientRequestId: String,
+        includeModel: Bool,
+        model: String?,
+        includeEffort: Bool,
         effort: String?
     ) async throws -> SessionInputResponse
     /// Reads the server-owned receipt for one client request identity. A nil
@@ -149,6 +170,26 @@ extension SessionWorkspaceClient {
         try await sendInput(id: id, text: text, intent: intent, clientRequestId: clientRequestId, model: model)
     }
 
+    func sendInput(
+        id: String,
+        text: String,
+        intent: String,
+        clientRequestId: String,
+        includeModel: Bool,
+        model: String?,
+        includeEffort: Bool,
+        effort: String?
+    ) async throws -> SessionInputResponse {
+        try await sendInput(
+            id: id,
+            text: text,
+            intent: intent,
+            clientRequestId: clientRequestId,
+            model: includeModel ? model : nil,
+            effort: includeEffort ? effort : nil
+        )
+    }
+
     func sendInputMultipart(
         id: String,
         text: String,
@@ -182,6 +223,28 @@ extension SessionWorkspaceClient {
             attachments: attachments,
             clientRequestId: clientRequestId,
             model: model
+        )
+    }
+
+    func sendInputMultipart(
+        id: String,
+        text: String,
+        intent: String,
+        attachments: [ComposerAttachment],
+        clientRequestId: String,
+        includeModel: Bool,
+        model: String?,
+        includeEffort: Bool,
+        effort: String?
+    ) async throws -> SessionInputResponse {
+        try await sendInputMultipart(
+            id: id,
+            text: text,
+            intent: intent,
+            attachments: attachments,
+            clientRequestId: clientRequestId,
+            model: includeModel ? model : nil,
+            effort: includeEffort ? effort : nil
         )
     }
 

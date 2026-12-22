@@ -245,32 +245,24 @@ extension SessionViewModel {
         }
     }
 
-    func updateSessionConfig(
+    /// Optimistically mirrors the model/effort carried by an accepted Console
+    /// send onto the local session detail so the composer chip stays synced
+    /// before the server's next SSE/workspace refresh arrives.
+    func applyAcceptedInputConfig(
         sessionId: String,
-        appState: AppState,
         includeModel: Bool,
         model: String?,
         includeEffort: Bool,
         effort: String?
-    ) async -> Bool {
-        guard let api = apiFactory(appState.serverURL) else { return false }
-        do {
-            let saved = try await api.updateSessionConfig(
-                id: sessionId,
-                includeModel: includeModel,
-                model: model,
-                includeEffort: includeEffort,
-                effort: effort
-            )
-            if var updated = detail, updated.id == sessionId {
-                updated.selectedModel = saved.selectedModel
-                updated.selectedEffort = saved.selectedEffort
-                detail = updated
-            }
-            return true
-        } catch {
-            return false
+    ) {
+        guard var updated = detail, updated.id == sessionId, updated.sendsViaConsole else { return }
+        if includeModel {
+            updated.selectedModel = model
         }
+        if includeEffort {
+            updated.selectedEffort = effort
+        }
+        detail = updated
     }
 
     /// The answer error for this request, or nil when the error belongs to an

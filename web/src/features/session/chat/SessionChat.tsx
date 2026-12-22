@@ -19,9 +19,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import {
   fetchMachineModels,
-  updateSessionConfig,
   type AgentSession,
-  type SessionConfigUpdate,
   type SessionContinuationTarget,
 } from "@/shared/api/index";
 import type {
@@ -227,108 +225,33 @@ export function SessionChat({
   });
   const [continuationModelResetToMachine, setContinuationModelResetToMachine] =
     useState<string | null>(null);
-  const pendingConfigPatchRef = useRef<SessionConfigUpdate | null>(null);
-  const configPersistSeqRef = useRef(0);
-  const canPersistConfigRef = useRef(false);
-  const sessionIdRef = useRef(session.id);
-  sessionIdRef.current = session.id;
-  const sessionSelectedEffortRef = useRef(session.selected_effort ?? null);
-  sessionSelectedEffortRef.current = session.selected_effort ?? null;
+  const selectionVersionRef = useRef({ model: 0, effort: 0 });
 
-  const scheduleConfigPersist = useCallback(
-    (patch: SessionConfigUpdate) => {
-      if (!canPersistConfigRef.current) return;
-      const merged: SessionConfigUpdate = {
-        ...(pendingConfigPatchRef.current ?? {}),
-        ...patch,
-      };
-      const isFirstInTick = pendingConfigPatchRef.current === null;
-      pendingConfigPatchRef.current = merged;
-      if (!isFirstInTick) return;
-      const targetSessionId = session.id;
-      queueMicrotask(() => {
-        const toSend = pendingConfigPatchRef.current;
-        pendingConfigPatchRef.current = null;
-        if (!toSend || sessionIdRef.current !== targetSessionId) return;
-        // Avoid sending redundant effort=null on variant harnesses when nothing was pinned.
-        const payload: SessionConfigUpdate = { ...toSend };
-        if (
-          "effort" in payload &&
-          payload.effort === null &&
-          sessionSelectedEffortRef.current == null &&
-          "model" in payload
-        ) {
-          delete payload.effort;
-        }
-        if (!("model" in payload) && !("effort" in payload)) return;
-        const seq = ++configPersistSeqRef.current;
-        void updateSessionConfig(targetSessionId, payload)
-          .then((saved) => {
-            if (
-              seq !== configPersistSeqRef.current ||
-              sessionIdRef.current !== targetSessionId
-            ) {
-              return;
-            }
-            if ("model" in payload) {
-              selectedModelChoiceRef.current = {
-                sessionId: targetSessionId,
-                explicit: false,
-              };
-              setSelectedModelExplicit(false);
-            }
-            if ("effort" in payload) {
-              selectedEffortChoiceRef.current = {
-                sessionId: targetSessionId,
-                explicit: false,
-              };
-              setSelectedEffortExplicit(false);
-            }
-            queryClient.setQueriesData(
-              { queryKey: ["agent-session-workspace", targetSessionId] },
-              (old: unknown) => {
-                if (!old || typeof old !== "object") return old;
-                const record = old as { session?: Record<string, unknown> };
-                if (!record.session || typeof record.session !== "object") return old;
-                return {
-                  ...record,
-                  session: {
-                    ...record.session,
-                    selected_model: saved.selected_model,
-                    selected_effort: saved.selected_effort,
-                  },
-                };
-              },
-            );
-          })
-          .catch(() => {
-            // Keep explicit=true so the next send still carries the chosen model/effort.
-          });
-      });
-    },
-    [queryClient, session.id],
-  );
-
+  // Model and effort dropdown changes stay local until the user clicks Send
+  // so an unsent picker change never mutates server thread config or leaks
+  // into automated/agent messages that arrive before Send.
   const handleSelectedModelChange = useCallback(
     (model: string) => {
+      selectionVersionRef.current.model += 1;
       selectedModelChoiceRef.current = { sessionId: session.id, explicit: true };
       setSelectedModelExplicit(true);
       setSelectedModel(model);
       setContinuationModelResetToMachine(null);
-      scheduleConfigPersist({ model: model.trim() || null });
     },
-    [scheduleConfigPersist, session.id],
+    [session.id],
   );
   const handleSelectedEffortChange = useCallback(
     (effort: string | null) => {
+      selectionVersionRef.current.effort += 1;
       selectedEffortChoiceRef.current = { sessionId: session.id, explicit: true };
       setSelectedEffortExplicit(true);
       setSelectedEffort(effort);
-      scheduleConfigPersist({ effort: effort?.trim().toLowerCase() || null });
     },
-    [scheduleConfigPersist, session.id],
+    [session.id],
   );
   const resetModelToSession = useCallback(() => {
+    selectionVersionRef.current.model += 1;
+    selectionVersionRef.current.effort += 1;
     selectedModelChoiceRef.current = { sessionId: session.id, explicit: false };
     setSelectedModelExplicit(false);
     setSelectedModel(session.selected_model?.trim() ?? "");
@@ -340,12 +263,68 @@ export function SessionChat({
   const clearModelForContinuation = useCallback(
     (targetMachineName: string) => {
       const hadModel = selectedModel.trim() !== "";
+      selectionVersionRef.current.model += 1;
       selectedModelChoiceRef.current = { sessionId: session.id, explicit: true };
       setSelectedModelExplicit(true);
       setSelectedModel("");
       setContinuationModelResetToMachine(hadModel ? targetMachineName : null);
     },
     [selectedModel, session.id],
+  );
+
+  const commitAcceptedSendConfig = useCallback(
+    (sent: {
+      sessionId: string;
+      model: string | null;
+      modelExplicit: boolean;
+      modelVersion: number;
+      effort: string | null;
+      effortExplicit: boolean;
+      effortVersion: number;
+    }) => {
+      if (
+        session.session_state.mode === "console" &&
+        (sent.modelExplicit || sent.effortExplicit)
+      ) {
+        queryClient.setQueriesData(
+          { queryKey: ["agent-session-workspace", sent.sessionId] },
+          (old: unknown) => {
+            if (!old || typeof old !== "object") return old;
+            const record = old as { session?: Record<string, unknown> };
+            if (!record.session || typeof record.session !== "object") return old;
+            return {
+              ...record,
+              session: {
+                ...record.session,
+                ...(sent.modelExplicit ? { selected_model: sent.model } : {}),
+                ...(sent.effortExplicit ? { selected_effort: sent.effort } : {}),
+              },
+            };
+          },
+        );
+      }
+      if (
+        sent.modelExplicit &&
+        selectionVersionRef.current.model === sent.modelVersion
+      ) {
+        selectedModelChoiceRef.current = {
+          sessionId: sent.sessionId,
+          explicit: false,
+        };
+        setSelectedModelExplicit(false);
+      }
+      if (
+        sent.effortExplicit &&
+        selectionVersionRef.current.effort === sent.effortVersion
+      ) {
+        selectedEffortChoiceRef.current = {
+          sessionId: sent.sessionId,
+          explicit: false,
+        };
+        setSelectedEffortExplicit(false);
+      }
+    },
+    [queryClient, session.session_state.mode],
   );
 
   const modelPickerRef = useRef<HTMLDetailsElement | null>(null);
@@ -361,7 +340,6 @@ export function SessionChat({
     setPendingApprovalConfirm(false);
     setApprovalConfirmedForSession(false);
     setContinuationModelResetToMachine(null);
-    pendingConfigPatchRef.current = null;
   }, [session.id]);
 
   useEffect(() => {
@@ -552,6 +530,15 @@ export function SessionChat({
       filename: attachment.filename,
     }));
     const replacementClientRequestId = editingPendingId;
+    const sentSnapshot = {
+      sessionId: session.id,
+      model: selectedModel.trim() || null,
+      modelExplicit: selectedModelExplicit,
+      modelVersion: selectionVersionRef.current.model,
+      effort: selectedEffort?.trim().toLowerCase() || null,
+      effortExplicit: selectedEffortExplicit,
+      effortVersion: selectionVersionRef.current.effort,
+    };
     const result = await handleManagedLocalSend(
       message,
       primaryIntent,
@@ -567,12 +554,10 @@ export function SessionChat({
     if (result.kind === "local-persistence-failed") {
       setDraft(message);
     } else if (result.kind === "accepted") {
-      selectedModelChoiceRef.current = { sessionId: session.id, explicit: false };
-      setSelectedModelExplicit(false);
-      selectedEffortChoiceRef.current = { sessionId: session.id, explicit: false };
-      setSelectedEffortExplicit(false);
+      commitAcceptedSendConfig(sentSnapshot);
     }
   }, [
+    commitAcceptedSendConfig,
     composerAttachments,
     draft,
     editingPendingId,
@@ -581,6 +566,10 @@ export function SessionChat({
     isSendBlocked,
     isSubmitting,
     primaryIntent,
+    selectedEffort,
+    selectedEffortExplicit,
+    selectedModel,
+    selectedModelExplicit,
     session.id,
     setDraft,
     setMachinePopoverOpen,
@@ -724,6 +713,15 @@ export function SessionChat({
       blob: attachment.blob,
       filename: attachment.filename,
     }));
+    const sentSnapshot = {
+      sessionId: session.id,
+      model: selectedModel.trim() || null,
+      modelExplicit: selectedModelExplicit,
+      modelVersion: selectionVersionRef.current.model,
+      effort: selectedEffort?.trim().toLowerCase() || null,
+      effortExplicit: selectedEffortExplicit,
+      effortVersion: selectionVersionRef.current.effort,
+    };
     const result = await handleManagedLocalSend(message, "follow_up", attachmentArgs, {
       replacementClientRequestId: editingPendingId ?? undefined,
       onPersisted: () => {
@@ -734,12 +732,10 @@ export function SessionChat({
     if (result.kind === "local-persistence-failed") {
       setDraft(message);
     } else if (result.kind === "accepted") {
-      selectedModelChoiceRef.current = { sessionId: session.id, explicit: false };
-      setSelectedModelExplicit(false);
-      selectedEffortChoiceRef.current = { sessionId: session.id, explicit: false };
-      setSelectedEffortExplicit(false);
+      commitAcceptedSendConfig(sentSnapshot);
     }
   }, [
+    commitAcceptedSendConfig,
     composerAttachments,
     draft,
     editingPendingId,
@@ -748,6 +744,10 @@ export function SessionChat({
     isRelocatedTarget,
     canFollowUpNow,
     handleManagedLocalSend,
+    selectedEffort,
+    selectedEffortExplicit,
+    selectedModel,
+    selectedModelExplicit,
     session.id,
     setDraft,
   ]);
@@ -818,8 +818,6 @@ export function SessionChat({
     isRelocatedTarget ||
     (session.session_state.control.actions.send_input.state !== "available" &&
       session.session_state.control.actions.start_turn?.state === "available");
-  canPersistConfigRef.current =
-    isManagedLocal && !isRelocatedTarget && targetHonorsModelOverride;
   const [handoffState, setHandoffState] = useState<{ sessionId: string; initialAgent?: string } | null>(null);
   const [agentPopoverOpen, setAgentPopoverOpen] = useState(false);
   useEffect(() => {

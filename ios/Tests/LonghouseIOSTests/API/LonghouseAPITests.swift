@@ -890,6 +890,84 @@ struct LonghouseAPITests {
     }
 
     @Test
+    func sendInputEncodesExplicitNullsForDefaultResetInJSONAndMultipart() async throws {
+        let capture = APIRequestCapture()
+        APIRequestMockURLProtocol.handler = { request in
+            capture.store(request, body: requestBody(request))
+            let body = """
+            {
+              "outcome": "sent",
+              "client_request_id": "req-reset",
+              "intent": "auto",
+              "queued": []
+            }
+            """
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            return (response, Data(body.utf8))
+        }
+        defer { APIRequestMockURLProtocol.handler = nil }
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [APIRequestMockURLProtocol.self]
+        let api = LonghouseAPI(
+            baseURL: try #require(URL(string: "https://demo.longhouse.ai")),
+            readOnly: true,
+            urlSession: URLSession(configuration: configuration)
+        )
+
+        _ = try await api.sendInput(
+            id: "session-1",
+            text: "reset to default",
+            intent: "auto",
+            clientRequestId: "req-reset",
+            includeModel: true,
+            model: nil,
+            includeEffort: true,
+            effort: nil
+        )
+        _ = try await api.sendInput(
+            id: "session-1",
+            text: "unchanged",
+            intent: "auto",
+            clientRequestId: "req-unchanged",
+            includeModel: false,
+            model: nil,
+            includeEffort: false,
+            effort: nil
+        )
+
+        let bodies = capture.loadBodies()
+        #expect(bodies.count == 2)
+        let resetObj = try #require(JSONSerialization.jsonObject(with: bodies[0]) as? [String: Any])
+        #expect(resetObj["model"] is NSNull)
+        #expect(resetObj["effort"] is NSNull)
+
+        let unchangedObj = try #require(JSONSerialization.jsonObject(with: bodies[1]) as? [String: Any])
+        #expect(unchangedObj["model"] == nil)
+        #expect(unchangedObj["effort"] == nil)
+
+        let multipartReset = LonghouseAPI.buildMultipartBody(
+            boundary: "B",
+            text: "reset photo",
+            intent: "auto",
+            clientRequestId: "req-mp",
+            includeModel: true,
+            model: nil,
+            includeEffort: true,
+            effort: nil,
+            attachments: []
+        )
+        let multipartText = String(decoding: multipartReset, as: UTF8.self)
+        #expect(multipartText.contains("name=\"model\"\r\n\r\n\r\n"))
+        #expect(multipartText.contains("name=\"effort\"\r\n\r\n\r\n"))
+    }
+
+    @Test
     func updateSessionConfigSendsPatchWithExplicitNullsAndDecodesResponse() async throws {
         let capture = APIRequestCapture()
         APIRequestMockURLProtocol.handler = { request in

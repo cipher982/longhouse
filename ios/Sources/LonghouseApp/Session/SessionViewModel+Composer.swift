@@ -9,6 +9,8 @@ extension SessionViewModel {
         intent: String = "auto",
         model: String? = nil,
         effort: String? = nil,
+        modelSpecified: Bool? = nil,
+        effortSpecified: Bool? = nil,
         attachments: [ComposerAttachment] = [],
         replacingClientRequestId: String? = nil
     ) async -> SessionInputSendResult {
@@ -25,6 +27,8 @@ extension SessionViewModel {
             let value = effort.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             return value.isEmpty ? nil : value
         }()
+        let effectiveModelSpecified = modelSpecified ?? (normalizedModel != nil)
+        let effectiveEffortSpecified = effortSpecified ?? (normalizedEffort != nil)
         let pending = PendingInputIntent(
             clientRequestId: clientRequestId,
             serverURL: serverURL,
@@ -34,6 +38,8 @@ extension SessionViewModel {
             intent: intent,
             model: normalizedModel,
             effort: normalizedEffort,
+            modelSpecified: effectiveModelSpecified,
+            effortSpecified: effectiveEffortSpecified,
             attachments: attachments.map {
                 PendingInputIntent.Attachment(
                     id: $0.id,
@@ -144,6 +150,8 @@ extension SessionViewModel {
             intent: pending.intent == "steer" ? "auto" : pending.intent,
             model: pending.model,
             effort: pending.effort,
+            modelSpecified: pending.includesModel,
+            effortSpecified: pending.includesEffort,
             attachments: pending.composerAttachments(),
             replacingClientRequestId: clientRequestId
         )
@@ -447,7 +455,9 @@ extension SessionViewModel {
                     text: pending.text,
                     intent: pending.intent,
                     clientRequestId: pending.clientRequestId,
+                    includeModel: pending.includesModel,
                     model: pending.model,
+                    includeEffort: pending.includesEffort,
                     effort: pending.effort
                 )
             } else {
@@ -457,7 +467,9 @@ extension SessionViewModel {
                     intent: pending.intent,
                     attachments: pending.composerAttachments(),
                     clientRequestId: pending.clientRequestId,
+                    includeModel: pending.includesModel,
                     model: pending.model,
+                    includeEffort: pending.includesEffort,
                     effort: pending.effort
                 )
             }

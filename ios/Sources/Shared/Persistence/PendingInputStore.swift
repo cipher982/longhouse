@@ -38,12 +38,19 @@ struct PendingInputIntent: Codable, Identifiable, Sendable, Equatable {
     let intent: String
     let model: String?
     let effort: String?
+    /// Explicit presence flags so a user reset to Default (`model: nil` or
+    /// `effort: nil`) is sent as explicit JSON `null` / empty multipart field
+    /// instead of omitting the key. Optional for backward-compatible decoding.
+    let modelSpecified: Bool?
+    let effortSpecified: Bool?
     let attachments: [Attachment]
     let deliveryConfirmed: Bool?
     let attachmentSummaries: [AttachmentSummary]?
 
     let createdAt: Date
     var isDeliveryConfirmed: Bool { deliveryConfirmed == true }
+    var includesModel: Bool { modelSpecified ?? (model != nil) }
+    var includesEffort: Bool { effortSpecified ?? (effort != nil) }
 
     var displayAttachmentSummaries: [AttachmentSummary] {
         attachmentSummaries ?? attachments.map(AttachmentSummary.init)
@@ -59,6 +66,8 @@ struct PendingInputIntent: Codable, Identifiable, Sendable, Equatable {
             intent: intent,
             model: model,
             effort: effort,
+            modelSpecified: modelSpecified,
+            effortSpecified: effortSpecified,
             attachments: [],
             createdAt: createdAt,
             deliveryConfirmed: true,
@@ -75,6 +84,8 @@ struct PendingInputIntent: Codable, Identifiable, Sendable, Equatable {
         intent: String,
         model: String? = nil,
         effort: String? = nil,
+        modelSpecified: Bool? = nil,
+        effortSpecified: Bool? = nil,
         attachments: [Attachment],
         createdAt: Date,
         deliveryConfirmed: Bool? = nil,
@@ -88,6 +99,8 @@ struct PendingInputIntent: Codable, Identifiable, Sendable, Equatable {
         self.intent = intent
         self.model = model
         self.effort = effort
+        self.modelSpecified = modelSpecified
+        self.effortSpecified = effortSpecified
         self.attachments = attachments
         self.deliveryConfirmed = deliveryConfirmed
         self.attachmentSummaries = attachmentSummaries

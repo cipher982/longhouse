@@ -598,6 +598,30 @@ struct LonghouseAPI: Sendable {
         model: String?,
         effort: String?
     ) async throws -> SessionInputResponse {
+        let normalizedModel = model?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedEffort = effort?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return try await sendInput(
+            id: id,
+            text: text,
+            intent: intent,
+            clientRequestId: clientRequestId,
+            includeModel: normalizedModel.map { !$0.isEmpty } ?? false,
+            model: normalizedModel,
+            includeEffort: normalizedEffort.map { !$0.isEmpty } ?? false,
+            effort: normalizedEffort
+        )
+    }
+
+    func sendInput(
+        id: String,
+        text: String,
+        intent: String = "auto",
+        clientRequestId: String,
+        includeModel: Bool,
+        model: String?,
+        includeEffort: Bool,
+        effort: String?
+    ) async throws -> SessionInputResponse {
         var request = URLRequest(url: baseURL.appendingPathComponent("/api/sessions/\(id)/input"))
         request.httpMethod = "POST"
         request.addValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -607,17 +631,13 @@ struct LonghouseAPI: Sendable {
             "intent": intent,
             "client_request_id": clientRequestId,
         ]
-        if let model {
-            let normalizedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !normalizedModel.isEmpty {
-                body["model"] = normalizedModel
-            }
+        if includeModel {
+            let normalizedModel = model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            body["model"] = normalizedModel.isEmpty ? NSNull() : normalizedModel
         }
-        if let effort {
-            let normalizedEffort = effort.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if !normalizedEffort.isEmpty {
-                body["effort"] = normalizedEffort
-            }
+        if includeEffort {
+            let normalizedEffort = effort?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            body["effort"] = normalizedEffort.isEmpty ? NSNull() : normalizedEffort
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, httpResponse) = try await data(for: request)
@@ -763,6 +783,32 @@ struct LonghouseAPI: Sendable {
         model: String?,
         effort: String?
     ) async throws -> SessionInputResponse {
+        let normalizedModel = model?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedEffort = effort?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return try await sendInputMultipart(
+            id: id,
+            text: text,
+            intent: intent,
+            attachments: attachments,
+            clientRequestId: clientRequestId,
+            includeModel: normalizedModel.map { !$0.isEmpty } ?? false,
+            model: normalizedModel,
+            includeEffort: normalizedEffort.map { !$0.isEmpty } ?? false,
+            effort: normalizedEffort
+        )
+    }
+
+    func sendInputMultipart(
+        id: String,
+        text: String,
+        intent: String = "auto",
+        attachments: [ComposerAttachment],
+        clientRequestId: String,
+        includeModel: Bool,
+        model: String?,
+        includeEffort: Bool,
+        effort: String?
+    ) async throws -> SessionInputResponse {
         let boundary = "Boundary-\(UUID().uuidString)"
         var request = URLRequest(url: baseURL.appendingPathComponent("/api/sessions/\(id)/inputs-multipart"))
         request.httpMethod = "POST"
@@ -774,7 +820,9 @@ struct LonghouseAPI: Sendable {
             text: text,
             intent: intent,
             clientRequestId: clientRequestId,
+            includeModel: includeModel,
             model: model,
+            includeEffort: includeEffort,
             effort: effort,
             attachments: attachments
         )
@@ -854,7 +902,9 @@ struct LonghouseAPI: Sendable {
         text: String,
         intent: String,
         clientRequestId: String,
+        includeModel: Bool? = nil,
         model: String? = nil,
+        includeEffort: Bool? = nil,
         effort: String? = nil,
         attachments: [ComposerAttachment]
     ) -> Data {
@@ -862,17 +912,13 @@ struct LonghouseAPI: Sendable {
         appendMultipartField(&body, boundary: boundary, name: "text", value: text)
         appendMultipartField(&body, boundary: boundary, name: "intent", value: intent)
         appendMultipartField(&body, boundary: boundary, name: "client_request_id", value: clientRequestId)
-        if let model {
-            let normalizedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !normalizedModel.isEmpty {
-                appendMultipartField(&body, boundary: boundary, name: "model", value: normalizedModel)
-            }
+        let normalizedModel = model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if includeModel ?? !normalizedModel.isEmpty {
+            appendMultipartField(&body, boundary: boundary, name: "model", value: normalizedModel)
         }
-        if let effort {
-            let normalizedEffort = effort.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if !normalizedEffort.isEmpty {
-                appendMultipartField(&body, boundary: boundary, name: "effort", value: normalizedEffort)
-            }
+        let normalizedEffort = effort?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if includeEffort ?? !normalizedEffort.isEmpty {
+            appendMultipartField(&body, boundary: boundary, name: "effort", value: normalizedEffort)
         }
         for attachment in attachments {
             appendMultipartFile(

@@ -25,8 +25,10 @@ struct SessionView: View {
     @State private var composerModel: String?
     @State private var composerModelSessionId: String?
     @State private var composerModelWasChosen = false
+    @State private var composerModelChoiceVersion = 0
     @State private var composerEffort: String?
     @State private var composerEffortWasChosen = false
+    @State private var composerEffortChoiceVersion = 0
     @ObservedObject private var modelCatalogs = MachineModelCatalogStore.shared
     /// The failed run whose "Pick another model" was answered; its row hides.
     @State private var anotherModelChosenForRunId: String?
@@ -479,6 +481,17 @@ struct SessionView: View {
         return cleaned.isEmpty ? nil : cleaned
     }
 
+    private var composerEffectiveSendEffortSpecified: Bool {
+        guard composerEffortWasChosen else { return false }
+        let activeRow = composerModelChoices.matchingRow(for: composerModel)
+            ?? (composerModel == nil ? ModelEffortStyle.defaultMatchingRow(in: composerModelChoices) : nil)
+        let isVariant = !(activeRow?.effortVariants?.isEmpty ?? true)
+        if isVariant {
+            return viewModel.detail?.selectedEffort != nil
+        }
+        return true
+    }
+
     private var composerEffectiveSendEffort: String? {
         let activeRow = composerModelChoices.matchingRow(for: composerModel)
             ?? (composerModel == nil ? ModelEffortStyle.defaultMatchingRow(in: composerModelChoices) : nil)
@@ -517,56 +530,19 @@ struct SessionView: View {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    private func persistComposerConfigIfOrigin(
-        includeModel: Bool,
-        model: String?,
-        includeEffort: Bool,
-        effort: String?
-    ) {
-        guard viewModel.selectedContinuationTarget == nil,
-              let detail = viewModel.detail,
-              detail.sendsViaConsole
-        else { return }
-        let targetSessionId = sessionId
-        let activeRow = composerModelChoices.matchingRow(for: model)
-            ?? (model == nil ? ModelEffortStyle.defaultMatchingRow(in: composerModelChoices) : nil)
-        let isVariant = !(activeRow?.effortVariants?.isEmpty ?? true)
-        let sendEffort = includeEffort && (!isVariant || detail.selectedEffort != nil)
-        guard includeModel || sendEffort else { return }
-        Task {
-            let ok = await viewModel.updateSessionConfig(
-                sessionId: targetSessionId,
-                appState: appState,
-                includeModel: includeModel,
-                model: model,
-                includeEffort: sendEffort,
-                effort: isVariant ? nil : effort
-            )
-            if ok && composerModelSessionId == targetSessionId {
-                if includeModel && composerModel == model {
-                    composerModelWasChosen = false
-                }
-                if sendEffort && composerEffort == (isVariant ? nil : effort) {
-                    composerEffortWasChosen = false
-                }
-            }
-        }
-    }
-
+    // Model and effort picks stay local until the user taps Send so an unsent
+    // picker change never mutates server thread config or leaks into automated
+    // messages arriving before Send.
     private func chooseComposerModel(_ model: String?, effort: String? = nil) {
         composerModel = model
         composerModelSessionId = sessionId
         composerModelWasChosen = true
+        composerModelChoiceVersion += 1
         let cleanedEffort = effort?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let nextEffort = (cleanedEffort?.isEmpty == false) ? cleanedEffort : nil
         composerEffort = nextEffort
         composerEffortWasChosen = true
-        persistComposerConfigIfOrigin(
-            includeModel: true,
-            model: model,
-            includeEffort: true,
-            effort: nextEffort
-        )
+        composerEffortChoiceVersion += 1
         if modelPickerRefillsLastMessage {
             anotherModelChosenForRunId = viewModel.detail?.stateFacts.runId
             if composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let last = lastUserMessageText {
@@ -954,9 +930,11 @@ struct SessionView: View {
                         composerText = pending.text
                         composerModel = pending.model
                         composerModelSessionId = sessionId
-                        composerModelWasChosen = (pending.model != nil)
+                        composerModelWasChosen = pending.includesModel
+                        composerModelChoiceVersion += 1
                         composerEffort = pending.effort
-                        composerEffortWasChosen = (pending.effort != nil)
+                        composerEffortWasChosen = pending.includesEffort
+                        composerEffortChoiceVersion += 1
                         attachmentStore.restore(pending.attachments)
                         editingClientRequestId = clientRequestId
                         composerFocused = true
@@ -1471,13 +1449,21 @@ struct SessionView: View {
         // thumbnails next to a fresh empty draft.
         attachmentStore.clear()
         let replacedClientRequestId = editingClientRequestId
+        let sentModel = composerEffectiveSendModel
+        let sentModelSpecified = composerModelWasChosen
+        let sentModelVersion = composerModelChoiceVersion
+        let sentEffort = composerEffectiveSendEffort
+        let sentEffortSpecified = composerEffectiveSendEffortSpecified
+        let sentEffortVersion = composerEffortChoiceVersion
         let result = await viewModel.sendResult(
             text: trimmed,
             sessionId: sessionId,
             appState: appState,
             intent: requestedIntent,
-            model: composerEffectiveSendModel,
-            effort: composerEffectiveSendEffort,
+            model: sentModel,
+            effort: sentEffort,
+            modelSpecified: sentModelSpecified,
+            effortSpecified: sentEffortSpecified,
             attachments: pendingAttachments,
             replacingClientRequestId: replacedClientRequestId
         )
@@ -1490,6 +1476,21 @@ struct SessionView: View {
             composerFocused = true
         } else {
             editingClientRequestId = nil
+            if result.isSuccessfulHandoff {
+                viewModel.applyAcceptedInputConfig(
+                    sessionId: sessionId,
+                    includeModel: sentModelSpecified,
+                    model: sentModel,
+                    includeEffort: sentEffortSpecified,
+                    effort: sentEffort
+                )
+                if sentModelSpecified && composerModelChoiceVersion == sentModelVersion {
+                    composerModelWasChosen = false
+                }
+                if sentEffortSpecified && composerEffortChoiceVersion == sentEffortVersion {
+                    composerEffortWasChosen = false
+                }
+            }
         }
     }
 
