@@ -79,6 +79,13 @@ longhouse machine repair --repair-service`}
         address filled in.
       </p>
       <p>
+        On Linux and Windows with WSL, the background service needs a systemd user session.
+        Browser approval needs a local display and <code>xdg-open</code>. If you connect over
+        SSH or have no browser there, open Settings → Devices in your workspace, create a
+        server command and run it on that computer. Without systemd, keep
+        {" "}<code>longhouse-engine connect</code> running after pairing.
+      </p>
+      <p>
         <strong>Before you connect, decide what to upload.</strong> Old transcripts
         can contain code and secrets. Enter <code>2</code> at the import prompt
         to sync only new sessions. Pressing Enter selects all history, newest first.

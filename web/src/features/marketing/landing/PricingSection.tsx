@@ -27,6 +27,7 @@ export function PricingSection({ standalone = false }: { standalone?: boolean })
       features: [
         "Launch your workspace and connect an Apple silicon Mac, Linux computer or Windows with WSL",
         "Choose what to upload. Press 2 at setup for new sessions only. Enter selects all history.",
+        "6.25 GiB of storage per workspace, including up to 2.5 GiB of imported history",
         "Read your first session in the browser",
       ],
       note: (

@@ -26,6 +26,7 @@ describe("PricingSection", () => {
     );
     expect(card("Hosted").getByText("Switch to paid")).toBeInTheDocument();
     expect(card("Hosted").getByText(/access ends after the paid month/)).toBeInTheDocument();
+    expect(card("Hosted").getByText(/6.25 GiB of storage/)).toBeInTheDocument();
     // The Mac app is a client; it cannot run the server the Self-Hosted card sells.
     const selfHost = card("Self-Hosted");
     expect(selfHost.getByRole("link", { name: "Read the self-host guide" })).toHaveAttribute("href", "/docs/quickstart");
