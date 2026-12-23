@@ -342,7 +342,9 @@ def test_resume_recovers_existing_install_runs_before_readiness_only_on_public_t
     step = WORKFLOW.index("- name: Recover checks already started")
     assert step < WORKFLOW.index("- name: Wait for CI, Release, Launch Gate and the canary")
     block = WORKFLOW[step:].split("- name:")[1]
-    assert "env.DRY_RUN != 'true' && needs.plan.outputs.resume == 'true'" in block and "--resume-only" in block
+    # A rerun of the failed job reuses the first attempt's Plan outputs, so the attempt number must count too.
+    assert "env.DRY_RUN != 'true' && (needs.plan.outputs.resume == 'true' || github.run_attempt > 1)" in block
+    assert "--resume-only --rerun-failed" in block
     original = cr.tag_runs, cr.gh_retry, cr.wait_for_run
     calls = []
     try:
