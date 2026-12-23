@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-dNJk1YIUdsDRUOND4uVlWJU+6/8hVMIxR/JMj1efXBU='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-DfrPJJXWZooMscJDHIebNTzXiInRYmHKD28kXQZiVTM='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -78,6 +78,14 @@ body {
   display: flex;
   justify-content: flex-end;
   padding-left: 48px;
+}
+
+/* A prompt shorter than the line under it still sits at the right edge. */
+.message.user > div {
+  text-align: right;
+}
+.message.user .bubble {
+  text-align: left;
 }
 
 /* Assistant prose: a plain document paragraph, no card, generous leading. */
@@ -255,6 +263,50 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* The line under a message: copy button, then its receipt or turn footer. */
+.message-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 20px;
+  margin-top: 6px;
+}
+.message.user .message-foot {
+  justify-content: flex-end;
+}
+.message-foot:has(details[open]) {
+  align-items: flex-start;
+}
+.message .message-foot > * {
+  margin-top: 0;
+  min-width: 0;
+}
+.copy-message {
+  position: relative;
+  flex: none;
+  appearance: none;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--secondary);
+}
+/* A finger-sized target that adds no height and stays off the text above. */
+.copy-message::after {
+  content: "";
+  position: absolute;
+  inset: -8px -14px -12px;
+}
+.copy-message:active {
+  opacity: 0.5;
+}
+.copy-message.copied {
+  color: var(--primary);
 }
 
 .turn-end {
@@ -2499,10 +2551,14 @@ summary:has(> .run-dot) {
   <script>
 (function() {
 	// src/embeds/ios-transcript/bridge.ts
+	/** Whether the app was there to take the message. */
 	function postToNative(message) {
 		try {
 			window.webkit.messageHandlers.longhouse.postMessage(message);
-		} catch {}
+			return true;
+		} catch {
+			return false;
+		}
 	}
 	// src/shared/session/model/linkTargets.ts
 	var WEB_TARGET = /^(?:https?:\/\/|mailto:)/i;
@@ -5824,6 +5880,18 @@ summary:has(> .run-dot) {
 		const shape = RECEIPT_MARK_SHAPES[kind];
 		return `<svg width="16" height="12" viewBox="0 0 16 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${shape.circle ? "<circle cx=\"8\" cy=\"6\" r=\"4.6\"/>" : ""}${shape.paths.map((d) => `<path d="${d}"/>`).join("")}</svg>`;
 	}
+	// src/shared/session/copyMark.ts
+	/** How long the button says "Copied" before it offers to copy again. */
+	var COPIED_MS = 1600;
+	/** Each mark in a 24x24 box, stroked at 1.75 with round caps and joins. */
+	var COPY_MARK_PATHS = {
+		copy: ["M11 9h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2z", "M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"],
+		copied: ["M20 6 9 17l-5-5"]
+	};
+	/** The mark's SVG as markup, for documents rendered from strings. */
+	function copyMarkSvg(kind) {
+		return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${COPY_MARK_PATHS[kind].map((d) => `<path d="${d}"/>`).join("")}</svg>`;
+	}
 	// src/shared/session/model/planSteps.ts
 	/** A provider's step status in the five words every plan surface uses. */
 	function normalizePlanStatus(raw) {
@@ -6210,6 +6278,38 @@ summary:has(> .run-dot) {
         ${sentenceHtml}
       `;
 	}
+	/**
+	* The line under a message: its copy button, then what the row says about
+	* itself (a receipt here, the turn footer in `renderItem`), so the button costs
+	* no extra line. An assistant's interim narration has no such line and would
+	* gain one per remark; it stays selectable text.
+	*/
+	function messageFoot(item, content = "") {
+		const copy = Boolean(item.body?.trim()) && !item.streaming && item.phase !== "commentary" ? `<button type="button" class="copy-message" data-copy-message="${escapeHtml$1(item.id)}" aria-label="Copy message">${copyMarkSvg("copy")}</button>` : "";
+		return copy || content ? `<div class="message-foot">${copy}${content}</div>` : "";
+	}
+	/** Copies through the app: the document's own clipboard needs a secure origin. */
+	function attachCopyHandlers(scope, textFor) {
+		for (const button of scope.querySelectorAll("[data-copy-message]")) {
+			let timer;
+			button.addEventListener("click", () => {
+				const text = textFor(button.dataset.copyMessage ?? "");
+				if (!text || !postToNative({
+					type: "copyMessage",
+					text
+				})) return;
+				button.classList.add("copied");
+				button.innerHTML = copyMarkSvg("copied");
+				button.setAttribute("aria-label", "Copied");
+				clearTimeout(timer);
+				timer = setTimeout(() => {
+					button.classList.remove("copied");
+					button.innerHTML = copyMarkSvg("copy");
+					button.setAttribute("aria-label", "Copy message");
+				}, COPIED_MS);
+			});
+		}
+	}
 	function message(item, index, recovered = false) {
 		const body = item.role === "assistant" ? markdownToHtml(item.body || "") : escapeHtml$1(item.body || "");
 		const expand = item.collapsed ? `<button class="expand" data-expand-index="${index}">Show full message</button>` : "";
@@ -6242,7 +6342,7 @@ summary:has(> .run-dot) {
               ${attached}
               ${media}
               ${expand}
-              ${receiptHtml}
+              ${messageFoot(item, receiptHtml)}
             </div>
           </div>
         `;
@@ -6254,6 +6354,7 @@ summary:has(> .run-dot) {
           ${expand}
           ${item.apiError ? renderApiErrorBlock(item.apiError, item.body, recovered, `api-error:${item.id}`) : ""}
           ${item.goalEnd ? `<div class="goal-end ${escapeHtml$1(item.goalEnd.outcome)}" data-testid="session-goal-end"><span class="goal-end-rule"></span><span class="goal-end-glyph">${item.goalEnd.outcome === "complete" ? "◉" : "◌"}</span><span class="goal-end-text">${escapeHtml$1(item.goalEnd.text)}</span><span class="goal-end-rule"></span></div>` : ""}
+          ${messageFoot(item)}
         </article>
       `;
 	}
@@ -6289,7 +6390,7 @@ summary:has(> .run-dot) {
           <div>
             <div class="bubble">${submittedBubble}</div>
             ${attachments}
-            <div class="submitted-status${submittedStatusTone}">${mark}${escapeHtml$1(cmd?.label || item.subtitle || "")}</div>
+            ${messageFoot(item, `<div class="submitted-status${submittedStatusTone}">${mark}${escapeHtml$1(cmd?.label || item.subtitle || "")}</div>`)}
             ${actions}
           </div>
         </div>
@@ -6479,7 +6580,7 @@ summary:has(> .run-dot) {
 			const footerTemplate = document.createElement("template");
 			footerTemplate.innerHTML = turnEndHtml;
 			template.content.appendChild(footerTemplate.content);
-		} else root.insertAdjacentHTML("beforeend", turnEndHtml);
+		} else (root.querySelector(":scope > .message-foot") ?? root).insertAdjacentHTML("beforeend", turnEndHtml);
 		return template.innerHTML;
 	}
 	// src/embeds/ios-transcript/reconcile.ts
@@ -12020,6 +12121,7 @@ summary:has(> .run-dot) {
 			setIf(row, "phase", trimmed(messagePhase(event)));
 			setIf(row, "apiError", event.api_error);
 			if (goalEnd) row.goalEnd = goalEnd;
+			if (isLivePreviewEvent(event)) row.streaming = true;
 		}
 		return row;
 	}
@@ -12790,7 +12892,12 @@ summary:has(> .run-dot) {
 			} : void 0
 		});
 	}
+	function messageText(id) {
+		const item = currentItems.find((row) => row.id === id && (row.kind === "message" || row.kind === "submitted"));
+		return item ? item.fullBody ?? item.body ?? null : null;
+	}
 	function attachExpandHandlers(scope = document) {
+		attachCopyHandlers(scope, messageText);
 		attachSubagentHandlers(scope);
 		attachSubmittedInputHandlers(scope);
 		attachToolBodyHandlers(scope);

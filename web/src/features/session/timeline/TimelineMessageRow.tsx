@@ -12,6 +12,7 @@ import {
   summarizeApiError,
   withoutImageTokenLines,
 } from "@/shared/session/model";
+import { isLivePreviewEvent } from "@/shared/session/model/timelineModel";
 import {
   describeCommandReceipt,
   stripGoalEndMarkers,
@@ -23,6 +24,7 @@ import { localSendPreviews } from "../chat/sendPreviews";
 import { AttachedImages, MediaStrip, mediaRefsForEvents, SendAttachments } from "./TimelineMedia";
 import { GoalEndRow, TurnEndRow, type GoalEndSummary } from "./TimelineStructuralRows";
 import { ReceiptMark } from "./ReceiptMark";
+import { CopyMessageButton } from "./CopyMessageButton";
 import { useHeartbeat } from "@/shared/hooks/useHeartbeat";
 
 const AUTOMATED_ENVELOPE_RE =
@@ -100,6 +102,15 @@ export const MessageRow = memo(function MessageRow({
   const [expanded, setExpanded] = useState(false);
   const rawVisible = expanded ? displayPreview : short;
   const visible = isAssistant && event.item?.goal_end ? stripGoalEndMarkers(rawVisible) : rawVisible;
+
+  // A reply still streaming has no whole message to copy yet.
+  const copyText =
+    !event.content_text?.trim() || (!send && isLivePreviewEvent(event))
+      ? ""
+      : isAssistant && event.item?.goal_end
+        ? stripGoalEndMarkers(displayPreview)
+        : displayPreview;
+  const copyButton = copyText.trim() ? <CopyMessageButton text={copyText} /> : null;
 
   const commandReceipt = isUser
     ? describeCommandReceipt({
@@ -239,6 +250,7 @@ export const MessageRow = memo(function MessageRow({
           </button>
         ) : null}
       </div>
+      {isUser ? null : copyButton}
       {isUser ? (
         <div className="tl-msg__meta" {...{ elementtiming: "longhouse-session-timeline-row" }}>
           {send && !commandReceipt?.label ? (
@@ -301,6 +313,7 @@ export const MessageRow = memo(function MessageRow({
           {outside ? (
             <span className="tl-chip tl-chip--warning">outside active context</span>
           ) : null}
+          {copyButton}
         </div>
       ) : null}
       {inlineApiError ? (

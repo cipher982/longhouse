@@ -1,6 +1,6 @@
 import { itemReconcilerKeys, keyForNode, nodeForKey, reconcile, resetReconciler } from "./reconcile";
 import { markdownToHtml } from "./markdown";
-import { attachSubmittedInputHandlers } from "./rows";
+import { attachCopyHandlers, attachSubmittedInputHandlers } from "./rows";
 import {
   captureAnchor,
   distanceFromBottom,
@@ -230,7 +230,13 @@ function presentProjection(projection: TranscriptProjection): { items: Transcrip
   });
 }
 
+function messageText(id: string): string | null {
+  const item = currentItems.find((row) => row.id === id && (row.kind === "message" || row.kind === "submitted"));
+  return item ? (item.fullBody ?? item.body ?? null) : null;
+}
+
 function attachExpandHandlers(scope: ParentNode = document): void {
+  attachCopyHandlers(scope, messageText);
   attachSubagentHandlers(scope);
   attachSubmittedInputHandlers(scope);
   attachToolBodyHandlers(scope);

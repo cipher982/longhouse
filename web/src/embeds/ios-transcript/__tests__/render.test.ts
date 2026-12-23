@@ -217,6 +217,53 @@ describe("rows that render to several nodes", () => {
 });
 
 describe("rows", () => {
+  describe("copying a whole message", () => {
+    const copyButtons = () => Array.from(root().querySelectorAll<HTMLButtonElement>("[data-copy-message]"));
+
+    it("sends the app the full Markdown source, even of a collapsed message, and says so", () => {
+      vi.useFakeTimers();
+      const postMessage = vi.fn();
+      (window as unknown as { webkit: unknown }).webkit = { messageHandlers: { longhouse: { postMessage } } };
+      const fullBody = "## Done\n\n- **one**\n- two";
+      render({ items: [{ id: "a", kind: "message", role: "assistant", body: "## Done", fullBody, collapsed: true }] });
+      const [button] = copyButtons();
+      button.click();
+      expect(postMessage).toHaveBeenCalledWith({ type: "copyMessage", text: fullBody });
+      expect(button.getAttribute("aria-label")).toBe("Copied");
+      vi.advanceTimersByTime(2000);
+      expect(button.getAttribute("aria-label")).toBe("Copy message");
+      vi.useRealTimers();
+    });
+
+    it("does not claim a copy when the app is not there", () => {
+      (window as unknown as { webkit?: unknown }).webkit = undefined;
+      render({ items: [{ id: "u", kind: "message", role: "user", body: "hi" }] });
+      copyButtons()[0].click();
+      expect(copyButtons()[0].getAttribute("aria-label")).toBe("Copy message");
+    });
+
+    it("is on prompts, sends and finished replies, not on narration, a streaming reply or an empty row", () => {
+      render({
+        items: [
+          { id: "prompt", kind: "message", role: "user", body: "hi" },
+          { id: "narration", kind: "message", role: "assistant", body: "Looking", phase: "commentary" },
+          { id: "reply", kind: "message", role: "assistant", body: "Done" },
+          { id: "images", kind: "message", role: "user", body: "", attachedImages: 1 },
+          { id: "send", kind: "submitted", body: "next", status: "sending" },
+          { id: "live", kind: "message", role: "assistant", body: "Writ", streaming: true },
+        ],
+      });
+      expect(copyButtons().map((button) => button.dataset.copyMessage)).toEqual(["prompt", "reply", "send"]);
+    });
+
+    it("shares one line with the turn footer", () => {
+      render({
+        items: [{ id: "a", kind: "message", role: "assistant", body: "Done", turnEnd: { label: "Turn finished in 2m", tone: "complete" } as never }],
+      });
+      expect(copyButtons()[0].parentElement?.querySelector(".turn-end")).not.toBeNull();
+    });
+  });
+
   it("expands a collapsed user message to its full text", () => {
     render({ items: [{ id: "u", kind: "message", role: "user", body: "short…", fullBody: "<the whole thing>", collapsed: true }] });
     (root().querySelector(".expand") as HTMLButtonElement).click();

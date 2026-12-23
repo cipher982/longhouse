@@ -109,6 +109,8 @@ export interface TranscriptItem {
   body?: string | null;
   fullBody?: string | null;
   collapsed?: boolean;
+  /** An assistant message still being written; it has no whole text to copy yet. */
+  streaming?: boolean;
   /** Tool rows: running, done, failed, `exit N`, dropped or orphan. */
   status?: string | null;
   duration?: string | null;

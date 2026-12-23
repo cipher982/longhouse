@@ -64,6 +64,12 @@ extension WebTranscriptView {
                 let cursors = raw.compactMap { $0 as? String }.filter { !$0.isEmpty && $0.count <= 512 }
                 guard !cursors.isEmpty, cursors.count <= 200 else { return }
                 Task { @MainActor in handler(cursors) }
+            } else if type == "copyMessage",
+                      message.frameInfo.isMainFrame,
+                      let text = payload["text"] as? String,
+                      !text.isEmpty {
+                UIPasteboard.general.string = text
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
             }
         }
 

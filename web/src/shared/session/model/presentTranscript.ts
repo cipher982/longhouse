@@ -521,6 +521,7 @@ function messageRow(
     setIf(row, "phase", trimmed(messagePhase(event)));
     setIf(row, "apiError", event.api_error as Record<string, unknown> | null | undefined);
     if (goalEnd) row.goalEnd = goalEnd;
+    if (isLivePreviewEvent(event)) row.streaming = true;
   }
   return row;
 }

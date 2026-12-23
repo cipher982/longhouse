@@ -6342,6 +6342,77 @@ button.tl-task-stream__line {
 .tl-msg__body > .tl-msg__time--aside + :is(pre, table, .tl-msg__table-wrap, .tl-md-fence, figure, img, div) {
   clear: right;
 }
+/* Copy a whole message. A finished reply (one with a turn footer) always shows
+   it, level with that footer; other rows show it on hover or focus, and a
+   touch screen, which has no hover, always. It never takes height: under a
+   reply it sits in the gap between rows. */
+.tl-msg__copy {
+  opacity: 0;
+  transition: opacity var(--motion-duration-fast);
+}
+.tl-msg:hover .tl-msg__copy,
+.tl-msg:focus-within .tl-msg__copy,
+.tl-msg__copy:not([data-copy-state="idle"]),
+.tl-msg:has(> .tl-turn-end) .tl-msg__copy {
+  opacity: 1;
+}
+@media (hover: none) {
+  .tl-msg__copy {
+    opacity: 1;
+  }
+}
+.tl-msg__copy-button {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+.tl-msg__copy-button:hover,
+.tl-msg__copy-button:focus-visible {
+  color: var(--color-text-primary);
+  background: rgba(255, 255, 255, 0.06);
+}
+.tl-msg__copy-button:focus-visible {
+  outline: 1px solid var(--color-brand-primary);
+}
+.tl-msg__copy[data-copy-state="copied"] .tl-msg__copy-button {
+  color: var(--color-intent-success);
+}
+.tl-msg__copy[data-copy-state="failed"] .tl-msg__copy-button {
+  color: var(--color-intent-error);
+}
+.tl-msg > .tl-msg__copy {
+  height: 0;
+  /* Takes back the row's own flex gap, so what follows does not move. */
+  margin-top: -4px;
+}
+.tl-msg > .tl-msg__copy > .tl-msg__copy-button {
+  position: relative;
+  top: 4px;
+  /* The mark, not its button, lines up with the prose. */
+  left: -5px;
+}
+.tl-msg:has(> .tl-turn-end) > .tl-msg__copy > .tl-msg__copy-button {
+  top: 8px;
+}
+/* Footers under a reply keep clear of the mark. */
+.tl-msg > .tl-msg__copy ~ :is(.tl-turn-end, .tl-goal-end, .tl-api-error) {
+  max-width: calc(100% - 64px);
+}
+/* First in the line but last in the markup, so a hidden mark leaves no hole at
+   the right edge and the line's separators still count from its first word. */
+.tl-msg__meta > .tl-msg__copy {
+  order: -1;
+  align-self: center;
+  margin-block: -4px;
+}
 .tl-row__target + .tl-action__meta,
 .tl-row__target + .tl-context__meta {
   margin-left: 0;

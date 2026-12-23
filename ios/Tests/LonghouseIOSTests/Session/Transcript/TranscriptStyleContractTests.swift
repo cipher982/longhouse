@@ -1,3 +1,4 @@
+import UIKit
 import WebKit
 import XCTest
 @testable import Longhouse
@@ -55,6 +56,42 @@ final class TranscriptStyleContractTests: XCTestCase, WKNavigationDelegate {
             "getComputedStyle(document.documentElement).getPropertyValue('--attention').trim()"
         )
         XCTAssertFalse((attention as? String ?? "").isEmpty, "The palette's --attention variable must resolve")
+    }
+
+    func testCopyButtonPutsTheWholeMessageOnThePasteboard() async throws {
+        navigationFinished = false
+        navigationError = nil
+        let source = "## Done\n\n- **one**\n- two"
+        let payload: [String: Any] = [
+            "items": [["id": "reply", "kind": "message", "role": "assistant", "body": "## Done", "fullBody": source, "collapsed": true]],
+        ]
+        let base64 = try JSONSerialization.data(withJSONObject: payload).base64EncodedString()
+
+        let coordinator = WebTranscriptView.Coordinator()
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        let controller = webView.configuration.userContentController
+        controller.add(coordinator, name: WebTranscriptView.bridgeName)
+        webView.navigationDelegate = self
+        defer {
+            webView.navigationDelegate = nil
+            controller.removeScriptMessageHandler(forName: WebTranscriptView.bridgeName)
+        }
+        XCTAssertNotNil(webView.loadHTMLString(WebTranscriptView.documentHTMLForTesting, baseURL: nil))
+        let loadDeadline = ContinuousClock.now.advanced(by: .seconds(30))
+        while !navigationFinished && navigationError == nil && ContinuousClock.now < loadDeadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        if let navigationError { throw navigationError }
+        XCTAssertTrue(navigationFinished, "Timed out loading the transcript document")
+
+        UIPasteboard.general.string = "before"
+        _ = try await webView.evaluateJavaScript("window.renderTranscript('\(base64)', false, 1)")
+        _ = try await webView.evaluateJavaScript("document.querySelector('[data-copy-message]').click()")
+        let copyDeadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while UIPasteboard.general.string != source && ContinuousClock.now < copyDeadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertEqual(UIPasteboard.general.string, source)
     }
 
     func testMarkdownTablesKeepWordsWholeAndScrollOnlyWhenWide() async throws {

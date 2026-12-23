@@ -15,6 +15,7 @@ import {
   receiptMarkSvg,
   type ReceiptMarkKind,
 } from "../../shared/session/receiptMark";
+import { COPIED_MS, copyMarkSvg } from "../../shared/session/copyMark";
 import { liveLine } from "./liveLine";
 import { stepsRow } from "./steps";
 import { activityGroup, question, toolDetails } from "./toolCards";
@@ -52,6 +53,40 @@ function renderApiErrorBlock(
         </div>
         ${sentenceHtml}
       `;
+}
+
+/**
+ * The line under a message: its copy button, then what the row says about
+ * itself (a receipt here, the turn footer in `renderItem`), so the button costs
+ * no extra line. An assistant's interim narration has no such line and would
+ * gain one per remark; it stays selectable text.
+ */
+function messageFoot(item: TranscriptItem, content = ""): string {
+  const isCopyable = Boolean(item.body?.trim()) && !item.streaming && item.phase !== "commentary";
+  const copy = isCopyable
+    ? `<button type="button" class="copy-message" data-copy-message="${escapeHtml(item.id)}" aria-label="Copy message">${copyMarkSvg("copy")}</button>`
+    : "";
+  return copy || content ? `<div class="message-foot">${copy}${content}</div>` : "";
+}
+
+/** Copies through the app: the document's own clipboard needs a secure origin. */
+export function attachCopyHandlers(scope: ParentNode, textFor: (id: string) => string | null): void {
+  for (const button of scope.querySelectorAll<HTMLButtonElement>("[data-copy-message]")) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    button.addEventListener("click", () => {
+      const text = textFor(button.dataset.copyMessage ?? "");
+      if (!text || !postToNative({ type: "copyMessage", text })) return;
+      button.classList.add("copied");
+      button.innerHTML = copyMarkSvg("copied");
+      button.setAttribute("aria-label", "Copied");
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        button.classList.remove("copied");
+        button.innerHTML = copyMarkSvg("copy");
+        button.setAttribute("aria-label", "Copy message");
+      }, COPIED_MS);
+    });
+  }
 }
 
 export function message(item: TranscriptItem, index: number, recovered = false): string {
@@ -108,7 +143,7 @@ export function message(item: TranscriptItem, index: number, recovered = false):
               ${attached}
               ${media}
               ${expand}
-              ${receiptHtml}
+              ${messageFoot(item, receiptHtml)}
             </div>
           </div>
         `;
@@ -125,6 +160,7 @@ export function message(item: TranscriptItem, index: number, recovered = false):
           ${expand}
           ${errorNotice}
           ${goalEndHtml}
+          ${messageFoot(item)}
         </article>
       `;
 }
@@ -187,7 +223,7 @@ export function submitted(item: TranscriptItem): string {
           <div>
             <div class="bubble">${submittedBubble}</div>
             ${attachments}
-            <div class="submitted-status${submittedStatusTone}">${mark}${escapeHtml(cmd?.label || item.subtitle || "")}</div>
+            ${messageFoot(item, `<div class="submitted-status${submittedStatusTone}">${mark}${escapeHtml(cmd?.label || item.subtitle || "")}</div>`)}
             ${actions}
           </div>
         </div>
@@ -444,7 +480,7 @@ export function renderItem(item: TranscriptItem, index: number, recovered = fals
     footerTemplate.innerHTML = turnEndHtml;
     template.content.appendChild(footerTemplate.content);
   } else {
-    root.insertAdjacentHTML("beforeend", turnEndHtml);
+    (root.querySelector(":scope > .message-foot") ?? root).insertAdjacentHTML("beforeend", turnEndHtml);
   }
   return template.innerHTML;
 }

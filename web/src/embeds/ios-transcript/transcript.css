@@ -73,6 +73,14 @@ body {
   padding-left: 48px;
 }
 
+/* A prompt shorter than the line under it still sits at the right edge. */
+.message.user > div {
+  text-align: right;
+}
+.message.user .bubble {
+  text-align: left;
+}
+
 /* Assistant prose: a plain document paragraph, no card, generous leading. */
 .message.assistant {
   display: block;
@@ -248,6 +256,50 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* The line under a message: copy button, then its receipt or turn footer. */
+.message-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 20px;
+  margin-top: 6px;
+}
+.message.user .message-foot {
+  justify-content: flex-end;
+}
+.message-foot:has(details[open]) {
+  align-items: flex-start;
+}
+.message .message-foot > * {
+  margin-top: 0;
+  min-width: 0;
+}
+.copy-message {
+  position: relative;
+  flex: none;
+  appearance: none;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--secondary);
+}
+/* A finger-sized target that adds no height and stays off the text above. */
+.copy-message::after {
+  content: "";
+  position: absolute;
+  inset: -8px -14px -12px;
+}
+.copy-message:active {
+  opacity: 0.5;
+}
+.copy-message.copied {
+  color: var(--primary);
 }
 
 .turn-end {
