@@ -9,19 +9,14 @@
 | New signups | Advance Signup Default checks eligible images every six hours. | Check the workflow summary. |
 | Development machines | With `make dogfood-autorefresh` enabled, the timer reads the served commit and rebuilds when local inputs changed. An agent-only change waits for a later hosted deployment or an explicit refresh. | Run `make dogfood-autorefresh STATUS=1` on the machine. The last handled commit can be newer than the last install. |
 | CLI binaries, runtime daemons and macOS app | Cut Release checks for package changes nightly. It goes live as soon as it is built, signed and verified; the installer and Machine Agents follow it. | Check the release tag and the machine’s `longhouse build-identity`. |
-| iOS | `make phone-deploy` installs a revision on a connected phone. `make testflight` starts a separate distribution build. | Run `make testflight-status` for distribution status. |
+| iOS | `make testflight INTERNAL_ONLY=1` ships a main revision to the internal TestFlight group. Without `INTERNAL_ONLY=1` it also goes to the public beta. | Run `make testflight-status` for distribution status. |
 | Public site | `make public-site` publishes the static pages separately. | Check the published pages. |
 
 ## Tracking a hosted change
 
-Use `make ship SHA=<commit> LIVE=dogfood` or `LIVE=canary` for a requested
-deployment. From a worktree add `ARGS="--branch main"`. The background watcher
-checks the served commit for ancestry and verifies session reads. It reports
-a schema hold and the final result to the managed session that requested it.
-Outside a managed session, check `make deploy-status` and the target's
-`/api/health/served` response. The normal CI fixer still owns failures.
-Publishing the website, installing on a phone and releasing packages each
-require the separate action in the table above.
+`make ship SHA=<commit>` lands it and `make ship-watch SHA=<commit>` waits for the
+result. Then check `make deploy-status` and the target's `/api/health/served`.
+The website, iOS and packages ship separately, as in the table above.
 
 ## Tags
 

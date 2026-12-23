@@ -1,6 +1,6 @@
 ---
 name: macos-menubar-harness
-description: Iterate on the Longhouse macOS menu bar app (this Mac's control center) with a stable fixture, test and PNG loop on the wisp bench.
+description: Iterate on the Longhouse macOS menu bar app (this Mac's control center) with a stable fixture, test and PNG loop.
 ---
 
 # Longhouse macOS Menu Bar Harness
@@ -29,11 +29,7 @@ health (`longhouse local-health --json`); the app only words it.
 
 ## Commands
 
-`make menubar-harness` is a native target: from a developer machine it dispatches to
-the wisp bench runner (a clean, pushed revision and an authenticated `gh`,
-as in the `zerg-ui` skill) and copies the run's evidence back over ssh. These
-five modes are all there is; `scripts/qa/menubar-harness.sh` refuses to run
-outside the bench VM.
+`make menubar-harness` dispatches a clean, pushed revision and copies the evidence back.
 
 ```bash
 make menubar-harness MODE=test             # build + Swift tests (the default)
@@ -44,13 +40,9 @@ make menubar-harness MODE=xcuitest         # generate the Xcode wrapper and run 
 make test-install                          # installer smoke (use when changing install path, launchd wiring or menu bar packaging)
 ```
 
-Renders are offscreen (the Snapshot product draws the panel into a bitmap). The
-bench runner is a launch daemon outside wisp's logged-in GUI session, so apps it
-starts cannot open windows: window captures there time out with the app owning
-zero windows, and `xcuitest` builds the UI tests but cannot start them
-("Failed to establish communication with the test runner"). The offscreen
-render shows layout, copy and tone; the Liquid Glass material only shows in the
-real app.
+Renders are offscreen: they show layout, copy and tone, but not the Liquid Glass
+material. The runner has no GUI session, so window captures time out and `xcuitest`
+builds the UI tests but cannot start them.
 
 On an installed Mac (no window, works over ssh, never runs a provider CLI):
 
@@ -61,10 +53,7 @@ log show --last 1h --predicate 'subsystem == "ai.longhouse.desktop"' --info     
 
 ## Artifacts
 
-Each run writes `artifacts/menubar-harness/<run-id>/` inside the VM. The dispatcher
-downloads the VM's `artifacts/` tree to
-`artifacts/test-isolation/<id>/evidence/menubar-harness/project/` (CI keeps it one
-day), so the files below are under `.../project/menubar-harness/<run-id>/`. Typical files:
+Under `artifacts/test-isolation/<id>/evidence/menubar-harness/project/menubar-harness/<run-id>/`:
 - `<fixture>-dark.png` and `<fixture>-light.png` per fixture in
   `desktop/LonghouseMenuBarHarness/Fixtures/` (`healthy`, `importing-history`,
   `setup-required`, `not-running`, `disk-low`, `cant-reach-server`,

@@ -45,12 +45,9 @@ for the exact workflow and deployment disposition and returns workflow URLs.
 
 Native iOS, macOS packaging, installer and WebKit onboarding fixtures run only
 for an exact pushed SHA on the `wisp` bench Mac, a self-hosted Actions runner.
-Dispatch, locking and lane rules are in the `zerg-testing` skill. Facts the
+Lane rules are in the `zerg-testing` skill. Facts the
 skill does not repeat:
 
-- Credentialed macOS jobs (signing, notarization, TestFlight) run there too.
-  TestFlight signs with Apple's cloud-managed certificate, so no signing
-  identity lives on wisp.
 - CI calls `python3 scripts/qa/native-test-bootstrap.py --target TARGET` with
   explicit `NATIVE_OPTIONS_JSON`; it refuses any other self-hosted Mac and
   records `$RUNNER_TEMP/native-isolation-evidence/`. Dispatched runs leave
@@ -86,7 +83,7 @@ are in the [`zerg-ui` skill](../../.agents/skills/zerg-ui/SKILL.md), under
 ## Live proofs
 
 Cleanup rules for proof sessions are in the `zerg-testing` skill
-("Proof-run cleanup").
+("Cleanup").
 
 Live proofs run only in a separately provisioned worker with its own isolated
 environment, deliberately supplied credentials and private inputs. They are not

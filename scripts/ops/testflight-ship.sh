@@ -6,7 +6,7 @@
 #   scripts/ops/testflight-ship.sh [sha]        # default: HEAD (must be on origin/main)
 #   WHATS_NEW="note for testers" scripts/ops/testflight-ship.sh
 #   INTERNAL_ONLY=1 scripts/ops/testflight-ship.sh   # internal group only: no public link, no Beta App Review
-#   DRY_RUN=1 scripts/ops/testflight-ship.sh         # archive and export on wisp; upload and publish nothing
+#   DRY_RUN=1 scripts/ops/testflight-ship.sh         # archive and export only; upload and publish nothing
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

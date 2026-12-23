@@ -267,7 +267,7 @@ the refusal rules for every provider, and each provider's `slash_commands` block
 
 Tests: `make test-engine` for launcher, bridge and relay;
 `make test TEST=tests_lite/test_local_runtime_installer.py` for the installer. To
-put a change on this Mac, see `zerg-ship` ("Local dogfood refresh").
+put a change on this Mac, see `zerg-ship`.
 
 ## Resume, crash recovery and branches
 

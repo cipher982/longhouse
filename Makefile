@@ -287,7 +287,7 @@ ios-marketing: ## @internal Capture iOS marketing screenshots to /tmp/lh-shots/ 
 phone-shot: ## Screenshot the paired iPhone into artifacts/phone/ (LABEL=name)
 	@scripts/ops/phone.sh shot $(or $(LABEL),screen)
 
-phone-deploy: ## Build the iOS app and install it on David's iPhone (off a Mac: via cinder, SHA=<rev> default origin/main)
+phone-deploy: ## Debug build straight onto a connected iPhone (SHA=<rev>, default origin/main); ship with make testflight
 	@PHONE_SHA=$(SHA) scripts/ops/phone.sh deploy
 
 phone-logs: ## The phone's own diagnostics from the hosted tenant log (SINCE=30m SESSION=<id>)
@@ -387,7 +387,7 @@ test-ios-helper: ## @internal iOS simulator and native-dispatch helper script te
 	@python3 scripts/tests/native-test-isolation.test.py
 	@python3 scripts/tests/ios-test-lanes.test.py
 
-testflight: ## Ship a main revision to TestFlight via CI on wisp (SHA=<sha>, default HEAD; WHATS_NEW="tester note"; INTERNAL_ONLY=1; DRY_RUN=1 archives and exports only)
+testflight: ## Ship a main revision to TestFlight (SHA=<sha>, default HEAD; INTERNAL_ONLY=1 skips the public beta and Apple review; WHATS_NEW="tester note"; DRY_RUN=1 archives and exports only)
 	@scripts/ops/testflight-ship.sh $(SHA)
 
 testflight-status: ## TestFlight builds, review state and public link (needs ASC_API_* in the environment)

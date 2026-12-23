@@ -42,4 +42,4 @@ Refresh the social card with `bun scripts/generate/generate-og-image.mjs`. Refre
 1. Regenerate twice and check that the second run leaves the files unchanged.
 2. Check the public pages, docs, account pages and app navigation at actual size.
 3. After landing, run `make menubar-harness MODE=test`. Its Swift test checks that the menu stencil reaches every edge of the 36 px bitmap.
-4. Refresh the installed Mac app with `make dogfood-refresh` and deploy the iPhone build with `make phone-deploy`.
+4. Refresh the installed Mac app with `make dogfood-refresh` and ship the iOS build (`zerg-ship`).
