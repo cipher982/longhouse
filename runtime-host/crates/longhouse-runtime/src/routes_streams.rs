@@ -1066,8 +1066,14 @@ fn build_session_json(
         .and_then(|c| str_field(c, "effort"))
         .or_else(|| str_field(config, "effort"))
         .or_else(|| str_field(catalog, "selected_effort"));
-    let permission_mode =
-        str_field(catalog, "permission_mode").or_else(|| str_field(runtime_row, "permission_mode"));
+    // The provider's own mode first, as the workspace route serves it. The launch
+    // record says "bypass" where Claude says "bypassPermissions", and a viewer that
+    // gets one from each route redraws on every frame.
+    let permission_mode = hud
+        .permission_mode
+        .as_deref()
+        .or_else(|| str_field(catalog, "permission_mode"))
+        .or_else(|| str_field(runtime_row, "permission_mode"));
 
     let thread_root = str_field(catalog, "thread_root_session_id").unwrap_or(sid);
     let continued_from = str_field(catalog, "continued_from_session_id");
@@ -4597,6 +4603,20 @@ mod tests {
             online["workspace_revision"]["fingerprint"],
             offline["workspace_revision"]["fingerprint"]
         );
+
+        // The provider's mode wins over the launch record's, as on the workspace route:
+        // two answers for one session made the phone's header flash.
+        live.raw_snapshot["legacy_facts"]["catalog"]["permission_mode"] = json!("bypass");
+        let launched = project_owned_session_state_delta(&live);
+        assert_eq!(launched["session"]["permission_mode"], json!("bypass"));
+        live.raw_snapshot["legacy_facts"]["provider_facts"] = json!([{
+            "kind": "session.permission_mode",
+            "at": "2026-12-14T19:59:10Z",
+            "source_position": 1,
+            "payload": {"permission_mode": "plan"},
+        }]);
+        let reported = project_owned_session_state_delta(&live);
+        assert_eq!(reported["session"]["permission_mode"], json!("plan"));
 
         // 1. Pending AskUserQuestion interaction
         let pending_snap = base_snap(json!({

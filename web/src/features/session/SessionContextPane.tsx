@@ -125,6 +125,7 @@ export function SessionContextPane({
   const branchLabel = getBranchLabel(session.git_branch);
   const metadataMeta = branchLabel || session.project || null;
 
+  const permissionMode = permissionModeLabel(session.permission_mode);
   return (
     <div className="session-context-pane">
       {hideHero ? null : (
@@ -305,10 +306,10 @@ export function SessionContextPane({
                 }
               />
             ) : null}
-            {session.permission_mode ? (
+            {permissionMode ? (
               <MetaRow
                 label="Permission mode"
-                value={permissionModeLabel(session.permission_mode) ?? session.permission_mode}
+                value={permissionMode}
               />
             ) : null}
             {session.worktree?.name || session.worktree?.path ? (

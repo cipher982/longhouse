@@ -183,16 +183,18 @@ export function formatSessionCost(costUsd: number | null | undefined): string | 
 }
 
 /**
- * The header's permission-mode pill, as iOS words it. A provider's ordinary
- * mode ("default") is not worth a pill; only a mode that changes what the
- * agent may do without asking is.
+ * The header's permission-mode pill, as iOS words it. Bypass is how every
+ * session runs, so naming it tells the user nothing; the launch record and
+ * Claude spell it differently.
  */
 export function permissionModeLabel(raw: string | null | undefined): string | null {
   const mode = raw?.trim();
-  if (!mode || mode === "default") return null;
+  if (!mode) return null;
   switch (mode) {
+    case "default":
+    case "bypass":
     case "bypassPermissions":
-      return "bypass permissions";
+      return null;
     case "acceptEdits":
       return "accept edits";
     case "dontAsk":

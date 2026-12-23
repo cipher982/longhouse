@@ -431,6 +431,30 @@ struct SessionDetail: Codable, Identifiable, Sendable {
         return copy
     }
 
+    /// A pushed `state_delta` sends null for the fields only a workspace read
+    /// fills, so null there means "not sent". Without this the goal chip and the
+    /// sync banner leave on every frame and return on the next read.
+    func fillingStreamPlaceholders(from previous: SessionDetail) -> SessionDetail {
+        var copy = preservingOptionalEnrichment(from: previous)
+        copy.goal = goal ?? previous.goal
+        copy.syncWarning = syncWarning ?? previous.syncWarning
+        return copy
+    }
+
+    /// The permission mode worth showing. Bypass is how every session runs, so
+    /// saying it tells the user nothing; the launch record and Claude spell it
+    /// differently.
+    var permissionModeNotice: String? {
+        guard let raw = permissionMode?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        switch raw {
+        case "", "default", "bypass", "bypassPermissions": return nil
+        case "acceptEdits": return "accept edits"
+        case "dontAsk": return "don't ask"
+        case "plan": return "plan mode"
+        default: return raw
+        }
+    }
+
     var withoutTranscriptPreview: SessionDetail {
         replacingTranscriptPreview(nil)
     }

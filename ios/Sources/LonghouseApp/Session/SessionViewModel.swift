@@ -847,7 +847,7 @@ final class SessionViewModel: ObservableObject {
             // the queue line the tail last read.
             var compact = loaded
             compact.inputReceipts = nil
-            detail = compact.preservingOptionalEnrichment(from: existing)
+            detail = compact.fillingStreamPlaceholders(from: existing)
         } else {
             detail = loaded
         }

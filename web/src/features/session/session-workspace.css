@@ -5145,9 +5145,6 @@ button.timeline-pane__status-chip:hover {
   .session-workspace-header__meta-line > .session-permission-pill {
     max-width: 36cqi;
   }
-  .session-permission-pill--bypass .session-permission-detail {
-    display: none;
-  }
 }
 
 .timeline-pane__header--app-bar .session-workspace-header__name {
@@ -6127,7 +6124,6 @@ button.tl-task-stream__line {
   color: var(--color-text-secondary);
   white-space: nowrap;
 }
-.session-permission-pill--bypass,
 .session-rate-limit-pill {
   border-color: rgba(240, 138, 36, 0.4);
   color: var(--color-intent-warning);

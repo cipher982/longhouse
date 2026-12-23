@@ -730,11 +730,9 @@ struct SessionView: View {
 
     private var hasTopHudDetails: Bool {
         guard let detail = viewModel.detail else { return false }
-        let mode = detail.permissionMode?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let nonDefaultMode = !mode.isEmpty && mode != "default"
         let hasWorktree = detail.worktree != nil
         let hasCrons = !(detail.sessionCrons ?? []).isEmpty
-        return nonDefaultMode || hasWorktree || hasCrons
+        return detail.permissionModeNotice != nil || hasWorktree || hasCrons
     }
 
     private var sessionWebURL: URL? {
@@ -1722,13 +1720,8 @@ struct SessionUsageChip: View {
                         rateLimitPill(limit)
                     }
                 }
-                if let modeLabel = nonDefaultPermissionLabel {
-                    hudPill(
-                        text: modeLabel,
-                        systemImage: isBypassPermission ? "bolt.shield.fill" : "shield",
-                        tint: isBypassPermission ? TranscriptPalette.attention : Ember.textSecondary,
-                        border: isBypassPermission ? TranscriptPalette.attention.opacity(0.42) : Ember.border
-                    )
+                if let modeLabel = detail?.permissionModeNotice {
+                    hudPill(text: modeLabel, systemImage: "shield", tint: Ember.textSecondary)
                     .accessibilityIdentifier("session-hud-permission-mode")
                 }
                 if let repoLabel {
@@ -1845,25 +1838,6 @@ struct SessionUsageChip: View {
 
     private func highRateLimits(for usage: SessionUsageLatest) -> [SessionRateLimit] {
         (usage.rateLimits ?? []).filter { ($0.percentUsed ?? 0) >= 75 }
-    }
-
-    private var isBypassPermission: Bool {
-        detail?.permissionMode?.trimmingCharacters(in: .whitespacesAndNewlines) == "bypassPermissions"
-    }
-
-    private var nonDefaultPermissionLabel: String? {
-        guard let raw = detail?.permissionMode?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty,
-              raw != "default" else {
-            return nil
-        }
-        switch raw {
-        case "bypassPermissions": return "bypass permissions"
-        case "acceptEdits": return "accept edits"
-        case "dontAsk": return "don't ask"
-        case "plan": return "plan mode"
-        default: return raw
-        }
     }
 
     private var repoLabel: String? {

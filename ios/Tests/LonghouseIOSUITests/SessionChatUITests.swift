@@ -714,14 +714,14 @@ final class SessionChatUITests: SessionChatUITestCase {
         XCTAssertTrue(worker.waitToExist(timeout: Self.patient(5)))
     }
 
-    /// A running Claude session shows its live HUD: background work, permission mode and context.
+    /// A running Claude session shows its live HUD: background work and context, without its bypass mode.
     func testCaptureClaudeFidelitySessionScreenshot() {
         let app = launchChatFixture(name: "claude-fidelity", eventCount: 0)
         waitForRenderedTranscript(app)
         let summary = app.buttons["session-runtime-background-summary"]
         XCTAssertTrue(summary.waitToExist(timeout: Self.webTranscriptTimeout))
-        XCTAssertTrue(app.descendants(matching: .any)["session-hud-permission-mode"].waitToExist(timeout: Self.patient(5)))
         XCTAssertTrue(app.descendants(matching: .any)["session-context-ring"].waitToExist(timeout: Self.patient(5)))
+        XCTAssertFalse(app.descendants(matching: .any)["session-hud-permission-mode"].exists)
         attachScreenshot(app, named: "claude-fidelity-session")
     }
 

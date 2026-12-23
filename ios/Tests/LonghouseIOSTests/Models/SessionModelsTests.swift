@@ -2748,6 +2748,35 @@ struct SessionModelsTests {
         #expect(merged.selectedModel == nil)
         #expect(merged.selectedEffort == nil)
     }
+
+    @Test
+    func aStreamPlaceholderKeepsTheGoalAndSyncWarningButAWorkspaceReadClearsThem() throws {
+        var previous = try makeDetail(facts: makeSessionStateFacts(activity: "quiescent", runId: "run-a"))
+        previous.goal = SessionGoal(objective: "Ship it", status: "active", at: "2026-12-23T18:00:00Z")
+        previous.syncWarning = SessionSyncWarning(
+            status: "stalled", deviceId: "laptop", headline: "Sync stalled", detail: nil
+        )
+        let pushed = try makeDetail(facts: makeSessionStateFacts(activity: "quiescent", runId: "run-a"))
+
+        let streamed = pushed.fillingStreamPlaceholders(from: previous)
+        #expect(streamed.goal == previous.goal)
+        #expect(streamed.syncWarning == previous.syncWarning)
+
+        let read = pushed.preservingOptionalEnrichment(from: previous)
+        #expect(read.goal == nil)
+        #expect(read.syncWarning == nil)
+    }
+
+    @Test
+    func bypassIsNotWorthANoticeInEitherSpelling() throws {
+        var detail = try makeDetail(facts: makeSessionStateFacts(activity: "quiescent", runId: "run-a"))
+        for silent in [nil, "", "default", "bypass", "bypassPermissions"] {
+            detail.permissionMode = silent
+            #expect(detail.permissionModeNotice == nil)
+        }
+        detail.permissionMode = "plan"
+        #expect(detail.permissionModeNotice == "plan mode")
+    }
 }
 
 struct BranchAvailabilityTests {

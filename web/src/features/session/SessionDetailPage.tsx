@@ -696,9 +696,7 @@ function SessionDetailWorkspaceRoute({
   ]
     .filter(Boolean)
     .join(" ");
-  const permissionMode = displaySession.permission_mode?.trim();
-  const permissionModeRaw = permissionMode === "bypass" ? "bypassPermissions" : permissionMode;
-  const permissionModeLabel = formatPermissionMode(permissionModeRaw);
+  const permissionModeLabel = formatPermissionMode(displaySession.permission_mode);
   const sessionCronCount = displaySession.session_crons?.length ?? 0;
   const ctxUsageSegment = usageSegments.find((segment) => /\bctx\b/i.test(segment)) ?? null;
   const usageTriggerLabel = contextPercentLabel ?? ctxUsageSegment ?? primaryModelLabel;
@@ -919,15 +917,8 @@ function SessionDetailWorkspaceRoute({
               {permissionModeLabel ? (
                 <>
                   {" · "}
-                  <span
-                    className={`session-permission-pill${
-                      permissionModeRaw === "bypassPermissions" ? " session-permission-pill--bypass" : ""
-                    }`}
-                    data-testid="session-permission-mode"
-                  >
-                    {permissionModeRaw === "bypassPermissions" ? (
-                      <>bypass<span className="session-permission-detail"> permissions</span></>
-                    ) : permissionModeLabel}
+                  <span className="session-permission-pill" data-testid="session-permission-mode">
+                    {permissionModeLabel}
                   </span>
                 </>
               ) : null}
@@ -1332,15 +1323,7 @@ function SessionDetailWorkspaceRoute({
                         </span>
                       ) : null}
                       {permissionModeLabel ? (
-                        <span
-                          className={`session-permission-pill${
-                            permissionModeRaw === "bypassPermissions"
-                              ? " session-permission-pill--bypass"
-                              : ""
-                          }`}
-                        >
-                          {permissionModeLabel}
-                        </span>
+                        <span className="session-permission-pill">{permissionModeLabel}</span>
                       ) : null}
                       {contextPercentLabel || costLabel ? (
                         <span className="session-mobile-hud__item session-mobile-hud__usage">

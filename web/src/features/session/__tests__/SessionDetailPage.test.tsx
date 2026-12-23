@@ -2175,7 +2175,7 @@ describe("SessionDetailPage — header affordances", () => {
       "title",
       expect.stringContaining("control-plane wt:claude-fidelity"),
     );
-    expect(screen.getByTestId("session-permission-mode")).toHaveTextContent("bypass permissions");
+    expect(screen.queryByTestId("session-permission-mode")).not.toBeInTheDocument();
     expect(screen.getByTestId("session-away-recap")).toHaveTextContent("Landed Step 2 projections.");
     expect(screen.getByTestId("session-background-work-toggle")).toHaveTextContent(
       "1 agent (1 waiting), 1 monitor",

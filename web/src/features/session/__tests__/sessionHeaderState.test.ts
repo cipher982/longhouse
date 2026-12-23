@@ -435,7 +435,8 @@ describe("permissionModeLabel", () => {
     expect(permissionModeLabel("default")).toBeNull();
     expect(permissionModeLabel(null)).toBeNull();
     expect(permissionModeLabel("plan")).toBe("plan mode");
-    expect(permissionModeLabel("bypassPermissions")).toBe("bypass permissions");
+    expect(permissionModeLabel("bypass")).toBeNull();
+    expect(permissionModeLabel("bypassPermissions")).toBeNull();
     expect(permissionModeLabel("acceptEdits")).toBe("accept edits");
     expect(permissionModeLabel("dontAsk")).toBe("don't ask");
   });
