@@ -127,7 +127,11 @@ extension WebTranscriptView {
         private var sessionUnread = false
         private var sessionActivityState: String?
         private var sessionActiveCallCount: Int?
-        private var sessionFactsLoaded = false
+        /// The content revision the fresh server facts arrived with. Rows older
+        /// than it are the cached snapshot: calling those settled ends the
+        /// return before the reply it waits for is drawn, and the reply then
+        /// renders pinned to the bottom.
+        private var factsRevision: UInt64?
         private var hasSentReturnContext = false
         private var hasLatchedDetailUnread = false
         private var userDisarmedReturn = false
@@ -522,11 +526,13 @@ extension WebTranscriptView {
             unread: Bool,
             activityState: String?,
             activeCallCount: Int?,
-            factsLoaded: Bool
+            factsLoaded: Bool,
+            contentRevision: UInt64
         ) {
             if self.sessionId != sessionId {
                 self.sessionId = sessionId
                 self.hasSentReturnContext = false
+                self.factsRevision = nil
                 self.hasLatchedDetailUnread = false
                 self.userDisarmedReturn = false
                 self.initialSavedMemoryJSON = ReadingMemoryStore.shared.recall(sessionId: sessionId)
@@ -534,7 +540,16 @@ extension WebTranscriptView {
             self.sessionUnread = unread
             self.sessionActivityState = activityState
             self.sessionActiveCallCount = activeCallCount
-            self.sessionFactsLoaded = factsLoaded
+            if !factsLoaded {
+                factsRevision = nil
+            } else if factsRevision == nil {
+                factsRevision = contentRevision
+            }
+        }
+
+        private func isSettled(_ payload: WebTranscriptPreparedPayload) -> Bool {
+            guard let factsRevision else { return false }
+            return payload.contentRevision >= factsRevision
         }
 
         private func encodeJSON(_ object: [String: Any]) -> String {
@@ -544,14 +559,14 @@ extension WebTranscriptView {
             return json
         }
 
-        private func buildReturnContextPayload() -> (json: String, sendsInitial: Bool, latchesFacts: Bool) {
+        private func buildReturnContextPayload(settled: Bool) -> (json: String, sendsInitial: Bool, latchesFacts: Bool) {
             guard !sessionId.isEmpty else { return ("null", false, false) }
             if !hasSentReturnContext {
                 var context: [String: Any] = [
                     "sessionKey": sessionId,
                     "reset": true,
-                    "settled": sessionFactsLoaded,
-                    "initialUnread": userDisarmedReturn ? false : (sessionFactsLoaded && sessionUnread),
+                    "settled": settled,
+                    "initialUnread": userDisarmedReturn ? false : (settled && sessionUnread),
                     "activityState": sessionActivityState ?? NSNull(),
                     "activeCallCount": sessionActiveCallCount ?? NSNull(),
                 ]
@@ -563,9 +578,9 @@ extension WebTranscriptView {
                 } else {
                     context["memory"] = NSNull()
                 }
-                return (encodeJSON(context), true, sessionFactsLoaded)
+                return (encodeJSON(context), true, settled)
             }
-            if !hasLatchedDetailUnread && sessionFactsLoaded && !userDisarmedReturn {
+            if !hasLatchedDetailUnread && settled && !userDisarmedReturn {
                 let context: [String: Any] = [
                     "sessionKey": sessionId,
                     "settled": true,
@@ -579,15 +594,16 @@ extension WebTranscriptView {
         }
 
         /// Sends fresh server facts even when the transcript payload itself did
-        /// not change (for example, cached rows matched the fresh tail).
+        /// not change (for example, cached rows matched the fresh tail). Rows
+        /// that did change carry the facts with their own render.
         func applyLateReturnContextIfNeeded(to webView: WKWebView) {
             guard isLoaded,
                   inFlightPayload == nil,
                   pendingPayload == nil,
-                  lastRenderedPayload != nil,
+                  let lastRenderedPayload,
+                  isSettled(lastRenderedPayload),
                   hasSentReturnContext,
                   !hasLatchedDetailUnread,
-                  sessionFactsLoaded,
                   !userDisarmedReturn,
                   !sessionId.isEmpty
             else { return }
@@ -792,7 +808,7 @@ extension WebTranscriptView {
             sessionUnread = false
             sessionActivityState = nil
             sessionActiveCallCount = nil
-            sessionFactsLoaded = false
+            factsRevision = nil
             stickIntentGeneration = 0
             activeNavigation = nil
             contentSizeObservation?.invalidate()
@@ -1041,7 +1057,7 @@ extension WebTranscriptView {
             }
             let place = restoresReadingPlace && !stick ? readingPlaceJSON ?? "null" : "null"
             restoresReadingPlace = false
-            let returnPayload = buildReturnContextPayload()
+            let returnPayload = buildReturnContextPayload(settled: isSettled(payload))
             let activeSession = sessionId
             let dispatchIntent = stickIntentGeneration
             webView.evaluateJavaScript(

@@ -299,9 +299,9 @@ final class SessionViewModel: ObservableObject {
     var transcriptRowsPublishedPreview: SessionTranscriptPreview?
     var detailWasLoadedFromTail = false
     var detailWasLoadedFromPrimary = false
-    /// True once session facts arrived with the fresh tail response (never from
-    /// disk cache alone), so cold-unread placement ignores stale snapshots.
-    var hasFreshSessionFacts: Bool { detail != nil && detailWasLoadedFromTail }
+    /// True once the fresh tail's rows are published, not just its facts, and
+    /// never from disk cache alone: opening places the reader by those rows.
+    var hasFreshSessionFacts: Bool { detail != nil && transcriptRowsReconciled }
     let apiFactory: (String) -> SessionWorkspaceClient?
     let streamFactory: (URL, String, Int?, String?) -> SessionWorkspaceStreamSource
     let enableRealtime: Bool

@@ -229,6 +229,93 @@ final class WebTranscriptScrollPinningTests: XCTestCase, WKNavigationDelegate {
         try await assertNativePinnedToBottom("after the frame grew back")
     }
 
+    /// Reopening a session paints the cached rows, then the fresh tail brings
+    /// the reply that arrived while the reader was away. The view updates in
+    /// this order (`updateUIView`): the facts land while the cached rows are
+    /// still on screen, and the reply renders after them. The reader opens at
+    /// the message they sent, not at the end of the reply.
+    func testReplyThatArrivedWhileAwayOpensAtItsTurnStart() async throws {
+        let sessionId = "return-\(UUID().uuidString)"
+        defer { ReadingMemoryStore.shared.forget(sessionId: sessionId) }
+        let sentAt = "2026-05-02T20:10:00Z"
+        let seen = try XCTUnwrap(ISO8601DateFormatter().date(from: sentAt)).timeIntervalSince1970 * 1000
+        ReadingMemoryStore.shared.remember(
+            sessionId: sessionId,
+            json: "{\"atBottom\":true,\"seenThrough\":\(Int(seen)),\"rowId\":null,\"rowOffset\":0}"
+        )
+        var cached = (1...12).map { index in
+            projectionItem(makeAssistantEvent(id: index, content: "Earlier reply \(index) with enough text to wrap over several lines and overflow the viewport."), sessionId)
+        }
+        cached.append(projectionItem(makeAssistantEvent(id: 20, role: "user", content: "SENT_TOKEN", timestamp: sentAt), sessionId))
+        let reply = Array(repeating: "A paragraph of the unread reply.", count: 40).joined(separator: "\n\n")
+        let fresh = cached + [
+            projectionItem(makeAssistantEvent(id: 21, content: reply, timestamp: "2026-05-02T20:12:00Z"), sessionId)
+        ]
+
+        let coordinator = attachNativeViewportHook()
+        coordinator.isLoaded = true
+        update(coordinator, sessionId: sessionId, items: cached, revision: 1, factsLoaded: false)
+        try await waitForRows(13)
+        try await assertNativePinnedToBottom("cached rows")
+
+        update(coordinator, sessionId: sessionId, items: fresh, revision: 2, factsLoaded: true)
+        try await waitForRows(14)
+        try await settle()
+        let top = try await number(
+            "[...document.querySelectorAll('.row.message.user')].find(n => n.textContent.includes('SENT_TOKEN')).getBoundingClientRect().top"
+        )
+        XCTAssertEqual(top, 12, accuracy: 2, "the reader must open at the message that started the unread turn")
+        XCTAssertFalse(coordinator.isStickingToBottomForTesting)
+    }
+
+    /// The calls `updateUIView` makes, in its order.
+    private func update(
+        _ coordinator: WebTranscriptView.Coordinator,
+        sessionId: String,
+        items: [SessionProjectionItem],
+        revision: UInt64,
+        factsLoaded: Bool
+    ) {
+        coordinator.configureReadingSession(
+            sessionId: sessionId,
+            unread: false,
+            activityState: "quiescent",
+            activeCallCount: 0,
+            factsLoaded: factsLoaded,
+            contentRevision: revision
+        )
+        coordinator.applyLateReturnContextIfNeeded(to: webView)
+        coordinator.send(
+            contentIdentity: .init(serverURL: "", revision: revision, transcriptReadThrough: nil, retryRevision: 0),
+            preparationInput: .init(
+                serverURL: nil, projectionItems: items, subagents: [], submittedInputs: [], errorMessage: nil,
+                contentRevision: revision, transcriptReadThrough: nil, retryRevision: 0,
+                sourceRevision: nil, sourceOperation: nil
+            ),
+            to: webView,
+            diagnosticsEnabled: false,
+            onNearTop: nil, onNeedsMoreHistory: nil, onDiagnostics: nil,
+            onLifecycle: nil, onFrameFailed: nil, onFrameRendered: nil
+        )
+    }
+
+    private func waitForRows(_ count: Int) async throws {
+        let deadline = ContinuousClock().now.advanced(by: Self.webKitCeiling)
+        while ContinuousClock().now < deadline {
+            if try await number("document.querySelectorAll('.row.message').length") == Double(count) { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("Timed out waiting for \(count) message rows")
+    }
+
+    private func projectionItem(_ event: SessionEvent, _ sessionId: String) -> SessionProjectionItem {
+        SessionProjectionItem(
+            kind: "event", sessionId: sessionId, timestamp: event.timestamp, event: event,
+            continuedFromSessionId: nil, continuationKind: nil, originLabel: nil,
+            parentOriginLabel: nil, parentContinuationKind: nil, branchedFromEventId: nil
+        )
+    }
+
     /// Wire the production `layoutSubviews` hook to a real coordinator.
     @discardableResult
     private func attachNativeViewportHook() -> WebTranscriptView.Coordinator {
@@ -423,17 +510,22 @@ final class WebTranscriptScrollPinningTests: XCTestCase, WKNavigationDelegate {
         return (value as? NSNumber)?.doubleValue ?? .nan
     }
 
-    private func makeAssistantEvent(id: Int, content: String) -> SessionEvent {
+    private func makeAssistantEvent(
+        id: Int,
+        role: String = "assistant",
+        content: String,
+        timestamp: String = "2026-05-02T20:00:00Z"
+    ) -> SessionEvent {
         SessionEvent(
             id: id,
-            role: "assistant",
+            role: role,
             contentText: content,
             toolName: nil,
             toolInputJSON: nil,
             toolOutputText: nil,
             toolCallId: nil,
             toolCallState: nil,
-            timestamp: "2026-05-02T20:00:00Z",
+            timestamp: timestamp,
             inActiveContext: true,
             isHeadBranch: true,
             inputOrigin: nil

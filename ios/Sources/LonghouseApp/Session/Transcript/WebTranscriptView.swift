@@ -231,7 +231,8 @@ struct WebTranscriptView: UIViewRepresentable {
             unread: sessionUnread,
             activityState: sessionActivityState,
             activeCallCount: sessionActiveCallCount,
-            factsLoaded: sessionFactsLoaded
+            factsLoaded: sessionFactsLoaded,
+            contentRevision: contentRevision
         )
         context.coordinator.followBottom(revision: followRevision)
         context.coordinator.applyLateReturnContextIfNeeded(to: webView)
