@@ -788,6 +788,8 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
             return "A very long session title that must stay inside the navigation bar"
         case "helm-channel-reconcile":
             return "Helm Send Reconciliation"
+        case "image-paste":
+            return "Image Paste"
         case "background-tasks":
             return "Background Tasks"
         case "background-tasks-sheet":
@@ -870,7 +872,7 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
                 defaultInputIntent: "auto",
                 composerPlaceholder: composerPlaceholder,
                 composerDisabledReason: nil,
-                attachImages: false
+                attachImages: title == titleForFixture("image-paste")
             ),
             runtimeDisplay: SessionRuntimeDisplay(
                 truthTier: "live",

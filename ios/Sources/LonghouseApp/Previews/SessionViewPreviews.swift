@@ -259,7 +259,7 @@ private struct SessionScreenPreview: View {
     var modelChip: ModelChipDisplay? = nil
     var failedRunLabel: String? = nil
     @State private var text: String
-    @FocusState private var composerFocused: Bool
+    @State private var composerFocused = false
 
     init(
         detail: SessionDetail,

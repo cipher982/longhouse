@@ -35,7 +35,7 @@ struct SessionView: View {
     /// Set when the picker opened from the failed-run row: a pick also puts
     /// the last message back in an empty composer.
     @State private var modelPickerRefillsLastMessage = false
-    @FocusState private var composerFocused: Bool
+    @State private var composerFocused = false
     @StateObject private var attachmentStore = ComposerAttachmentStore()
     @State private var pickerSelection: [PhotosPickerItem] = []
     private struct HandoffSheetRequest: Identifiable {
@@ -60,9 +60,6 @@ struct SessionView: View {
     @State private var isLoadingPickerItems: Bool = false
     /// The tray image open full screen, if any.
     @State private var previewingAttachment: ComposerAttachment?
-    /// Whether the system clipboard holds an image. Checking does not trigger
-    /// the paste-permission prompt; only reading the image does.
-    @State private var clipboardHasImages: Bool = UIPasteboard.general.hasImages
     @State private var dismissedRecapKey: String?
     init(
         sessionId: String,
@@ -1048,23 +1045,13 @@ struct SessionView: View {
         }
     }
 
-    /// Attaches the clipboard's images through the same compression path as
-    /// the photo picker. Reading them shows the system paste prompt.
-    private func pasteClipboardImages() {
-        let slots = attachmentStore.slotsLeft
-        guard slots > 0 else {
-            attachmentStore.errorMessage = "Max \(ComposerAttachmentLimits.maxAttachments) attachments."
-            return
-        }
-        let images = UIPasteboard.general.images ?? []
-        let raw = images.prefix(slots).compactMap { image -> (filename: String, data: Data)? in
-            guard let data = image.pngData() else { return nil }
-            return (filename: "pasted-\(UUID().uuidString).png", data: data)
-        }
-        guard !raw.isEmpty else {
+    /// Images pasted into the text box go the photo picker's way.
+    private func attachPastedImages(_ images: [Data]) {
+        guard !images.isEmpty else {
             attachmentStore.errorMessage = "Could not read the image on the clipboard."
             return
         }
+        let raw = images.map { (filename: "pasted-\(UUID().uuidString).png", data: $0) }
         Task { await attachmentStore.ingest(rawImages: raw) }
     }
 
@@ -1074,6 +1061,7 @@ struct SessionView: View {
             detail: detail,
             text: $composerText,
             focused: $composerFocused,
+            onPasteImages: detail.attachImagesEnabled ? { attachPastedImages($0) } : nil,
             modelChip: composerModelChip,
             onModelTap: {
                 modelPickerRefillsLastMessage = false
@@ -1168,20 +1156,12 @@ struct SessionView: View {
                     isProcessing: attachmentStore.isProcessing || isLoadingPickerItems,
                     isSending: viewModel.isSending || viewModel.isContinuing,
                     onAttach: { isShowingPhotoPicker = true },
-                    onPasteImage: clipboardHasImages ? { pasteClipboardImages() } : nil,
                     stopLabel: menu.stopLabel,
                     onArmStop: menu.armStop
                 )
             },
             attachmentTray: { attachmentTray }
         )
-        .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in
-            clipboardHasImages = UIPasteboard.general.hasImages
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            // Copying a screenshot in another app does not post changedNotification here.
-            clipboardHasImages = UIPasteboard.general.hasImages
-        }
         .fullScreenCover(item: $previewingAttachment) { item in
             if let image = item.thumbnail {
                 AttachmentPreview(image: image)

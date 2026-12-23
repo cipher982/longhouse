@@ -93,7 +93,7 @@ final class HTTPOutboxUITests: XCTestCase {
         let transcript = app.descendants(matching: .any)["session-chat-transcript"]
         XCTAssertTrue(transcript.waitToExist(timeout: Self.timeout), "headless app did not open the real session transcript")
 
-        let composer = app.textFields["session-chat-composer"]
+        let composer = app.textViews["session-chat-composer"]
         let actions = app.buttons["session-chat-compose-actions"]
         XCTAssertTrue(composer.waitToExist(timeout: Self.timeout), "real composer did not load")
         XCTAssertTrue(actions.waitToExist(timeout: Self.timeout), "real composer action menu did not load")

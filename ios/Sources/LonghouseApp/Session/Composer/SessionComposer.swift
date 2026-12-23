@@ -132,9 +132,6 @@ struct SessionComposerActionMenu: View {
     let isProcessing: Bool
     let isSending: Bool
     let onAttach: () -> Void
-    /// Set when the clipboard holds an image. The composer's text field only
-    /// pastes text, so a copied screenshot is attached from here instead.
-    var onPasteImage: (() -> Void)? = nil
     var stopLabel: String? = nil
     var onArmStop: (() -> Void)? = nil
 
@@ -164,14 +161,6 @@ struct SessionComposerActionMenu: View {
             }
             .disabled(!canAttachImages)
             .accessibilityIdentifier(canAttachImages ? "session-chat-attach" : "session-chat-attach-unavailable")
-
-            if let onPasteImage {
-                Button(action: onPasteImage) {
-                    Label("Paste image", systemImage: "doc.on.clipboard")
-                }
-                .disabled(!canAttachImages)
-                .accessibilityIdentifier("session-chat-paste-image")
-            }
 
             if let stopLabel, let onArmStop {
                 Button(role: .destructive, action: onArmStop) {
@@ -214,7 +203,9 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
     let failedRunLabel: String?
     let onTryAnotherModel: () -> Void
     @Binding var text: String
-    @FocusState.Binding var focused: Bool
+    @Binding var focused: Bool
+    /// Images pasted into the text box; nil when this session takes none.
+    let onPasteImages: (([Data]) -> Void)?
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -273,7 +264,8 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
     init(
         detail: SessionDetail,
         text: Binding<String>,
-        focused: FocusState<Bool>.Binding,
+        focused: Binding<Bool>,
+        onPasteImages: (([Data]) -> Void)? = nil,
         modelChip: ModelChipDisplay? = nil,
         onModelTap: @escaping () -> Void = {},
         failedRunLabel: String? = nil,
@@ -322,6 +314,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
         self.onTryAnotherModel = onTryAnotherModel
         _text = text
         _focused = focused
+        self.onPasteImages = onPasteImages
         self.failedInputCount = failedInputCount
         self.queuedInputCount = queuedInputCount
         self.queuedElsewhereCount = queuedElsewhereCount
@@ -616,39 +609,39 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
     }
 
     private var draftEditor: some View {
-        TextField(SessionComposerControlState.placeholder(for: detail, asOf: evidenceNow), text: $text, axis: .vertical)
-            .lineLimit(1...(typeSize.isAccessibilitySize ? 3 : 6))
-            .focused($focused)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity)
-            .background(Ember.well, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(Ember.hairline, lineWidth: 0.75)
-            }
-            .accessibilityIdentifier("session-chat-composer")
+        ComposerTextView(
+            text: $text,
+            isFocused: $focused,
+            placeholder: SessionComposerControlState.placeholder(for: detail, asOf: evidenceNow),
+            maxLines: typeSize.isAccessibilitySize ? 3 : 6,
+            onPasteImages: onPasteImages,
             // Hardware keyboard only: Return sends (Shift-Return keeps the
             // newline), Tab follows up after the running turn ends.
-            .onKeyPress(keys: [.return], phases: .down) { press in
+            onReturn: {
                 let isRelocated = selectedContinuationTarget != nil || selectedContinuationTargetId != nil
-                guard !press.modifiers.contains(.shift) else { return .ignored }
                 if isRelocated {
-                    guard selectedContinuationTarget != nil else { return .ignored }
+                    guard selectedContinuationTarget != nil else { return false }
                 } else {
-                    guard detail.canSendLive, detail.activePauseRequest == nil else { return .ignored }
+                    guard detail.canSendLive, detail.activePauseRequest == nil else { return false }
                 }
                 triggerSend(intent: nil)
-                return .handled
-            }
-            .onKeyPress(keys: [.tab], phases: .down) { _ in
+                return true
+            },
+            onTab: {
                 guard selectedContinuationTarget == nil,
                       selectedContinuationTargetId == nil,
                       detail.activePauseRequest == nil,
-                      SessionComposerControlState.showsSecondaryFollowUpAction(for: detail, asOf: evidenceNow) else { return .ignored }
+                      SessionComposerControlState.showsSecondaryFollowUpAction(for: detail, asOf: evidenceNow) else { return false }
                 Task { await onSend(SessionComposerControlState.followUpIntent) }
-                return .handled
+                return true
             }
+        )
+        .frame(maxWidth: .infinity)
+        .background(Ember.well, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(Ember.hairline, lineWidth: 0.75)
+        }
     }
 
     @ViewBuilder

@@ -1,5 +1,6 @@
 import CoreGraphics
 import ImageIO
+import UIKit
 import XCTest
 
 /// What every session chat UI test shares: launching a fixture, waits and layout assertions.
@@ -756,9 +757,37 @@ final class SessionChatComposerUITests: SessionChatUITestCase {
         attachScreenshot(app, named: "compose-actions-images-unavailable")
     }
 
+    /// A copied image pastes into the text box by a long press, as in Messages, and the
+    /// "+" menu has no paste item of its own.
+    func testLongPressPastesACopiedImageIntoTheTray() {
+        let app = launchChatFixture(name: "image-paste", eventCount: 3)
+        let composer = app.textViews["session-chat-composer"]
+        XCTAssertTrue(composer.waitToExist(timeout: Self.webTranscriptTimeout))
+        UIPasteboard.general.image = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 40)).image { context in
+            UIColor.orange.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 40, height: 40))
+        }
+
+        app.buttons["session-chat-compose-actions"].tap()
+        XCTAssertTrue(app.buttons["session-chat-attach"].waitToExist(timeout: Self.patient(5)))
+        XCTAssertFalse(app.buttons["Paste image"].exists)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+
+        focusComposer(composer, in: app)
+        composer.press(forDuration: 1.2)
+        let paste = app.menuItems["Paste"]
+        XCTAssertTrue(paste.waitToExist(timeout: Self.patient(5)), "a long press offers no Paste for an image")
+        attachScreenshot(app, named: "composer-image-paste-menu")
+        paste.tap()
+
+        XCTAssertTrue(app.buttons["session-chat-attachment-thumb"].waitToExist(timeout: Self.patient(8)))
+        XCTAssertTrue(app.buttons["session-chat-send"].isEnabled)
+        attachScreenshot(app, named: "composer-image-pasted")
+    }
+
     func testSendShowsOptimisticMessageImmediatelyAndClearsComposer() {
         let app = launchChatFixture(eventCount: 40)
-        let composer = app.textFields["session-chat-composer"]
+        let composer = app.textViews["session-chat-composer"]
         let sendButton = app.buttons["session-chat-send"]
         let message = "ui harness immediate reveal"
 
@@ -773,7 +802,7 @@ final class SessionChatComposerUITests: SessionChatUITestCase {
 
     func testConsoleReplyReplacesOptimisticBubbleWithoutDuplicateWorkingRow() {
         let app = launchChatFixture(name: "console-reconcile", eventCount: 0)
-        let composer = app.textFields["session-chat-composer"]
+        let composer = app.textViews["session-chat-composer"]
         let sendButton = app.buttons["session-chat-send"]
         let message = "console reconciliation probe"
 
@@ -794,7 +823,7 @@ final class SessionChatComposerUITests: SessionChatUITestCase {
         // checked before the echo can replace it.
         let trigger = makeTrigger()
         let app = launchChatFixture(name: "helm-channel-reconcile", eventCount: 0, triggerPath: trigger.path)
-        let composer = app.textFields["session-chat-composer"]
+        let composer = app.textViews["session-chat-composer"]
         let sendButton = app.buttons["session-chat-send"]
         let message = "Keep the current diagnostics and inspect the changed hose."
 
@@ -829,7 +858,7 @@ final class SessionChatComposerUITests: SessionChatUITestCase {
 
         let resume = app.buttons["session-resume-button"]
         XCTAssertTrue(resume.waitToExist(timeout: Self.webTranscriptTimeout))
-        XCTAssertFalse(app.textFields["session-chat-composer"].exists)
+        XCTAssertFalse(app.textViews["session-chat-composer"].exists)
         attachScreenshot(app, named: "ended-codex-helm-footer")
 
         resume.tap()
@@ -838,7 +867,7 @@ final class SessionChatComposerUITests: SessionChatUITestCase {
         attachScreenshot(app, named: "ended-codex-helm-resume-handoff")
 
         app.buttons["Done"].tap()
-        XCTAssertFalse(app.textFields["session-chat-composer"].exists)
+        XCTAssertFalse(app.textViews["session-chat-composer"].exists)
         // The ended footer is a strip; the branch prompt opens in a sheet.
         XCTAssertFalse(app.textFields["session-branch-input"].exists)
         let openBranch = app.buttons["session-branch-open"]
@@ -852,7 +881,7 @@ final class SessionChatComposerUITests: SessionChatUITestCase {
         app.buttons["session-branch-button"].tap()
 
         XCTAssertTrue(app.navigationBars["Codex Helm branch"].waitToExist(timeout: Self.webTranscriptTimeout))
-        XCTAssertTrue(app.textFields["session-chat-composer"].waitToExist(timeout: Self.webTranscriptTimeout))
+        XCTAssertTrue(app.textViews["session-chat-composer"].waitToExist(timeout: Self.webTranscriptTimeout))
         XCTAssertTrue(transcriptElement(app).waitToExist(timeout: Self.patient(8)))
         attachScreenshot(app, named: "ended-codex-helm-child")
     }
@@ -863,7 +892,7 @@ final class SessionChatComposerUITests: SessionChatUITestCase {
 final class SessionChatPinningUITests: SessionChatUITestCase {
     func testKeyboardFocusKeepsLatestTranscriptMessageVisible() {
         let app = launchChatFixture(eventCount: 40)
-        let composer = app.textFields["session-chat-composer"]
+        let composer = app.textViews["session-chat-composer"]
         let currentLastMessage = app.staticTexts["Assistant fixture message 39: streaming-style response with enough body to exercise row layout."]
 
         XCTAssertTrue(currentLastMessage.waitToExist(timeout: Self.webTranscriptTimeout))
@@ -909,7 +938,7 @@ final class SessionChatPinningUITests: SessionChatUITestCase {
     func testAssistantUpdateWithKeyboardOpenKeepsPinnedTranscriptAtBottom() {
         let trigger = makeTrigger()
         let app = launchChatFixture(name: "assistant-update-keyboard", eventCount: 40, triggerPath: trigger.path)
-        let composer = app.textFields["session-chat-composer"]
+        let composer = app.textViews["session-chat-composer"]
         let liveUpdate = app.staticTexts["Assistant fixture keyboard update at bottom."]
 
         focusComposer(composer, in: app)
@@ -925,7 +954,7 @@ final class SessionChatPinningUITests: SessionChatUITestCase {
     func testAssistantStreamingWithKeyboardOpenKeepsPinnedTranscriptAtBottom() {
         let trigger = makeTrigger()
         let app = launchChatFixture(name: "assistant-stream-keyboard", eventCount: 40, triggerPath: trigger.path)
-        let composer = app.textFields["session-chat-composer"]
+        let composer = app.textViews["session-chat-composer"]
         let finalChunk = app.staticTexts["Assistant fixture streaming update at bottom."]
 
         focusComposer(composer, in: app)
