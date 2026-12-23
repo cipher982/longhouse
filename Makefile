@@ -1418,7 +1418,7 @@ release-watch: ## Follow a Cut Release run once a minute until it ends (RUN=<run
 # Tools
 # ---------------------------------------------------------------------------
 ui-capture: ## Render a web page to PNG (PAGE=, SCENE=, ACTION="click:<sel>;press:<key>"); fixture scenes need nothing running, Vite is started and stopped for you
-	@bunx tsx scripts/ui/ui-capture.ts $(PAGE) $(if $(SCENE),--scene=$(SCENE),) $(if $(VIEWPORT),--viewport=$(VIEWPORT),) $(if $(OUTPUT),--output=$(OUTPUT),) $(if $(ALL),--all,) $(if $(NO_TRACE),--no-trace,) $(if $(PROBE),--probe=$(PROBE),) $(if $(WHEEL_MAP),--wheel-map,) $(if $(CSS_VARIANT),--css-variant=$(CSS_VARIANT),) $(if $(ACTION),--action="$(ACTION)",)
+	@bun scripts/ui/ui-capture.ts $(PAGE) $(if $(SCENE),--scene=$(SCENE),) $(if $(VIEWPORT),--viewport=$(VIEWPORT),) $(if $(OUTPUT),--output=$(OUTPUT),) $(if $(ALL),--all,) $(if $(NO_TRACE),--no-trace,) $(if $(PROBE),--probe=$(PROBE),) $(if $(WHEEL_MAP),--wheel-map,) $(if $(CSS_VARIANT),--css-variant=$(CSS_VARIANT),) $(if $(ACTION),--action="$(ACTION)",)
 
 ios-transcript-stability: ## @internal Replay content changes against the iOS transcript document in WebKit; fail when the row being read moves (ONLY=a,b DARK=1 OUT=dir)
 	@$(MAKE) --no-print-directory ensure-js-deps
