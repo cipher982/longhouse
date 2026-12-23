@@ -25,8 +25,9 @@ struct ProcStat {
     comm: String,
     state: char,
     ppid: u32,
+    /// Signed, like `session`: a task being reaped prints -1 for both.
     pgrp: i32,
-    session: u32,
+    session: i32,
     tty_nr: i64,
     tpgid: i32,
     priority: i64,
@@ -318,7 +319,7 @@ fn process_stat(stat: &ProcStat) -> String {
     if stat.nice > 0 {
         value.push('N');
     }
-    if stat.pid == stat.session {
+    if u32::try_from(stat.session) == Ok(stat.pid) {
         value.push('s');
     }
     if stat.thread_count > 1 {
@@ -644,6 +645,27 @@ mod tests {
         })
         .is_none());
         assert!(!visited);
+    }
+
+    #[test]
+    fn a_process_being_reaped_does_not_blank_the_process_table() {
+        // `do_task_stat` prints pgrp and session as -1 for a task it can no
+        // longer lock. One such row must not make the whole walk unknown.
+        let temporary = tempfile::tempdir().unwrap();
+        let process = temporary.path().join("4242");
+        fs::create_dir(&process).unwrap();
+        fs::write(
+            process.join("stat"),
+            "4242 (sleep) X 0 -1 -1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 12345 0 0",
+        )
+        .unwrap();
+        let mut seen = Vec::new();
+        let walked = walk_processes_at(temporary.path(), true, |pid, stat, _, _| {
+            seen.push((pid, stat.pgrp));
+            Some(())
+        });
+        assert!(walked.is_some());
+        assert_eq!(seen, [(4242, -1)]);
     }
 
     #[test]
