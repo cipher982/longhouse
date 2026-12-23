@@ -1,6 +1,6 @@
 [project]
 name = "longhouse"
-version = "0.1.113"
+version = "0.1.114"
 description = "Python development, QA, and contract tooling for Longhouse."
 # Guards against accidentally uploading this local QA package to public PyPI.
 classifiers = ["Private :: Do Not Upload"]
