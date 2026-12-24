@@ -145,7 +145,26 @@ struct SessionModelsTests {
             runtimeDisplay: runtimeDisplay(activityRecency: "stale")
         )
 
-        #expect(summary.identitySubtitle == "Codex · zerg · clifford")
+        #expect(summary.identitySubtitle == "zerg · clifford")
+    }
+
+    /// The open session's title carries the place and the context in use. Crons take the
+    /// context's place when there is none, and a rate limit shows only when it is close.
+    @Test
+    func titleNamesThePlaceAndFallsBackToCrons() {
+        var detail = ChatUITestWorkspaceClient.makeDetail(
+            sessionID: "s", events: [], title: ChatUITestWorkspaceClient.titleForFixture("claude-fidelity")
+        )
+        #expect(detail.identitySubtitle == "control-plane · cinder")
+        #expect(detail.usageLatest?.contextPercent == 13)
+        #expect(detail.usageLatest?.highestPressingLimit == "5h 84%")
+
+        detail.usageLatest = SessionUsageLatest(
+            label: "Opus", rateLimits: [SessionRateLimit(kind: "5h", percentUsed: 74, resetsAt: nil)]
+        )
+        #expect(detail.identitySubtitle == "control-plane · cinder · 1 cron")
+        #expect(detail.usageLatest?.contextPercent == nil)
+        #expect(detail.usageLatest?.highestPressingLimit == nil)
     }
     @Test
     func timelineStaleAnnotationFollowsServerStatusTone() {

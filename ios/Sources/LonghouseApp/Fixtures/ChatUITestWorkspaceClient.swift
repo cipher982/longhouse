@@ -21,6 +21,7 @@ struct ChatUITestFixture: Sendable {
 
     var usesRealtimeStream: Bool {
         name.hasPrefix("assistant-stream") || name == "console-reconcile" || name.hasPrefix("claude-fidelity")
+            || name.hasPrefix(ChatUITestWorkspaceClient.consoleToolbarName)
             || name == ChatUITestWorkspaceClient.pagingFloodName || name.hasPrefix("marketing-")
     }
 }
@@ -29,6 +30,17 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
     let sessionID: String
     private let fixtureName: String
     static let endedCodexHelmChildID = "ui-test-codex-helm-child"
+    /// A Console session with a model, a second machine and another agent to choose. The
+    /// suffix picks its state: working, `-idle`, `-question` or `-background`.
+    static let consoleToolbarName = "console-toolbar"
+    static let consoleToolbarModels = MachineModelCatalog(deviceId: "studio", providers: [
+        MachineProviderModels(provider: "claude", configuredDefault: nil, models: [
+            MachineModel(
+                model: "claude-opus-5-6", label: "Opus 5.6", source: .machine, deviceId: "studio",
+                efforts: ["low", "medium", "high"], defaultEffort: "medium"
+            ),
+        ]),
+    ])
     private var nextEventID = 1
     private var events: [SessionEvent]
     private var realtimeContinuation: AsyncStream<SessionWorkspaceStream.Event>.Continuation?
@@ -115,6 +127,25 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
         }
         events = seedEvents.map { $0.withFixtureCallText() }
         nextEventID = (seedEvents.compactMap(\.legacyNumericId).max() ?? 0) + 1
+    }
+
+    func sessionContinuationTargets(id: String) async throws -> SessionContinuationTargetsResponse {
+        guard fixtureName.hasPrefix(Self.consoleToolbarName) else {
+            return SessionContinuationTargetsResponse(
+                provider: "", originDeviceId: nil, originMachineName: nil, targets: []
+            )
+        }
+        func target(_ id: String, origin: Bool) -> SessionContinuationTarget {
+            SessionContinuationTarget(
+                deviceId: id, machineName: id, online: true, isOrigin: origin,
+                mechanism: "native_fork", defaultCwd: "/Users/example/git/zerg", workspaces: [],
+                providerAvailable: true, otherProviders: origin ? ["codex"] : nil, unavailableReason: nil
+            )
+        }
+        return SessionContinuationTargetsResponse(
+            provider: "claude", originDeviceId: "studio", originMachineName: "studio",
+            targets: [target("studio", origin: true), target("laptop", origin: false)]
+        )
     }
 
     func sessionDetail(id: String) async throws -> SessionDetail {
@@ -790,6 +821,14 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
             return "Helm Send Reconciliation"
         case "image-paste":
             return "Image Paste"
+        case "console-toolbar":
+            return "Fix iOS chat scroll position on load"
+        case "console-toolbar-idle":
+            return "Fix iOS chat scroll position (idle)"
+        case "console-toolbar-background":
+            return "Fix iOS chat scroll position (background)"
+        case "console-toolbar-question":
+            return "Fix iOS chat scroll position (question)"
         case "background-tasks":
             return "Background Tasks"
         case "background-tasks-sheet":
@@ -837,11 +876,14 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
         let isEndedCodexHelm = title == titleForFixture("ended-codex-helm")
         let isHelmChannelReconcile = title == titleForFixture("helm-channel-reconcile")
         let isClaudeFidelity = title == titleForFixture("claude-fidelity")
+        let isConsoleToolbar = title.hasPrefix("Fix iOS chat scroll position")
+        let isConsoleQuestion = title == titleForFixture("console-toolbar-question")
+        let isConsoleWorking = title == titleForFixture("console-toolbar")
         let isTimelineDelegation = title.contains("Background Tasks (timeline)")
         let isAttentionDelegation = title == titleForFixture("background-tasks-attention")
         let isBackgroundCompletionReceipts = title == titleForFixture("background-completion-receipts")
-        let isWorkingSession = isHelmChannelReconcile || isClaudeFidelity || ((isInventory || isCheckout) && events.count == 4)
-        let composerPlaceholder = isMarketing
+        let isWorkingSession = isHelmChannelReconcile || isClaudeFidelity || isConsoleWorking || ((isInventory || isCheckout) && events.count == 4)
+        let composerPlaceholder = isMarketing || (isConsoleToolbar && !isConsoleWorking)
             ? "Message"
             : "Steer this turn"
         let idleDetail = isWorkingSession
@@ -852,8 +894,8 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
         var detail = SessionDetail(
             id: sessionID,
             title: title,
-            provider: (isInventory || isCheckout || isWorkingSession || title == titleForFixture("narration")) ? "claude" : "codex",
-            project: isInventory ? "demo-repo" : (isCheckout ? "shop-api" : (isClaudeFidelity ? "control-plane" : "longhouse")),
+            provider: (isInventory || isCheckout || isWorkingSession || isConsoleToolbar || title == titleForFixture("narration")) ? "claude" : "codex",
+            project: isInventory ? "demo-repo" : (isCheckout ? "shop-api" : (isClaudeFidelity ? "control-plane" : (isConsoleToolbar ? "zerg" : "longhouse"))),
             cwd: isClaudeFidelity ? "/Users/davidrose/git/zerg/control-plane" : "/Users/example/git/zerg/longhouse",
             gitBranch: "main",
             summary: title,
@@ -894,13 +936,14 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
                 activityRecency: isEndedCodexHelm ? "historical" : "live",
                 lifecycle: isEndedCodexHelm ? "ended" : "open",
                 hostState: "online",
-                terminalReason: isEndedCodexHelm ? "provider_exit" : nil
+                terminalReason: isEndedCodexHelm ? "provider_exit" : nil,
+                pauseRequest: isConsoleQuestion ? Self.consoleQuestion(sessionID: sessionID) : nil
             ),
             stateFacts: DefaultUnknownSessionStateFacts(
                 wrappedValue: SessionStateFacts(
                     contractVersion: 1,
                     presentationPolicyVersion: 1,
-                    mode: "helm",
+                    mode: isConsoleToolbar ? "console" : "helm",
                     dispositionState: "open",
                     dispositionCloseReason: nil,
                     launchState: nil,
@@ -909,8 +952,8 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
                     activityRawKind: nil,
                     activityTool: isClaudeFidelity ? "Bash" : nil,
                     activitySource: nil,
-                    activityObservedAt: isClaudeFidelity ? Self.claudeFidelityTimestamp(secondsAgo: 2) : nil,
-                    activityValidUntil: isTimelineDelegation ? "2000-01-01T00:00:00Z" : (isClaudeFidelity ? Self.claudeFidelityTimestamp(secondsAgo: -3600) : nil),
+                    activityObservedAt: isConsoleWorking ? Self.claudeFidelityTimestamp(secondsAgo: 0) : isClaudeFidelity ? Self.claudeFidelityTimestamp(secondsAgo: 2) : nil,
+                    activityValidUntil: isTimelineDelegation ? "2000-01-01T00:00:00Z" : (isClaudeFidelity || isConsoleWorking ? Self.claudeFidelityTimestamp(secondsAgo: -3600) : nil),
                     controlOwnership: "owned",
                     controlConnection: "connected",
                     workingSet: "open",
@@ -921,18 +964,21 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
                     sendInput: isEndedCodexHelm
                         ? SessionStateAction(state: "unavailable", reason: "run_ended")
                         : available,
-                    interrupt: available,
+                    interrupt: isConsoleToolbar && !isConsoleWorking ? unavailable : available,
                     terminate: available,
                     reattach: unavailable,
                     resume: isEndedCodexHelm ? available : unavailable,
                     branch: isEndedCodexHelm ? available : unavailable,
-                    pendingInteractionKind: isAttentionDelegation ? "question" : nil,
-                    pendingInteractionCanRespond: isAttentionDelegation ? true : nil,
+                    pendingInteractionKind: isAttentionDelegation || isConsoleQuestion ? "question" : nil,
+                    pendingInteractionCanRespond: isAttentionDelegation || isConsoleQuestion ? true : nil,
                     transcriptConvergence: "current",
-                    primary: SessionStateLabel(
-                        key: isEndedCodexHelm ? "ended" : (isAttentionDelegation ? "needs_answer" : (isTimelineDelegation ? "delegated_work" : (isClaudeFidelity ? "running_tool" : (isWorkingSession ? "thinking" : "idle")))),
-                        label: isEndedCodexHelm ? "Ended" : (isAttentionDelegation ? "Needs your answer" : (isTimelineDelegation ? "Background · 1 agent · 1 command" : (isClaudeFidelity ? "Using Bash" : (isWorkingSession ? "Thinking" : "Idle")))),
-                        tone: isEndedCodexHelm ? "quiet" : (isAttentionDelegation ? "blocked" : (isTimelineDelegation ? "active" : (isClaudeFidelity ? "running" : (isWorkingSession ? "thinking" : "idle")))),
+                    primary: title == titleForFixture("console-toolbar-background") ? SessionStateLabel(
+                        key: "delegated_work", label: "Waiting on 5 commands", tone: "active",
+                        observedAt: Self.claudeFidelityTimestamp(secondsAgo: 2)
+                    ) : SessionStateLabel(
+                        key: isEndedCodexHelm ? "ended" : (isAttentionDelegation || isConsoleQuestion ? "needs_answer" : (isTimelineDelegation ? "delegated_work" : (isClaudeFidelity ? "running_tool" : (isWorkingSession ? "thinking" : "idle")))),
+                        label: isEndedCodexHelm ? "Ended" : (isAttentionDelegation || isConsoleQuestion ? "Needs your answer" : (isTimelineDelegation ? "Background · 1 agent · 1 command" : (isClaudeFidelity ? "Using Bash" : (isWorkingSession ? "Thinking" : "Idle")))),
+                        tone: isEndedCodexHelm ? "quiet" : (isAttentionDelegation || isConsoleQuestion ? "blocked" : (isTimelineDelegation ? "active" : (isClaudeFidelity ? "running" : (isWorkingSession ? "thinking" : "idle")))),
                         observedAt: isClaudeFidelity ? Self.claudeFidelityTimestamp(secondsAgo: 2) : nil
                     ),
                     access: SessionStateLabel(key: "live_control", label: "Live control", tone: "live", observedAt: nil),
@@ -940,8 +986,29 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
                     commitSeq: nil
                 ).withMirroredSignal()
             ),
-            deviceId: isEndedCodexHelm ? "cinder" : (isClaudeFidelity ? "cinder" : nil)
+            deviceId: isConsoleToolbar ? "studio" : (isEndedCodexHelm ? "cinder" : (isClaudeFidelity ? "cinder" : nil))
         )
+        if isConsoleToolbar {
+            detail.selectedModel = "claude-opus-5-6"
+            detail.selectedEffort = "medium"
+            detail.usageLatest = SessionUsageLatest(
+                label: "Opus 5.6", model: "claude-opus-5-6", effort: "medium",
+                contextTokens: 230_000, contextWindow: 1_000_000, usedPercent: 23, costUsd: 4.12
+            )
+            if title == titleForFixture("console-toolbar-background") {
+                let until = Self.claudeFidelityTimestamp(secondsAgo: -3600)
+                detail.stateFacts.delegation = SessionDelegationFacts(
+                    state: "pending", count: 5, kinds: ["shell": 5], source: "ui_fixture",
+                    observedAt: Self.claudeFidelityTimestamp(secondsAgo: 2), validUntil: until, items: nil,
+                    summary: "5 commands running"
+                )
+            }
+            if isConsoleWorking {
+                detail.stateFacts.turn = SessionTurnState(
+                    startedAt: Self.claudeFidelityTimestamp(secondsAgo: 30), activeCallCount: 1
+                )
+            }
+        }
         if isClaudeFidelity {
             detail.recap = SessionRecap(
                 text: "Auditing Claude Code fidelity: 2 subagents running, 1 monitor watching QA.",
@@ -1044,6 +1111,22 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
             )
         }
         return detail
+    }
+
+    private static func consoleQuestion(sessionID: String) -> SessionPauseRequest {
+        SessionPauseRequest(
+            id: "pause-1", sessionId: sessionID, runtimeKey: "claude:ui-test", kind: "structured_question",
+            status: "pending", provider: "claude", canRespond: true,
+            title: "Which build should go to the phone?", summary: nil, toolName: "AskUserQuestion",
+            questions: [SessionPauseQuestion(
+                id: "q1", header: "Build", question: "Which build should go to the phone?", multiSelect: false,
+                options: [
+                    SessionPauseQuestionOption(description: nil, label: "The one on main", value: nil),
+                    SessionPauseQuestionOption(description: nil, label: "This branch", value: nil),
+                ]
+            )],
+            occurredAt: nil, lastSeenAt: nil, resolvedAt: nil, expiresAt: nil
+        )
     }
 
     private static func claudeFidelityDelegation() -> SessionDelegationFacts {
@@ -1811,6 +1894,16 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
                 The transcript renderer should handle this without repeatedly re-rendering identical payloads, without blocking touch scrolling, and without snapping back to the bottom when the user has intentionally scrolled upward.
 
                 \(String(repeating: "Detailed fixture paragraph for mobile rendering, scroll anchoring, markdown layout, and text wrapping. ", count: 8))
+                """
+            }
+            if fixtureName.hasPrefix(consoleToolbarName), index == 3 {
+                return """
+                The reviews are running:
+
+                - **Scroll anchor** (`make ios-unit`, `transcript_anchor_20261223T233702_e6263cc4771ef`): the place you were reading ([task-5343.log](file:///tmp/task-5343.log))
+                - **Keyboard** (`ios-ui`): the text stays above it
+
+                I will put both results together when they return.
                 """
             }
             return "Assistant fixture message \(index): streaming-style response with enough body to exercise row layout."

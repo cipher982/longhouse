@@ -115,8 +115,7 @@ enum SessionComposerControlState {
 }
 
 /// What the composer hands its action menu. The menu owns the attachment
-/// and Stop entry points, but the composer owns the gates behind them. The
-/// model has its own chip above the input.
+/// and Stop entry points, but the composer owns the gates behind them.
 struct SessionComposerMenuContext {
     let stopLabel: String?
     /// Arms the two-step Stop in the send slot; it never stops on its own.
@@ -178,8 +177,7 @@ struct SessionComposerActionMenu: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .frame(width: 32, height: 32)
-            .contentShape(Rectangle())
+            .toolbarTarget()
         }
         .tint(Ember.textSecondary)
         // Not disabled while sending: Stop lives here too, and attach already
@@ -189,12 +187,18 @@ struct SessionComposerActionMenu: View {
     }
 }
 
+/// The text on top and one toolbar under it: +, the session's status, what the
+/// message runs on, and Send or Stop. Rows above the text appear only while they
+/// have something to say.
+///
 /// Production composer controls with injectable actions for previews. The
 /// pause card, draft/follow-up affordance, attachment tray, and send row all share
 /// the same visibility and capability decisions in every surface.
 struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
     let detail: SessionDetail
-    /// The model chip's text; nil hides the chip. Shown only where a send can
+    /// The session's status, from the dock around this composer.
+    let status: AnyView
+    /// The model's name for the toolbar; nil hides it. Shown only where a send can
     /// carry a model (Console sessions and a relocated continuation).
     let modelChip: ModelChipDisplay?
     let onModelTap: () -> Void
@@ -263,6 +267,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
 
     init(
         detail: SessionDetail,
+        status: AnyView,
         text: Binding<String>,
         focused: Binding<Bool>,
         onPasteImages: (([Data]) -> Void)? = nil,
@@ -308,6 +313,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
         @ViewBuilder attachmentTray: () -> AttachmentTray
     ) {
         self.detail = detail
+        self.status = status
         self.modelChip = modelChip
         self.onModelTap = onModelTap
         self.failedRunLabel = failedRunLabel
@@ -350,7 +356,6 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
 
     var body: some View {
         let stopLabel = SessionComposerControlState.stopActionLabel(for: detail)
-        let isRelocated = selectedContinuationTarget != nil || selectedContinuationTargetId != nil
         let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasContent = isRelocated ? hasText : (hasText || !attachmentIsEmpty)
         let inputRowVisible = isRelocated || detail.activePauseRequest == nil || focused || !text.isEmpty || !attachmentIsEmpty
@@ -361,17 +366,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
             queuedElsewhereCount: queuedElsewhereCount
         )
         VStack(alignment: .leading, spacing: 6) {
-            // One status line, most urgent first. While a pause hides the input
-            // row, Stop rides here so it stays reachable.
-            if notice != nil || (!inputRowVisible && stopLabel != nil) {
-                HStack(spacing: 8) {
-                    noticeText(notice)
-                    Spacer(minLength: 0)
-                    if !inputRowVisible, let stopLabel {
-                        stopControl(label: stopLabel)
-                    }
-                }
-            }
+            if let notice { noticeText(notice) }
 
             if let turnEndedDraft {
                 turnEndedRow(turnEndedDraft)
@@ -393,28 +388,13 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
             }
 
             let visibleModelChip = (detail.sendsViaConsole || isRelocated) ? modelChip : nil
-            let hasAgentChoices = !isRelocated && !handoffOtherProviders.isEmpty && onSelectOtherProvider != nil
-            let showMachineBar = continuationTargets.count > 1 || isRelocated || hasAgentChoices
             if inputRowVisible, visibleModelChip != nil, let failedRunLabel {
                 failedRunRow(failedRunLabel)
             }
 
-            if !inputRowVisible && showMachineBar {
-                continuationMachineBar(modelChip: nil)
-            }
+            if isRelocated { relocationRow }
 
             if inputRowVisible {
-                if showMachineBar {
-                    continuationMachineBar(modelChip: visibleModelChip)
-                } else if let visibleModelChip {
-                    HStack(spacing: 8) {
-                        ModelChip(
-                            display: visibleModelChip,
-                            action: onModelTap
-                        )
-                        Spacer(minLength: 0)
-                    }
-                }
                 if let unavailable = relocatedTargetUnavailableReason {
                     Text("\(unavailable). Pick another machine or Reset.")
                         .font(.caption)
@@ -433,33 +413,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                 if pendingApprovalConfirm {
                     headlessApprovalConfirmCard
                 }
-                let sendIsEnabled = (isRelocated
-                    ? (selectedContinuationTarget != nil)
-                    : (detail.canSendLive && detail.activePauseRequest == nil))
-                    && hasContent
-                    && !isSending
-                    && !attachmentIsProcessing
-                    && !isLoadingPickerItems
-                let menu = SessionComposerMenuContext(
-                    stopLabel: stopLabel,
-                    armStop: armStop
-                )
-                if typeSize.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: 6) {
-                        draftEditor
-                        HStack {
-                            actionMenu(menu)
-                            Spacer()
-                            actionSlot(stopLabel: stopLabel, hasContent: hasContent, sendIsEnabled: sendIsEnabled)
-                        }
-                    }
-                } else {
-                    HStack(alignment: .bottom, spacing: 8) {
-                        actionMenu(menu)
-                        draftEditor
-                        actionSlot(stopLabel: stopLabel, hasContent: hasContent, sendIsEnabled: sendIsEnabled)
-                    }
-                }
+                draftEditor
                 if let slashHint = SlashCommandSupport.evaluateComposerHint(
                     provider: detail.provider,
                     mode: detail.stateFacts.mode,
@@ -479,6 +433,12 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                     .accessibilityIdentifier("session-composer-slash-hint")
                 }
             }
+            toolbar(
+                stopLabel: stopLabel,
+                hasContent: hasContent,
+                inputVisible: inputRowVisible,
+                modelChip: inputRowVisible ? visibleModelChip : nil
+            )
         }
         .task(id: detail.stateFacts.activityValidUntil) {
             evidenceNow = Date()
@@ -560,7 +520,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
     }
 
     @ViewBuilder
-    private func noticeText(_ notice: SessionComposerControlState.StatusNotice?) -> some View {
+    private func noticeText(_ notice: SessionComposerControlState.StatusNotice) -> some View {
         switch notice {
         case .stopError:
             Text(stopErrorMessage ?? "")
@@ -579,8 +539,6 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("session-chat-queued-indicator")
-        case nil:
-            EmptyView()
         }
     }
 
@@ -618,7 +576,6 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
             // Hardware keyboard only: Return sends (Shift-Return keeps the
             // newline), Tab follows up after the running turn ends.
             onReturn: {
-                let isRelocated = selectedContinuationTarget != nil || selectedContinuationTargetId != nil
                 if isRelocated {
                     guard selectedContinuationTarget != nil else { return false }
                 } else {
@@ -637,16 +594,106 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
             }
         )
         .frame(maxWidth: .infinity)
-        .background(Ember.well, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Ember.hairline, lineWidth: 0.75)
+    }
+
+    // MARK: Toolbar
+
+    private var isRelocated: Bool {
+        selectedContinuationTarget != nil || selectedContinuationTargetId != nil
+    }
+
+    /// While a question hides the text, the row keeps the status and Stop.
+    @ViewBuilder
+    private func toolbar(
+        stopLabel: String?,
+        hasContent: Bool,
+        inputVisible: Bool,
+        modelChip: ModelChipDisplay?
+    ) -> some View {
+        let sendIsEnabled = (isRelocated
+            ? (selectedContinuationTarget != nil)
+            : (detail.canSendLive && detail.activePauseRequest == nil))
+            && hasContent
+            && !isSending
+            && !attachmentIsProcessing
+            && !isLoadingPickerItems
+        let menu = SessionComposerMenuContext(stopLabel: stopLabel, armStop: armStop)
+        // An armed Stop is a wide capsule; it takes the model's place.
+        let target = stopArmedAt == nil && !isStopping
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 10) {
+                status
+                if target { targetControl(modelChip: modelChip) }
+                HStack {
+                    if inputVisible { actionMenu(menu) }
+                    Spacer()
+                    trailingAction(stopLabel: stopLabel, hasContent: hasContent, inputVisible: inputVisible, sendIsEnabled: sendIsEnabled)
+                }
+            }
+        } else {
+            HStack(spacing: 4) {
+                if inputVisible {
+                    actionMenu(menu)
+                        // The + sits under the first letter of the text.
+                        .padding(.leading, -10)
+                }
+                status
+                Spacer(minLength: 4)
+                if target { targetControl(modelChip: modelChip) }
+                trailingAction(stopLabel: stopLabel, hasContent: hasContent, inputVisible: inputVisible, sendIsEnabled: sendIsEnabled)
+            }
+            .frame(minHeight: 34)
+            .padding(.trailing, -6)
         }
     }
 
     @ViewBuilder
+    private func trailingAction(
+        stopLabel: String?,
+        hasContent: Bool,
+        inputVisible: Bool,
+        sendIsEnabled: Bool
+    ) -> some View {
+        if inputVisible {
+            actionSlot(stopLabel: stopLabel, hasContent: hasContent, sendIsEnabled: sendIsEnabled)
+        } else if let stopLabel {
+            stopControl(label: stopLabel)
+        }
+    }
+
+    private func targetControl(modelChip: ModelChipDisplay?) -> some View {
+        SessionTargetControl(
+            provider: detail.provider,
+            model: modelChip,
+            machineName: activeMachineName,
+            machines: continuationTargets.count > 1 || isRelocated ? continuationTargets : [],
+            selectedMachineId: selectedContinuationTargetId ?? selectedContinuationTarget?.deviceId,
+            otherAgents: isRelocated || onSelectOtherProvider == nil ? [] : handoffOtherProviders,
+            onModel: onModelTap,
+            onMachine: { target in
+                if target.isOrigin || (selectedContinuationTargetId == target.deviceId && target.mechanism == "native_fork") {
+                    onSelectContinuationTarget?(target)
+                } else if target.providerAvailable {
+                    pendingMachineSwitchTargetId = target.deviceId
+                }
+            },
+            onAgent: { onSelectOtherProvider?($0) }
+        )
+        .equatable()
+    }
+
+    private var activeMachineName: String {
+        if let selectedContinuationTarget { return selectedContinuationTarget.machineName }
+        if isRelocated {
+            return selectedContinuationMachineName.isEmpty
+                ? (selectedContinuationTargetId ?? "Machine")
+                : selectedContinuationMachineName
+        }
+        return detail.targetMachineName ?? detail.deviceId ?? "Machine"
+    }
+
+    @ViewBuilder
     private func actionSlot(stopLabel: String?, hasContent: Bool, sendIsEnabled: Bool) -> some View {
-        let isRelocated = selectedContinuationTarget != nil || selectedContinuationTargetId != nil
         if !isRelocated, let stopLabel, SessionComposerControlState.sendSlotShowsStop(
             stopAvailable: true,
             hasContent: hasContent,
@@ -696,8 +743,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
             stopControlLabel(label: label)
         }
         .buttonStyle(.plain)
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
+        .toolbarTarget()
         .disabled(isStopping)
         .sensoryFeedback(.warning, trigger: stopArmTick)
         .sensoryFeedback(.impact(weight: .heavy), trigger: stopConfirmTick)
@@ -735,7 +781,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                     .foregroundStyle(Ember.flame)
             }
             .padding(.horizontal, 14)
-            .frame(height: 40)
+            .frame(height: 34)
             .background(Ember.flame.opacity(0.14), in: Capsule())
             .overlay { Capsule().strokeBorder(Ember.flame.opacity(0.55), lineWidth: 1) }
             .transition(.scale(scale: 0.9).combined(with: .opacity))
@@ -808,184 +854,66 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
         }
     }
 
-    @ViewBuilder
-    private func continuationMachineBar(modelChip: ModelChipDisplay?) -> some View {
-        let isRelocated = selectedContinuationTarget != nil || selectedContinuationTargetId != nil
-        let activeName = selectedContinuationTarget?.machineName
-            ?? (isRelocated
-                ? (selectedContinuationMachineName.isEmpty
-                    ? (selectedContinuationTargetId ?? "Machine")
-                    : selectedContinuationMachineName)
-                : (detail.targetMachineName ?? detail.deviceId ?? "Machine"))
-        let activeOnline = selectedContinuationTarget?.online
-            ?? (isRelocated ? false : detail.targetMachineOnline)
-        let showMachineMenu = continuationTargets.count > 1 || isRelocated
-        let showAgentMenu = !isRelocated && !handoffOtherProviders.isEmpty && onSelectOtherProvider != nil
+    /// The next message leaves this machine: where it goes, in which folder and with
+    /// how much history, and the way back.
+    private var relocationRow: some View {
         HStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    if showMachineMenu {
-                        Menu {
-                            Section("Run on") {
-                                ForEach(continuationTargets) { target in
-                                    let isSelected = target.isOrigin
-                                        ? !isRelocated
-                                        : selectedContinuationTargetId == target.deviceId
-                                    let detailLabel: String = {
-                                        if target.isOrigin {
-                                            return target.online ? "current" : "current · asleep"
-                                        }
-                                        if !target.providerAvailable {
-                                            return target.unavailableReason ?? (target.online ? "unavailable" : "asleep")
-                                        }
-                                        return target.mechanism == "native_fork" ? "full history" : "summary only"
-                                    }()
-                                    Button {
-                                        if target.isOrigin || (selectedContinuationTargetId == target.deviceId && target.mechanism == "native_fork") {
-                                            onSelectContinuationTarget?(target)
-                                        } else if target.providerAvailable {
-                                            pendingMachineSwitchTargetId = target.deviceId
-                                        }
-                                    } label: {
-                                        Label(
-                                            "\(target.machineName) · \(detailLabel)",
-                                            systemImage: isSelected ? "checkmark" : (target.online ? "circle.fill" : "circle")
-                                        )
-                                    }
-                                    .disabled(!target.isOrigin && !target.providerAvailable)
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Circle()
-                                    .fill(activeOnline == true ? Color.green : Color.secondary.opacity(0.45))
-                                    .frame(width: 7, height: 7)
-                                Text(activeName)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(selectedContinuationTarget != nil ? Ember.gold : Ember.textSecondary)
-                                    .lineLimit(1)
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.system(size: 9, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(Ember.well, in: Capsule())
-                            .overlay {
-                                Capsule().strokeBorder(
-                                    selectedContinuationTarget != nil ? Ember.gold.opacity(0.55) : Ember.hairline,
-                                    lineWidth: 1
-                                )
-                            }
-                        }
-                        .accessibilityIdentifier("session-machine-chip")
-                    }
-
-                    if showAgentMenu, let onSelectOtherProvider {
-                        Menu {
-                            Section("Fork to another agent on \(activeName)") {
-                                Button {} label: {
-                                    Label(
-                                        "\(ProviderBrands.displayName(detail.provider)) · current",
-                                        systemImage: "checkmark"
-                                    )
-                                }
-                                .disabled(true)
-                                ForEach(handoffOtherProviders, id: \.self) { provider in
-                                    Button {
-                                        onSelectOtherProvider(provider)
-                                    } label: {
-                                        Label(
-                                            ProviderBrands.displayName(provider),
-                                            systemImage: "arrow.triangle.branch"
-                                        )
-                                    }
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 5) {
-                                ProviderGlyph(provider: detail.provider, size: 19, variant: .chip)
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.system(size: 9, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 2)
-                            .background(Ember.well, in: Capsule())
-                            .overlay {
-                                Capsule().strokeBorder(Ember.hairline, lineWidth: 1)
-                            }
-                        }
-                        .accessibilityLabel("Agent, \(ProviderBrands.displayName(detail.provider))")
-                        .accessibilityIdentifier("session-agent-chip")
-                    }
-
-                    if let modelChip {
-                        ModelChip(
-                            display: modelChip,
-                            action: onModelTap
-                        )
-                    }
-
-                    if let target = selectedContinuationTarget {
-                        let effectiveCwd = selectedContinuationCwd.isEmpty ? target.defaultCwd : selectedContinuationCwd
-                        let folderOptions: [String] = {
-                            var seen = Set<String>()
-                            var list: [String] = []
-                            for candidate in [target.defaultCwd] + target.workspaces where !candidate.isEmpty {
-                                if seen.insert(candidate).inserted {
-                                    list.append(candidate)
-                                }
-                            }
-                            return list
-                        }()
-                        let shortCwd = effectiveCwd
-                            .split(separator: "/")
-                            .suffix(2)
-                            .joined(separator: "/")
-                        if folderOptions.count > 1, let onSelectContinuationCwd {
-                            Menu {
-                                ForEach(folderOptions, id: \.self) { folder in
-                                    Button {
-                                        onSelectContinuationCwd(folder)
-                                    } label: {
-                                        Label(
-                                            folder,
-                                            systemImage: folder == effectiveCwd ? "checkmark" : "folder"
-                                        )
-                                    }
-                                }
-                            } label: {
-                                Label(shortCwd.isEmpty ? effectiveCwd : shortCwd, systemImage: "folder")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                            .accessibilityIdentifier("session-continuation-folder-menu")
-                        } else {
-                            Text(
-                                target.mechanism == "native_fork"
-                                    ? "Full history"
-                                    : "Summary only"
-                            )
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        }
-                    } else if isRelocated {
-                        Text("Offline")
-                            .font(.caption)
-                            .foregroundStyle(Ember.ember)
-                            .lineLimit(1)
-                    }
-                }
+            Circle()
+                .fill(selectedContinuationTarget?.online == true ? Color.green : Color.secondary.opacity(0.45))
+                .frame(width: 7, height: 7)
+                .accessibilityHidden(true)
+            Text("On \(activeMachineName)")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(selectedContinuationTarget != nil ? Ember.gold : Ember.textSecondary)
+                .lineLimit(1)
+            if let target = selectedContinuationTarget {
+                relocationDetail(target)
+            } else {
+                Text("Offline")
+                    .font(.caption)
+                    .foregroundStyle(Ember.ember)
+                    .lineLimit(1)
             }
-
-            if isRelocated, let onResetContinuationTarget {
+            Spacer(minLength: 0)
+            if let onResetContinuationTarget {
                 Button("Reset", action: onResetContinuationTarget)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(Ember.gold)
             }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("session-relocation-row")
+    }
+
+    @ViewBuilder
+    private func relocationDetail(_ target: SessionContinuationTarget) -> some View {
+        let effectiveCwd = selectedContinuationCwd.isEmpty ? target.defaultCwd : selectedContinuationCwd
+        let folderOptions: [String] = {
+            var seen = Set<String>()
+            return ([target.defaultCwd] + target.workspaces).filter { !$0.isEmpty && seen.insert($0).inserted }
+        }()
+        let shortCwd = effectiveCwd.split(separator: "/").suffix(2).joined(separator: "/")
+        if folderOptions.count > 1, let onSelectContinuationCwd {
+            Menu {
+                ForEach(folderOptions, id: \.self) { folder in
+                    Button {
+                        onSelectContinuationCwd(folder)
+                    } label: {
+                        Label(folder, systemImage: folder == effectiveCwd ? "checkmark" : "folder")
+                    }
+                }
+            } label: {
+                Label(shortCwd.isEmpty ? effectiveCwd : shortCwd, systemImage: "folder")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .accessibilityIdentifier("session-continuation-folder-menu")
+        } else {
+            Text(target.mechanism == "native_fork" ? "Full history" : "Summary only")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
         }
     }
 
@@ -1084,8 +1012,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                     }
             }
         }
-        .frame(minWidth: 44, minHeight: 44)
-        .contentShape(Rectangle())
+        .toolbarTarget()
         .disabled(!enabled)
         .accessibilityLabel(
             detail.activePauseRequest != nil
@@ -1106,5 +1033,119 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                 }
             }
         }
+    }
+}
+
+/// What the next message runs on: one button for the model and effort and, where
+/// there is a choice, the machine and the agent.
+///
+/// Equatable because a live session redraws the composer several times a second, and
+/// redrawing an open menu shuts the submenu the user is in. It redraws only when one
+/// of its own words changes.
+private struct SessionTargetControl: View, Equatable {
+    let provider: String
+    let model: ModelChipDisplay?
+    let machineName: String
+    let machines: [SessionContinuationTarget]
+    let selectedMachineId: String?
+    let otherAgents: [String]
+    let onModel: () -> Void
+    let onMachine: (SessionContinuationTarget) -> Void
+    let onAgent: (String) -> Void
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.provider == rhs.provider && lhs.model == rhs.model && lhs.machineName == rhs.machineName
+            && lhs.machines == rhs.machines && lhs.selectedMachineId == rhs.selectedMachineId
+            && lhs.otherAgents == rhs.otherAgents
+    }
+
+    var body: some View {
+        let label = SessionTargetLabel(provider: provider, model: model)
+        if !machines.isEmpty || !otherAgents.isEmpty {
+            Menu {
+                if let model {
+                    Button(action: onModel) {
+                        Text("Model")
+                        Text(model.menuTitle)
+                        Image(systemName: "cpu")
+                    }
+                    .accessibilityIdentifier("session-model-menu-item")
+                }
+                if !machines.isEmpty { machineMenu }
+                if !otherAgents.isEmpty { agentMenu }
+            } label: {
+                label
+            }
+            .menuOrder(.fixed)
+            .accessibilityLabel(label.accessibilityText)
+            .accessibilityIdentifier("session-model-chip")
+        } else if model != nil {
+            Button(action: onModel) { label }
+                .buttonStyle(.plain)
+                .accessibilityLabel(label.accessibilityText)
+                .accessibilityIdentifier("session-model-chip")
+        }
+    }
+
+    private var machineMenu: some View {
+        Menu {
+            Section("Run on") {
+                ForEach(machines) { target in
+                    let isSelected = target.isOrigin ? selectedMachineId == nil : selectedMachineId == target.deviceId
+                    let detailLabel: String = {
+                        if target.isOrigin {
+                            return target.online ? "current" : "current · asleep"
+                        }
+                        if !target.providerAvailable {
+                            return target.unavailableReason ?? (target.online ? "unavailable" : "asleep")
+                        }
+                        return target.mechanism == "native_fork" ? "full history" : "summary only"
+                    }()
+                    Button {
+                        onMachine(target)
+                    } label: {
+                        Label(
+                            "\(target.machineName) · \(detailLabel)",
+                            systemImage: isSelected ? "checkmark" : (target.online ? "circle.fill" : "circle")
+                        )
+                    }
+                    .disabled(!target.isOrigin && !target.providerAvailable)
+                }
+            }
+        } label: {
+            Text("Machine")
+            Text(machineName)
+            Image(systemName: "desktopcomputer")
+        }
+        .accessibilityIdentifier("session-machine-menu-item")
+    }
+
+    private var agentMenu: some View {
+        Menu {
+            Section("Fork to another agent on \(machineName)") {
+                Button {} label: {
+                    Label(
+                        "\(ProviderBrands.displayName(provider)) · current",
+                        systemImage: "checkmark"
+                    )
+                }
+                .disabled(true)
+                ForEach(otherAgents, id: \.self) { other in
+                    Button {
+                        onAgent(other)
+                    } label: {
+                        Label(
+                            ProviderBrands.displayName(other),
+                            systemImage: "arrow.triangle.branch"
+                        )
+                    }
+                }
+            }
+        } label: {
+            Text("Agent")
+            Text(ProviderBrands.displayName(provider))
+            Image(systemName: "arrow.triangle.branch")
+        }
+        .accessibilityIdentifier("session-agent-menu-item")
     }
 }

@@ -124,7 +124,6 @@ live_preview_paths = [
   "web/src/features/session/TimelinePane.tsx",
   "web/src/features/session/SessionRuntimeStrip.tsx",
   "ios/Sources/Shared/Streams/SessionWorkspaceStream.swift",
-  "ios/Sources/LonghouseApp/Session/Runtime/ActivityPulseStore.swift",
   # --- the build wrapper, the pinned versions, the steps and this workflow
   "scripts/build/**",
   "scripts/ci/terminal-truth-*",

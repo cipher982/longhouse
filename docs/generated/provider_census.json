@@ -900,6 +900,13 @@
       ]
     },
     {
+      "path": "ios/Sources/LonghouseApp/Previews/ModelPickerPreviews.swift",
+      "providers": [
+        "codex",
+        "cursor"
+      ]
+    },
+    {
       "path": "ios/Sources/LonghouseApp/Previews/SessionPauseRequestPreviews.swift",
       "providers": [
         "claude",

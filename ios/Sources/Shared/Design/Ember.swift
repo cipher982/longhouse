@@ -57,7 +57,7 @@ enum Ember {
     static let signalQuiet = dynamic(dark: 0x8D96A8, light: 0x5E6779)
     static let signalQuietText = dynamic(dark: 0xB3BCCB, light: 0x5E6779)
     static let signalOff = dynamic(dark: 0x4A4038, light: 0xA89A88)
-    /// Live numerals (timers, counts) in the Nixie capsule.
+    /// Live numerals: the running clock in the composer's toolbar.
     static let nixie = dynamic(dark: 0xFFB25A, light: 0xA9570A)
 
     // MARK: Type

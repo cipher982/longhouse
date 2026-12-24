@@ -38,6 +38,8 @@ struct SessionDelegationSummaryTests {
         #expect(summary.label == "Background · 1 agent · 1 command")
         #expect(!summary.presentation.isUnknown)
         #expect(!summary.replacesHeadline, "the parent's own headline stays primary")
+        #expect(summary.count == 2)
+        #expect(summary.shortLabel == "2 running")
     }
 
     /// The server counts each piece of work once: a finished agent's leftover
@@ -75,6 +77,8 @@ struct SessionDelegationSummaryTests {
     func expiredPositiveEvidenceBecomesUnknownRatherThanDisappearing() {
         let summary = summary(ofFixture: "background-tasks-expired-positive")
         #expect(summary.label == "Background work status unknown")
+        #expect(summary.count == nil)
+        #expect(summary.shortLabel == "Background unknown")
         #expect(summary.presentation.isUnknown)
     }
 

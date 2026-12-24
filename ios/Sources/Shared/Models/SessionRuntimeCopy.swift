@@ -1,20 +1,10 @@
 import Foundation
 
 private let sessionGenericHomeLabels: Set<String> = ["On this Mac", "Hosted", "Moved to cloud", "This machine"]
-private func sessionIdentitySubtitle(
-    provider: String?,
-    project: String?,
-    host: String?
-) -> String? {
-    var parts: [String] = []
-    let providerName = ProviderBrands.displayName(provider, fallback: "").trimmingCharacters(in: .whitespacesAndNewlines)
-    if !providerName.isEmpty { parts.append(providerName) }
-    if let project = project?.trimmingCharacters(in: .whitespacesAndNewlines), !project.isEmpty {
-        parts.append(project)
-    }
-    if let host, !host.isEmpty {
-        parts.append(host)
-    }
+private func sessionIdentitySubtitle(project: String?, host: String?, note: String? = nil) -> String? {
+    let parts = [project, host, note]
+        .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .filter { !$0.isEmpty }
     return parts.isEmpty ? nil : parts.joined(separator: " · ")
 }
 
@@ -30,13 +20,15 @@ private func sessionIdentityHost(deviceId: String?, homeLabel: String?) -> Strin
 /// header subtitle, the dock's elapsed anchor, and the mono tail line all come
 /// from fields the client already holds, so none of this invents state.
 extension SessionDetail {
-    /// "Codex · zerg · clifford" — provider, project, machine. Identity lives
-    /// in the navigation bar; activity lives in the dock.
+    /// "zerg · clifford": where the session runs, under its title. The agent's mark is on
+    /// the composer's model button and activity is in its toolbar. The context in use
+    /// follows it; without a reading, the crons do.
     var identitySubtitle: String? {
-        sessionIdentitySubtitle(
-            provider: provider,
+        let crons = usageLatest?.contextPercent == nil ? (sessionCrons ?? []).count : 0
+        return sessionIdentitySubtitle(
             project: project,
-            host: identityHost
+            host: identityHost,
+            note: crons == 0 ? nil : (crons == 1 ? "1 cron" : "\(crons) crons")
         )
     }
 
@@ -65,7 +57,6 @@ extension SessionSummary {
     /// header before the detail request returns.
     var identitySubtitle: String? {
         sessionIdentitySubtitle(
-            provider: provider,
             project: project,
             host: sessionIdentityHost(deviceId: deviceId, homeLabel: homeLabel)
         )

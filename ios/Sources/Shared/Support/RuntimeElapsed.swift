@@ -28,6 +28,15 @@ enum RuntimeElapsed {
         label(seconds: end.timeIntervalSince(start), precise: precise)
     }
 
+    /// "0:30", "12:05", "1:02:09": the running clock, as the transcript's live line has it.
+    static func clock(from start: Date, to now: Date) -> String {
+        let total = max(0, Int(now.timeIntervalSince(start)))
+        let (hours, minutes, seconds) = (total / 3600, total % 3600 / 60, total % 60)
+        return hours > 0
+            ? String(format: "%d:%02d:%02d", hours, minutes, seconds)
+            : String(format: "%d:%02d", minutes, seconds)
+    }
+
     /// How long ago an observation was made. Returns nil rather than inventing
     /// an age when the observation is stamped in the future, which a skewed
     /// clock can do.

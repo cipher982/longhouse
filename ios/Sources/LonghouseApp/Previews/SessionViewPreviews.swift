@@ -210,42 +210,10 @@ private func provisionalTextPreviewJSON(_ text: String) -> String {
     """
 }
 
-/// A strip seeded with a realistic last twelve seconds. Offsets are seconds
-/// ago; the store keeps whatever falls inside its window.
-@MainActor
-private func seededActivity(_ pattern: [(TimeInterval, ActivityPulse.Kind)]) -> ActivityPulseStore {
-    let store = ActivityPulseStore()
-    let now = Date()
-    for (secondsAgo, kind) in pattern.sorted(by: { $0.0 > $1.0 }) {
-        store.record(kind, at: now.addingTimeInterval(-secondsAgo))
-    }
-    return store
-}
-
-@MainActor
-private func codexBurst() -> ActivityPulseStore {
-    let pattern: [(TimeInterval, ActivityPulse.Kind)] = [
-        (11.4, .toolStart), (11.1, .textDelta), (10.7, .textDelta),
-        (10.3, .textDelta), (9.9, .textDelta), (9.5, .textDelta),
-        (8.9, .textDelta), (8.5, .textDelta), (8.0, .textDelta),
-        (7.3, .textDelta), (6.8, .textDelta), (6.1, .toolResult),
-        (5.2, .message), (5.0, .textDelta), (4.7, .textDelta),
-        (4.4, .textDelta), (4.0, .textDelta), (3.6, .textDelta),
-        (0.4, .toolStart)
-    ]
-    return seededActivity(pattern)
-}
-
-@MainActor
-private func claudeSparse() -> ActivityPulseStore {
-    seededActivity([(10.8, .toolResult), (10.2, .message), (7.9, .toolStart), (2.4, .state)])
-}
-
 // MARK: - Preview chrome — the real bottom card over a fake transcript
 
 private struct SessionScreenPreview: View {
     let detail: SessionDetail
-    let activity: ActivityPulseStore
     var transcript: [String] = [
         "The restore has reached 9.2 GB and remains healthy.",
         "Checksums so far match the manifest; continuing with the exact restore.",
@@ -263,7 +231,6 @@ private struct SessionScreenPreview: View {
 
     init(
         detail: SessionDetail,
-        activity: ActivityPulseStore,
         transcript: [String] = [
             "The restore has reached 9.2 GB and remains healthy.",
             "Checksums so far match the manifest; continuing with the exact restore.",
@@ -281,7 +248,6 @@ private struct SessionScreenPreview: View {
         self.modelChip = modelChip
         self.failedRunLabel = failedRunLabel
         self.detail = detail
-        self.activity = activity
         self.transcript = transcript
         self.connection = connection
         self.isSending = isSending
@@ -305,36 +271,21 @@ private struct SessionScreenPreview: View {
             }
             .safeAreaInset(edge: .top, spacing: 0) {
                 if let recap = detail.recap {
-                    VStack(spacing: 0) {
-                        SessionRecapBanner(recap: recap, usage: detail.usageLatest, detail: detail)
-                        Divider()
-                    }
-                } else if detail.usageLatest != nil || detail.worktree != nil || detail.permissionMode != nil || !(detail.sessionCrons ?? []).isEmpty {
-                    VStack(spacing: 0) {
-                        SessionUsageChip(usage: detail.usageLatest, detail: detail)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 5)
-                            .background(.bar)
-                        Divider()
-                    }
+                    SessionRecapBanner(recap: recap).background(Ember.page)
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                SessionSignalField(
-                    detail: detail,
-                    activity: activity
-                ) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        SessionRuntimeDock(
-                            detail: detail,
-                            activity: activity,
-                            realtimeConnection: connection,
-                            hostUpdateState: hostUpdateState,
-                            hostUpdateNow: hostUpdateNow
-                        )
+                SessionSignalField(detail: detail) {
+                    SessionRuntimeDock(
+                        detail: detail,
+                        realtimeConnection: connection,
+                        hostUpdateState: hostUpdateState,
+                        hostUpdateNow: hostUpdateNow
+                    ) { status in
                         if SessionComposerControlState.isVisible(for: detail) {
                             SessionComposer(
                                 detail: detail,
+                                status: status,
                                 text: $text,
                                 focused: $composerFocused,
                                 modelChip: modelChip,
@@ -359,6 +310,8 @@ private struct SessionScreenPreview: View {
                                 },
                                 attachmentTray: { EmptyView() }
                             )
+                        } else {
+                            status
                         }
                     }
                 }
@@ -371,7 +324,8 @@ private struct SessionScreenPreview: View {
                 ToolbarItem(placement: .principal) {
                     SessionNavigationHeader(
                         title: detail.displayTitle,
-                        subtitle: detail.identitySubtitle
+                        subtitle: detail.identitySubtitle,
+                        usage: detail.usageLatest
                     )
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -389,27 +343,17 @@ private struct SessionScreenPreview: View {
     }
 }
 
-private struct PreviewSubtitle: ViewModifier {
-    let subtitle: String?
-
-    func body(content: Content) -> some View {
-        content
-    }
-}
-
 /// A deterministic preview of a transport loss after the dock has observed a
 /// healthy stream. This exercises the same local transition as a real viewer,
 /// so it does not need a preview-only production flag.
 private struct PreviewConnectionDrop: View {
     let detail: SessionDetail
-    let activity: ActivityPulseStore
     var transcript: [String] = []
     @State private var connection: SessionRealtimeConnection = .connected
 
     var body: some View {
         SessionScreenPreview(
             detail: detail,
-            activity: activity,
             transcript: transcript,
             connection: connection
         )
@@ -444,7 +388,6 @@ private struct PreviewConnectionDrop: View {
                 command: "rsync -a --info=progress2 /vol/backups/exact /mnt/restore"
             )
         ),
-        activity: codexBurst(),
         draft: "Check the newest restore checkpoint"
     )
     .preferredColorScheme(.dark)
@@ -468,7 +411,6 @@ private struct PreviewConnectionDrop: View {
                 access: ("live_control", "Live control", "success")
             )
         ),
-        activity: ActivityPulseStore(),
         transcript: ["The command is still running. No new output has arrived."]
     )
     .preferredColorScheme(.dark)
@@ -499,7 +441,6 @@ private struct PreviewConnectionDrop: View {
                 startTurnReason: nil
             )
         ),
-        activity: ActivityPulseStore(),
         transcript: ["The session is running."]
     )
     .preferredColorScheme(.dark)
@@ -528,7 +469,6 @@ private func consoleIdleFacts(failed: Bool) -> String {
 #Preview("Console · model chip · Dark") {
     SessionScreenPreview(
         detail: .mock(provider: "claude", canFollowUp: true, stateFactsJSON: consoleIdleFacts(failed: false)),
-        activity: ActivityPulseStore(),
         transcript: ["Opus finished the refactor and the tests pass."],
         modelChip: ModelChipDisplay(title: "Opus 5.5", isUnlisted: false)
     )
@@ -539,7 +479,6 @@ private func consoleIdleFacts(failed: Bool) -> String {
 #Preview("Console · model chip · Light") {
     SessionScreenPreview(
         detail: .mock(provider: "claude", canFollowUp: true, stateFactsJSON: consoleIdleFacts(failed: false)),
-        activity: ActivityPulseStore(),
         transcript: ["Opus finished the refactor and the tests pass."],
         modelChip: ModelChipDisplay(title: "claude-opus-5.5", isUnlisted: true)
     )
@@ -550,7 +489,6 @@ private func consoleIdleFacts(failed: Bool) -> String {
 #Preview("Console · run failed · Dark") {
     SessionScreenPreview(
         detail: .mock(provider: "claude", canFollowUp: true, stateFactsJSON: consoleIdleFacts(failed: true)),
-        activity: ActivityPulseStore(),
         transcript: ["There's an issue with the selected model (claude-opus-5.5). It may not exist or you may not have access to it."],
         modelChip: ModelChipDisplay(title: "claude-opus-5.5", isUnlisted: true),
         failedRunLabel: "Model unavailable"
@@ -562,7 +500,6 @@ private func consoleIdleFacts(failed: Bool) -> String {
 #Preview("Console · run failed · Light") {
     SessionScreenPreview(
         detail: .mock(provider: "claude", canFollowUp: true, stateFactsJSON: consoleIdleFacts(failed: true)),
-        activity: ActivityPulseStore(),
         transcript: ["There's an issue with the selected model (claude-opus-5.5). It may not exist or you may not have access to it."],
         modelChip: ModelChipDisplay(title: "claude-opus-5.5", isUnlisted: true),
         failedRunLabel: "Model unavailable"
@@ -590,7 +527,6 @@ private func consoleIdleFacts(failed: Bool) -> String {
                 access: ("live_control", "Live control", "success")
             )
         ),
-        activity: claudeSparse(),
         draft: "Send the latest restore checkpoint",
         isSending: true
     )
@@ -621,7 +557,6 @@ private func consoleIdleFacts(failed: Bool) -> String {
                 command: "pg_restore --verbose --jobs=4 -d longhouse backups/2026-09-01.dump"
             )
         ),
-        activity: claudeSparse(),
         transcript: ["Running the full restore now. This will take a while."],
         draft: "Compare the checksums after this turn",
         queuedInputCount: 2,
@@ -651,8 +586,7 @@ private func consoleIdleFacts(failed: Bool) -> String {
             transcriptPreviewJSON: provisionalTextPreviewJSON(
                 "The manifest lists 4,930 objects.\\nComparing checksums for the last 60 now."
             )
-        ),
-        activity: codexBurst()
+        )
     )
     .preferredColorScheme(.light)
     .emberChrome()
@@ -675,7 +609,6 @@ private func consoleIdleFacts(failed: Bool) -> String {
             ),
             pauseRequestJSON: approvalPreviewJSON()
         ),
-        activity: seededActivity([(9.5, .toolStart)]),
         draft: "Keep this draft while I review the request."
     )
     .preferredColorScheme(.dark)
@@ -705,7 +638,6 @@ private func consoleIdleFacts(failed: Bool) -> String {
                 command: "tail -f /var/log/restore.log"
             )
         ),
-        activity: seededActivity([(1.5, .toolStart)]),
         transcript: ["The restore has not reported a new checkpoint."],
         connection: .connected
     )
@@ -725,7 +657,6 @@ private func consoleIdleFacts(failed: Bool) -> String {
                 access: ("live_control", "Live control", "success")
             )
         ),
-        activity: seededActivity([]),
         transcript: ["The restore has not reported a new checkpoint."],
         connection: .connected
     )
@@ -753,7 +684,6 @@ private func consoleIdleFacts(failed: Bool) -> String {
                 access: ("live_control", "Live control", "success")
             )
         ),
-        activity: codexBurst(),
         transcript: ["The latest checkpoint is still being verified."],
         draft: "Keep the draft anchored while checking the next result."
     )
@@ -788,7 +718,6 @@ private func consoleIdleFacts(failed: Bool) -> String {
                 command: "pg_restore --verbose backups/latest.dump"
             )
         ),
-        activity: seededActivity([(2.0, .toolResult)]),
         transcript: ["The session was working when this viewer lost updates."]
     )
     .preferredColorScheme(.dark)
@@ -816,7 +745,6 @@ private func consoleIdleFacts(failed: Bool) -> String {
                 access: ("live_control", "Live control", "success")
             )
         ),
-        activity: seededActivity([(2.0, .toolResult)]),
         transcript: ["The viewer dropped while the restore was still running."]
     )
     .preferredColorScheme(.dark)
@@ -837,7 +765,6 @@ private func consoleIdleFacts(failed: Bool) -> String {
                 access: ("live_control", "Live control", "success")
             )
         ),
-        activity: ActivityPulseStore(),
         transcript: ["Restore complete: 9.4 GB, 0 errors. Checksums match the manifest."]
     )
     .preferredColorScheme(.dark)
@@ -860,7 +787,6 @@ private func consoleIdleFacts(failed: Bool) -> String {
                 primaryTone: "running"
             )
         ),
-        activity: seededActivity([(1.2, .toolStart)]),
         transcript: ["The provider is starting; waiting for the first live update."],
         connection: .connecting
     )
@@ -885,7 +811,6 @@ private func consoleIdleFacts(failed: Bool) -> String {
             ),
             pauseRequestJSON: approvalPreviewJSON()
         ),
-        activity: seededActivity([(1.5, .toolStart)]),
         transcript: ["The provider is waiting for approval before continuing."]
     )
     .preferredColorScheme(.dark)
@@ -906,7 +831,6 @@ private func consoleIdleFacts(failed: Bool) -> String {
                 access: ("live_control", "Live control", "success")
             )
         ),
-        activity: ActivityPulseStore(),
         transcript: ["Restore complete: 9.4 GB, 0 errors. Checksums match the manifest."]
     )
     .preferredColorScheme(.dark)
@@ -930,7 +854,6 @@ private func consoleIdleFacts(failed: Bool) -> String {
                 access: ("control_offline", "Control offline", "warning")
             )
         ),
-        activity: ActivityPulseStore(),
         transcript: ["Restore complete: 9.4 GB, 0 errors. Checksums match the manifest."]
     )
     .preferredColorScheme(.dark)
@@ -1049,7 +972,7 @@ private func consoleIdleFacts(failed: Bool) -> String {
             ToolbarItem(placement: .principal) {
                 SessionNavigationHeader(
                     title: "Meeting prep research",
-                    subtitle: "Cursor · zeta · cinder"
+                    subtitle: "zeta · cinder"
                 )
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -1091,30 +1014,20 @@ private struct ProviderChromePreview: View {
                 .padding(20)
             }
             .safeAreaInset(edge: .top, spacing: 0) {
-                if let recap {
-                    VStack(spacing: 0) {
-                        SessionRecapBanner(recap: recap, usage: usage)
-                        Divider()
-                    }
-                } else if let usage {
-                    VStack(spacing: 0) {
-                        SessionUsageChip(usage: usage)
-                            .frame(maxWidth: .infinity, alignment: .trailing)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 4)
-                            .background(.bar)
-                        Divider()
-                    }
-                }
+                if let recap { SessionRecapBanner(recap: recap).background(Ember.page) }
             }
             .navigationTitle("G55 DRIVE page")
             .navigationBarTitleDisplayMode(.inline)
-            .modifier(PreviewSubtitle(subtitle: "Claude · g55 · cinder"))
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    SessionNavigationHeader(title: "G55 DRIVE page", subtitle: "g55 · cinder", usage: usage)
+                }
+            }
         }
     }
 }
 
-#Preview("Recap banner + usage chip · Dark") {
+#Preview("Recap banner · Dark") {
     ProviderChromePreview(
         recap: SessionRecap(
             text: "Rebuilt the G55 tablet DRIVE page as a center-console instrument showing what the factory cluster can't. v35 is installed and pushed. Next: check it in the truck.",
@@ -1126,10 +1039,15 @@ private struct ProviderChromePreview: View {
     .emberChrome()
 }
 
-#Preview("Usage chip alone · Light") {
+#Preview("Header with context and a pressing limit · Light") {
     ProviderChromePreview(
         recap: nil,
-        usage: SessionUsageLatest(label: "gpt 5.6 sol · xhigh · 25k/258k ctx")
+        usage: SessionUsageLatest(
+            label: "gpt 5.6 sol",
+            contextWindow: 258_000,
+            usedPercent: 71,
+            rateLimits: [SessionRateLimit(kind: "5h", percentUsed: 84, resetsAt: nil)]
+        )
     )
     .preferredColorScheme(.light)
     .emberChrome()
@@ -1195,7 +1113,6 @@ private func previewTask(
             activity: "quiescent",
             tool: nil
         ),
-        activity: ActivityPulseStore(),
         transcript: ["The parent turn is still the primary session activity."]
     )
     .preferredColorScheme(.light)
@@ -1241,7 +1158,6 @@ private func previewTask(
     )
     SessionScreenPreview(
         detail: previewDetail(with: facts),
-        activity: claudeSparse(),
         transcript: ["The parent remains in control while named background work runs."]
     )
     .preferredColorScheme(.dark)
@@ -1310,7 +1226,6 @@ private func updatesPausedSessionPreview() -> SessionScreenPreview {
                 primaryTone: "running"
             )
         ),
-        activity: codexBurst(),
         draft: "The message stays queued",
         hostUpdateState: hostUpdateState,
         hostUpdateNow: now
@@ -1467,7 +1382,6 @@ private func claudeFidelityPreviewDetail() -> SessionDetail {
 #Preview("Claude Fidelity · Dark") {
     SessionScreenPreview(
         detail: claudeFidelityPreviewDetail(),
-        activity: claudeSparse(),
         transcript: [
             "Spawning background subagent workers while keeping the main loop responsive.",
             "Main loop stays ready; subagents stream progress in the runtime dock."
@@ -1480,7 +1394,6 @@ private func claudeFidelityPreviewDetail() -> SessionDetail {
 #Preview("Claude Fidelity · Light") {
     SessionScreenPreview(
         detail: claudeFidelityPreviewDetail(),
-        activity: claudeSparse(),
         transcript: [
             "Spawning background subagent workers while keeping the main loop responsive.",
             "Main loop stays ready; subagents stream progress in the runtime dock."

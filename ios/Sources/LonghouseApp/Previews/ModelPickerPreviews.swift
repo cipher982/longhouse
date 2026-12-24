@@ -294,25 +294,25 @@ private func fiveTierChoices() -> MachineModelsResponse {
     .emberChrome()
 }
 
-#Preview("Model chip · split capsule · Dark") {
+#Preview("Toolbar target label · Dark") {
     VStack(alignment: .leading, spacing: 12) {
-        ModelChip(
-            display: ModelChipDisplay.resolve(
+        SessionTargetLabel(
+            provider: "codex",
+            model: ModelChipDisplay.resolve(
                 model: "bedrock/global.openai.gpt-6.2-sol",
                 effort: "high",
                 choices: multiProviderChoices(),
                 noModelTitle: "Default"
-            ),
-            action: {}
+            )
         )
-        ModelChip(
-            display: ModelChipDisplay.resolve(
+        SessionTargetLabel(
+            provider: "codex",
+            model: ModelChipDisplay.resolve(
                 model: "gemini-4-neon-xhigh",
                 effort: nil,
                 choices: variantEffortChoices(),
                 noModelTitle: "Default"
-            ),
-            action: {}
+            )
         )
     }
     .padding()

@@ -140,7 +140,6 @@ final class SessionViewModel: ObservableObject {
     @Published var stopErrorMessage: String?
     @Published var isRespondingToPauseRequest = false
     /// Frames received on the workspace stream, for the dock's activity strip.
-    let activity = ActivityPulseStore()
     @Published var pauseResponseErrorMessage: String?
     /// The request `pauseResponseErrorMessage` belongs to. A failed answer to
     /// one question must not show under the next one, as the web panel clears
@@ -417,7 +416,6 @@ final class SessionViewModel: ObservableObject {
             detailWasLoadedFromPrimary = false
 
             items = []
-            activity.reset()
             transcriptRowsReconciled = false
             subagents = []
             childReferences = []

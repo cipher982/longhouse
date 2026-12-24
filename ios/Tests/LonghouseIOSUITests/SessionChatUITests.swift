@@ -715,15 +715,27 @@ final class SessionChatUITests: SessionChatUITestCase {
         XCTAssertTrue(worker.waitToExist(timeout: Self.patient(5)))
     }
 
-    /// A running Claude session shows its live HUD: background work and context, without its bypass mode.
+    /// A running Claude session shows its background work beside the composer and its context under the
+    /// title. Its cost, worktree and crons are one tap away, and its bypass mode is not mentioned at all.
     func testCaptureClaudeFidelitySessionScreenshot() {
         let app = launchChatFixture(name: "claude-fidelity", eventCount: 0)
         waitForRenderedTranscript(app)
         let summary = app.buttons["session-runtime-background-summary"]
         XCTAssertTrue(summary.waitToExist(timeout: Self.webTranscriptTimeout))
-        XCTAssertTrue(app.descendants(matching: .any)["session-context-ring"].waitToExist(timeout: Self.patient(5)))
-        XCTAssertFalse(app.descendants(matching: .any)["session-hud-permission-mode"].exists)
+        let title = app.descendants(matching: .any)["session-navigation-title"]
+        XCTAssertTrue(waitForLabel(title, containing: "context 13 percent used", timeout: Self.patient(5)), title.label)
+        XCTAssertTrue(title.label.contains("5h 84%"), title.label)
         attachScreenshot(app, named: "claude-fidelity-session")
+
+        app.buttons["session-runtime-status"].tap()
+        XCTAssertTrue(app.staticTexts["$53.89"].waitToExist(timeout: Self.patient(5)))
+        attachScreenshot(app, named: "session-details-sheet")
+        XCTAssertFalse(app.staticTexts["Permissions"].exists)
+        let branch = app.staticTexts["feat/claude-fidelity"]
+        XCTAssertTrue(poll(timeout: Self.patient(8)) {
+            if !branch.exists { app.swipeUp() }
+            return branch.exists
+        }, "the worktree's branch is not in the details")
     }
 
     /// The background-work sheet lists a subagent and the agent it started.
@@ -755,6 +767,97 @@ final class SessionChatComposerUITests: SessionChatUITestCase {
         XCTAssertFalse(unavailable.isEnabled, "attach must be disabled when the session cannot accept images")
         XCTAssertFalse(app.buttons["session-chat-attach"].exists)
         attachScreenshot(app, named: "compose-actions-images-unavailable")
+    }
+
+    /// The text is on top and everything else is in one row under it: the turn's clock, the
+    /// model and Stop. The card stays about two lines tall.
+    func testWorkingComposerIsTheTextAndOneToolbar() {
+        let app = launchChatFixture(name: "console-toolbar", eventCount: 6, appearance: .dark)
+        let composer = app.textViews["session-chat-composer"]
+        let status = app.buttons["session-runtime-status"]
+        let model = app.buttons["session-model-chip"]
+        let stop = app.buttons["session-chat-stop"]
+        for element in [composer, status, model, stop] {
+            XCTAssertTrue(element.waitToExist(timeout: Self.patient(8)), "\(element) is missing")
+        }
+        waitForRenderedTranscript(app)
+        attachScreenshot(app, named: "toolbar-working-dark")
+        XCTAssertEqual(status.frame.midY, stop.frame.midY, accuracy: 2)
+        XCTAssertEqual(model.frame.midY, stop.frame.midY, accuracy: 2)
+        XCTAssertLessThan(composer.frame.midY, status.frame.minY)
+        XCTAssertLessThan(stop.frame.maxY - composer.frame.minY, 90)
+
+        // An armed Stop takes the model's place instead of crowding it.
+        stop.tap()
+        attachScreenshot(app, named: "toolbar-stop-armed")
+        XCTAssertFalse(model.exists)
+
+        focusComposer(composer, in: app)
+        composer.typeText("Also check that the page keeps its place when the keyboard opens and the text wraps to a second line")
+        XCTAssertTrue(app.buttons["session-chat-send"].waitToExist(timeout: Self.patient(5)))
+        XCTAssertTrue(model.exists)
+        attachScreenshot(app, named: "toolbar-typing-dark")
+    }
+
+    /// One button says what the next message runs on, and holds the model, the machine and the agent.
+    func testTargetButtonHoldsTheModelTheMachineAndTheAgent() {
+        let app = launchChatFixture(name: "console-toolbar-idle", eventCount: 0)
+        let target = app.buttons["session-model-chip"]
+        XCTAssertTrue(target.waitToExist(timeout: Self.patient(8)))
+        XCTAssertTrue(waitForLabel(target, containing: "Model Opus 5.6, reasoning medium", timeout: Self.patient(5)), target.label)
+        attachScreenshot(app, named: "toolbar-idle-light")
+
+        target.tap()
+        XCTAssertTrue(app.buttons["session-model-menu-item"].waitToExist(timeout: Self.patient(5)))
+        XCTAssertTrue(app.buttons["session-agent-menu-item"].exists)
+        attachScreenshot(app, named: "toolbar-target-menu")
+        app.buttons["session-machine-menu-item"].tap()
+        let laptop = app.buttons["laptop · full history"]
+        XCTAssertTrue(laptop.waitToExist(timeout: Self.patient(5)))
+        laptop.tap()
+        let confirm = app.buttons["Switch to laptop"]
+        XCTAssertTrue(confirm.waitToExist(timeout: Self.patient(5)))
+        confirm.tap()
+        XCTAssertTrue(app.buttons["Reset"].waitToExist(timeout: Self.patient(5)))
+        attachScreenshot(app, named: "toolbar-relocated")
+    }
+
+    /// Work that outlives the turn is the status, in a few words, and opens its list.
+    func testBackgroundWorkIsTheStatusAndOpensItsList() {
+        let app = launchChatFixture(name: "console-toolbar-background", eventCount: 4, appearance: .dark)
+        let summary = app.buttons["session-runtime-background-summary"]
+        XCTAssertTrue(summary.waitToExist(timeout: Self.patient(8)))
+        XCTAssertTrue(summary.label.contains("5 commands running"), summary.label)
+        XCTAssertFalse(app.buttons["session-runtime-status"].exists)
+        waitForRenderedTranscript(app)
+        attachScreenshot(app, named: "toolbar-background")
+        summary.tap()
+        XCTAssertTrue(app.staticTexts["Background work"].waitToExist(timeout: Self.patient(5)))
+    }
+
+    /// A question takes the text's place; the toolbar keeps saying what the session needs.
+    func testQuestionKeepsTheStatusRow() {
+        let app = launchChatFixture(name: "console-toolbar-question", eventCount: 4, appearance: .dark)
+        let status = app.buttons["session-runtime-status"]
+        XCTAssertTrue(status.waitToExist(timeout: Self.patient(8)))
+        XCTAssertTrue(waitForLabel(status, containing: "Needs your answer", timeout: Self.patient(5)), status.label)
+        XCTAssertFalse(app.textViews["session-chat-composer"].exists)
+        waitForRenderedTranscript(app)
+        attachScreenshot(app, named: "toolbar-question")
+    }
+
+    func testToolbarAtAccessibilitySize() {
+        let app = launchChatFixture(
+            name: "console-toolbar", eventCount: 6, dynamicTypeCategory: "UICTContentSizeCategoryAccessibilityL"
+        )
+        let send = app.buttons["session-chat-stop"]
+        XCTAssertTrue(send.waitToExist(timeout: Self.patient(8)))
+        waitForRenderedTranscript(app)
+        attachScreenshot(app, named: "toolbar-accessibility-size")
+        let width = app.windows.firstMatch.frame.width
+        for id in ["session-runtime-status", "session-model-chip", "session-chat-stop"] {
+            XCTAssertLessThanOrEqual(app.buttons[id].frame.maxX, width, id)
+        }
     }
 
     /// A copied image pastes into the text box by a long press, as in Messages, and the
@@ -1019,7 +1122,10 @@ final class SessionChatBackgroundTaskUITests: SessionChatUITestCase {
         let app = launchChatFixture(name: "background-tasks", eventCount: 3)
         let summary = app.buttons["session-runtime-background-summary"]
         XCTAssertTrue(summary.waitToExist(timeout: Self.webTranscriptTimeout))
-        XCTAssertTrue(app.staticTexts["Idle"].exists, "the summary must not replace the parent's headline")
+        XCTAssertTrue(
+            app.buttons["session-runtime-status"].label.contains("Idle"),
+            "the summary must not replace the parent's headline"
+        )
         XCTAssertTrue(summary.label.contains("1 agent"))
         XCTAssertTrue(summary.label.contains("1 command"))
         summary.tap()

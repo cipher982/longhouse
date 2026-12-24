@@ -667,6 +667,20 @@ extension SessionUsageLatest {
         return "\(seconds)s"
     }
 
+    /// Whole percent of the context window in use.
+    var contextPercent: Int? {
+        guard let usedPercent, usedPercent.isFinite, (contextWindow ?? 0) > 0 else { return nil }
+        return Int(usedPercent.rounded())
+    }
+
+    /// "5h 84%": the fullest rate limit, once it is close enough to matter.
+    var highestPressingLimit: String? {
+        let pressing = (rateLimits ?? []).filter { ($0.percentUsed ?? 0) >= 75 }
+        guard let limit = pressing.max(by: { ($0.percentUsed ?? 0) < ($1.percentUsed ?? 0) }),
+              let used = limit.percentUsed else { return nil }
+        return "\(limit.kind) \(Int(used.rounded()))%"
+    }
+
     var formattedContextPercentOfWindow: String? {
         guard let usedPercent, usedPercent.isFinite else { return nil }
         let rounded = Int(usedPercent.rounded())

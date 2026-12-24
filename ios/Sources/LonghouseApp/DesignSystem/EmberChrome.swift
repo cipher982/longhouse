@@ -128,31 +128,6 @@ extension View {
     }
 }
 
-/// A live quantity (turn timer, count) in the web's Nixie capsule: amber mono
-/// digits with a soft flame glow inside a brass-rimmed capsule. Dead values
-/// keep the capsule without the glow.
-struct NixieReadout: View {
-    let text: String
-    let live: Bool
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        Text(text)
-            .font(.system(.subheadline, design: .monospaced).weight(.medium))
-            .monospacedDigit()
-            .kerning(0.4)
-            .foregroundStyle(live ? Ember.nixie : Ember.textSecondary)
-            .shadow(color: live && colorScheme == .dark ? Ember.flame.opacity(0.55) : .clear, radius: 5)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 2)
-            .background(Capsule(style: .continuous).fill(Ember.text.opacity(0.045)))
-            .overlay {
-                Capsule(style: .continuous)
-                    .strokeBorder(Ember.gold.opacity(live ? 0.34 : 0.18), lineWidth: 0.75)
-            }
-    }
-}
-
 /// Four brass points at the corners of the one framed object (the dock), as
 /// on the web composer.
 struct BrassCornerPoints: View {

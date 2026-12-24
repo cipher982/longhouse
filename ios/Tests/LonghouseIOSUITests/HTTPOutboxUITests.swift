@@ -99,14 +99,12 @@ final class HTTPOutboxUITests: XCTestCase {
         XCTAssertTrue(actions.waitToExist(timeout: Self.timeout), "real composer action menu did not load")
 
         _ = try await waitForState(configuration, timeout: Self.timeout) { $0.archiveReads > 0 }
-        XCTAssertTrue(app.buttons["session-agent-chip"].waitToExist(timeout: 5))
         let archiveFrame = XCTAttachment(screenshot: app.screenshot())
         archiveFrame.name = "http-outbox-archive-after-thumbnail-failure"
         archiveFrame.lifetime = .keepAlways
         add(archiveFrame)
 
-        // The model is a chip above the input, named by the machine's row
-        // when it lists the id.
+        // The composer's toolbar names the model, by the machine's row when it lists the id.
         let selectedModel = app.buttons.matching(
             NSPredicate(format: "identifier == %@ AND label BEGINSWITH 'Model ' AND label CONTAINS[c] %@", "session-model-chip", "5.6-luna")
         ).firstMatch
@@ -114,6 +112,12 @@ final class HTTPOutboxUITests: XCTestCase {
             selectedModel.waitToExist(timeout: Self.timeout),
             "the session's selected model did not hydrate in the composer before sending"
         )
+        // Another agent can take the session over from the same button.
+        selectedModel.tap()
+        let agent = app.buttons["session-agent-menu-item"]
+        XCTAssertTrue(agent.waitToExist(timeout: 5), "the session's other agents are not in the model button's menu")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+        XCTAssertTrue(waitUntilHittable(actions, timeout: 5))
         actions.tap()
 
         let attach = app.buttons["session-chat-attach"]

@@ -88,6 +88,13 @@ final class MachineModelCatalogStore: ObservableObject {
         inFlight[key] = nil
     }
 
+    #if DEBUG
+    /// A fixture's catalog, fresh so that nothing asks the network for it.
+    func seed(_ catalog: MachineModelCatalog, serverURL: String) {
+        entries[Self.key(serverURL: serverURL, deviceId: catalog.deviceId)] = Entry(catalog: catalog, fetchedAt: .distantFuture)
+    }
+    #endif
+
     // MARK: Disk
 
     private struct Payload: Codable {

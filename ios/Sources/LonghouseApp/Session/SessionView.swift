@@ -47,6 +47,7 @@ struct SessionView: View {
     @State private var handoffRequest: HandoffSheetRequest?
     @State private var isShowingModelPicker: Bool = false
     @State private var isShowingSubagents = false
+    @State private var isShowingDetails = false
     @State private var isShowingBugReport = false
     @State private var bugReportAutoStartFix = false
     @State private var isShowingBugReportSavedAlert = false
@@ -85,36 +86,24 @@ struct SessionView: View {
         // feedback loop repeatedly resized and repinned WebKit while the user was
         // trying to focus the composer.
         transcript
+        // The page's own colour fades the text out under the title: no bar, no rule.
+        .overlay(alignment: .top) {
+            LinearGradient(colors: [Ember.page, Ember.page.opacity(0)], startPoint: .top, endPoint: .bottom)
+                .frame(height: 16)
+                .allowsHitTesting(false)
+        }
         .safeAreaInset(edge: .top, spacing: 0) {
-            // A bar over a scrolling transcript needs its own bottom edge, or
-            // the text sliding under it reads as part of the banner.
             VStack(spacing: 0) {
                 if let syncWarning = viewModel.detail?.syncWarning {
                     SessionSyncWarningBanner(warning: syncWarning)
-                        .background(.bar)
-                    Divider()
                 }
                 if let recap = activeRecap {
-                    SessionRecapBanner(
-                        recap: recap,
-                        usage: viewModel.detail?.usageLatest,
-                        detail: viewModel.detail,
-                        onDismiss: {
-                            dismissedRecapKey = recapKey(for: recap)
-                        }
-                    )
-                    .background(.bar)
-                    Divider()
-                } else if viewModel.detail?.usageLatest != nil || hasTopHudDetails {
-                    SessionUsageChip(
-                        usage: viewModel.detail?.usageLatest,
-                        detail: viewModel.detail
-                    )
-                    .padding(.vertical, 5)
-                    .background(.bar)
-                    Divider()
+                    SessionRecapBanner(recap: recap) {
+                        dismissedRecapKey = recapKey(for: recap)
+                    }
                 }
             }
+            .background(Ember.page)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             bottomChrome
@@ -132,6 +121,7 @@ struct SessionView: View {
                     SessionNavigationHeader(
                         title: viewModel.detail?.displayTitle ?? fallbackTitle,
                         subtitle: viewModel.detail?.identitySubtitle ?? fallbackSubtitle,
+                        usage: viewModel.detail?.usageLatest,
                         goalChipText: viewModel.detail?.goal?.trimmedObjective != nil
                             ? viewModel.detail?.goal?.headerChipLabel()
                             : nil
@@ -556,25 +546,20 @@ struct SessionView: View {
 
 
 
-    // The fused Balanced signal field: status and composer share one anchored
-    // material. Semantic state changes are immediate; only that material and
-    // measured context settle. liveActivity (a Lock-Screen failure, NOT
-    // runtime status) rides above as its own quiet pill.
+    // One card: the text, and a toolbar under it with the session's status.
+    // liveActivity (a Lock-Screen failure, NOT runtime status) rides above as
+    // its own quiet pill.
     @ViewBuilder
     private var bottomChrome: some View {
         VStack(spacing: 8) {
             liveActivityMessage
             if isSessionInteractionReady, let detail = viewModel.detail {
-                SessionSignalField(
-                    detail: detail,
-                    activity: viewModel.activity
-                ) {
+                SessionSignalField(detail: detail) {
                     VStack(alignment: .leading, spacing: 8) {
                         if let notice = detail.providerSignInNotice {
                             SessionSignInNotice(text: notice)
                         }
                         runtimeDock
-                        composer
                     }
                 }
                 .accessibilityIdentifier("session-chat-bottom-chrome-card")
@@ -584,6 +569,11 @@ struct SessionView: View {
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
+        .sheet(isPresented: $isShowingDetails) {
+            if let detail = viewModel.detail {
+                SessionDetailsSheet(detail: detail, connection: viewModel.realtimeConnection)
+            }
+        }
     }
 
     // One trailing glyph. The title keeps the bar; the once-per-session
@@ -600,6 +590,14 @@ struct SessionView: View {
                     Label("Subagents", systemImage: "person.2")
                 }
                 .accessibilityIdentifier("session-subagents-menu-item")
+            }
+            if viewModel.detail != nil {
+                Button {
+                    isShowingDetails = true
+                } label: {
+                    Label("Session details", systemImage: "info.circle")
+                }
+                .accessibilityIdentifier("session-details-menu-item")
             }
             if let detail = viewModel.detail,
                let parent = detail.continuedFromSessionId,
@@ -710,8 +708,9 @@ struct SessionView: View {
         }
         // A standalone glass toolbar button resolves the app's adaptive Ember
         // foreground against the wrong appearance (ink on dark, parchment on
-        // light). A concrete style here lets the gold tint through instead.
+        // light); the system's own label colour matches the Back chevron.
         .foregroundStyle(Color.primary)
+        .tint(Color.primary)
         .accessibilityLabel("Session actions")
         .accessibilityIdentifier("session-overflow-menu")
     }
@@ -723,13 +722,6 @@ struct SessionView: View {
     private var activeRecap: SessionRecap? {
         guard let recap = viewModel.detail?.recap else { return nil }
         return dismissedRecapKey == recapKey(for: recap) ? nil : recap
-    }
-
-    private var hasTopHudDetails: Bool {
-        guard let detail = viewModel.detail else { return false }
-        let hasWorktree = detail.worktree != nil
-        let hasCrons = !(detail.sessionCrons ?? []).isEmpty
-        return detail.permissionModeNotice != nil || hasWorktree || hasCrons
     }
 
     private var sessionWebURL: URL? {
@@ -754,7 +746,6 @@ struct SessionView: View {
         if let detail = viewModel.detail {
             SessionRuntimeDock(
                 detail: detail,
-                activity: viewModel.activity,
                 providerStartingLabel: viewModel.providerStartingLabel,
                 realtimeConnection: viewModel.realtimeConnection,
                 hostUpdateState: viewModel.hostUpdateState,
@@ -775,8 +766,11 @@ struct SessionView: View {
                         effortSpecified: false,
                         attachments: []
                     )
-                } : nil
-            )
+                } : nil,
+                onShowDetails: { isShowingDetails = true }
+            ) { status in
+                composer(status: status)
+            }
         }
     }
 
@@ -998,9 +992,10 @@ struct SessionView: View {
     }
 
     @ViewBuilder
-    private var composer: some View {
+    private func composer(status: AnyView) -> some View {
         if let detail = viewModel.detail {
             let composerUnavailable = !SessionComposerControlState.isVisible(for: detail) && !viewModel.isRelocationSelected
+            if composerUnavailable { status }
             if handoffTarget != nil && (detail.stateFacts.primary?.key == "provider_error"
                 || detail.stateFacts.primary?.key == "provider_auth_required"
                 || detail.stateFacts.primary?.key == "provider_model_unavailable"
@@ -1037,10 +1032,10 @@ struct SessionView: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("session-continuation-head-link")
             }
-            if SessionComposerControlState.isVisible(for: detail) || viewModel.isRelocationSelected {
-                composerField(detail: detail)
-            } else {
+            if composerUnavailable {
                 unavailableComposerFooter(detail: detail)
+            } else {
+                composerField(detail: detail, status: status)
             }
         }
     }
@@ -1055,10 +1050,11 @@ struct SessionView: View {
         Task { await attachmentStore.ingest(rawImages: raw) }
     }
 
-    private func composerField(detail: SessionDetail) -> some View {
+    private func composerField(detail: SessionDetail, status: AnyView) -> some View {
         let pauseRequest = detail.activePauseRequest
         return SessionComposer(
             detail: detail,
+            status: status,
             text: $composerText,
             focused: $composerFocused,
             onPasteImages: detail.attachImagesEnabled ? { attachPastedImages($0) } : nil,
@@ -1271,7 +1267,7 @@ struct SessionView: View {
     // its transcript on screen.
     private func unavailableComposerFooter(detail: SessionDetail) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            // The dock directly above already names this state. Repeating that
+            // The status directly above already names this state. Repeating that
             // label here as a heading said the same words twice.
             if let message = detail.controlHealthMessage {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -1490,6 +1486,7 @@ struct SessionView: View {
 struct SessionNavigationHeader: View {
     let title: String
     let subtitle: String?
+    var usage: SessionUsageLatest? = nil
     var goalChipText: String? = nil
 
     var body: some View {
@@ -1518,22 +1515,58 @@ struct SessionNavigationHeader: View {
                     .accessibilityIdentifier("session-header-goal-chip")
                 }
             }
-            if let subtitle, !subtitle.isEmpty {
-                Text(subtitle)
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(Ember.textSecondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .truncationMode(.tail)
+            HStack(spacing: 4) {
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                if let percent = usage?.contextPercent {
+                    if subtitle?.isEmpty == false { Text("·") }
+                    ContextRing(percent: percent)
+                    Text("\(percent)%").monospacedDigit().fixedSize()
+                }
+                // Only a limit about to stop the agent is worth the title's space.
+                if let limit = usage?.highestPressingLimit {
+                    Text("· \(limit)")
+                        .foregroundStyle(TranscriptPalette.attention)
+                        .fixedSize()
+                }
             }
+            .font(.caption)
+            .foregroundStyle(Ember.textSecondary)
         }
         .frame(maxWidth: 260)
         .clipped()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
-            [title, goalChipText, subtitle].compactMap { $0 }.joined(separator: ", ")
+            [
+                title,
+                goalChipText,
+                subtitle,
+                usage?.contextPercent.map { "context \($0) percent used" },
+                usage?.highestPressingLimit.map { "\($0) of the usage limit" },
+            ].compactMap { $0 }.joined(separator: ", ")
         )
         .accessibilityIdentifier("session-navigation-title")
+    }
+}
+
+private struct ContextRing: View {
+    let percent: Int
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(Ember.border, lineWidth: 2)
+            Circle()
+                .trim(from: 0, to: Double(min(max(percent, 0), 100)) / 100)
+                .stroke(
+                    percent >= 85 ? Ember.ember : (percent >= 65 ? Ember.flame : Ember.sage),
+                    style: StrokeStyle(lineWidth: 2, lineCap: .round)
+                )
+                .rotationEffect(.degrees(-90))
+        }
+        .frame(width: 10, height: 10)
     }
 }
 
@@ -1628,8 +1661,6 @@ struct SessionSyncWarningBanner: View {
 /// tap to read all of it.
 struct SessionRecapBanner: View {
     let recap: SessionRecap
-    var usage: SessionUsageLatest? = nil
-    var detail: SessionDetail? = nil
     var onDismiss: (() -> Void)? = nil
     @State private var expanded = false
 
@@ -1656,7 +1687,7 @@ struct SessionRecapBanner: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("session-recap")
                 // One control: say everything it shows, and that it expands.
-                .accessibilityLabel(usage.map { "Recap: \(recap.text). Model: \($0.label)" } ?? "Recap: \(recap.text)")
+                .accessibilityLabel("Recap: \(recap.text)")
                 .accessibilityValue(expanded ? "Expanded" : "Collapsed")
                 .accessibilityHint(expanded ? "Collapses the recap" : "Expands the recap")
                 .accessibilityAddTraits(.isButton)
@@ -1675,174 +1706,7 @@ struct SessionRecapBanner: View {
                 }
             }
             .padding(.horizontal, 16)
-
-            if usage != nil || detail != nil {
-                SessionUsageChip(usage: usage, detail: detail)
-            }
         }
         .padding(.vertical, 8)
-        .background(.bar)
-    }
-}
-
-/// Top instrument strip: context ring, % of 1.0M, cost, duration, cwd/branch,
-/// permission mode, active crons, and high rate-limit warnings.
-struct SessionUsageChip: View {
-    let usage: SessionUsageLatest?
-    var detail: SessionDetail? = nil
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                if let usage {
-                    usageCapsule(usage)
-                    ForEach(highRateLimits(for: usage), id: \.kind) { limit in
-                        rateLimitPill(limit)
-                    }
-                }
-                if let modeLabel = detail?.permissionModeNotice {
-                    hudPill(text: modeLabel, systemImage: "shield", tint: Ember.textSecondary)
-                    .accessibilityIdentifier("session-hud-permission-mode")
-                }
-                if let repoLabel {
-                    hudPill(
-                        text: repoLabel,
-                        systemImage: detail?.worktree != nil ? "point.3.connected.trianglepath.dotted" : "arrow.triangle.branch",
-                        tint: Ember.textSecondary
-                    )
-                    .accessibilityIdentifier("session-hud-repo")
-                }
-                if let crons = detail?.sessionCrons, !crons.isEmpty {
-                    hudPill(
-                        text: "\(crons.count) \(crons.count == 1 ? "cron" : "crons")",
-                        systemImage: "clock.arrow.2.circlepath",
-                        tint: Ember.textSecondary
-                    )
-                    .accessibilityIdentifier("session-hud-crons")
-                }
-            }
-            .padding(.horizontal, 16)
-            .frame(maxWidth: .infinity, alignment: detail == nil ? .trailing : .leading)
-        }
-        .mask(
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0),
-                    .init(color: .black, location: 0.03),
-                    .init(color: .black, location: 0.94),
-                    .init(color: .clear, location: 1)
-                ],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-        )
-    }
-
-    private func usageCapsule(_ usage: SessionUsageLatest) -> some View {
-        let pctLabel = usage.formattedContextPercentOfWindow
-        let baseLabel: String = {
-            guard detail != nil, pctLabel != nil else { return usage.label }
-            let filtered = usage.label
-                .components(separatedBy: " · ")
-                .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasSuffix(" ctx") }
-            return filtered.isEmpty ? usage.label : filtered.joined(separator: " · ")
-        }()
-        var segments = [baseLabel]
-        if let pctLabel, !baseLabel.contains("%") {
-            segments.append(pctLabel)
-        }
-        if let cost = usage.formattedCost {
-            segments.append(cost)
-        }
-        if detail == nil, let cum = usage.formattedCumulativeDuration {
-            segments.append(cum)
-        }
-        let combined = segments.joined(separator: " · ")
-
-        return HStack(spacing: 5) {
-            if let pct = usage.usedPercent, pct.isFinite, (usage.contextWindow ?? 0) > 0 {
-                let fraction = min(max(pct / 100.0, 0), 1)
-                let ringColor = pct >= 85 ? Ember.ember : (pct >= 65 ? Ember.flame : Ember.sage)
-                ZStack {
-                    Circle()
-                        .stroke(Ember.border, lineWidth: 2)
-                    Circle()
-                        .trim(from: 0, to: fraction)
-                        .stroke(ringColor, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                }
-                .frame(width: 11, height: 11)
-                .accessibilityElement(children: .ignore)
-                .accessibilityIdentifier("session-context-ring")
-                .accessibilityLabel("Context \(Int(pct.rounded())) percent used")
-            }
-            Text(combined)
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(Ember.textSecondary)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(Capsule().fill(Ember.well))
-        .overlay(Capsule().stroke(Ember.border, lineWidth: 0.75))
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("session-usage-chip")
-    }
-
-    private func hudPill(
-        text: String,
-        systemImage: String,
-        tint: Color,
-        border: Color = Ember.border
-    ) -> some View {
-        Label(text, systemImage: systemImage)
-            .font(.caption2.weight(.medium))
-            .foregroundStyle(tint)
-            .lineLimit(1)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(Capsule().fill(Ember.well))
-            .overlay(Capsule().stroke(border, lineWidth: 0.75))
-    }
-
-    private func rateLimitPill(_ limit: SessionRateLimit) -> some View {
-        let pct = Int((limit.percentUsed ?? 0).rounded())
-        return hudPill(
-            text: "\(limit.kind) \(pct)%",
-            systemImage: "exclamationmark.triangle.fill",
-            tint: TranscriptPalette.attention,
-            border: TranscriptPalette.attention.opacity(0.42)
-        )
-        .accessibilityIdentifier("session-hud-rate-limit")
-    }
-
-    private func highRateLimits(for usage: SessionUsageLatest) -> [SessionRateLimit] {
-        (usage.rateLimits ?? []).filter { ($0.percentUsed ?? 0) >= 75 }
-    }
-
-    private var repoLabel: String? {
-        guard let detail else { return nil }
-        let rawPath = detail.worktree?.path ?? detail.cwd
-        let dirName = rawPath
-            .map { URL(fileURLWithPath: $0).lastPathComponent }
-            .flatMap { $0.isEmpty || $0 == "/" ? nil : $0 }
-        let branch = detail.worktree?.branch ?? detail.gitBranch
-        let wtName = detail.worktree?.name?.trimmingCharacters(in: .whitespacesAndNewlines)
-        var parts: [String] = []
-        if let wtName, !wtName.isEmpty {
-            parts.append("wt:\(wtName)")
-        } else if let dirName {
-            parts.append(dirName)
-        }
-        if let branch = branch?.trimmingCharacters(in: .whitespacesAndNewlines), !branch.isEmpty {
-            let wtLower = wtName?.lowercased()
-            let branchLower = branch.lowercased()
-            let branchLeaf = branchLower.split(separator: "/").last.map(String.init)
-            let matchesWorktree = wtLower != nil && (branchLower == wtLower || branchLeaf == wtLower)
-            if !matchesWorktree {
-                parts.append("git:(\(branch))")
-            }
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 }

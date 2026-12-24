@@ -30,4 +30,16 @@ struct RuntimeObservationAgeTests {
     func aFutureObservationYieldsNoAgeRatherThanANegativeOne() {
         #expect(RuntimeElapsed.ageLabel(from: now.addingTimeInterval(300), to: now) == nil)
     }
+
+    @Test
+    func theRunningClockReadsLikeOne() {
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        func clock(_ seconds: TimeInterval) -> String {
+            RuntimeElapsed.clock(from: start, to: start.addingTimeInterval(seconds))
+        }
+        #expect(clock(30) == "0:30")
+        #expect(clock(725) == "12:05")
+        #expect(clock(3_729) == "1:02:09")
+        #expect(clock(-5) == "0:00")
+    }
 }

@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Pure reasoning-effort helpers shared by the model picker, split composer
-/// capsule, and launch sheet.
+/// Pure reasoning-effort helpers shared by the model picker, the composer's
+/// toolbar, and the launch sheet.
 enum ModelEffortStyle {
     static func formatLabel(_ effort: String) -> String {
         switch effort.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
@@ -11,17 +11,6 @@ enum ModelEffortStyle {
         }
     }
 
-    static func signalBars(for effort: String?) -> Int {
-        switch effort?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "" {
-        case "", "off", "none": return 0
-        case "minimal", "low": return 1
-        case "medium", "auto": return 2
-        default: return 3
-        }
-    }
-
-    /// Match the row backing `configuredDefault` even when the CLI names its
-    /// default only by label (e.g. Antigravity's `default.model == nil`, `label == "Gemini 4 Neon"`).
     static func defaultMatchingRow(in choices: MachineModelsResponse) -> MachineModel? {
         guard let cfg = choices.configuredDefault else { return nil }
         if let model = cfg.model, let row = choices.matchingRow(for: model) {
@@ -292,38 +281,15 @@ struct ModelPickerQuery: Equatable {
 /// on multi-provider harnesses.
 struct RoutePillBadge: View {
     let route: String
-    var compact: Bool = false
 
     var body: some View {
-        let badgeFont: Font = compact
-            ? .system(size: 10, weight: .semibold, design: .monospaced)
-            : .caption2.monospaced().weight(.semibold)
         Text(route)
-            .font(badgeFont)
+            .font(.caption2.monospaced().weight(.semibold))
             .foregroundStyle(Ember.textSecondary)
-            .padding(.horizontal, compact ? 5 : 6)
-            .padding(.vertical, compact ? 1.5 : 2)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
             .background(Ember.textMuted.opacity(0.14), in: Capsule())
             .lineLimit(1)
-    }
-}
-
-/// Tiny 3-bar reasoning effort indicator matching the web model capsule.
-struct EffortSignalBars: View {
-    let effort: String?
-    var activeColor: Color = Ember.gold
-
-    var body: some View {
-        let level = ModelEffortStyle.signalBars(for: effort)
-        HStack(alignment: .bottom, spacing: 1.5) {
-            ForEach(0..<3, id: \.self) { index in
-                RoundedRectangle(cornerRadius: 0.75)
-                    .fill(index < level ? activeColor : Ember.textMuted.opacity(0.32))
-                    .frame(width: 2, height: CGFloat(4) + CGFloat(index) * 2.5)
-            }
-        }
-        .frame(height: 9.5, alignment: .bottom)
-        .accessibilityHidden(true)
     }
 }
 
@@ -1123,68 +1089,57 @@ struct ModelPickerView: View {
     }
 }
 
-/// One combined capsule in the session composer. Tapping it opens the model
-/// picker, where reasoning is adjusted for the selected model.
-struct ModelChip: View {
-    let display: ModelChipDisplay
-    let action: () -> Void
-
-    private var showsEffort: Bool { !display.efforts.isEmpty }
+/// What the next message runs on, as quiet text in the composer's toolbar: the
+/// agent's mark, the model and its effort. The route and the lists are behind it.
+struct SessionTargetLabel: View {
+    let provider: String
+    let model: ModelChipDisplay?
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                if display.isUnlisted {
+        HStack(spacing: 5) {
+            ProviderGlyph(provider: provider, size: 15, variant: .bare)
+            if let model {
+                if model.isUnlisted {
                     Circle()
                         .fill(Ember.signalAttention)
                         .frame(width: 6, height: 6)
-                        .accessibilityHidden(true)
-                } else if !showsEffort {
-                    Image(systemName: "cpu")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(Ember.textMuted)
-                        .accessibilityHidden(true)
                 }
-                if let route = display.route, !route.isEmpty {
-                    RoutePillBadge(route: route, compact: true)
-                }
-                Text(display.title)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(display.isUnlisted ? Ember.signalAttentionText : Ember.textSecondary)
+                Text(model.title)
+                    .foregroundStyle(model.isUnlisted ? Ember.signalAttentionText : Ember.textSecondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                if showsEffort {
-                    Rectangle()
-                        .fill(Ember.hairline)
-                        .frame(width: 1, height: 12)
-                        .padding(.horizontal, 1)
-                        .accessibilityHidden(true)
-                    EffortSignalBars(effort: display.effort)
-                    Text(display.effort.map(ModelEffortStyle.formatLabel) ?? "default")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(display.effort != nil ? Ember.gold : Ember.textSecondary)
+                if let effort = model.shownEffort {
+                    Text(effort)
+                        .foregroundStyle(Ember.textMuted)
                         .lineLimit(1)
+                        .fixedSize()
                 }
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .contentShape(Rectangle())
+            Image(systemName: "chevron.down")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(Ember.textMuted)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(
-            "\(display.isUnlisted ? "Model \(display.title), not on this machine's list" : "Model \(display.title)")\(showsEffort ? ", reasoning \(display.effort ?? "default")" : "")"
-        )
-        .accessibilityIdentifier("session-model-chip")
-        .background(Ember.well, in: Capsule())
-        .overlay {
-            Capsule().strokeBorder(
-                display.isUnlisted ? Ember.signalAttention.opacity(0.55) : Ember.hairline,
-                lineWidth: 1
-            )
-        }
+        .font(.footnote.weight(.medium))
+        .toolbarTarget()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityText)
+    }
+
+    var accessibilityText: String {
+        guard let model else { return "Agent, \(ProviderBrands.displayName(provider))" }
+        let title = "Model \(model.title)\(model.isUnlisted ? ", not on this machine's list" : "")"
+        return model.efforts.isEmpty ? title : "\(title), reasoning \(model.effort ?? "default")"
+    }
+}
+
+extension ModelChipDisplay {
+    /// "med": the effort where the model has one to choose.
+    var shownEffort: String? {
+        efforts.isEmpty ? nil : effort.map(ModelEffortStyle.formatLabel)
+    }
+
+    /// "Opus 5.6 · med · openrouter", for the menu row that opens the picker.
+    var menuTitle: String {
+        [title, shownEffort, route].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }

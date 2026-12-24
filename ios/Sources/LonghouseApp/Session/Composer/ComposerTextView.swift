@@ -25,8 +25,8 @@ struct ComposerTextView: UIViewRepresentable {
         view.textColor = UIColor(Ember.text)
         view.tintColor = UIColor(Ember.gold)
         view.backgroundColor = .clear
-        // The inset is inside the view, so a press anywhere in the box lands on it.
-        view.textContainerInset = UIEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+        // The inset is inside the view, so a press just above or below the words lands on it.
+        view.textContainerInset = UIEdgeInsets(top: 2, left: 0, bottom: 6, right: 0)
         view.textContainer.lineFragmentPadding = 0
         view.isScrollEnabled = false
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)

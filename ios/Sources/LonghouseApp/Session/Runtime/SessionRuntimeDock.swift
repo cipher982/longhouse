@@ -71,13 +71,13 @@ func sessionRuntimeDockTurnLabel(detail: SessionDetail, ledger: SessionLedgerEvi
     return hasClock ? "Turn" : "Working"
 }
 
-/// The integrated Ledger status row of the control card: provider headline,
-/// elapsed observation and scoped stream state. Receipt history belongs to the
-/// enclosing Balanced signal field. Literal work context is visible at rest;
-/// detailed evidence remains behind deliberate disclosure.
-struct SessionRuntimeDock: View {
+/// The session's status around its composer. The state itself is one quiet
+/// control that `content` places in the composer's toolbar; a row appears above
+/// the content only while something needs saying (a stale observation, a
+/// host update, the goal, the plan). Everything else is in the
+/// session details sheet.
+struct SessionRuntimeDock<Content: View>: View {
     let detail: SessionDetail
-    @ObservedObject var activity: ActivityPulseStore
     /// "Starting OMP on cube" while a Console turn starts its provider for a
     /// send the provider does not hold yet; the send's own mark stays one tick.
     var providerStartingLabel: String? = nil
@@ -96,6 +96,10 @@ struct SessionRuntimeDock: View {
     var goalTurnCount: Int? = nil
     /// Sends the per-provider end-goal message/command when the user taps "End goal".
     var onEndGoal: ((String) async -> Void)? = nil
+    /// Tapping the status opens the session details.
+    var onShowDetails: () -> Void = {}
+    /// Lays out the composer around the status control.
+    @ViewBuilder let content: (AnyView) -> Content
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -105,13 +109,12 @@ struct SessionRuntimeDock: View {
     // for the current label + tool so it counts up instead of resetting.
     @State private var elapsedAnchor: ElapsedAnchor?
     @State private var evidenceNow = Date()
-    @State private var evidenceDisclosure = false
     @State private var delegationSheetPresented = false
     @State private var pendingChildSessionId: String?
     @State private var startupGraceExpired = false
     @State private var hasObservedConnection = false
 
-    private static let startupGrace: TimeInterval = 2
+    private var startupGrace: TimeInterval { 2 }
 
     private struct ElapsedAnchor: Equatable {
         let key: String
@@ -121,23 +124,11 @@ struct SessionRuntimeDock: View {
     @State private var noticeNow = Date()
 
     var body: some View {
-        Group {
-            if detail.canDraftBeforeSendReady {
-                VStack(alignment: .leading, spacing: 3) {
-                    launchSetupLine
-                    if let hostUpdatePresentation {
-                        hostUpdateLine(hostUpdatePresentation)
-                    }
-                }
-            } else if let providerStartingLabel {
-                providerStartingLine(providerStartingLabel)
-            } else {
-                statusLines(asOf: providerEvidenceNow)
-                    .id(reduceMotion)
-                    .transition(.identity)
-            }
+        VStack(alignment: .leading, spacing: 8) {
+            exceptionRows(asOf: providerEvidenceNow)
+            content(AnyView(statusControl(asOf: providerEvidenceNow)))
         }
-        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear {
             evidenceNow = Date()
             noticeNow = Date()
@@ -148,7 +139,6 @@ struct SessionRuntimeDock: View {
         }
         .onChange(of: detail.activityStartedAt) { _, _ in reanchorElapsed() }
         .onChange(of: detail.id) { _, _ in
-            evidenceDisclosure = false
             startupGraceExpired = false
             hasObservedConnection = realtimeConnection == .connected
             transition = SessionLedgerNoticeState()
@@ -221,7 +211,7 @@ struct SessionRuntimeDock: View {
         // it never turns uncertain provider evidence into a healthy claim.
         .task(id: startupGraceTaskKey) {
             startupGraceExpired = false
-            try? await Task.sleep(nanoseconds: UInt64(Self.startupGrace * 1_000_000_000))
+            try? await Task.sleep(nanoseconds: UInt64(startupGrace * 1_000_000_000))
             if !Task.isCancelled {
                 startupGraceExpired = true
             }
@@ -258,13 +248,8 @@ struct SessionRuntimeDock: View {
                 }
             )
         }
-        .animation(
-            reduceMotion ? nil : .timingCurve(0.2, 0.8, 0.2, 1, duration: 0.38),
-            value: statusGeometrySignature
-        )
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(accessibilityLabel)
     }
+
     private var hostUpdateIsActive: Bool {
         hostUpdateState.isActive(at: hostUpdateNow)
     }
@@ -295,48 +280,6 @@ struct SessionRuntimeDock: View {
     private var delegationPresentation: SessionDelegationSummary.Presentation { delegation.presentation }
 
     private var delegationSummaryLabel: String? { delegation.label }
-
-    private var delegationRosterPreview: String? {
-        guard case .known(let facts) = delegationPresentation,
-              let items = facts.items,
-              !items.isEmpty else {
-            return nil
-        }
-        let sorted = items.sorted { lhs, rhs in
-            let rank = { (task: SessionDelegationTask) -> Int in
-                let isAgent = SessionDelegationCategory(kind: task.kind) == .agents
-                let isRunning = task.status.lowercased() == "running"
-                if isAgent && isRunning { return 0 }
-                if isAgent { return 1 }
-                if isRunning { return 2 }
-                return 3
-            }
-            return rank(lhs) < rank(rhs)
-        }
-        guard let lead = sorted.first else { return nil }
-        var parts: [String] = []
-        if let agentType = lead.agentType?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !agentType.isEmpty {
-            parts.append(agentType)
-        } else {
-            parts.append(lead.kind.capitalized)
-        }
-        if let desc = lead.description?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !desc.isEmpty {
-            parts.append(desc)
-        }
-        // The server words the step (intent, tool phrase, or "Thinking"),
-        // the same line web's strip and roster show.
-        if let step = lead.nativeProgress?.stepLabel?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !step.isEmpty {
-            parts.append(step)
-        }
-        if let tokens = lead.nativeProgress?.tokens, tokens > 0 {
-            parts.append(RuntimeElapsed.compactTokens(tokens))
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-
 
     private var evidenceDeadlineKey: String {
         "\(detail.id):\(detail.stateFacts.primary?.key ?? ""):\(detail.stateFacts.workClaimValidUntil ?? "")"
@@ -389,6 +332,8 @@ struct SessionRuntimeDock: View {
         "\(transition.notice.map { String(describing: $0) } ?? "none"):\(transition.until?.timeIntervalSince1970 ?? 0)"
     }
 
+    private var finishedNoticeIsVisible: Bool { noticeIsVisible && transition.notice == .finished }
+
     private var noticeIsVisible: Bool {
         guard transition.notice != nil, let until = transition.until else { return false }
         return noticeNow < until
@@ -403,24 +348,6 @@ struct SessionRuntimeDock: View {
             now: now
         )
         noticeNow = now
-    }
-
-    private var statusGeometrySignature: String {
-        let state = ledger(asOf: providerEvidenceNow)
-        // Explicitly typed for the same reason as `statusSignature`: a literal
-        // of optional-returning calls is inference work the CI toolchain will
-        // not spend.
-        let parts: [String] = [
-            "\(shouldExpand)", "\(evidenceDisclosure)", "\(noticeIsVisible)",
-            headline(for: state),
-            subline(for: state, asOf: providerEvidenceNow) ?? "",
-            delegationSummaryLabel ?? "",
-            delegationRosterPreview ?? "",
-            "\(detail.pendingBackgroundAgentCount ?? 0)",
-            detail.checklist.map { "\($0.state):\($0.counts.done)/\($0.counts.total):\($0.currentTitle ?? "")" } ?? "",
-            exceptionReason(state) ?? ""
-        ]
-        return parts.joined(separator: "|")
     }
 
     private func reanchorElapsed() {
@@ -450,131 +377,141 @@ struct SessionRuntimeDock: View {
         return detail.activityStartedAt
     }
 
-    private var isExecuting: Bool { isOpen && detail.isSessionExecuting }
     private func ledger(asOf now: Date) -> SessionLedgerEvidence {
         guard isOpen else { return .quiet }
-        // Viewer transport is separate from provider evidence: the connection
-        // line below records reconnecting without rewriting provider activity.
+        // Viewer transport is separate from provider evidence: the toolbar's
+        // icon records reconnecting without rewriting provider activity.
         return detail.ledgerEvidence(asOf: now)
     }
 
+    // MARK: The toolbar's status
 
-    private func usesPrimaryDelegationHeadline(for state: SessionLedgerEvidence) -> Bool {
-        delegation.replacesHeadline
+    private func statusControl(asOf now: Date) -> some View {
+        let state = ledger(asOf: now)
+        let summary = delegationSummaryLabel
+        let summaryIsHeadline = delegation.replacesHeadline && summary != nil
+            && !detail.canDraftBeforeSendReady && providerStartingLabel == nil
+        return HStack(spacing: 10) {
+            if summaryIsHeadline {
+                backgroundButton(summary ?? "", standsAlone: true)
+            } else {
+                Button(action: onShowDetails) {
+                    HStack(spacing: 6) {
+                        statusDot(headlineTone(for: state))
+                        statusText(asOf: now, state: state)
+                        // An icon, not a row: a weak signal comes and goes, and must
+                        // not move the text the user is typing.
+                        if connectionLabel != nil {
+                            Image(systemName: "wifi.slash")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Ember.textMuted)
+                        }
+                    }
+                    .toolbarTarget()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(accessibilityLabel)
+                .accessibilityHint("Shows session details")
+                .accessibilityIdentifier("session-runtime-status")
+                if let summary { backgroundButton(summary, standsAlone: false) }
+            }
+        }
+        .font(.footnote.weight(.medium))
+        .foregroundStyle(Ember.textSecondary)
+    }
+
+    /// Work that outlives the turn. It says "5 running" when it is the only thing
+    /// going on, and is a count beside the session's own state otherwise.
+    private func backgroundButton(_ summary: String, standsAlone: Bool) -> some View {
+        Button {
+            delegationSheetPresented = true
+        } label: {
+            HStack(spacing: 5) {
+                if standsAlone {
+                    statusDot(delegationPresentation.isUnknown ? Ember.ash : TranscriptPalette.live)
+                    Text(delegation.shortLabel ?? summary).lineLimit(1)
+                } else {
+                    Image(systemName: delegationPresentation.isUnknown ? "questionmark.circle" : "arrow.triangle.branch")
+                        .font(.caption2.weight(.semibold))
+                    if let count = delegation.count { Text("\(count)").monospacedDigit() }
+                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(Ember.textMuted)
+            }
+            .toolbarTarget()
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(standsAlone ? accessibilityLabel : summary)
+        .accessibilityHint("Show named background work")
+        .accessibilityIdentifier("session-runtime-background-summary")
+    }
+
+    private func statusDot(_ color: Color) -> some View {
+        Circle()
+            .fill(color)
+            .frame(width: 7, height: 7)
+            .accessibilityHidden(true)
     }
 
     @ViewBuilder
-    private func primaryHeadline(for state: SessionLedgerEvidence) -> some View {
-        if usesPrimaryDelegationHeadline(for: state), let summary = delegationSummaryLabel {
-            Button {
-                delegationSheetPresented = true
-            } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(summary)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(headlineColor(for: state))
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .transaction { $0.animation = nil }
-                    if let preview = delegationRosterPreview {
-                        Text(preview)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                            .truncationMode(.tail)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+    private func statusText(asOf now: Date, state: SessionLedgerEvidence) -> some View {
+        if detail.canDraftBeforeSendReady {
+            Text(detail.launchSetupStatusLabel).lineLimit(1)
+        } else if let providerStartingLabel {
+            Text(providerStartingLabel).lineLimit(1)
+        } else if state == .working, elapsedStart != nil {
+            HStack(spacing: 5) {
+                // "Thinking" and the running command are the transcript's last line; only a
+                // state the transcript does not show is named beside the clock.
+                if turnLabel(for: state) == nil { Text(headline(for: state)).lineLimit(1) }
+                turnClock(asOf: now)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(summary)
-            .accessibilityHint("Show named background work")
-            .accessibilityIdentifier("session-runtime-background-summary")
+        } else if finishedNoticeIsVisible {
+            Text("Turn finished").lineLimit(1)
+        } else if let observed = observedLabel(asOf: now) {
+            Text(observed).lineLimit(1)
         } else {
             Text(headline(for: state))
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(headlineColor(for: state))
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-                .transaction { $0.animation = nil }
+                .lineLimit(1)
+                .foregroundStyle(state == .attention ? TranscriptPalette.attention : Ember.textSecondary)
         }
     }
 
-    private func statusLines(asOf now: Date) -> some View {
+    /// The server says "Last observed idle"; beside an age that is "Idle 5m ago".
+    private func observedLabel(asOf now: Date) -> String? {
+        guard let age = observationAge(asOf: now) else { return nil }
+        let label = detail.runtimeHeadline
+        let prefix = "Last observed "
+        guard label.hasPrefix(prefix) else { return "\(label) \(age)" }
+        let word = label.dropFirst(prefix.count)
+        return word.prefix(1).uppercased() + word.dropFirst() + " \(age)"
+    }
+
+    private func headlineTone(for state: SessionLedgerEvidence) -> Color {
+        if detail.canDraftBeforeSendReady || providerStartingLabel != nil { return TranscriptPalette.live }
+        return state == .uncertain ? Ember.ash : style.dot.color
+    }
+
+    // MARK: Rows above the composer
+
+    @ViewBuilder
+    private func exceptionRows(asOf now: Date) -> some View {
         let state = ledger(asOf: now)
-        return VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    primaryHeadline(for: state)
-                    if (state == .working || (state == .quiet && detail.stateFacts.lastResultAt != nil)) && typeSize.isAccessibilitySize {
-                        elapsed(asOf: now, state: state)
-                    }
-                    if let subline = subline(for: state, asOf: now) {
-                        Text(subline)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                            .accessibilityIdentifier("session-runtime-subline")
-                    }
+        if let hostUpdatePresentation {
+            hostUpdateLine(hostUpdatePresentation)
+        }
+        if !detail.canDraftBeforeSendReady {
+            if shouldExpand, providerStartingLabel == nil {
+                if let reason = exceptionReason(state) { exceptionText(reason) }
+                if detail.controlBlock.isFault,
+                   SessionComposerControlState.isVisible(for: detail),
+                   let message = detail.controlHealthMessage {
+                    exceptionText(message)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .layoutPriority(1)
-                if (state == .working || (state == .quiet && detail.stateFacts.lastResultAt != nil)) && !typeSize.isAccessibilitySize {
-                    elapsed(asOf: now, state: state)
-                        .fixedSize(horizontal: true, vertical: false)
+                if detail.isTranscriptSyncing {
+                    exceptionText("Transcript is catching up with the session.")
                 }
-                if isOpen || detail.runtimeCapabilityLabel != nil {
-                    Button {
-                        evidenceDisclosure.toggle()
-                    } label: {
-                        Image(systemName: evidenceDisclosure ? "chevron.up" : "info.circle")
-                            .font(.caption.weight(.semibold))
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel(evidenceDisclosure ? "Hide status evidence" : "Show status evidence")
-                    .accessibilityIdentifier("session-runtime-evidence-toggle")
-                }
-            }
-            if let hostUpdatePresentation {
-                hostUpdateLine(hostUpdatePresentation)
-            }
-            if !usesPrimaryDelegationHeadline(for: state), let summary = delegationSummaryLabel {
-                Button {
-                    delegationSheetPresented = true
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: delegationPresentation.isUnknown ? "questionmark.circle" : "arrow.triangle.branch")
-                            .font(.caption2.weight(.semibold))
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(summary)
-                                .font(.caption.weight(.medium))
-                                .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
-                                .multilineTextAlignment(.leading)
-                            if let preview = delegationRosterPreview {
-                                Text(preview)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                                    .truncationMode(.tail)
-                                    .multilineTextAlignment(.leading)
-                            }
-                        }
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                    }
-                    .foregroundStyle(delegationPresentation.isUnknown ? Ember.textSecondary : Ember.text)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(summary)
-                .accessibilityHint("Show named background work")
-                .accessibilityIdentifier("session-runtime-background-summary")
             }
             if detail.goal?.trimmedObjective != nil {
                 SessionGoalDockView(
@@ -588,12 +525,17 @@ struct SessionRuntimeDock: View {
             if detail.checklist?.isVisibleInDock == true {
                 SessionChecklistDockView(checklist: detail.checklist, sessionId: detail.id, isWorking: state == .working)
             }
-            if shouldExpand || evidenceDisclosure || noticeIsVisible {
-                evidenceContext(state: state)
-                    .transition(.identity)
-            }
         }
     }
+
+    private func exceptionText(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(Ember.textSecondary)
+            .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     private func hostUpdateLine(_ presentation: HostUpdatePresentation) -> some View {
         let headline: String
         let detail: String?
@@ -667,14 +609,7 @@ struct SessionRuntimeDock: View {
         return RuntimeElapsed.ageLabel(from: observed, to: targetNow)
     }
 
-    /// The connection half is exception-first and often absent, which leaves the
-    /// age standing alone. That is the right emphasis for a quiet session.
-    private func subline(for state: SessionLedgerEvidence, asOf now: Date) -> String? {
-        let parts = [observationAge(asOf: now), connectionLabel(for: state)].compactMap { $0 }
-        return parts.isEmpty ? nil : parts.joined(separator: " \u{00B7} ")
-    }
-
-    private func connectionLabel(for state: SessionLedgerEvidence) -> String? {
+    private var connectionLabel: String? {
         guard isOpen, !hostUpdateIsActive, startupGraceExpired || hasObservedConnection else { return nil }
         switch realtimeConnection {
         case .connected:
@@ -710,91 +645,20 @@ struct SessionRuntimeDock: View {
         sessionRuntimeDockTurnLabel(detail: detail, ledger: state, hasClock: elapsedStart != nil)
     }
 
-    private func headlineColor(for state: SessionLedgerEvidence) -> Color {
-        // Uncertainty reads as quiet text, not as the attention ember. The dot
-        // (`style.dot`) still carries the served tone; this only stops a
-        // missing observation from looking like a fault.
-        if state == .uncertain || turnLabel(for: state) != nil { return Ember.textSecondary }
-        switch style.dot {
-        case .attention: return TranscriptPalette.attention
-        case .live: return Ember.text
-        case .idle, .dormant: return Ember.textSecondary
-        }
-    }
-
-
-    private func evidenceContext(state: SessionLedgerEvidence) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if noticeIsVisible, let notice = transition.notice {
-                Text(notice == .finished ? "Turn finished" : "Activity evidence restored")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .transaction { $0.animation = nil }
-            }
-            if let reason = exceptionReason(state) {
-                Text(reason)
-                    .font(.caption)
-                    // The sentence wears the state's tone: ember only when the
-                    // user owns the state, secondary for a missing observation.
-                    .foregroundStyle(
-                        state == .attention ? TranscriptPalette.attention : Ember.textSecondary
-                    )
-                    .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
-                    .transaction { $0.animation = nil }
-            }
-            if let pauseRequest = detail.activePauseRequest {
-                Text(pauseRequest.canRespond ? "Answer in the session card below." : "Answer in the provider terminal.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            if evidenceDisclosure {
-                HStack(spacing: 6) {
-                    Image(systemName: state == .uncertain ? "questionmark.circle" : "antenna.radiowaves.left.and.right")
-                        .font(.caption)
-                    Text(evidenceLabel(state))
-                        .font(.caption.weight(.medium))
-                }
-                .foregroundStyle(.secondary)
-                .transaction { $0.animation = nil }
-            }
-            if detail.controlBlock.isFault,
-               SessionComposerControlState.isVisible(for: detail),
-               let message = detail.controlHealthMessage {
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
-            }
-            if detail.isTranscriptSyncing {
-                Text("Transcript is catching up with the session.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
-            }
-            if evidenceDisclosure {
-                capabilityChip
-            }
-        }
-    }
-
-
     private func exceptionReason(_ state: SessionLedgerEvidence) -> String? {
         switch state {
         case .uncertain:
             // The state now has exactly two causes -- a window the reader's
             // clock retired, and a host we observed go quiet -- and each one
-            // names itself. The transport is not one of them; it is on the
-            // connection line.
+            // names itself. The transport is not one of them; it is an icon in the
+            // toolbar.
             let hostState = detail.runtimeDisplay.hostState
             if hostState == "offline" || hostState == "stale" {
                 return "The host is \(hostState). The agent may still be working."
             }
             return "No fresh provider evidence. The agent may still be working."
-        case .attention:
-            return detail.activePauseRequest == nil
-                ? nil
-                : "A command is waiting for approval. Review it before work can continue."
         default:
+            // A question or an approval explains itself in the card below.
             return nil
         }
     }
@@ -825,44 +689,6 @@ struct SessionRuntimeDock: View {
             return "Updates disconnected"
         }
     }
-    private func providerStartingLine(_ label: String) -> some View {
-        Text(label)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.primary)
-            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityIdentifier("session-provider-starting")
-    }
-
-    private var launchSetupLine: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 8) {
-                Text(detail.launchSetupStatusLabel)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if isOpen {
-                    Button {
-                        evidenceDisclosure.toggle()
-                    } label: {
-                        Image(systemName: evidenceDisclosure ? "chevron.up" : "info.circle")
-                            .font(.caption.weight(.semibold))
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel(evidenceDisclosure ? "Hide status evidence" : "Show status evidence")
-                    .accessibilityIdentifier("session-runtime-evidence-toggle")
-                }
-            }
-            if evidenceDisclosure {
-                evidenceContext(state: ledger(asOf: evidenceNow))
-            }
-        }
-    }
-
     // Executing: a precise count while server evidence is valid. Once it
     // expires, the count freezes rather than following a wall-clock timer.
     private func boundedElapsedEnd(start: Date, validUntil: Date?, candidateNow: Date) -> Date? {
@@ -882,58 +708,35 @@ struct SessionRuntimeDock: View {
     }
 
     @ViewBuilder
-    private func elapsed(asOf now: Date, state: SessionLedgerEvidence) -> some View {
-        if state == .quiet, detail.stateFacts.lastResultAt != nil, let lastTurn = detail.lastTurn {
-            elapsedText(
-                RuntimeElapsed.label(seconds: Double(lastTurn.durationMs) / 1000, precise: true),
-                state: state
-            )
-        } else if state == .working, let start = elapsedStart {
+    private func turnClock(asOf now: Date) -> some View {
+        if let start = elapsedStart {
             let validUntil = detail.stateFacts.activityValidUntil.flatMap(LonghouseDateParser.parse)
             if reduceMotion || UITestHooks.holdsAmbientMotion || hostUpdateIsActive {
-                if let end = boundedElapsedEnd(start: start, validUntil: validUntil, candidateNow: now) {
-                    elapsedText(RuntimeElapsed.label(from: start, to: end, precise: true), state: state)
-                }
+                clockText(start: start, validUntil: validUntil, now: now)
             } else {
                 SwiftUI.TimelineView(.periodic(from: .now, by: 1)) { context in
-                    if let end = boundedElapsedEnd(start: start, validUntil: validUntil, candidateNow: context.date) {
-                        elapsedText(RuntimeElapsed.label(from: start, to: end, precise: true), state: state)
-                    }
+                    clockText(start: start, validUntil: validUntil, now: context.date)
                 }
             }
         }
     }
 
-    private func elapsedText(_ label: String, state: SessionLedgerEvidence) -> some View {
-        NixieReadout(text: label, live: isExecuting)
-            .lineLimit(1)
-            .accessibilityIdentifier("session-runtime-elapsed")
-    }
-
     @ViewBuilder
-    private var capabilityChip: some View {
-        if style.capability != .live, let label = detail.runtimeCapabilityLabel {
-            Text(label)
-                .font(.caption2.weight(.medium))
-                .lineLimit(1)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .foregroundStyle(style.capability == .warning ? TranscriptPalette.attention : Ember.textSecondary)
-                .background(
-                    Capsule(style: .continuous).strokeBorder(
-                        style.capability == .warning
-                            ? TranscriptPalette.attention.opacity(0.4)
-                            : Ember.border,
-                        lineWidth: 0.75
-                    )
-                )
-                .accessibilityIdentifier("session-runtime-capability")
+    private func clockText(start: Date, validUntil: Date?, now: Date) -> some View {
+        if let end = boundedElapsedEnd(start: start, validUntil: validUntil, candidateNow: now) {
+            Text(RuntimeElapsed.clock(from: start, to: end))
+                .font(.footnote.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(Ember.nixie)
+                .fixedSize()
+                .accessibilityIdentifier("session-runtime-elapsed")
         }
     }
 
     private var accessibilityLabel: String {
         let state = ledger(asOf: providerEvidenceNow)
         if detail.canDraftBeforeSendReady { return detail.launchSetupStatusLabel }
+        if let providerStartingLabel { return providerStartingLabel }
         var parts = [headline(for: state)]
         if let update = hostUpdatePresentation {
             switch update {
@@ -953,9 +756,7 @@ struct SessionRuntimeDock: View {
         } else if state == .quiet, detail.stateFacts.lastResultAt != nil, let lastTurn = detail.lastTurn {
             parts.append(RuntimeElapsed.label(seconds: Double(lastTurn.durationMs) / 1000, precise: true))
         }
-        if !usesPrimaryDelegationHeadline(for: state), let backgroundSummary = delegationSummaryLabel { parts.append(backgroundSummary) }
-        if style.capability != .live, let label = detail.runtimeCapabilityLabel { parts.append(label) }
-        if evidenceDisclosure || state == .uncertain || transportFailureVisible {
+        if state == .uncertain || transportFailureVisible {
             parts.append(evidenceLabel(state))
         }
         if noticeIsVisible, let notice = transition.notice {
@@ -983,8 +784,17 @@ struct SessionDelegationSummary {
     let presentation: Presentation
     /// The summary line, or nil when nothing about background work is shown.
     let label: String?
-    /// The summary is the session's headline instead of a line under it.
+    /// The summary is the session's headline instead of a count beside it.
     let replacesHeadline: Bool
+    /// Pieces of work going on now; nil when that is not known.
+    let count: Int?
+    /// The summary in the width of a toolbar: "5 running".
+    var shortLabel: String? {
+        guard label != nil else { return nil }
+        if presentation.isUnknown { return "Background unknown" }
+        guard let count, count > 0 else { return "Background work" }
+        return "\(count) running"
+    }
 
     init(detail: SessionDetail, asOf now: Date) {
         let presentation = Self.presentation(of: detail.stateFacts.delegation, asOf: now)
@@ -1012,6 +822,11 @@ struct SessionDelegationSummary {
         }
         self.presentation = presentation
         self.label = label
+        switch presentation {
+        case .absent: count = detail.pendingBackgroundAgentCount.flatMap { $0 > 0 ? $0 : nil }
+        case .unknown: count = nil
+        case .known(let facts): count = facts.items?.count ?? facts.count
+        }
         if detail.activePauseRequest != nil {
             replacesHeadline = false
         } else if detail.stateFacts.primary?.key == "delegated_work" {
@@ -1092,5 +907,14 @@ struct SessionDelegationSummary {
             return "Background · \(total) \(total == 1 ? "task" : "tasks")"
         }
         return "Background · " + parts.joined(separator: " · ")
+    }
+}
+
+extension View {
+    /// A 44-point touch target in a 34-point toolbar row.
+    func toolbarTarget() -> some View {
+        frame(minWidth: 34, minHeight: 44)
+            .contentShape(Rectangle())
+            .padding(.vertical, -5)
     }
 }

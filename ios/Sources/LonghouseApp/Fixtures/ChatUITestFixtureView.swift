@@ -192,6 +192,13 @@ struct ChatUITestFixtureView: View {
                 }
             }
         }
+        .onAppear {
+            guard fixtureName.hasPrefix(ChatUITestWorkspaceClient.consoleToolbarName) else { return }
+            MachineModelCatalogStore.shared.seed(
+                ChatUITestWorkspaceClient.consoleToolbarModels,
+                serverURL: appState.serverURL
+            )
+        }
         .task(id: fixtureName) {
             if fixtureName == "benchmark-core" {
                 let renderer = TranscriptBenchmarkRendererKind.selected
