@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-DfrPJJXWZooMscJDHIebNTzXiInRYmHKD28kXQZiVTM='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-qN4CS0QVHhPpA24svzphDn6BstFox22oCjZdqPTm+hs='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -6904,6 +6904,16 @@ summary:has(> .run-dot) {
 			}))
 		};
 	}
+	/**
+	* WebKit scrolls to whole points, so a correction can fall short by a fraction. The
+	* next one pays it: re-anchoring on the rounded place lost up to a point per update,
+	* always the same way, and history arriving in pieces walked the reader's row off.
+	* It holds only while the page is still where that correction left it.
+	*/
+	var owed = {
+		points: 0,
+		at: -1
+	};
 	function restoreAnchor(source) {
 		if (!anchor) return;
 		const live = [{
@@ -6914,7 +6924,13 @@ summary:has(> .run-dot) {
 		const delta = live.node.getBoundingClientRect().top + window.scrollY - live.docY;
 		if (Math.abs(delta) > .5) {
 			const before = window.scrollY;
-			window.scrollTo(0, before + delta);
+			const target = before + delta + (owed.at === before ? owed.points : 0);
+			window.scrollTo(0, Math.round(target));
+			const short = target - window.scrollY;
+			owed = {
+				points: Math.abs(short) < 1 ? short : 0,
+				at: window.scrollY
+			};
 			corrected += window.scrollY - before;
 			const bucket = shiftStats[source];
 			bucket.count += 1;

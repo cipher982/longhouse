@@ -199,6 +199,14 @@ export function retargetAnchor(replaced: Map<Element, Element>): void {
   };
 }
 
+/**
+ * WebKit scrolls to whole points, so a correction can fall short by a fraction. The
+ * next one pays it: re-anchoring on the rounded place lost up to a point per update,
+ * always the same way, and history arriving in pieces walked the reader's row off.
+ * It holds only while the page is still where that correction left it.
+ */
+let owed = { points: 0, at: -1 };
+
 function restoreAnchor(source: ShiftSource): void {
   if (!anchor) return;
   const candidates = [{ node: anchor.node, docY: anchor.docY }, ...anchor.fallbacks];
@@ -208,7 +216,11 @@ function restoreAnchor(source: ShiftSource): void {
   const delta = live.node.getBoundingClientRect().top + window.scrollY - live.docY;
   if (Math.abs(delta) > 0.5) {
     const before = window.scrollY;
-    window.scrollTo(0, before + delta);
+    const target = before + delta + (owed.at === before ? owed.points : 0);
+    window.scrollTo(0, Math.round(target));
+    const short = target - window.scrollY;
+    // More than a fraction is the end of the document, not rounding.
+    owed = { points: Math.abs(short) < 1 ? short : 0, at: window.scrollY };
     corrected += window.scrollY - before;
     const bucket = shiftStats[source];
     bucket.count += 1;
@@ -244,6 +256,7 @@ export function resetScrollForTesting(): void {
   stickToBottom = true;
   anchor = null;
   observedHeight = -1;
+  owed = { points: 0, at: -1 };
   corrected = 0;
   for (const bucket of Object.values(shiftStats)) {
     bucket.count = 0;
