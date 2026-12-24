@@ -145,7 +145,7 @@ pub struct ServeArgs {
     /// HMAC secret for HS256 browser session JWTs
     #[arg(long, env = "JWT_SECRET")]
     pub jwt_secret: Option<String>,
-    /// Hosted control-plane URL (enables hosted SSO mode)
+    /// Control plane of the hosted tenants in --tenant-manifest
     #[arg(long, env = "CONTROL_PLANE_URL")]
     pub control_plane_url: Option<String>,
     /// Start in demo mode backed by sample Storage-v2 sessions
@@ -834,6 +834,10 @@ async fn cmd_serve(args: ServeArgs) -> Result<()> {
     if let Some(path) = args.tenant_manifest.as_deref() {
         return crate::shared_host::serve(bind_addr, &args, path).await;
     }
+    anyhow::ensure!(
+        args.control_plane_url.is_none(),
+        "a control plane serves its tenants from a list: set LONGHOUSE_TENANT_MANIFEST"
+    );
 
     let demo_requested = args.demo || args.demo_fresh;
     let effective_auth_disabled = if demo_requested && bind_addr.ip().is_loopback() {
@@ -914,17 +918,10 @@ async fn cmd_serve(args: ServeArgs) -> Result<()> {
     let single_tenant_cfg = SingleTenantStartupConfig::from_env();
     let host = Arc::new(HostContext::from_env()?);
 
-    let control_plane_auth = args
-        .control_plane_url
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty());
     // Managed-session hook and coordination tokens are signed with this
-    // secret, so a host without one cannot launch a single Helm session. A
-    // hosted tenant always receives JWT_SECRET from the control plane, and a
-    // missing one there is a misconfiguration to surface, not paper over.
+    // secret, so a host without one cannot launch a single Helm session.
     let jwt_secret = match args.jwt_secret.filter(|s| !s.trim().is_empty()) {
         Some(secret) => Some(secret),
-        None if control_plane_auth => None,
         None => Some(load_or_create_local_jwt_secret(&data_dir)?),
     };
 
@@ -940,7 +937,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<()> {
             auth_disabled: effective_auth_disabled,
             jwt_secret,
             default_owner_id: args.owner_id,
-            control_plane_auth,
+            control_plane_auth: false,
         },
     )?;
 
@@ -1878,7 +1875,7 @@ fn cmd_config_show(args: ConfigShowArgs) -> Result<()> {
             default_owner_id: env_nonempty("LONGHOUSE_OWNER_ID")
                 .and_then(|s| s.parse::<i64>().ok())
                 .unwrap_or(1),
-            control_plane_auth: env_nonempty("CONTROL_PLANE_URL").is_some(),
+            control_plane_auth: false,
         },
     )?;
     tenant_cfg.data_dir = data_dir;

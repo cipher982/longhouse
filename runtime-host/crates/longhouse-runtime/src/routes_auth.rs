@@ -170,8 +170,6 @@ impl AuthRuntimeConfig {
     where
         F: FnMut(&str) -> Option<String>,
     {
-        let control_plane_url = lookup_nonempty(&mut lookup, "CONTROL_PLANE_URL")
-            .map(|s| s.trim_end_matches('/').to_string());
         let single_tenant = !lookup_is_falsey(&mut lookup, "SINGLE_TENANT");
         let testing = lookup_is_truthy(&mut lookup, "TESTING");
         let dev_admin = lookup_is_truthy(&mut lookup, "DEV_ADMIN");
@@ -198,7 +196,7 @@ impl AuthRuntimeConfig {
         let max_users = lookup_parse::<_, i64>(&mut lookup, "MAX_USERS").unwrap_or(20);
 
         Self {
-            control_plane_url,
+            control_plane_url: None,
             single_tenant,
             testing,
             dev_admin,
@@ -3153,7 +3151,6 @@ mod tests {
     #[test]
     fn auth_runtime_config_from_lookup_parses_without_env_mutation() {
         let mut vars = HashMap::new();
-        vars.insert("CONTROL_PLANE_URL", "https://cp.example.com/");
         vars.insert("INSTANCE_ID", "  My-Tenant-1 ");
         vars.insert("TRUSTED_PROXY_HOPS", "2");
         vars.insert("ADMIN_EMAILS", "Alice@Example.com, bob@example.com ");
@@ -3162,10 +3159,6 @@ mod tests {
         vars.insert("LONGHOUSE_COOKIE_SECURE", "true");
 
         let rt = AuthRuntimeConfig::from_lookup(|k| vars.get(k).map(|v| (*v).to_string()));
-        assert_eq!(
-            rt.control_plane_url.as_deref(),
-            Some("https://cp.example.com")
-        );
         assert_eq!(rt.instance_id.as_deref(), Some("my-tenant-1"));
         assert_eq!(rt.trusted_proxy_hops, 2);
         assert_eq!(

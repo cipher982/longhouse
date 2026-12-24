@@ -101,7 +101,6 @@ impl FrontendConfig {
     pub fn from_lookup<F>(
         mut lookup: F,
         auth_disabled_override: bool,
-        control_plane_override: bool,
     ) -> Self
     where
         F: FnMut(&str) -> Option<String>,
@@ -141,13 +140,6 @@ impl FrontendConfig {
         let app_public_url = raw_app_public.clone().or_else(|| raw_public_site.clone());
         let public_site_url = raw_public_site.or(raw_app_public);
 
-        let control_plane_url = non_empty_opt(lookup("CONTROL_PLANE_URL")).or_else(|| {
-            if control_plane_override {
-                Some("configured".to_string())
-            } else {
-                None
-            }
-        });
         let google_client_id = non_empty_opt(lookup("GOOGLE_CLIENT_ID"));
 
         Self {
@@ -155,23 +147,15 @@ impl FrontendConfig {
             demo_mode,
             app_public_url,
             public_site_url,
-            control_plane_url,
+            control_plane_url: None,
             google_client_id,
             single_tenant,
             embeddings_available: false,
         }
     }
 
-    pub fn from_env() -> Self {
-        Self::from_lookup(|k| std::env::var(k).ok(), false, false)
-    }
-
     pub fn from_env_with_auth(auth: &AuthConfig) -> Self {
-        Self::from_lookup(
-            |k| std::env::var(k).ok(),
-            auth.auth_disabled,
-            auth.control_plane_auth,
-        )
+        Self::from_lookup(|k| std::env::var(k).ok(), auth.auth_disabled)
     }
 }
 
@@ -1457,7 +1441,7 @@ mod tests {
         );
         env_map.insert("SINGLE_TENANT", "1".to_string());
 
-        let cfg = FrontendConfig::from_lookup(|k| env_map.get(k).cloned(), false, false);
+        let cfg = FrontendConfig::from_lookup(|k| env_map.get(k).cloned(), false);
         let js = render_config_js(&cfg);
 
         assert!(js.contains("window.API_BASE_URL=\"/api\";\n"));
@@ -1476,9 +1460,9 @@ mod tests {
 
         // A hosted tenant signs in through the control plane, never with its own Google client.
         let mut hosted = HashMap::new();
-        hosted.insert("CONTROL_PLANE_URL", "https://cp.longhouse.ai".to_string());
         hosted.insert("GOOGLE_CLIENT_ID", "should-be-hidden".to_string());
-        let cfg2 = FrontendConfig::from_lookup(|k| hosted.get(k).cloned(), false, false);
+        let mut cfg2 = FrontendConfig::from_lookup(|k| hosted.get(k).cloned(), false);
+        cfg2.control_plane_url = Some("https://cp.longhouse.ai".to_string());
         let js2 = render_config_js(&cfg2);
         assert!(js2.contains("window.__GOOGLE_CLIENT_ID__=\"\";\n"));
 
@@ -1696,7 +1680,7 @@ mod tests {
         build_dist_fixture(&dist);
 
         // Runtime Host (production / non-demo)
-        let prod_cfg = FrontendConfig::from_lookup(|_| None, false, false);
+        let prod_cfg = FrontendConfig::from_lookup(|_| None, false);
         let robots_get =
             robots_txt_response(&Method::GET, &HeaderMap::new(), &prod_cfg, Some(&dist)).await;
         assert_eq!(robots_get.status(), StatusCode::OK);
@@ -1735,7 +1719,6 @@ mod tests {
         let demo_cfg = FrontendConfig::from_lookup(
             |k| (k == "DEMO_MODE").then(|| "1".to_string()),
             false,
-            false,
         );
         let demo_robots =
             robots_txt_response(&Method::GET, &HeaderMap::new(), &demo_cfg, Some(&dist)).await;
@@ -1773,7 +1756,7 @@ mod tests {
         let dist = make_temp_dir("spa");
         build_dist_fixture(&dist);
 
-        let prod_cfg = FrontendConfig::from_lookup(|_| None, false, false);
+        let prod_cfg = FrontendConfig::from_lookup(|_| None, false);
 
         // Client-side SPA route -> stripped app shell with no-cache / no-store
         let empty_headers = HeaderMap::new();
@@ -1827,7 +1810,6 @@ mod tests {
         // Demo mode serves prerendered page for /docs/quickstart
         let demo_cfg = FrontendConfig::from_lookup(
             |k| (k == "APP_MODE").then(|| "demo".to_string()),
-            false,
             false,
         );
         let docs_resp = serve_spa_fallback_with(
@@ -2083,7 +2065,7 @@ mod tests {
                 projectors: crate::projectors::ProjectorsConfig::default(),
                 utility: crate::routes_utility::UtilityConfig::default(),
                 auth_runtime: crate::routes_auth::AuthRuntimeConfig::default(),
-                frontend: FrontendConfig::from_lookup(|_| None, auth_disabled, false),
+                frontend: FrontendConfig::from_lookup(|_| None, auth_disabled),
                 storage: crate::routes_storage::StorageConfig::default(),
                 client_ws_hub: crate::routes_streams::ClientWsHubConfig::default(),
             },

@@ -24,7 +24,7 @@ Hosted Longhouse runs the Runtime Host and control plane. Provider execution
 still goes through each user's installed provider clients and existing accounts;
 hosted plans do not bundle or resell model inference.
 
-A public Runtime Host can talk to a hosted control plane through
+A Runtime Host serving hosted tenants talks to the control plane through
 `CONTROL_PLANE_URL`. That is a service boundary, not a source dependency, and
 self-hosted Longhouse does not need a control plane.
 

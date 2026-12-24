@@ -202,11 +202,6 @@ impl ProjectorsConfig {
             env_str("LONGHOUSE_TITLE_MODEL").unwrap_or_else(|| "openai/gpt-4o-mini".to_string());
         let title_timeout_secs = env_u64("LONGHOUSE_TITLE_TIMEOUT_SECS", 15).clamp(1, 60);
 
-        let control_plane_url = env_str("CONTROL_PLANE_URL")
-            .map(|u| u.trim_end_matches('/').to_string())
-            .filter(|u| !u.is_empty());
-        let control_plane_internal_secret = env_str("INTERNAL_API_SECRET");
-
         let apns_key_path = env_str("APNS_KEY_PATH").map(PathBuf::from);
         let apns_private_key_p8 = env_str("APNS_PRIVATE_KEY_P8").map(|raw| {
             if raw.contains("\\n") && !raw.contains('\n') {
@@ -277,8 +272,8 @@ impl ProjectorsConfig {
             title_model,
             title_timeout_secs,
             title_reconcile_idle_secs: 30,
-            control_plane_url,
-            control_plane_internal_secret,
+            control_plane_url: None,
+            control_plane_internal_secret: None,
             apns_enabled,
             apns_key_path,
             apns_private_key_p8,

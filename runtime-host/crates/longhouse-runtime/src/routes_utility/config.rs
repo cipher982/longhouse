@@ -293,7 +293,7 @@ impl UtilityConfig {
             app_public_url: env_nonempty("APP_PUBLIC_URL"),
             public_site_url: env_nonempty("PUBLIC_SITE_URL"),
             public_api_url: env_nonempty("PUBLIC_API_URL"),
-            control_plane_url: env_nonempty("CONTROL_PLANE_URL"),
+            control_plane_url: None,
             instance_id: env_nonempty("INSTANCE_ID"),
             admin_emails,
             allowed_models_non_admin,
