@@ -9,7 +9,7 @@
 | New signups | Advance Signup Default checks eligible images every six hours. | Check the workflow summary. |
 | Development machines | With `make dogfood-autorefresh` enabled, the timer reads the served commit and rebuilds when local inputs changed. An agent-only change waits for a later hosted deployment or an explicit refresh. | Run `make dogfood-autorefresh STATUS=1` on the machine. The last handled commit can be newer than the last install. |
 | CLI binaries, runtime daemons and macOS app | Cut Release checks for package changes nightly. It goes live as soon as it is built, signed and verified; the installer and Machine Agents follow it. | Check the release tag and the machine’s `longhouse build-identity`. |
-| iOS | `make testflight INTERNAL_ONLY=1` ships a main revision to the internal TestFlight group. Without `INTERNAL_ONLY=1` it also goes to the public beta. | Run `make testflight-status` for distribution status. |
+| iOS | `make phone-deploy` installs a main revision on David's iPhone. For testers, `make testflight INTERNAL_ONLY=1` ships it to the internal TestFlight group. Without `INTERNAL_ONLY=1` it also goes to the public beta. | Run `make testflight-status` for distribution status. |
 | Public site | `make public-site` publishes the static pages separately. | Check the published pages. |
 
 ## Tracking a hosted change

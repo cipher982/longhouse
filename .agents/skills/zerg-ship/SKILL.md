@@ -1,6 +1,6 @@
 ---
 name: zerg-ship
-description: Land and ship a Longhouse change (the `cowbell` flow) - push an exact SHA, watch the Release workflow, read Hosted Live QA, get an iOS change onto the phone through TestFlight, decide whether a CLI release or local dogfood refresh is also needed. Use when pushing to main, answering "is it deployed", main is red, rolling back, or promoting or releasing by hand.
+description: Land and ship a Longhouse change (the `cowbell` flow) - push an exact SHA, watch the Release workflow, read Hosted Live QA, install an iOS change on David's iPhone, decide whether a CLI release or local dogfood refresh is also needed. Use when pushing to main, answering "is it deployed", main is red, rolling back, or promoting or releasing by hand.
 ---
 
 # Ship a change
@@ -15,7 +15,7 @@ procedure is [RELEASE.md](../../../RELEASE.md).
 |---|---|
 | `server/`, `web/`, `engine/`, `config/`, runtime Dockerfile | The push. Release deploys the canary and David's dogfood tenant. |
 | CLI, hooks, installer, engine, Desktop App | Development machines follow dogfood (`make dogfood-autorefresh STATUS=1`), or `make dogfood-refresh`. Packages come from the nightly Cut Release. |
-| `ios/`, including the generated `transcript.html` | `make testflight INTERNAL_ONLY=1 SHA=<full sha>` after landing |
+| `ios/`, including the generated `transcript.html` | `make phone-deploy SHA=<full sha>` after landing |
 | Public site | `make public-site` |
 | Control plane | `~/git/zerg/control-plane` README |
 
@@ -76,16 +76,22 @@ Every agent shares one GitHub request budget, and watchers have exhausted it. Us
 
 ## iOS
 
-Every `ios/` change ends with `make testflight INTERNAL_ONLY=1 SHA=<full sha on main>`. It
-waits for the build and publishes it to David's internal group, with no Apple review. Report
-the SHA, build number and run URL; "shipped" means the build is available in TestFlight.
+David's iPhone is the only phone that matters until Longhouse has users. An `ios/` change is
+shipped when it is installed there, so every one ends with
+`make phone-deploy SHA=<full sha on main>`, from any host. It builds on the Mac the phone is
+paired with and installs directly; nobody opens Xcode or TestFlight. The app restarts. A
+locked phone takes the install and runs it the next time the app is opened.
 
-The public beta (the same command without `INTERNAL_ONLY=1`) goes out only when David asks.
+Start the report with "On your iPhone" or "Not on your iPhone", then the SHA. If the Mac is
+asleep or the phone is unreachable, say that, and offer the same command again or an internal
+TestFlight build (`make testflight INTERNAL_ONLY=1 SHA=<full sha>`). A TestFlight build being
+available is not the change being on the phone: David still has to install it.
+
+TestFlight is for testers: ship it only when David asks. Without `INTERNAL_ONLY=1` it goes to
+the public beta.
 Apple reviews one public build at a time: a 422 "already in beta review" means the upload
 worked and the internal group has it. Signing and build-number traps are in the header of
 `ios/scripts/testflight-build.sh`; tester text is in `ios/testflight/beta.toml`.
-
-`make phone-deploy` is for debugging on a connected phone, not for shipping.
 
 ## By hand
 
@@ -107,4 +113,4 @@ State the full SHA and the commits it sweeps in.
 ## Report
 
 The landed SHA, what was deployed (or that nothing was), the Release run URL, the QA verdict
-if it ran, and any TestFlight build, local refresh or package that was needed.
+if it ran, whether an iOS change is on David's iPhone, and any local refresh or package that was needed.

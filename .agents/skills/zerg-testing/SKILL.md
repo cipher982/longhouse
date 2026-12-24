@@ -71,7 +71,8 @@ before pushing a provider change. Cell syntax: header of `scripts/ops/prove.py`.
   `scripts/ops/bench.sh run 'make ios-unit TEST=LonghouseIOSTests/<Suite>[/<test>]'`. Never
   run a dispatched lane through `bench.sh`: it holds the lock that lane waits for.
 - iOS CI does not gate deploys, so check the iOS job yourself when you touch `ios/`.
-- David's phone is not a test device.
+- David's phone is not a test device: install finished work on it (`zerg-ship`), and run
+  tests on simulators.
 
 ## Recovery and terminal fidelity
 
