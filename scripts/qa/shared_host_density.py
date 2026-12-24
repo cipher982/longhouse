@@ -383,10 +383,12 @@ def phase_storm(run):
         conn = http.client.HTTPConnection("127.0.0.1", run.port, timeout=120)
         try:
             conn.request("GET", f"{TIMELINE}/stream", headers={"Host": victim.host, "Authorization": f"Bearer {victim.token}"})
-            stream["status"] = conn.getresponse().status
-            while stream["status"] == 200 and conn.sock.recv(65536):
+            response = conn.getresponse()
+            stream["status"] = response.status
+            # The body's end, not the connection's: the server keeps that open for reuse.
+            while response.read1(65536):
                 pass
-        except (OSError, AttributeError):
+        except (OSError, http.client.HTTPException):
             pass
         stream["ended"] = time.monotonic()
 
