@@ -1540,13 +1540,14 @@ struct LonghouseAPI: Sendable {
             request.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
         }
 
-        let sentAt = ProcessInfo.processInfo.systemUptime
+        // ContinuousClock includes time asleep while a response is in flight.
+        let sentAt = ContinuousClock.now
         let (data, response) = try await urlSession.data(for: request)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw LonghouseAPIError.requestFailed
         }
         if request.url?.path.hasPrefix("/api/timeline/") == true {
-            SessionClock.observe(httpResponse, elapsed: ProcessInfo.processInfo.systemUptime - sentAt)
+            SessionClock.observe(httpResponse, elapsed: sentAt.duration(to: .now))
         }
 
         if httpResponse.statusCode == 401 && !readOnly {

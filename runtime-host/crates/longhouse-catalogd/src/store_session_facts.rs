@@ -1145,20 +1145,22 @@ pub(crate) fn assemble_session_facts(
     // 11. Latest thread aliases and evidence of managed execution
     let resume_by_tid = load_thread_resume(conn, &thread_ids, compact)?;
 
-    // 12. Read state once, without fetching large source blobs for facts-only reads.
+    // 12. Both facts-only and full snapshots need the same heartbeat history.
+    // Seek once per device, only as far back as its oldest unexpired claim.
+    let mut since = HashMap::<String, DateTime<Utc>>::new();
     let mut runtime_meta_by_sid: HashMap<String, Value> = HashMap::new();
     let mut activity_asserted_by_sid: HashMap<String, (Option<String>, String)> = HashMap::new();
     let mut states_by_sid = HashMap::new();
     let head_columns = if include_heads {
         ", updated_commit_seq, activity_sources_json, delegation_run_id, \
-           delegation_sources_json, delegation_edges_json"
+           delegation_edges_json"
     } else {
         ""
     };
     for chunk in session_ids.chunks(500) {
         let ph = in_placeholders(1, chunk.len());
         let sql = format!(
-            "SELECT session_id, runtime_meta_json, activity_run_id, activity_asserted_at {head_columns}
+            "SELECT session_id, runtime_meta_json, activity_run_id, activity_asserted_at, delegation_sources_json {head_columns}
              FROM live_session_state WHERE session_id IN ({ph})"
         );
         let mut stmt = conn.prepare(&sql)?;
@@ -1168,15 +1170,36 @@ pub(crate) fn assemble_session_facts(
             let meta_raw = row_opt_str(r, 1)?;
             let act_rid = row_opt_str(r, 2)?;
             let act_ass = row_opt_str(r, 3)?;
+            let delegation = row_opt_str(r, 4)?;
+            let device = catalogs
+                .get(&sid)
+                .and_then(|c| c.get("device_id").and_then(Value::as_str));
+            if let (Some(device), Some(raw)) = (device, delegation.as_deref()) {
+                if let Ok(Value::Object(claims)) = serde_json::from_str(raw) {
+                    for claim in claims.values() {
+                        let until = claim["valid_until"].as_str().and_then(parse_sqlite_utc);
+                        if until.is_some_and(|at| at > observed_at) {
+                            if let Some(at) =
+                                claim["observed_at"].as_str().and_then(parse_sqlite_utc)
+                            {
+                                since
+                                    .entry(device.to_owned())
+                                    .and_modify(|t| *t = (*t).min(at))
+                                    .or_insert(at);
+                            }
+                        }
+                    }
+                }
+            }
             if include_heads {
                 states_by_sid.insert(
                     sid.clone(),
                     TypedStateRow {
-                        updated_commit_seq: row_i64_or(r, 4, 0)?,
+                        updated_commit_seq: row_i64_or(r, 5, 0)?,
                         activity_run_id: act_rid.clone(),
-                        activity_sources_json: r.get(5)?,
-                        delegation_run_id: r.get(6)?,
-                        delegation_sources_json: r.get(7)?,
+                        activity_sources_json: r.get(6)?,
+                        delegation_run_id: r.get(7)?,
+                        delegation_sources_json: delegation,
                         delegation_edges_json: r.get(8)?,
                     },
                 );
@@ -1188,6 +1211,15 @@ pub(crate) fn assemble_session_facts(
                 if let Ok(v @ Value::Object(_)) = serde_json::from_str::<Value>(&mjson) {
                     runtime_meta_by_sid.insert(sid, v);
                 }
+            }
+        }
+    }
+
+    for (device, start) in since {
+        if let Some(hb) = heartbeat_by_device.get_mut(&device) {
+            if let Some((expired, resumed)) = last_heartbeat_break(conn, &device, start)? {
+                hb["interrupted_at"] = json!(format_python_utc_iso(expired));
+                hb["reconnected_at"] = json!(format_python_utc_iso(resumed));
             }
         }
     }
@@ -1497,6 +1529,39 @@ pub(crate) fn assemble_session_facts(
         HashMap::new()
     };
     Ok(SessionSnapshot { facts: out, heads })
+}
+
+fn last_heartbeat_break(
+    conn: &Connection,
+    device: &str,
+    since: DateTime<Utc>,
+) -> rusqlite::Result<Option<(DateTime<Utc>, DateTime<Utc>)>> {
+    let grace = Duration::seconds(longhouse_core::state_projector::HEARTBEAT_STALE_SECONDS);
+    let mut stmt = conn.prepare_cached(
+        "SELECT received_at, is_offline FROM live_heartbeat_stamps \
+         WHERE device_id = ?1 ORDER BY received_at DESC, id DESC",
+    )?;
+    let mut rows = stmt.query(params![device])?;
+    let mut newer = None;
+    while let Some(row) = rows.next()? {
+        let Some(at) = parse_sqlite_utc(&row.get::<_, String>(0)?) else {
+            continue;
+        };
+        // Include the predecessor even if the first claim arrived mid-gap.
+        if let Some(next) = newer {
+            if row_bool_int(row, 1)? {
+                return Ok(Some((at, next)));
+            }
+            if at + grace <= next {
+                return Ok(Some((at + grace, next)));
+            }
+        }
+        if at <= since {
+            break;
+        }
+        newer = Some(at);
+    }
+    Ok(None)
 }
 
 fn resolve_continuation_lineages(
@@ -2228,6 +2293,39 @@ mod tests {
     use rusqlite::StatementStatus;
 
     #[test]
+    fn heartbeat_break_survives_subsequent_healthy_reports() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE live_heartbeat_stamps (id INTEGER PRIMARY KEY, device_id TEXT, received_at TEXT, is_offline INTEGER);
+             INSERT INTO live_heartbeat_stamps VALUES
+             (1,'mac','2026-12-24 18:18:00',0), (2,'other','2026-12-24 18:19:00',1),
+             (3,'mac','2026-12-24 18:28:00',0), (4,'mac','2026-12-24 18:28:30',0);",
+        ).unwrap();
+        let at = |s| parse_sqlite_utc(s).unwrap();
+        let start = at("2026-12-24T18:18:00Z");
+        let last = || last_heartbeat_break(&conn, "mac", start).unwrap();
+        let gap = Some((at("2026-12-24T18:20:00Z"), at("2026-12-24T18:28:00Z")));
+        assert_eq!(last(), gap);
+        assert_eq!(
+            last_heartbeat_break(&conn, "mac", at("2026-12-24T18:24:00Z")).unwrap(),
+            gap
+        );
+        assert_eq!(
+            last_heartbeat_break(&conn, "mac", at("2026-12-24T18:28:00Z")).unwrap(),
+            None
+        );
+        conn.execute_batch(
+            "INSERT INTO live_heartbeat_stamps VALUES
+             (5,'mac','2026-12-24 18:29:00',1), (6,'mac','2026-12-24 18:29:01',0);",
+        )
+        .unwrap();
+        assert_eq!(
+            last(),
+            Some((at("2026-12-24T18:29:00Z"), at("2026-12-24T18:29:01Z")))
+        );
+    }
+
+    #[test]
     fn state_heads_share_the_facts_snapshot_and_exclude_tombstones() {
         let dir = std::env::temp_dir().join(format!("lh-snapshot-{}", uuid::Uuid::new_v4()));
         let db = dir.join("live.db");
@@ -2244,11 +2342,17 @@ mod tests {
                    activity_asserted_at, activity_sources_json, runtime_meta_json)
                SELECT session_id, started_at, 123, 'run', '2026-01-01 01:00:00',
                       '{"hook":{"kind":"working"}}', '{"custom":"metadata"}' FROM live_session_catalog;
+               UPDATE live_session_catalog SET device_id = 'mac' WHERE session_id = 'live';
+               UPDATE live_session_state SET delegation_sources_json =
+                   '{"hook":{"observed_at":"2026-01-01T00:00:00Z","valid_until":"2026-01-01T00:30:00Z"}}'
+                   WHERE session_id = 'live';
+               INSERT INTO live_heartbeat_stamps (device_id, received_at)
+               VALUES ('mac','2026-01-01 00:00:00'), ('mac','2026-01-01 00:10:00');
                INSERT INTO session_tombstones (session_id, deletion_revision, deleted_at, commit_seq)
                VALUES ('gone', 1, '2026-01-02', 124);"#,
         ).unwrap();
         let ids = ["gone".into(), "live".into(), "live".into()];
-        let now = Utc::now();
+        let now = parse_sqlite_utc("2026-01-01T00:10:10Z").unwrap();
         for compact in [true, false] {
             let plain = assemble_session_facts(
                 &conn,
@@ -2274,6 +2378,7 @@ mod tests {
             .unwrap();
             assert!(plain.heads.is_empty());
             assert_eq!(plain.facts, with_heads.facts);
+            assert!(plain.facts[0]["machine_heartbeat"]["reconnected_at"].is_string());
             assert_eq!(plain.facts.len(), 2);
             assert_eq!(plain.facts[0], plain.facts[1]);
             assert_eq!(plain.facts[0]["runtime_meta"]["custom"], "metadata");
@@ -2300,7 +2405,7 @@ mod tests {
             assert_eq!(sessions[i]["found"], false);
             assert_eq!(sessions[i]["heads"], json!([]));
         }
-        assert_eq!(single["head_count"], 1);
+        assert_eq!(single["head_count"], 2);
         assert_eq!(sessions[2]["heads"], single["heads"]);
         assert_eq!(sessions[2]["legacy_facts"], single["legacy_facts"]);
     }

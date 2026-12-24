@@ -42,6 +42,18 @@ struct ActivityEvidenceExpiryTests {
     }
 
     @Test
+    func responseAcrossSleepCannotExtendADeadline() throws {
+        let response = try #require(HTTPURLResponse(
+            url: URL(string: "https://example.org/api/timeline/")!, statusCode: 200,
+            httpVersion: nil, headerFields: ["Date": "Sun, 23 Aug 2026 12:00:00 GMT"]
+        ))
+        let now = at("2026-08-23T12:10:00Z")
+        #expect(SessionClock.sample(response, elapsed: .seconds(600), now: now) == nil)
+        #expect(SessionClock.sample(response, elapsed: .milliseconds(2001), now: now) == nil)
+        #expect(SessionClock.sample(response, elapsed: .milliseconds(500), now: now) == -598.5)
+    }
+
+    @Test
     func fractionalSecondWindowsParse() {
         let facts = makeSessionStateFacts(activity: "executing", activityValidUntil: "2026-08-23T12:10:00.123456Z")
         #expect(facts.activityEvidenceIsLive(asOf: at("2026-08-23T12:09:00Z")))

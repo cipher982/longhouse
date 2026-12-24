@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Machine-offline grace. It is separate from the 15 s activity lease: a paused
 /// engine makes the host stale and activity unknown while the run stays running.
-const HEARTBEAT_STALE_SECONDS: i64 = 120;
+pub const HEARTBEAT_STALE_SECONDS: i64 = 120;
 /// How long a re-asserted activity observation stays served: 15 s from the
 /// newest of its receipt and the engine's last `status_assertion`. Short on
 /// purpose, because freshness is "is the machine still reporting", not "how long
@@ -1813,9 +1813,17 @@ pub fn project_catalog_session_facts(
     // A heartbeat can never extend the provider's own deadline. Helm has
     // its independent attached-control lease below.
     if mode == "console" {
+        let interrupted_at = opt_catalog_dt(heartbeat.and_then(|hb| hb.get("interrupted_at")));
+        let resumed_at = opt_catalog_dt(heartbeat.and_then(|hb| hb.get("reconnected_at")));
         if let (Some(head), Some(heartbeat)) = (delegation_winner.as_mut(), heartbeat_at) {
+            // A heartbeat after a gap proves reachability only. A task
+            // observed before the interruption still needs confirmation.
             let expires = if host.state == "offline" {
                 heartbeat.min(now)
+            } else if let Some(at) =
+                interrupted_at.filter(|_| resumed_at.is_some_and(|t| head.observed_at < t))
+            {
+                at.max(head.observed_at).min(now)
             } else {
                 heartbeat + Duration::seconds(HEARTBEAT_STALE_SECONDS)
             };
@@ -3133,6 +3141,31 @@ mod tests {
         assert_eq!(lost.delegation.count, 1);
         assert!(!lost.delegation.blocks_parent);
         assert_eq!(lost.presentation.signal.state, "unknown");
+        let mut waking = sleeping.clone();
+        waking["facts"]["machine_heartbeat"] = json!({
+            "received_at":"2026-12-24T18:28:00Z","interrupted_at":"2026-12-24T18:20:00Z",
+            "reconnected_at":"2026-12-24T18:28:00Z"
+        });
+        let unconfirmed = project(&waking, "2026-12-24T18:28:01Z").session_state;
+        assert_eq!(unconfirmed.host.state, "online");
+        assert_eq!(unconfirmed.delegation.state, "unknown");
+        assert!(!unconfirmed.delegation.blocks_parent);
+        assert_eq!(
+            unconfirmed.delegation.valid_until,
+            lost.delegation.valid_until
+        );
+        waking["heads"][1]["value"]["observed_at"] = json!("2026-12-24T18:23:00Z");
+        assert_eq!(
+            project(&waking, "2026-12-24T18:28:01Z")
+                .session_state
+                .delegation
+                .state,
+            "unknown"
+        );
+        waking["heads"][1]["value"]["observed_at"] = json!("2026-12-24T18:28:02Z");
+        waking["heads"][1]["received_at"] = json!("2026-12-24T18:28:02Z");
+        let confirmed = project(&waking, "2026-12-24T18:28:03Z").session_state;
+        assert_eq!(confirmed.delegation.state, "pending");
         for flag in [json!(1), json!(true)] {
             sleeping["facts"]["machine_heartbeat"]["is_offline"] = flag;
             let offline = project(&sleeping, "2026-12-24T18:18:01Z").session_state;

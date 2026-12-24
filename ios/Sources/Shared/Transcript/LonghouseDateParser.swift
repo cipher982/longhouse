@@ -107,17 +107,22 @@ enum SessionClock {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var correction: TimeInterval = 0
 
-    static func observe(_ response: HTTPURLResponse, elapsed: TimeInterval, now: Date = Date()) {
-        guard elapsed >= 0, elapsed <= 2, response.statusCode == 200,
+    static func observe(_ response: HTTPURLResponse, elapsed: Duration, now: Date = Date()) {
+        guard let offset = sample(response, elapsed: elapsed, now: now) else { return }
+        lock.withLock { correction = offset }
+    }
+
+    static func sample(_ response: HTTPURLResponse, elapsed: Duration, now: Date) -> TimeInterval? {
+        guard elapsed >= .zero, elapsed <= .seconds(2), response.statusCode == 200,
               response.value(forHTTPHeaderField: "Age") == nil,
-              let date = response.value(forHTTPHeaderField: "Date") else { return }
+              let date = response.value(forHTTPHeaderField: "Date") else { return nil }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
-        guard let server = formatter.date(from: date) else { return }
+        guard let server = formatter.date(from: date) else { return nil }
         let delta = server.timeIntervalSince(now)
-        lock.withLock { correction = abs(delta) > 3 ? delta + 1 + elapsed : 0 }
+        return abs(delta) > 3 ? delta + 1 + elapsed / .seconds(1) : 0
     }
 
     static func serverTime(_ local: Date) -> Date {
