@@ -2155,9 +2155,11 @@ pub fn project_catalog_session_facts(
 
     // A parked Console can outlive its run. Keep the last report until
     // the session itself leaves Open, without reviving its actions.
-    if delegation.state == "unknown" && working_set != "open" {
-        delegation.count = 0;
-        delegation.kinds.clear();
+    if working_set != "open" && delegation.state != "none" {
+        delegation = SessionDelegationFacts {
+            recent_items: delegation.recent_items,
+            ..Default::default()
+        };
     }
 
     let unread = if working_set != "open" {
@@ -3087,6 +3089,16 @@ mod tests {
         assert!(!asleep.session_state.delegation.blocks_parent);
         let mut parked = row.clone();
         parked["facts"]["latest_run"]["ended_at"] = json!("2026-12-24T18:18:01Z");
+        let parked_live = project(&parked, "2026-12-24T18:18:02Z").session_state;
+        assert_eq!(parked_live.working_set, "open");
+        assert_eq!(parked_live.delegation.state, "pending");
+        let mut closed_early = parked.clone();
+        closed_early["facts"]["catalog"]["closed_at"] = json!("2026-12-24T18:18:03Z");
+        let closed_live = project(&closed_early, "2026-12-24T18:18:04Z").session_state;
+        assert_eq!(closed_live.working_set, "history");
+        assert_eq!(closed_live.delegation.count, 0);
+        assert!(!closed_live.delegation.blocks_parent);
+        assert!(closed_live.delegation.items.is_none());
         let expired = project(&parked, "2026-12-24T19:31:00Z").session_state;
         assert_eq!(expired.working_set, "open");
         assert_eq!(expired.delegation.count, 1);
