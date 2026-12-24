@@ -1,3 +1,4 @@
+import { instantMs } from "@/shared/lib/dateUtils";
 import { messagePreview } from "./messagePreview";
 /**
  * One presentation model for the iOS transcript embed.
@@ -119,6 +120,7 @@ export interface PresentTranscriptInput {
   /** Locale and zone for turn-end copy; the device's own when omitted. */
   locale?: string;
   timeZone?: string;
+  hourCycle?: "h12" | "h23";
 }
 
 // -- Limits (payload builder) ---------------
@@ -158,7 +160,7 @@ function scalarText(value: unknown): string | undefined {
 
 function parseMs(timestamp: string | undefined): number | undefined {
   if (!timestamp) return undefined;
-  const ms = Date.parse(timestamp);
+  const ms = instantMs(timestamp);
   return Number.isNaN(ms) ? undefined : ms;
 }
 
@@ -241,6 +243,7 @@ interface ClockOptions {
   now?: Date;
   locale?: string;
   timeZone?: string;
+  hourCycle?: "h12" | "h23";
   completedVerb?: string;
 }
 
@@ -250,7 +253,7 @@ function doneAt(endedAt: string, verb: string, clock: ClockOptions): string {
   const when = new Date(date);
   const referenceNow = clock.now ?? new Date();
   const zone = clock.timeZone ? { timeZone: clock.timeZone } : {};
-  const time = when.toLocaleTimeString(clock.locale, { hour: "numeric", minute: "2-digit", ...zone });
+  const time = when.toLocaleTimeString(clock.locale, { hour: "numeric", minute: "2-digit", hourCycle: clock.hourCycle, ...zone });
   const dayKey = (d: Date) => d.toLocaleDateString("en-CA", zone);
   if (dayKey(when) === dayKey(referenceNow)) return `${verb} ${time}`;
   const withinWeek = referenceNow.getTime() - when.getTime() < 7 * 24 * 3600 * 1000;
@@ -530,10 +533,10 @@ function messageRow(
 const TASK_STREAM_ENTRY_LIMIT = 100;
 
 function clockTime(timestamp: string, clock: ClockOptions): string {
-  const when = new Date(timestamp);
+  const when = new Date(instantMs(timestamp));
   if (Number.isNaN(when.getTime())) return "";
   const zone = clock.timeZone ? { timeZone: clock.timeZone } : {};
-  return when.toLocaleTimeString(clock.locale, { hour: "numeric", minute: "2-digit", ...zone });
+  return when.toLocaleTimeString(clock.locale, { hour: "numeric", minute: "2-digit", hourCycle: clock.hourCycle, ...zone });
 }
 
 function taskStreamRow(members: readonly AgentEvent[], clock: ClockOptions): TranscriptTaskStream {
@@ -1139,7 +1142,7 @@ export function presentTranscriptWithTimes(input: PresentTranscriptInput): Prese
   const split = splitInputRows(input.items);
   const model = buildTimelineModel(withLiteBodies(split.items, input.liteBodies), input.subagents ?? []);
   const trail = narrationTrail(model.items);
-  const clock: ClockOptions = { now: input.now ?? new Date(), locale: input.locale, timeZone: input.timeZone };
+  const clock: ClockOptions = { now: input.now ?? new Date(), locale: input.locale, timeZone: input.timeZone, hourCycle: input.hourCycle };
   const goalEnds = new Map<string, GoalEndPresentation>();
   {
     let activeStartMs: number | null = null;

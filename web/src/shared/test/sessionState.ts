@@ -70,6 +70,9 @@ export function mirrorServedSignal(
   ) {
     return { state: "quiet", valid_until: null };
   }
+  if (!signal.valid_until && (signal.state === "working" || primary.key === "stalled" || primary.key === "delegated_work")) {
+    return { ...signal, valid_until: "2099-01-01T00:00:00Z" };
+  }
   return signal;
 }
 
@@ -120,7 +123,7 @@ export function makeSessionStateFacts(options: SessionStateOptions = {}): Sessio
           ? "open"
           : "history");
   const signal = mirrorServedSignal(primary, {
-    activity: { state: activity, valid_until: options.activityValidUntil ?? null },
+    activity: { state: activity, valid_until: options.activityValidUntil === undefined && ["executing", "thinking", "stalled"].includes(activity) ? "2099-01-01T00:00:00Z" : options.activityValidUntil ?? null },
     workingSet,
   });
 
@@ -154,7 +157,7 @@ export function makeSessionStateFacts(options: SessionStateOptions = {}): Sessio
       state: activity,
       observed_at: options.observedAt,
       tool: options.tool ?? (activity === "executing" ? "Shell" : null),
-      valid_until: options.activityValidUntil ?? null,
+      valid_until: options.activityValidUntil === undefined && ["executing", "thinking", "stalled"].includes(activity) ? "2099-01-01T00:00:00Z" : options.activityValidUntil ?? null,
     },
     working_set: workingSet,
     unread: workingSet === "open" && (options.unread ?? false),

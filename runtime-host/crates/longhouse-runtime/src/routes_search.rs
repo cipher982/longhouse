@@ -442,9 +442,7 @@ pub async fn worklog_day_handler(
                 .into_response();
         }
     };
-    let tz_name = query
-        .timezone
-        .unwrap_or_else(|| "America/New_York".to_string());
+    let tz_name = query.timezone.unwrap_or_else(|| "UTC".to_string());
     let tz: Tz = match tz_name.parse() {
         Ok(t) => t,
         Err(_) => {

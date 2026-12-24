@@ -3,7 +3,7 @@ import type { SessionStateFacts } from "@/shared/api/agents";
 import { useWallClock } from "@/shared/hooks/useWallClock";
 import { useHeartbeat } from "@/shared/hooks/useHeartbeat";
 import { useWindowActivity } from "@/shared/hooks/useWindowActivity";
-import { parseUTC } from "@/shared/lib/dateUtils";
+import { localDeadlineMs, parseUTC } from "@/shared/lib/dateUtils";
 import {
   declaredTimeoutSeconds,
   getInteractionDisplayInfo,
@@ -80,11 +80,11 @@ export function useRunningCallState(interaction: ToolInteraction) {
   const { liveness, currentRunning, provider } = useTimelineLiveness();
   const windowActivity = useWindowActivity();
   const facts = liveness?.facts ?? null;
-  const validUntilMs = Date.parse(facts?.activity.valid_until ?? "");
+  const validUntilMs = localDeadlineMs(facts?.activity.valid_until);
   const renderNowMs = Date.now();
   const nowMs = Math.max(
     renderNowMs,
-    useWallClock(renderNowMs <= validUntilMs, windowActivity === "ambient" ? 15_000 : 1_000),
+    useWallClock(renderNowMs < validUntilMs, windowActivity === "ambient" ? 15_000 : 1_000),
   );
   const current = currentRunning.has(interaction.key);
   const working = facts ? sessionIsWorking(facts, nowMs) : false;

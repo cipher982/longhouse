@@ -37,6 +37,8 @@ struct SessionsWidgetView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(Ember.textSecondary)
                     .multilineTextAlignment(.leading)
+            } else if entry.isStale && entry.sessions.isEmpty {
+                Text("Activity uncertain").foregroundStyle(Ember.textSecondary)
             } else if entry.sessions.isEmpty && !entry.isPlaceholder {
                 Text("No active sessions")
                     .font(.system(size: 20, weight: .semibold))
@@ -44,7 +46,7 @@ struct SessionsWidgetView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(Ember.textSecondary)
             } else {
-                Text("\(widgetMetric.count)")
+                Text(widgetMetric.count.map { String($0) } ?? "?")
                     .font(Ember.serif(42, relativeTo: .largeTitle))
                     .foregroundStyle(widgetMetric.color)
                 Text(widgetMetric.label)
@@ -73,7 +75,7 @@ struct SessionsWidgetView: View {
                 Spacer()
 
                 if !entry.sessions.isEmpty || entry.isPlaceholder {
-                    Text("\(widgetMetric.count) \(widgetMetric.shortLabel)")
+                    Text(widgetMetric.count.map { "\($0) \(widgetMetric.shortLabel)" } ?? widgetMetric.shortLabel)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(widgetMetric.color)
                 }
@@ -98,6 +100,8 @@ struct SessionsWidgetView: View {
                     Spacer()
                 }
                 Spacer()
+            } else if entry.isStale && entry.sessions.isEmpty {
+                Text("Activity uncertain").foregroundStyle(Ember.textSecondary)
             } else if entry.sessions.isEmpty && !entry.isPlaceholder {
                 Spacer()
                 HStack {
@@ -117,8 +121,8 @@ struct SessionsWidgetView: View {
                 Spacer()
             } else {
                 VStack(spacing: 6) {
-                    ForEach(entry.sessions) { session in
-                        SessionRow(session: session)
+                    ForEach(entry.sessions.prefix(3)) { session in
+                        SessionRow(session: session, asOf: entry.date, isStale: entry.isStale)
                     }
                 }
                 Spacer(minLength: 0)
@@ -127,7 +131,8 @@ struct SessionsWidgetView: View {
     }
 
     private var widgetMetric: WidgetMetric {
-        let attentionCount = entry.sessions.filter(\.needsAttention).count
+        let signals = entry.sessions.map { TimelineSignal.resolve(for: $0, asOf: entry.date) }
+        let attentionCount = entry.isStale ? 0 : signals.filter { $0 == .attention }.count
         if attentionCount > 0 {
             return WidgetMetric(
                 count: attentionCount,
@@ -136,9 +141,13 @@ struct SessionsWidgetView: View {
                 color: TimelineSignal.attentionColor
             )
         }
+        if entry.isStale || signals.contains(.unknown) {
+            return WidgetMetric(count: nil, label: "Activity uncertain", shortLabel: "Activity uncertain", color: Ember.textSecondary)
+        }
+        let active = signals.filter { $0 == .working }.count
         return WidgetMetric(
-            count: entry.totalActive,
-            label: entry.totalActive == 1 ? "active session" : "active sessions",
+            count: active,
+            label: active == 1 ? "active session" : "active sessions",
             shortLabel: "active",
             color: TimelineSignal.workingColor
         )
@@ -147,12 +156,15 @@ struct SessionsWidgetView: View {
 
 struct SessionRow: View {
     let session: SessionSummary
+    let asOf: Date
+    var isStale = false
 
     var body: some View {
         // Same 3-stop attention signal as the in-app card (shared TimelineSignal):
         // amber = waiting on you, teal = live work, grey = quiet/closed. Widgets
         // don't animate, so the dot is always static — color carries the signal.
-        let signal = TimelineSignal.resolve(for: session)
+        let signal: TimelineSignal = isStale ? .unknown : TimelineSignal.resolve(for: session, asOf: asOf)
+        let status = isStale ? "Activity uncertain" : session.spokenStatusLabel(asOf: asOf)
 
         HStack(spacing: 8) {
             Circle()
@@ -170,7 +182,7 @@ struct SessionRow: View {
                             .font(.system(size: 10))
                             .foregroundStyle(Ember.textSecondary)
                     }
-                    Text(session.spokenStatusLabel())
+                    Text(status)
                         .font(.system(size: 10))
                         .foregroundStyle(signal.statusColor.opacity(0.85))
                 }
@@ -179,12 +191,12 @@ struct SessionRow: View {
             Spacer()
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(session.title), \(session.spokenStatusLabel())")
+        .accessibilityLabel("\(session.title), \(status)")
     }
 }
 
 private struct WidgetMetric {
-    let count: Int
+    let count: Int?
     let label: String
     let shortLabel: String
     let color: Color

@@ -24,6 +24,7 @@ use super::{authorize_browser, normalize_iso_dt, DEFAULT_HEARTBEAT_STALE_SECS};
 pub struct MachinesSummaryQuery {
     pub days: Option<i64>,
     pub utc_offset_minutes: Option<i64>,
+    pub timezone: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -854,6 +855,16 @@ async fn machines_summary_impl(
             "days must be between 1 and 30",
         );
     }
+    let timezone = match query
+        .timezone
+        .as_deref()
+        .map(str::parse::<chrono_tz::Tz>)
+        .transpose()
+    {
+        Ok(zone) => zone,
+        Err(_) if query.utc_offset_minutes.is_some() => None,
+        Err(_) => return json_err(StatusCode::UNPROCESSABLE_ENTITY, "Unknown timezone"),
+    };
     let utc_offset_minutes = query.utc_offset_minutes.unwrap_or(0);
     if !(-840..=840).contains(&utc_offset_minutes) {
         return json_err(
@@ -891,6 +902,7 @@ async fn machines_summary_impl(
                 "owner_id": owner_id,
                 "days_back": days,
                 "utc_offset_minutes": utc_offset_minutes,
+                "timezone": timezone.map(|zone| zone.name()),
             }),
         )
         .await
@@ -953,7 +965,10 @@ async fn machines_summary_impl(
     }
 
     let local_now = observed_at + ChronoDuration::minutes(utc_offset_minutes);
-    let last_day: NaiveDate = local_now.date_naive();
+    let last_day: NaiveDate = timezone.map_or_else(
+        || local_now.date_naive(),
+        |zone| observed_at.with_timezone(&zone).date_naive(),
+    );
     let first_day: NaiveDate = last_day - ChronoDuration::days(days - 1);
     let calendar: Vec<String> = (0..days)
         .map(|off| {

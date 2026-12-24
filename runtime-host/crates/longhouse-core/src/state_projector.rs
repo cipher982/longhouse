@@ -34,6 +34,8 @@ const HEARTBEAT_STALE_SECONDS: i64 = 120;
 /// 15 s. The engine therefore re-asserts every `STATUS_ASSERTION_INTERVAL` (5 s)
 /// without changing phase. Expiry is `activity unknown`, never Idle or Ended.
 const ACTIVITY_OBSERVATION_LEASE_SECONDS: i64 = 15;
+// Bound cold starts without extending ordinary activity evidence.
+const STARTUP_GRACE_SECONDS: i64 = 60;
 /// An observation received more than this long after it was made earns no
 /// receipt anchor, so a drained backlog (or a replay) cannot look busy.
 const MAX_OBSERVATION_DELAY_SECONDS: i64 = 60;
@@ -1128,33 +1130,6 @@ fn project_delegation(
     let raw_items_val = val_obj.and_then(|m| m.get("items"));
     let raw_recent_val = val_obj.and_then(|m| m.get("recent_items"));
 
-    if w.valid_until <= now && !lease_active {
-        let items = match raw_items_val {
-            Some(Value::Array(arr)) if arr.is_empty() => Some(Vec::new()),
-            _ => None,
-        };
-        let recent = raw_recent_val
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_object)
-                    .map(|m| project_delegation_task(m, children))
-                    .collect()
-            })
-            .unwrap_or_default();
-        return SessionDelegationFacts {
-            state: "unknown".to_string(),
-            count: 0,
-            kinds: BTreeMap::new(),
-            items,
-            recent_items: Some(recent),
-            blocks_parent: false,
-            source,
-            observed_at: Some(format_utc(w.observed_at)),
-            valid_until: Some(format_utc(w.valid_until)),
-        };
-    }
-
     let mut kinds = BTreeMap::new();
     if let Some(raw_kinds) = val_obj
         .and_then(|m| m.get("kinds"))
@@ -1196,15 +1171,17 @@ fn project_delegation(
             .collect()
     });
 
-    if count == 0 && w.valid_until <= now {
+    // Preserve the last reported count for historical copy. Only pending
+    // evidence may expose actionable tasks or block a parent.
+    if w.valid_until <= now && (!lease_active || count == 0) {
         let empty_items = match raw_items_val {
             Some(Value::Array(arr)) if arr.is_empty() => Some(Vec::new()),
             _ => None,
         };
         return SessionDelegationFacts {
             state: "unknown".to_string(),
-            count: 0,
-            kinds: BTreeMap::new(),
+            count,
+            kinds,
             items: empty_items,
             recent_items,
             blocks_parent: false,
@@ -1716,7 +1693,8 @@ pub fn project_catalog_session_facts(
                 Some(SessionRunFacts {
                     id: None,
                     lifecycle: "starting".to_string(),
-                    started_at: opt_wire_dt(catalog.and_then(|c| c.get("started_at")))
+                    started_at: opt_wire_dt(readiness.and_then(|c| c.get("created_at")))
+                        .or_else(|| opt_wire_dt(catalog.and_then(|c| c.get("started_at"))))
                         .map(format_utc),
                     ended_at: None,
                     end_reason: None,
@@ -2015,7 +1993,7 @@ pub fn project_catalog_session_facts(
     }
 
     // 13. Helm delegation lease hold
-    let delegation = if mode == "helm"
+    let mut delegation = if mode == "helm"
         && shadow_delegation.observed_at.is_some()
         && matches!(served_control.connection.as_str(), "connected" | "degraded")
         && control_valid_dt.is_some_and(|cv| cv > now)
@@ -2175,6 +2153,13 @@ pub fn project_catalog_session_facts(
     }
     .to_string();
 
+    // A parked Console can outlive its run. Keep the last report until
+    // the session itself leaves Open, without reviving its actions.
+    if delegation.state == "unknown" && working_set != "open" {
+        delegation.count = 0;
+        delegation.kinds.clear();
+    }
+
     let unread = if working_set != "open" {
         false
     } else {
@@ -2201,8 +2186,10 @@ pub fn project_catalog_session_facts(
         last_user_input_dt,
     );
 
-    // 18. Presentation (Policy v10)
+    // 18. Presentation (Policy v11)
     let presentation = assemble_presentation(
+        now,
+        opt_wire_dt(readiness.and_then(|r| r.get("expires_at"))),
         &mode,
         &disposition,
         &working_set,
@@ -2218,10 +2205,13 @@ pub fn project_catalog_session_facts(
         machine_name.as_deref(),
     );
 
-    let timeline_anchor_at = activity
-        .observed_at
-        .clone()
-        .or_else(|| Some(format_utc(last_activity_dt)));
+    // Only content or progress can advance the inbox clock. A process
+    // assertion, control lease, or restated waiting phase cannot.
+    let progress =
+        opt_catalog_dt(runtime.and_then(|r| r.get("last_progress_at"))).filter(|at| *at <= now);
+    let timeline_anchor_at = Some(format_utc(
+        progress.map_or(last_activity_dt, |at| at.max(last_activity_dt)),
+    ));
 
     let session_state = SessionStateFacts {
         state_contract_version: STATE_CONTRACT_VERSION,
@@ -2515,6 +2505,8 @@ fn project_turn_facts(
 
 #[allow(clippy::too_many_arguments)]
 fn assemble_presentation(
+    now: DateTime<Utc>,
+    launch_expires: Option<DateTime<Utc>>,
     mode: &str,
     disposition: &SessionDispositionFacts,
     working_set: &str,
@@ -2541,6 +2533,11 @@ fn assemble_presentation(
 
     let active_calls = turn.and_then(|t| t.active_call_count).unwrap_or(0);
 
+    let startup_deadline = run
+        .and_then(|r| r.started_at.as_deref())
+        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+        .map(|at| at.with_timezone(&Utc) + Duration::seconds(STARTUP_GRACE_SECONDS));
+    let starting_until = launch_expires.or(startup_deadline);
     let primary = if disposition.state == "closed" {
         Some(badge(
             "closed",
@@ -2555,7 +2552,9 @@ fn assemble_presentation(
             "blocked",
             None,
         ))
-    } else if run.is_some_and(|r| r.lifecycle == "starting") {
+    } else if run.is_some_and(|r| r.lifecycle == "starting")
+        && starting_until.is_some_and(|at| at > now)
+    {
         Some(badge(
             "starting",
             "Starting".to_string(),
@@ -2722,13 +2721,44 @@ fn assemble_presentation(
         ))
     } else if mode == "console"
         && run.is_some_and(|r| r.lifecycle == "running")
-        && !(activity.state == "unknown" && activity.raw_kind.is_some())
+        && activity.raw_kind.is_none()
+        && startup_deadline.is_some_and(|at| at > now)
+        && delegation.count == 0
     {
         Some(badge(
             "executing",
             "Working".to_string(),
             "running",
             run.and_then(|r| r.started_at.clone()),
+        ))
+    } else if activity.state == "unknown"
+        && delegation.state == "unknown"
+        && !matches!(
+            activity.raw_kind.as_deref(),
+            Some("idle" | "needs_user" | "finished")
+        )
+        && delegation.count > 0
+        && run.is_some_and(|r| r.lifecycle != "ended")
+        && delegation
+            .observed_at
+            .as_deref()
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .is_some_and(|reported| {
+                activity
+                    .observed_at
+                    .as_deref()
+                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                    .is_none_or(|phase| reported >= phase)
+            })
+    {
+        Some(badge(
+            "no_recent_activity",
+            format!(
+                "Last observed: {} running",
+                delegation_counted_str(delegation)
+            ),
+            "quiet",
+            delegation.observed_at.clone(),
         ))
     } else if mode == "console"
         && run.is_none()
@@ -2817,10 +2847,20 @@ fn assemble_presentation(
             } else if matches!(activity.state.as_str(), "thinking" | "executing") {
                 activity.valid_until.clone()
             } else {
-                None
+                if p.key == "starting" {
+                    starting_until
+                } else {
+                    startup_deadline
+                }
+                .map(format_utc)
             };
             SessionPresentationSignal {
-                state: "working".to_string(),
+                state: if valid_until.is_some() {
+                    "working"
+                } else {
+                    "unknown"
+                }
+                .to_string(),
                 valid_until,
             }
         }
@@ -3010,6 +3050,67 @@ mod tests {
         assert_eq!(
             tool_status_phrase(Some("mcp__github__list_pull_requests")).as_deref(),
             Some("Using list pull requests")
+        );
+    }
+
+    #[test]
+    fn sleeping_console_retains_wait_and_does_not_move_progress_on_wake() {
+        let mut row = json!({
+            "facts": {
+                "catalog":{"session_id":"s","provider":"antigravity","origin_kind":"console","started_at":"2026-12-24T15:27:30Z","last_activity_at":"2026-12-24T18:17:48Z"},
+                "latest_run":{"id":"r","launch_origin":"console_turn","started_at":"2026-12-24T16:22:46Z"},
+                "runtime":{"run_id":"r"}
+            },
+            "heads":[], "heads_truncated":false
+        });
+        for family in ["activity", "delegation"] {
+            row["heads"].as_array_mut().unwrap().push(json!({
+                "family":family, "session_id":"s", "subject_key":"run:r", "source":"antigravity_acp",
+                "received_at":"2026-12-24T18:18:00Z",
+                "value":{"session_id":"s","run_id":"r","source":"antigravity_acp","authority_class":"provider_runtime",
+                    "observed_at":"2026-12-24T18:18:00Z","valid_until":"2026-12-24T18:20:00Z",
+                    "kind":"thinking","raw_kind":"thinking","count":1,"kinds":{"shell":1},"blocks_parent":true}
+            }));
+        }
+        let project = |row: &Value, now: &str| project_catalog_session_facts(row, 1, now);
+        let live = project(&row, "2026-12-24T18:18:01Z");
+        assert_eq!(
+            live.session_state.presentation.primary.unwrap().label,
+            "Waiting on 1 command"
+        );
+        let asleep = project(&row, "2026-12-24T19:30:00Z");
+        assert_eq!(asleep.session_state.presentation.signal.state, "unknown");
+        assert_eq!(
+            asleep.session_state.presentation.primary.unwrap().label,
+            "Last observed: 1 command running"
+        );
+        assert!(!asleep.session_state.delegation.blocks_parent);
+        let mut parked = row.clone();
+        parked["facts"]["latest_run"]["ended_at"] = json!("2026-12-24T18:18:01Z");
+        let expired = project(&parked, "2026-12-24T19:31:00Z").session_state;
+        assert_eq!(expired.working_set, "open");
+        assert_eq!(expired.delegation.count, 1);
+        assert_eq!(expired.delegation.state, "unknown");
+        parked["facts"]["catalog"]["closed_at"] = json!("2026-12-24T19:32:00Z");
+        let closed = project(&parked, "2026-12-24T19:33:00Z").session_state;
+        assert_eq!(closed.working_set, "history");
+        assert_eq!(closed.delegation.count, 0);
+        row["facts"]["activity_asserted_at"] = json!("2026-12-24T19:31:00Z");
+        let awake = project(&row, "2026-12-24T19:31:01Z");
+        assert_eq!(
+            awake.timeline_anchor_at.as_deref(),
+            Some("2026-12-24T18:17:48Z")
+        );
+        assert_eq!(
+            awake.session_state.activity.observed_at,
+            live.session_state.activity.observed_at
+        );
+        row["facts"]["runtime"]["last_progress_at"] = json!("2026-12-24T20:34:28Z");
+        assert_eq!(
+            project(&row, "2026-12-24T20:34:29Z")
+                .timeline_anchor_at
+                .as_deref(),
+            Some("2026-12-24T20:34:28Z")
         );
     }
 

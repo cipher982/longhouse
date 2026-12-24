@@ -39,7 +39,7 @@ export function consoleBusyReason(facts: SessionStateFacts): string | null {
       facts.run?.lifecycle === "starting" || facts.run?.lifecycle === "running") {
     return "Wait for the current turn to finish or use Stop";
   }
-  if ((facts.delegation?.count ?? 0) > 0 || facts.delegation?.items?.length) {
+  if (facts.delegation?.state === "pending" && (facts.delegation.count > 0 || facts.delegation.items?.length)) {
     return "Wait for the background work to finish or use Stop";
   }
   return null;

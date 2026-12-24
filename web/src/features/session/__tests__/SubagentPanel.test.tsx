@@ -82,7 +82,7 @@ describe("subagent roster", () => {
   it("keeps queued workers active and agrees with inline counts", () => {
     const children = [worker("a"), worker("b")];
     const rows = subagentRoster(children, [], {
-      state: "pending", count: 2, blocks_parent: true,
+      state: "pending", count: 2, blocks_parent: true, valid_until: "2099-01-01T00:00:00Z",
       items: [
         { id: "a", kind: "agent", status: "queued", native_progress: { status: "running" } },
         { id: "b", kind: "agent", status: "running" },
@@ -101,7 +101,7 @@ describe("subagent roster", () => {
       metadata: { finished_at: new Date(1000).toISOString() },
     })];
     const at = (ms: number) => subagentRoster(children, [], {
-      state: "pending", count: 1, blocks_parent: true,
+      state: "pending", count: 1, blocks_parent: true, valid_until: "2099-01-01T00:00:00Z",
       items: [{ id: "a", kind: "agent", status: "running", native_progress: { observed_at: new Date(ms).toISOString() } }],
     }, Date.now());
     expect(at(6000)[0].status).toBe("done");
@@ -119,7 +119,7 @@ describe("subagent roster", () => {
 
   it("does not assign one live claim to two workers sharing an alias", () => {
     const rows = subagentRoster([worker("a"), worker("b", { provider_session_id: "a" })], [], {
-      state: "pending", count: 1, blocks_parent: true,
+      state: "pending", count: 1, blocks_parent: true, valid_until: "2099-01-01T00:00:00Z",
       items: [{ id: "a", kind: "agent", status: "running" }],
     }, Date.now());
     expect(rows.filter(row => row.status === "running").map(row => row.sessionId)).toEqual([undefined]);
@@ -127,7 +127,7 @@ describe("subagent roster", () => {
 
   it("keeps cancelled distinct from completed and shows a blocked assignment before ingest", () => {
     const rows = subagentRoster([worker("a", { finished: true, live_status: "cancelled" })], [], {
-      state: "pending", count: 1, blocks_parent: true,
+      state: "pending", count: 1, blocks_parent: true, valid_until: "2099-01-01T00:00:00Z",
       items: [{ id: "b", kind: "agent", status: "blocked" }],
     }, Date.now());
     expect(rows.map(w => w.status)).toEqual(["blocked", "cancelled"]);
@@ -138,7 +138,7 @@ describe("subagent roster", () => {
       worker("a", { finished: true, metadata: { origin_kind: "hatch_automation" } }),
       worker("b", { parent_session_id: "a", live_status: "failed", finished: true }),
     ], [], {
-      state: "pending", count: 1, blocks_parent: true,
+      state: "pending", count: 1, blocks_parent: true, valid_until: "2099-01-01T00:00:00Z",
       items: [{ id: "a", session_id: "a", kind: "agent", status: "running" }],
     }, Date.now());
     expect(rows[0]).toMatchObject({ status: "done", hatch: true, depth: 0 });

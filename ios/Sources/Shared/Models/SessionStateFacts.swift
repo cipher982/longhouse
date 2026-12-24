@@ -68,14 +68,10 @@ extension SessionStateFacts {
     }
     /// Is the served activity evidence still inside its window?
     ///
-    /// Mirrors `web/src/shared/session/activityEvidence.ts`. Expired evidence becomes
-    /// unknown, never idle or finished: absence of evidence is not evidence of
-    /// an ending. A missing or unparseable window is not an expired one --
-    /// inventing an expiry would hide live activity.
+    /// Live work always requires a usable, exclusive deadline.
     func activityEvidenceIsLive(asOf now: Date = Date()) -> Bool {
-        guard let validUntil = activityValidUntil, !validUntil.isEmpty else { return true }
-        guard let expiresAt = LonghouseDateParser.parse(validUntil) else { return true }
-        return now <= expiresAt
+        guard let deadline = activityValidUntil.flatMap(SessionClock.deadline) else { return false }
+        return now < deadline
     }
 
     /// The first clock boundary that can retire the served claim: the
@@ -90,8 +86,12 @@ extension SessionStateFacts {
     /// without the signal (an older host or cache) carries no valid claim, so
     /// it reads as expired: uncertain, never quiet, matching `servedSignal`.
     func workClaimExpired(asOf now: Date = Date()) -> Bool {
-        guard signal != nil else { return true }
-        guard let deadline = workClaimValidUntil.flatMap(LonghouseDateParser.parse) else { return false }
+        guard let signal else { return true }
+        guard let raw = signal.validUntil else {
+            if signal.state == "quiet", workingSet == "history" { return false }
+            return signal.state == "working" || primary?.key == "delegated_work" || primary?.key == "stalled"
+        }
+        guard let deadline = SessionClock.deadline(raw) else { return true }
         return now >= deadline
     }
 
@@ -348,9 +348,7 @@ extension SessionDelegationFacts {
     /// The server's TTL is a local clock boundary. No network event is needed
     /// before an otherwise live snapshot becomes unknown on this device.
     func isValid(asOf now: Date = Date()) -> Bool {
-        guard let validUntil, let deadline = LonghouseDateParser.parse(validUntil) else {
-            return true
-        }
+        guard let deadline = validUntil.flatMap(SessionClock.deadline) else { return state != "pending" }
         return now < deadline
     }
 }

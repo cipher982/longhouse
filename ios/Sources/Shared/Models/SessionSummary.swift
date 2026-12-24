@@ -154,7 +154,7 @@ struct SessionSummary: Identifiable, Hashable, Codable, Sendable {
     }
     var isIdle: Bool { isClosed || stateFacts.activityState == "quiescent" }
     var runtimeTone: String { stateFacts.primary?.tone ?? "inactive" }
-    var timelineAnchor: String? { timelineAnchorAt ?? lastActivityAt }
+    var timelineAnchor: String? { timelineAnchorAt ?? lastActivityAt ?? startedAt }
     var timelineBranchBadgeLabel: String? {
         guard let branch = gitBranch?.trimmingCharacters(in: .whitespacesAndNewlines), !branch.isEmpty else {
             return nil

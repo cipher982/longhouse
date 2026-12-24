@@ -1006,7 +1006,7 @@ describe("SessionChat", () => {
             kinds: { monitor: 2 },
             items: [],
             observed_at: now,
-            valid_until: "2026-10-06T12:30:00Z",
+            valid_until: new Date(Date.now() + 60_000).toISOString(),
           },
         },
         capabilities: {
@@ -5867,7 +5867,7 @@ describe("SessionChat composer status", () => {
       activityValidUntil: new Date(now + 60_000).toISOString(),
     });
     activeFacts.delegation = {
-      state: "active",
+      state: "pending",
       count: 2,
       kinds: { agent: 1, monitor: 1 },
       items: [
@@ -5925,6 +5925,7 @@ describe("SessionChat composer status", () => {
       observedAt: new Date(now - 5_000).toISOString(),
       activityValidUntil: new Date(now + 60_000).toISOString(),
     });
+    delegatedFacts.presentation.signal = { state: "quiet", valid_until: new Date(now + 60_000).toISOString() };
     delegatedFacts.presentation.primary = {
       key: "delegated_work",
       label: "Background · 2 commands",
@@ -5933,6 +5934,7 @@ describe("SessionChat composer status", () => {
     };
     delegatedFacts.delegation = {
       state: "pending",
+      valid_until: new Date(now + 60_000).toISOString(),
       count: 2,
       kinds: { shell: 2 },
       items: [

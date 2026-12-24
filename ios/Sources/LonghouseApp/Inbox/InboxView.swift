@@ -70,9 +70,7 @@ struct TimelineInboxLayout: Equatable {
 
 /// Order one timeline section by a key that does not move while you watch it.
 ///
-/// Never `timelineAnchorAt`: that is an evidence clock, and the engine re-stamps
-/// a session's heads continuously — including idle Helm sessions — so ordering
-/// on it made rows swap places every few seconds ("popcorn"). Mirrors the web's
+/// Progress changes the displayed age without moving a row. Mirrors the web's
 /// `startedAtMs`/`historySortKey`: open work lays out by launch, history by the
 /// latest of its close time, Console Done time, and the owner's last composer
 /// input, so only the owner's own actions move a history row. Equal keys keep
@@ -270,7 +268,7 @@ struct TimelineView: View {
                 }
             }
             .navigationTitle("Timeline")
-            .searchable(text: $searchText, prompt: "Filter sessions")
+            .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Filter sessions")
             .navigationDestination(for: SessionRoute.self) { route in
                 if showsFixtureRoute {
                     Text(route.sessionId)

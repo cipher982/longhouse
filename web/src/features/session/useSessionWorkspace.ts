@@ -1,3 +1,4 @@
+import { localDeadlineMs } from "@/shared/lib/dateUtils";
 import { followWorkers, subagentRoster, withWorkerStatuses } from "./subagentRoster";
 import { useReadJourney } from "../../shared/api/clientJourney";
 import { useExpiryClock } from "@/shared/hooks/useActivityExpiryClock";
@@ -1318,7 +1319,7 @@ export function useSessionWorkspace(
       const now = Date.now();
       const active = followWorkers(session?.session_state.delegation, now)
         || query.state.data?.children?.some(child =>
-          !child.finished && child.metadata?.live_valid_until && Date.parse(child.metadata.live_valid_until) > now);
+          !child.finished && child.metadata?.live_valid_until && localDeadlineMs(child.metadata.live_valid_until) > now);
       return active ? 10_000 : false;
     },
   });
@@ -1331,7 +1332,7 @@ export function useSessionWorkspace(
     const now = Math.max(Date.now(), expiry);
     const children = (subagentsData?.children ?? []).map(child => {
       const until = child.metadata?.live_valid_until;
-      if (!until || Date.parse(until) > now || child.live_status === "failed" || child.live_status === "cancelled") return child;
+      if (localDeadlineMs(until) > now || child.live_status === "failed" || child.live_status === "cancelled") return child;
       return { ...child, live_status: null };
     });
     const workers = subagentRoster(children, subagentsData?.child_references ?? [], session?.session_state.delegation, now, sessionId);

@@ -5,7 +5,7 @@ import type { SessionStateFacts } from "@/shared/api/agents";
 import { useDismiss } from "@/shared/hooks/useDismiss";
 import { delegationEvidenceIsLive } from "@/shared/session/activityEvidence";
 import { formatTurnDuration } from "@/shared/session/model";
-import { parseUTC } from "@/shared/lib/dateUtils";
+import { instantMs, parseUTC, serverTimeMs } from "@/shared/lib/dateUtils";
 import "./chat/session-status-strip.css";
 
 type DelegationTask = NonNullable<NonNullable<SessionStateFacts["delegation"]>["items"]>[number];
@@ -131,13 +131,14 @@ function formatTaskElapsedMs(
   nowMs: number,
   delegation: SessionStateFacts["delegation"] | null | undefined,
 ): number | null {
-  const validUntilMs = delegation?.valid_until ? parseUTC(delegation.valid_until).getTime() : Number.NaN;
+  const validUntilMs = instantMs(delegation?.valid_until);
+  const serverNow = serverTimeMs(nowMs);
   const observedMs = delegation?.observed_at ? parseUTC(delegation.observed_at).getTime() : Number.NaN;
   const boundedNowMs = Number.isFinite(validUntilMs)
-    ? Math.min(nowMs, validUntilMs)
-    : Number.isFinite(observedMs) && nowMs - observedMs > 120_000
+    ? Math.min(serverNow, validUntilMs)
+    : Number.isFinite(observedMs) && serverNow - observedMs > 120_000
       ? observedMs
-      : nowMs;
+      : serverNow;
   if (!task.ended_at) {
     const anchor = task.started_at ?? task.first_observed_at ?? task.registered_at;
     if (anchor) {
@@ -417,21 +418,22 @@ export function BackgroundWorkLine({
   const aggregateCount = delegation && delegation.state !== "none" ? delegation.count ?? 0 : 0;
   if (active.length === 0 && pending <= 0 && aggregateCount <= 0) return null;
 
-  const live = delegationEvidenceIsLive(delegation, nowMs);
+  const live = delegation?.state === "pending" && delegationEvidenceIsLive(delegation, nowMs);
   // The server counts the work (each piece once, a finished agent's leftover
   // command as a command) and writes the line, so it matches the session's
   // label everywhere; the local count is for a delegation without one.
-  const running =
+  const summary =
     delegation?.summary?.trim() ||
     (active.length > 0
       ? summarizeRunningWork(active, pending)
       : pending > 0
         ? summarizeRunningWork([], pending)
         : summarizeAggregate(delegation!));
+  const running = live || summary.startsWith("Last observed:") ? summary : `Last observed: ${summary}`;
   const done = finished.filter((item) => taskStatusTone(item) === "done").length;
   const failedItems = [...active, ...finished].filter((item) => taskStatusTone(item) === "failed");
   const lastSeen = formatClock(delegation?.observed_at);
-  const longest = longestRunningWork(delegation, nowMs);
+  const longest = live ? longestRunningWork(delegation, nowMs) : null;
   // A count-only registry has no list to show, but its work can still be stopped.
   const canOpen = active.length > 0 || finished.length > 0 || Boolean(onStopAll);
 
@@ -479,7 +481,7 @@ export function BackgroundWorkLine({
               {running}
               {!live && lastSeen ? <span className="status-strip-line__muted"> · no update since {lastSeen}</span> : null}
             </span>
-            {onStopAll ? (
+            {live && onStopAll ? (
               confirmingStop ? (
                 <>
                   <button

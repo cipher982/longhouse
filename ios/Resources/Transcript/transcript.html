@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-qN4CS0QVHhPpA24svzphDn6BstFox22oCjZdqPTm+hs='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-dz515XGtiGgUCduQvo0F/VJt5s6hNzH+6g7eI4U9oME='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -7108,6 +7108,12 @@ summary:has(> .run-dot) {
 		};
 	}
 	// src/shared/lib/dateUtils.ts
+	function instantMs(value) {
+		if (!value || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)) return NaN;
+		const ms = Date.parse(value);
+		if (!Number.isFinite(ms)) return NaN;
+		return (/* @__PURE__ */ new Date(value.slice(0, 10) + "T00:00:00Z")).getUTCDate() === Number(value.slice(8, 10)) && Number(value.slice(11, 13)) < 24 ? ms : NaN;
+	}
 	/**
 	* Parse a datetime string as UTC.
 	*
@@ -11854,7 +11860,7 @@ summary:has(> .run-dot) {
 	}
 	function parseMs(timestamp) {
 		if (!timestamp) return void 0;
-		const ms = Date.parse(timestamp);
+		const ms = instantMs(timestamp);
 		return Number.isNaN(ms) ? void 0 : ms;
 	}
 	function setIf(target, key, value) {
@@ -11928,6 +11934,7 @@ summary:has(> .run-dot) {
 		const time = when.toLocaleTimeString(clock.locale, {
 			hour: "numeric",
 			minute: "2-digit",
+			hourCycle: clock.hourCycle,
 			...zone
 		});
 		const dayKey = (d) => d.toLocaleDateString("en-CA", zone);
@@ -12134,12 +12141,13 @@ summary:has(> .run-dot) {
 		return row;
 	}
 	function clockTime(timestamp, clock) {
-		const when = new Date(timestamp);
+		const when = new Date(instantMs(timestamp));
 		if (Number.isNaN(when.getTime())) return "";
 		const zone = clock.timeZone ? { timeZone: clock.timeZone } : {};
 		return when.toLocaleTimeString(clock.locale, {
 			hour: "numeric",
 			minute: "2-digit",
+			hourCycle: clock.hourCycle,
 			...zone
 		});
 	}
@@ -12657,7 +12665,8 @@ summary:has(> .run-dot) {
 		const clock = {
 			now: input.now ?? /* @__PURE__ */ new Date(),
 			locale: input.locale,
-			timeZone: input.timeZone
+			timeZone: input.timeZone,
+			hourCycle: input.hourCycle
 		};
 		const goalEnds = /* @__PURE__ */ new Map();
 		{
@@ -12884,7 +12893,15 @@ summary:has(> .run-dot) {
 	}
 	function presentProjection(projection) {
 		const lite = projection.liteBodies;
+		let timeZone = projection.timeZone;
+		if (timeZone) try {
+			new Intl.DateTimeFormat(void 0, { timeZone });
+		} catch {
+			timeZone = void 0;
+		}
 		return presentTranscriptWithTimes({
+			timeZone,
+			hourCycle: projection.hourCycle,
 			items: withHeldLive(projection),
 			subagents: projection.subagents,
 			serverUrl: projection.serverUrl ? "lh-media://server" : void 0,

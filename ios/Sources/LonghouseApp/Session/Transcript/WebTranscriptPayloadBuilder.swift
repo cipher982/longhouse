@@ -163,6 +163,12 @@ extension WebTranscriptView {
         out.append(part(subagents, wire))
         out.append(Data(",\"serverUrl\":".utf8))
         out.append(part(serverURL, plain))
+        // WebKit's locale defaults can differ from the user's 24-Hour Time setting.
+        let pattern = DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: .autoupdatingCurrent)
+        out.append(Data(",\"hourCycle\":".utf8))
+        out.append(part(pattern?.contains("a") == true ? "h12" : "h23", plain))
+        out.append(Data(",\"timeZone\":".utf8))
+        out.append(part(TimeZone.autoupdatingCurrent.identifier, plain))
         out.append(Data(",\"provider\":".utf8))
         out.append(part(provider, plain))
         out.append(Data(",\"atRest\":".utf8))

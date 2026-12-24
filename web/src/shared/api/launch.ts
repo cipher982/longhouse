@@ -36,6 +36,7 @@ export async function listMachineSummaries(days = 14): Promise<MachinesSummaryRe
   const params = new URLSearchParams({
     days: String(days),
     utc_offset_minutes: String(-new Date().getTimezoneOffset()),
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   });
   return request<MachinesSummaryResponse>(`/timeline/machines/summary?${params.toString()}`);
 }

@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::{json, Map, Value};
 
 use crate::time::format_python_utc_iso;
@@ -19,7 +19,8 @@ use crate::title::sanitize_timeline_title;
 pub const MACHINE_ACTIVITY_TOP_PROJECTS: usize = 3;
 
 /// Mirrors `zerg.managed_phase_contract.working_raw_phases()`.
-pub const WORKING_RAW_PHASES_SORTED: &[&str] = &["running", "streaming", "thinking", "tool_calling"];
+pub const WORKING_RAW_PHASES_SORTED: &[&str] =
+    &["running", "streaming", "thinking", "tool_calling"];
 
 /// Mirrors `zerg.services.session_runtime.FAILED_RUN_END_REASONS`.
 pub const FAILED_RUN_END_REASONS: &[&str] = &[
@@ -46,13 +47,8 @@ pub const FAILED_RUN_END_REASONS: &[&str] = &[
 ];
 
 /// Mirrors `zerg.services.session_runtime.CLEAN_EXIT_STATUSES` (`exit_0`, `exit_129`, `exit_130`, `exit_141`, `exit_143`).
-pub const CLEAN_EXIT_STATUSES: &[&str] = &[
-    "exit_0",
-    "exit_129",
-    "exit_130",
-    "exit_141",
-    "exit_143",
-];
+pub const CLEAN_EXIT_STATUSES: &[&str] =
+    &["exit_0", "exit_129", "exit_130", "exit_141", "exit_143"];
 
 /// Mirrors Python `list(dict.fromkeys(re.findall(r"\w+", query, flags=re.UNICODE)))`.
 pub fn extract_title_terms(query: &str) -> Vec<String> {
@@ -107,10 +103,8 @@ pub struct MachineActivityRow {
 pub fn summarize_machine_activity_rows(
     rows: &[MachineActivityRow],
     window_start: DateTime<Utc>,
-    utc_offset_minutes: i32,
+    calendar_day: impl Fn(DateTime<Utc>) -> NaiveDate,
 ) -> Vec<Value> {
-    let offset = Duration::minutes(i64::from(utc_offset_minutes));
-
     struct MachineAcc {
         device_id: String,
         sessions_started: i64,
@@ -175,7 +169,7 @@ pub fn summarize_machine_activity_rows(
             continue;
         }
         entry.sessions_started += 1;
-        let local_day = (started_at + offset).date_naive().format("%Y-%m-%d").to_string();
+        let local_day = calendar_day(started_at).format("%Y-%m-%d").to_string();
         let provider = row
             .provider
             .as_deref()
@@ -205,7 +199,9 @@ pub fn summarize_machine_activity_rows(
             .map(|(name, count)| json!({"project": name, "sessions": count}))
             .collect();
 
-        entry.open.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        entry
+            .open
+            .sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
         let open_session_ids: Vec<String> = entry.open.into_iter().map(|(_, sid)| sid).collect();
 
         let daily: Vec<Value> = entry
@@ -283,7 +279,9 @@ mod tests {
             },
         ];
         // UTC-5 puts 2026-12-11T02:00Z on local day 2026-12-10
-        let out = summarize_machine_activity_rows(&rows, ws, -300);
+        let out = summarize_machine_activity_rows(&rows, ws, |at| {
+            (at - chrono::Duration::hours(5)).date_naive()
+        });
         assert_eq!(out.len(), 1);
         assert_eq!(out[0]["sessions_started"], 2);
         assert_eq!(out[0]["open_candidates"], 1);

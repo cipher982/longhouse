@@ -511,7 +511,7 @@ describe("turn-elapsed agreement across header, composer, and rail", () => {
         },
         presentation: {
           primary: { key: "executing", tone: "running", label: "Using hub" },
-          signal: { state: "working", valid_until: null },
+          signal: { state: "working", valid_until: "2026-04-15T16:13:30Z" },
         },
         last_result_at: null,
       } as never,

@@ -5444,7 +5444,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             m["fingerprint"].as_str(),
-            Some("8c394373bc93f97961030998f626f8584f96b1180e9b190bc3a70eef226313fb"),
+            Some("8311dff2bd66d765e4c562d899b684cc3fe026a42b74da80ed3d96b2f477b6ce"),
             "SHA-256 fingerprint must match the canonical session-state contract manifest"
         );
     }
@@ -5567,7 +5567,7 @@ pub(crate) mod tests {
         let health: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(
             health["contract"]["fingerprint"],
-            "8c394373bc93f97961030998f626f8584f96b1180e9b190bc3a70eef226313fb"
+            "8311dff2bd66d765e4c562d899b684cc3fe026a42b74da80ed3d96b2f477b6ce"
         );
         assert_eq!(health["served_path"], "canonical_session_detail");
 

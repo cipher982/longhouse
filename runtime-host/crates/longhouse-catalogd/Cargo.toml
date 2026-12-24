@@ -9,6 +9,7 @@ name = "longhouse-catalogd"
 path = "src/main.rs"
 
 [dependencies]
+chrono-tz = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive"] }
 libc = "0.2"

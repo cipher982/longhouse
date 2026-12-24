@@ -10,7 +10,7 @@ type Task = NonNullable<Delegation["items"]>[number];
 const NOW = Date.parse("2026-04-15T16:12:00Z");
 
 function delegation(items: Task[], extra: Partial<Delegation> = {}): Delegation {
-  return { state: "pending", count: items.length, items, ...extra } as Delegation;
+  return { state: "pending", valid_until: "2026-04-15T16:13:30Z", count: items.length, items, ...extra } as Delegation;
 }
 
 const agentRoot: Task = {
@@ -127,7 +127,7 @@ describe("BackgroundWorkLine", () => {
   });
 
   it("shows aggregate-only work as a count it cannot open", () => {
-    renderLine({ delegation: { state: "pending", count: 2, items: null } as Delegation });
+    renderLine({ delegation: { state: "pending", valid_until: "2026-04-15T16:13:30Z", count: 2, items: null } as Delegation });
     const toggle = screen.getByTestId("session-background-work-toggle");
     expect(toggle).toHaveTextContent("2 background tasks running");
     expect(toggle).toBeDisabled();

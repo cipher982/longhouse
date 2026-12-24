@@ -382,14 +382,14 @@ private func parseLonghouseDate(_ value: String?) -> Date? {
 // MARK: - Liveness + duration helpers (RuntimeBadge)
 
 /// How long ago the row last moved ("50m ago"). `timelineAnchor` is the
-/// server's recency anchor (session_views.py), not how long the session has
+/// server's progress timestamp, not how long the session has
 /// been in its current state, so the label says "ago" rather than reading as
 /// a duration beside the status. Nil for closed sessions.
 func stateDurationLabel(for session: SessionSummary) -> String? {
     // Use the receded state (disposition closed or run ended), matching the
     // dot/accent and signal so closed or exited rows never show a live counter.
     if session.isReceded { return nil }
-    guard let date = parseLonghouseDate(session.timelineAnchor), date <= Date() else { return nil }
+    guard let date = parseLonghouseDate(session.timelineAnchor), date <= SessionClock.serverTime(Date()) else { return nil }
     return "\(compactDuration(since: date)) ago"
 }
 
@@ -403,7 +403,7 @@ private func runtimeBadgeAccessibilityLabel(for session: SessionSummary, stale: 
 
 /// Compact, no-"ago" duration: "5s", "12s", "3m", "1h", "2d".
 func compactDuration(since date: Date) -> String {
-    let interval = max(0, Date().timeIntervalSince(date))
+    let interval = max(0, SessionClock.serverTime(Date()).timeIntervalSince(date))
     let seconds = Int(interval)
     if seconds < 60 { return "\(seconds)s" }
     let minutes = seconds / 60

@@ -52,7 +52,7 @@ struct SessionSignalField<Content: View>: View {
             // A work claim that expires on this clock stops looking live at once.
             .task(id: workDeadlineKey) {
                 fieldNow = Date()
-                guard let deadline = detail.stateFacts.workClaimValidUntil.flatMap(LonghouseDateParser.parse) else {
+                guard let deadline = detail.stateFacts.workClaimValidUntil.flatMap(SessionClock.deadline) else {
                     return
                 }
                 let remaining = deadline.timeIntervalSinceNow

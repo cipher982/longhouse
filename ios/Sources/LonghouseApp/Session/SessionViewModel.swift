@@ -1063,6 +1063,7 @@ final class SessionViewModel: ObservableObject {
         components.append(facts.activityState)
         components.append(facts.activityTool ?? "")
         components.append(facts.activityObservedAt ?? "")
+        components.append(facts.workClaimValidUntil ?? "")
         components.append(facts.controlOwnership)
         components.append(facts.controlConnection)
         components.append(facts.primary?.key ?? "")

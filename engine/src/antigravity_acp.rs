@@ -1809,7 +1809,6 @@ async fn monitor_acp_turn(
 ) {
     let mut current_phase: &'static str = "thinking";
     let mut current_tool: Option<String> = None;
-    let mut last_phase_at = Instant::now();
     sink.post_phase(current_phase, None).await;
     let run_dir = run_dir_of(&sink.stdout_path);
     let mut stream = AcpStream::new(&sink.run_id);
@@ -1819,7 +1818,6 @@ async fn monitor_acp_turn(
     let mut replaying = recovered;
     let mut tick = 0_u64;
     let mut cancel_at: Option<String> = None;
-    const PHASE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
     let mut workers = ParentWait::default();
     loop {
         match stream.poll(&sink.stdout_path) {
@@ -1842,14 +1840,12 @@ async fn monitor_acp_turn(
                                 current_tool = Some(name.clone());
                             }
                             sink.post_phase(current_phase, current_tool.clone()).await;
-                            last_phase_at = Instant::now();
                         }
                         LiveSignal::Text { .. } => {
                             if current_phase != "thinking" || current_tool.is_some() {
                                 current_phase = "thinking";
                                 current_tool = None;
                                 sink.post_phase(current_phase, None).await;
-                                last_phase_at = Instant::now();
                             }
                         }
                     }
@@ -1941,10 +1937,8 @@ async fn monitor_acp_turn(
             }
         }
         if verdict == Verdict::Pending {
-            if last_phase_at.elapsed() >= PHASE_KEEPALIVE_INTERVAL {
-                sink.post_phase(current_phase, current_tool.clone()).await;
-                last_phase_at = Instant::now();
-            }
+            // The daemon renews the slot with status_assertion. Reposting
+            // an unchanged phase here would forge a new observation on wake.
             if !stream.foreground_call_open() {
                 let parent = stream.session_id.clone();
                 if let Some(snapshot) =

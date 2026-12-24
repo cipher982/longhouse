@@ -8,6 +8,7 @@ struct WidgetLoadResult: Sendable {
     let statusTitle: String?
     let statusMessage: String?
     let debugState: SharedAuthDebugState
+    var isCached = false
 
     static func loaded(
         sessions: [SessionSummary],
@@ -15,7 +16,7 @@ struct WidgetLoadResult: Sendable {
         debugState: SharedAuthDebugState
     ) -> WidgetLoadResult {
         WidgetLoadResult(
-            sessions: SessionSummary.attentionWidgetOrder(sessions, limit: 3),
+            sessions: SessionSummary.attentionWidgetOrder(sessions, limit: sessions.count),
             totalActive: totalActive ?? sessions.count,
             isSignedIn: true,
             statusTitle: nil,
@@ -144,7 +145,9 @@ enum WidgetSessionLoader {
         guard let snapshot = WidgetSessionSnapshotStore.load(), !snapshot.sessions.isEmpty else {
             return .empty(debugState: debugState)
         }
-        return .loaded(sessions: snapshot.sessions, totalActive: snapshot.totalActive, debugState: debugState)
+        var result = WidgetLoadResult.loaded(sessions: snapshot.sessions, totalActive: snapshot.totalActive, debugState: debugState)
+        result.isCached = true
+        return result
     }
 
     static func logProbeResult(_ result: WidgetLoadResult, source: String) {

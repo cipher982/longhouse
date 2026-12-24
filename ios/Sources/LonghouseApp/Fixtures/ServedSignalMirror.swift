@@ -54,6 +54,9 @@ extension SessionStateFacts {
         if workingSet != "open", signal.state == "working" || signal.state == "attention" {
             return SessionStateSignal(state: "quiet", validUntil: nil)
         }
+        if signal.validUntil == nil && (signal.state == "working" || primary.key == "stalled" || primary.key == "delegated_work") {
+            return SessionStateSignal(state: signal.state, validUntil: "2099-01-01T00:00:00Z")
+        }
         return signal
     }
 }

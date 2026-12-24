@@ -29,7 +29,10 @@ pub enum TimelineView {
     Page,
     Filters,
     Titles(String),
-    MachineActivity { utc_offset_minutes: i32 },
+    MachineActivity {
+        utc_offset_minutes: i32,
+        timezone: Option<chrono_tz::Tz>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -858,6 +861,51 @@ fn timeline_filters(
     ))
 }
 
+fn activity_day(at: DateTime<Utc>, minutes: i32, zone: Option<chrono_tz::Tz>) -> chrono::NaiveDate {
+    zone.map_or_else(
+        || (at + Duration::minutes(i64::from(minutes))).date_naive(),
+        |tz| at.with_timezone(&tz).date_naive(),
+    )
+}
+
+fn activity_window_start(
+    now: DateTime<Utc>,
+    days: i64,
+    minutes: i32,
+    zone: Option<chrono_tz::Tz>,
+) -> DateTime<Utc> {
+    let first = activity_day(now, minutes, zone) - Duration::days(days - 1);
+    let midnight = first.and_hms_opt(0, 0, 0).unwrap();
+    if let Some(tz) = zone {
+        // Midnight can repeat or be skipped. Include the first real instant.
+        for minute in 0..=1440 {
+            if let Some(start) = tz
+                .from_local_datetime(&(midnight + Duration::minutes(minute)))
+                .earliest()
+            {
+                return start.with_timezone(&Utc);
+            }
+        }
+    }
+    Utc.from_utc_datetime(&midnight) - Duration::minutes(i64::from(minutes))
+}
+
+#[test]
+fn new_york_activity_uses_the_offset_of_each_day() {
+    let tz = Some(chrono_tz::America::New_York);
+    let now = Utc.with_ymd_and_hms(2026, 11, 2, 12, 0, 0).unwrap();
+    let first = activity_window_start(now, 2, -300, tz);
+    assert_eq!(first, Utc.with_ymd_and_hms(2026, 11, 1, 4, 0, 0).unwrap());
+    assert_eq!(
+        activity_day(first + Duration::minutes(30), -300, tz).to_string(),
+        "2026-11-01"
+    );
+    assert_eq!(
+        activity_window_start(now, 1, -300, tz) - first,
+        Duration::hours(25)
+    );
+}
+
 impl CatalogReadStore {
     /// Mirrors `SessionsMixin.list_session_timeline`.
     pub fn list_session_timeline(
@@ -871,7 +919,11 @@ impl CatalogReadStore {
         let mut since: Option<DateTime<Utc>> =
             req.days_back.map(|d| observed_at - Duration::days(d));
         let mut machine_window_start: Option<DateTime<Utc>> = None;
-        if let TimelineView::MachineActivity { utc_offset_minutes } = req.view {
+        if let TimelineView::MachineActivity {
+            utc_offset_minutes,
+            timezone,
+        } = req.view
+        {
             let days_back = req.days_back.ok_or_else(|| {
                 StoreError::Sqlite("machine activity requires days_back and owner_id".to_string())
             })?;
@@ -880,11 +932,8 @@ impl CatalogReadStore {
                     "machine activity requires days_back and owner_id".to_string(),
                 ));
             }
-            let offset = Duration::minutes(i64::from(utc_offset_minutes));
-            let local_first_day =
-                (observed_at + offset).date_naive() - Duration::days(days_back - 1);
             let local_midnight_utc =
-                Utc.from_utc_datetime(&local_first_day.and_hms_opt(0, 0, 0).unwrap()) - offset;
+                activity_window_start(observed_at, days_back, utc_offset_minutes, timezone);
             machine_window_start = Some(local_midnight_utc);
             since = Some(local_midnight_utc);
         }
@@ -1226,7 +1275,7 @@ impl CatalogReadStore {
                 return Ok(json!({"matches": matches}));
             }
 
-            if let TimelineView::MachineActivity { utc_offset_minutes } = req.view {
+            if let TimelineView::MachineActivity { utc_offset_minutes, timezone } = req.view {
                 let win_start = machine_window_start.unwrap();
                 let sql = format!(
                     "SELECT session_id, device_id, order_at, title, project, provider, started_at, open_now \
@@ -1258,7 +1307,7 @@ impl CatalogReadStore {
                 let machines = summarize_machine_activity_rows(
                     &act_rows,
                     win_start,
-                    utc_offset_minutes,
+                    |at| activity_day(at, utc_offset_minutes, timezone),
                 );
                 return Ok(json!({
                     "observed_at": observed_iso,

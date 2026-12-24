@@ -8,6 +8,7 @@ struct SessionWatchAttributes: ActivityAttributes {
         let activeTool: String?
         let updatedAt: Int
         let isAttention: Bool
+        var servedState: String? = nil
     }
 
     let sessionId: String
@@ -35,7 +36,15 @@ extension SessionWatchAttributes.ContentState {
     /// The same signal the app's timeline row shows for this state: a pending
     /// interaction is attention, otherwise the activity state decides.
     var signal: TimelineSignal {
-        isAttention ? .attention : TimelineSignal.forActivityState(activityState)
+        if isAttention { return .attention }
+        switch servedState {
+        case "working": return .working
+        case "quiet": return .quiet
+        case "attention": return .attention
+        case "closed": return .closed
+        case nil: return TimelineSignal.forActivityState(activityState)
+        default: return .unknown
+        }
     }
 
     /// A word short enough for the Dynamic Island's compact trailing slot.
@@ -56,14 +65,19 @@ extension SessionWatchAttributes.ContentState {
 
 extension SessionDetail {
     func liveActivityContentState(updatedAt: Date = Date()) -> SessionWatchAttributes.ContentState {
-        SessionWatchAttributes.ContentState(
+        if stateFacts.workClaimExpired(asOf: updatedAt) && !stateFacts.hasAnswerablePendingInteraction {
+            return SessionWatchAttributes.ContentState(presenceState: "unknown", displayPhase: "Activity uncertain",
+                activeTool: nil, updatedAt: Int(updatedAt.timeIntervalSince1970), isAttention: false, servedState: "unknown")
+        }
+        return SessionWatchAttributes.ContentState(
             presenceState: isWaitingOnBackgroundWork
                 ? "waiting"
                 : isCompactingContext ? "compacting" : stateFacts.activityState,
             displayPhase: stateFacts.primary?.label ?? "",
             activeTool: stateFacts.activityTool,
             updatedAt: Int(updatedAt.timeIntervalSince1970),
-            isAttention: stateFacts.hasAnswerablePendingInteraction
+            isAttention: stateFacts.hasAnswerablePendingInteraction,
+            servedState: stateFacts.signal?.state
         )
     }
 

@@ -189,7 +189,7 @@ struct SubagentRoster {
             if let ref = nativeKeys[native], ref.hasPrefix("spawn:"), ref != key {
                 reference = rows.removeValue(forKey: ref)?.reference
             }
-            let deadline = terminal ? nil : facts?.validUntil.flatMap(LonghouseDateParser.parse)
+            let deadline = terminal ? nil : facts?.validUntil.flatMap(SessionClock.deadline)
             rows[key] = Entry(id: key, child: rows[key]?.child, task: task, reference: reference,
                               taskDeadline: deadline)
         }

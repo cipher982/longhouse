@@ -20,7 +20,7 @@ import {
 } from "react-router";
 import { useVisibleUsage } from "@/shared/lib/useVisibleUsage";
 import { toast } from "react-hot-toast";
-import { parseUTC } from "@/shared/lib/dateUtils";
+import { parseUTC, serverTimeMs } from "@/shared/lib/dateUtils";
 import { Button, EmptyState, Spinner } from "@/shared/ui";
 import { SessionChat, type SessionChatTarget } from "./chat/SessionChat";
 import { RoutePill } from "@/features/launch/ModelPicker";
@@ -763,9 +763,9 @@ function SessionDetailWorkspaceRoute({
   const currentTurnKey = activeTurnKey;
   const turnElapsedSeconds =
     turnLive && turnStartMs != null
-      ? Math.max(0, Math.floor((nowMs - turnStartMs) / 1_000))
+      ? Math.max(0, Math.floor((serverTimeMs(nowMs) - turnStartMs) / 1_000))
       : null;
-  const lastTurnSeconds = displaySession.last_turn
+  const lastTurnSeconds = displaySession.last_turn && displaySession.last_turn.duration_ms >= 1_000
     ? Math.round(displaySession.last_turn.duration_ms / 1_000)
     : null;
   // While running: elapsed so far. Otherwise: the most recently finished

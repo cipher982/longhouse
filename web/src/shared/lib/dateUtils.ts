@@ -1,3 +1,33 @@
+// Claims crossing the wire require an explicit offset. Legacy SQLite
+// timestamps are accepted only at the parseUTC compatibility boundary.
+export function instantMs(value: string | null | undefined): number {
+  if (!value || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)) return NaN;
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) return NaN;
+  // Date.parse normalizes impossible dates like Feb 30.
+  const day = new Date(value.slice(0, 10) + "T00:00:00Z");
+  return day.getUTCDate() === Number(value.slice(8, 10)) && Number(value.slice(11, 13)) < 24 ? ms : NaN;
+}
+
+// A fresh HTTP Date is second resolution. Account for up to a second
+// of rounding and the full request latency. Never extend a cached lease
+// by measuring its lifetime again on receipt.
+let skewMs = 0;
+export function observeServerDate(header: string | null, requestMs: number, now = Date.now()): void {
+  const server = header ? Date.parse(header) : NaN;
+  if (!Number.isFinite(server) || requestMs < 0 || requestMs > 2_000) return;
+  const delta = server - now;
+  skewMs = Math.abs(delta) > 3_000 ? delta + 1_000 + requestMs : 0;
+}
+
+export function serverTimeMs(nowMs: number): number {
+  return nowMs + skewMs;
+}
+
+export function localDeadlineMs(value: string | null | undefined): number {
+  return instantMs(value) - skewMs;
+}
+
 /**
  * Parse a datetime string as UTC.
  *
@@ -18,7 +48,7 @@ export function formatRelativeTime(
   nowMs: number = Date.now(),
 ): string {
   const date = parseUTC(dateStr);
-  const diffMs = nowMs - date.getTime();
+  const diffMs = serverTimeMs(nowMs) - date.getTime();
   const diffMins = Math.floor(diffMs / 60000);
   const diffHours = Math.floor(diffMs / 3600000);
   const diffDays = Math.floor(diffMs / 86400000);

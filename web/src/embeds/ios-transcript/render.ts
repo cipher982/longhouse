@@ -211,7 +211,14 @@ function sendsBelowLine({ overlay, work }: TranscriptProjection): Set<string> {
 /// rows, so this document and the web timeline cannot disagree.
 function presentProjection(projection: TranscriptProjection): { items: TranscriptItem[]; rowTimes: Map<string, number> } {
   const lite = projection.liteBodies;
+  // A fixed-offset Foundation identifier may be unknown to WebKit.
+  let timeZone = projection.timeZone;
+  if (timeZone) {
+    try { new Intl.DateTimeFormat(undefined, { timeZone }); } catch { timeZone = undefined; }
+  }
   return presentTranscriptWithTimes({
+    timeZone,
+    hourCycle: projection.hourCycle,
     items: withHeldLive(projection),
     subagents: projection.subagents,
     serverUrl: projection.serverUrl ? "lh-media://server" : undefined,

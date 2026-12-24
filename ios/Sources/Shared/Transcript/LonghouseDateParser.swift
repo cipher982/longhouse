@@ -99,3 +99,33 @@ enum LonghouseDateParser {
         }
     }
 }
+
+// Only a fresh, short HTTP round trip calibrates the local deadline.
+// Leave event timestamps untouched. Date has whole-second precision, so
+// charge rounding and transit against the lease on a skewed device.
+enum SessionClock {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var correction: TimeInterval = 0
+
+    static func observe(_ response: HTTPURLResponse, elapsed: TimeInterval, now: Date = Date()) {
+        guard elapsed >= 0, elapsed <= 2, response.statusCode == 200,
+              response.value(forHTTPHeaderField: "Age") == nil,
+              let date = response.value(forHTTPHeaderField: "Date") else { return }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+        guard let server = formatter.date(from: date) else { return }
+        let delta = server.timeIntervalSince(now)
+        lock.withLock { correction = abs(delta) > 3 ? delta + 1 + elapsed : 0 }
+    }
+
+    static func serverTime(_ local: Date) -> Date {
+        local.addingTimeInterval(lock.withLock { correction })
+    }
+
+    static func deadline(_ stamp: String) -> Date? {
+        guard let instant = LonghouseDateParser.parseInternetDateTime(stamp) else { return nil }
+        return instant.addingTimeInterval(-lock.withLock { correction })
+    }
+}

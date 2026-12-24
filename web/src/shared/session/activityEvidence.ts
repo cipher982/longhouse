@@ -1,3 +1,4 @@
+import { localDeadlineMs } from "@/shared/lib/dateUtils";
 /**
  * Freshness of the served activity axis.
  *
@@ -17,21 +18,10 @@ export type ActivityEvidence = {
 
 export function activityEvidenceIsLive(activity: ActivityEvidence | null | undefined, nowMs: number): boolean {
   if (!activity) return false;
-  // No window is not an expired window. Some sources legitimately omit it, and
-  // inventing an expiry would hide live activity.
-  if (!activity.valid_until) return true;
-  const expiresAtMs = Date.parse(activity.valid_until);
-  if (Number.isNaN(expiresAtMs)) return true;
-  return nowMs <= expiresAtMs;
+  return nowMs < localDeadlineMs(activity.valid_until);
 }
 
-/** Registry expiry is exclusive, matching catalogd and native delegation facts. */
-export function delegationEvidenceIsLive(delegation: ActivityEvidence | null | undefined, nowMs: number): boolean {
-  if (!delegation) return false;
-  if (!delegation.valid_until) return true;
-  const expiresAtMs = Date.parse(delegation.valid_until);
-  return Number.isNaN(expiresAtMs) || nowMs < expiresAtMs;
-}
+export const delegationEvidenceIsLive = activityEvidenceIsLive;
 
 /** Is the session actively working, according to evidence that is still valid? */
 export function isActivityExecuting(activity: ActivityEvidence | null | undefined, nowMs: number): boolean {

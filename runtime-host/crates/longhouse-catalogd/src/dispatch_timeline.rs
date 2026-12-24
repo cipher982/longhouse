@@ -29,7 +29,11 @@ fn optional_bounded_str(
     }
 }
 
-fn require_bool_field(params: &Map<String, Value>, field: &str, default: Option<bool>) -> Result<bool, String> {
+fn require_bool_field(
+    params: &Map<String, Value>,
+    field: &str,
+    default: Option<bool>,
+) -> Result<bool, String> {
     match params.get(field) {
         None => default.ok_or_else(|| format!("{field} must be a boolean")),
         Some(Value::Bool(b)) => Ok(*b),
@@ -45,8 +49,18 @@ pub fn try_dispatch_timeline_reader(
 ) -> Option<CatalogRpcResponse> {
     let id = request.id.clone();
     match request.method.as_str() {
-        "session.titles.search.v2" => Some(handle_search_session_titles(store, request, deadline_mono_ns, id)),
-        "machine.activity.summary.v2" => Some(handle_summarize_machine_activity(store, request, deadline_mono_ns, id)),
+        "session.titles.search.v2" => Some(handle_search_session_titles(
+            store,
+            request,
+            deadline_mono_ns,
+            id,
+        )),
+        "machine.activity.summary.v2" => Some(handle_summarize_machine_activity(
+            store,
+            request,
+            deadline_mono_ns,
+            id,
+        )),
         _ => None,
     }
 }
@@ -124,7 +138,11 @@ fn handle_search_session_titles(
             None,
         );
     }
-    let Some(owner_id) = params.get("owner_id").and_then(strict_i64).filter(|&n| n > 0) else {
+    let Some(owner_id) = params
+        .get("owner_id")
+        .and_then(strict_i64)
+        .filter(|&n| n > 0)
+    else {
         return error_response(
             id,
             "invalid_request",
@@ -133,7 +151,11 @@ fn handle_search_session_titles(
             None,
         );
     };
-    let Some(query) = params.get("query").and_then(Value::as_str).map(str::to_string) else {
+    let Some(query) = params
+        .get("query")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    else {
         return error_response(id, "invalid_request", "query must be a string", false, None);
     };
     let project = match optional_bounded_str(&params, "project", 255) {
@@ -227,7 +249,7 @@ fn handle_summarize_machine_activity(
             None,
         );
     };
-    if params.len() != 3
+    if params.len() != 3 + usize::from(params.contains_key("timezone"))
         || !params.contains_key("owner_id")
         || !params.contains_key("days_back")
         || !params.contains_key("utc_offset_minutes")
@@ -240,7 +262,11 @@ fn handle_summarize_machine_activity(
             None,
         );
     }
-    let Some(owner_id) = params.get("owner_id").and_then(strict_i64).filter(|&n| n > 0) else {
+    let Some(owner_id) = params
+        .get("owner_id")
+        .and_then(strict_i64)
+        .filter(|&n| n > 0)
+    else {
         return error_response(
             id,
             "invalid_request",
@@ -276,6 +302,13 @@ fn handle_summarize_machine_activity(
         );
     };
 
+    let timezone = match params.get("timezone") {
+        None | Some(Value::Null) => None,
+        Some(value) => match value.as_str().and_then(|s| s.parse::<chrono_tz::Tz>().ok()) {
+            Some(zone) => Some(zone),
+            None => return error_response(id, "invalid_request", "Unknown timezone", false, None),
+        },
+    };
     let req = TimelineRequest {
         project: None,
         provider: None,
@@ -291,6 +324,7 @@ fn handle_summarize_machine_activity(
         owner_id: Some(owner_id),
         view: TimelineView::MachineActivity {
             utc_offset_minutes: utc_offset as i32,
+            timezone,
         },
         session_ids: None,
     };
@@ -429,7 +463,11 @@ fn parse_list_session_timeline(raw: &Value) -> Result<TimelineRequest, String> {
     };
 
     let (owner_id, include_state_heads) = if is_canonical {
-        let Some(oid) = params.get("owner_id").and_then(strict_i64).filter(|&n| n > 0) else {
+        let Some(oid) = params
+            .get("owner_id")
+            .and_then(strict_i64)
+            .filter(|&n| n > 0)
+        else {
             return Err("owner_id must be a positive integer".to_string());
         };
         if params.get("include_state_heads") != Some(&Value::Bool(true)) {

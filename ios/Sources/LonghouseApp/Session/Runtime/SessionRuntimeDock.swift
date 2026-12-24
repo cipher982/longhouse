@@ -164,7 +164,7 @@ struct SessionRuntimeDock<Content: View>: View {
         // server's valid_until passes, labels and motion change immediately.
         .task(id: evidenceDeadlineKey) {
             evidenceNow = Date()
-            guard let deadline = detail.stateFacts.workClaimValidUntil.flatMap(LonghouseDateParser.parse) else {
+            guard let deadline = detail.stateFacts.workClaimValidUntil.flatMap(SessionClock.deadline) else {
                 return
             }
             let remaining = deadline.timeIntervalSinceNow
@@ -218,7 +218,7 @@ struct SessionRuntimeDock<Content: View>: View {
         }
         .task(id: delegationDeadlineKey) {
             evidenceNow = Date()
-            guard let deadline = detail.stateFacts.delegation?.validUntil.flatMap(LonghouseDateParser.parse) else {
+            guard let deadline = detail.stateFacts.delegation?.validUntil.flatMap(SessionClock.deadline) else {
                 return
             }
             let remaining = deadline.timeIntervalSinceNow
@@ -368,7 +368,8 @@ struct SessionRuntimeDock<Content: View>: View {
         guard isOpen && detail.isSessionExecuting && !detail.isWaitingOnBackgroundWork else { return nil }
         // A turn older than a day is not this turn (a resumed or quiet
         // session); fall back to the state's own start rather than a blank.
-        if let turnStartedAt, turnStartedAt <= Date(), Date().timeIntervalSince(turnStartedAt) < 86_400 {
+        let now = SessionClock.serverTime(Date())
+        if let turnStartedAt, turnStartedAt <= now, now.timeIntervalSince(turnStartedAt) < 86_400 {
             return turnStartedAt
         }
         if let anchor = elapsedAnchor, anchor.key == elapsedAnchorKey {
@@ -601,7 +602,7 @@ struct SessionRuntimeDock<Content: View>: View {
             targetNow = detail.stateFacts.activityObservedAt.flatMap(LonghouseDateParser.parse)
                 ?? observed
         } else {
-            targetNow = now
+            targetNow = SessionClock.serverTime(now)
         }
         if targetNow.timeIntervalSince(observed) > 86_400 {
             return nil
@@ -710,7 +711,7 @@ struct SessionRuntimeDock<Content: View>: View {
     @ViewBuilder
     private func turnClock(asOf now: Date) -> some View {
         if let start = elapsedStart {
-            let validUntil = detail.stateFacts.activityValidUntil.flatMap(LonghouseDateParser.parse)
+            let validUntil = detail.stateFacts.workClaimValidUntil.flatMap(LonghouseDateParser.parseInternetDateTime)
             if reduceMotion || UITestHooks.holdsAmbientMotion || hostUpdateIsActive {
                 clockText(start: start, validUntil: validUntil, now: now)
             } else {
@@ -723,7 +724,7 @@ struct SessionRuntimeDock<Content: View>: View {
 
     @ViewBuilder
     private func clockText(start: Date, validUntil: Date?, now: Date) -> some View {
-        if let end = boundedElapsedEnd(start: start, validUntil: validUntil, candidateNow: now) {
+        if let end = boundedElapsedEnd(start: start, validUntil: validUntil, candidateNow: SessionClock.serverTime(now)) {
             Text(RuntimeElapsed.clock(from: start, to: end))
                 .font(.footnote.weight(.semibold))
                 .monospacedDigit()
@@ -749,11 +750,11 @@ struct SessionRuntimeDock<Content: View>: View {
         if let age = observationAge(asOf: providerEvidenceNow) { parts.append(age) }
         if state == .working, let start = elapsedStart {
             let end = RuntimeElapsed.observedEnd(
-                validUntil: detail.stateFacts.activityValidUntil.flatMap(LonghouseDateParser.parse),
-                now: providerEvidenceNow
+                validUntil: detail.stateFacts.workClaimValidUntil.flatMap(LonghouseDateParser.parseInternetDateTime),
+                now: SessionClock.serverTime(providerEvidenceNow)
             )
             parts.append(RuntimeElapsed.label(from: start, to: end, precise: true))
-        } else if state == .quiet, detail.stateFacts.lastResultAt != nil, let lastTurn = detail.lastTurn {
+        } else if state == .quiet, detail.stateFacts.lastResultAt != nil, let lastTurn = detail.lastTurn, lastTurn.durationMs >= 1_000 {
             parts.append(RuntimeElapsed.label(seconds: Double(lastTurn.durationMs) / 1000, precise: true))
         }
         if state == .uncertain || transportFailureVisible {

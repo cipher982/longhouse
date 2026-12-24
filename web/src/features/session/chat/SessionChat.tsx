@@ -16,6 +16,7 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
+import { localDeadlineMs } from "@/shared/lib/dateUtils";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   fetchMachineModels,
@@ -189,7 +190,7 @@ export function SessionChat({
   const activityNowMs = Math.max(
     renderNowMs,
     useWallClock(
-      renderNowMs <= Date.parse(activity.valid_until ?? ""),
+      renderNowMs < localDeadlineMs(activity.valid_until),
       windowActivity === "ambient" ? 15_000 : 1_000,
     ),
   );

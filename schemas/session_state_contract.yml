@@ -1,6 +1,6 @@
 schema_version: 1
 state_contract_version: 4
-presentation_policy_version: 10
+presentation_policy_version: 11
 
 # ---------------------------------------------------------------------------
 # Semantics every consumer of this contract inherits
@@ -119,6 +119,10 @@ presentation_policy_version: 10
 #     never adds an alarm; the warm escalation lives on the access axis
 #     (machine_offline). Transcript lag is neutral and never recolours a
 #     primary label.
+#   - Timeline age follows transcript and runtime progress. Assertions renew
+#     availability only. An unknown delegation count is historical, never
+#     actionable. A working, delegated or stalled claim needs a bounded,
+#     explicit-offset deadline. Malformed or expired windows mean unknown.
 #   - Every displayed timestamp belongs to the fact behind that label
 #     (activity observation, lease time, revision time). List-row ages read
 #     "50m ago", never a bare duration.

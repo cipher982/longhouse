@@ -23,14 +23,14 @@ describe("activityEvidence", () => {
     expect(isActivityStalled(activity, AT("2026-08-23T12:11:00Z"))).toBe(false);
   });
 
-  it("does not invent an expiry when no window is served", () => {
+  it("requires a window for work", () => {
     const activity = { state: "executing", valid_until: null };
-    expect(isActivityExecuting(activity, AT("2030-01-01T00:00:00Z"))).toBe(true);
+    expect(isActivityExecuting(activity, AT("2030-01-01T00:00:00Z"))).toBe(false);
   });
 
-  it("does not invent an expiry from an unparseable window", () => {
+  it("rejects an unparseable window", () => {
     const activity = { state: "executing", valid_until: "not-a-timestamp" };
-    expect(activityEvidenceIsLive(activity, AT("2030-01-01T00:00:00Z"))).toBe(true);
+    expect(activityEvidenceIsLive(activity, AT("2030-01-01T00:00:00Z"))).toBe(false);
   });
 
   it("expiry yields unknown, never a manufactured ending", () => {

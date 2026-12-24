@@ -15,8 +15,9 @@ struct SessionDetailsSheet: View {
                     row("Context", detail.usageLatest?.formattedContextPercentOfWindow)
                     row("Cost", detail.usageLatest?.formattedCost)
                     row("Working time", detail.usageLatest?.formattedCumulativeDuration)
-                    row("Last turn", detail.lastTurn.map {
-                        RuntimeElapsed.label(seconds: Double($0.durationMs) / 1000, precise: true)
+                    row("Last turn", detail.lastTurn.flatMap { turn in
+                        guard turn.durationMs >= 1_000 else { return nil }
+                        return RuntimeElapsed.label(seconds: Double(turn.durationMs) / 1000, precise: true)
                     })
                     ForEach(detail.usageLatest?.rateLimits ?? [], id: \.kind) { limit in
                         row("\(limit.kind) limit", limit.percentUsed.map { "\(Int($0.rounded()))% used" })

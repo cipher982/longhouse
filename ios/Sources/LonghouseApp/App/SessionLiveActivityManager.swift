@@ -34,7 +34,7 @@ final class SessionLiveActivityManager: ObservableObject {
     func update(detail: SessionDetail) async {
         let content = ActivityContent(
             state: detail.liveActivityContentState(),
-            staleDate: Calendar.current.date(byAdding: .minute, value: 5, to: Date())
+            staleDate: detail.stateFacts.workClaimValidUntil.flatMap(SessionClock.deadline) ?? (detail.isClosed ? nil : Date().addingTimeInterval(300))
         )
         for activity in Activity<SessionWatchAttributes>.activities where activity.attributes.sessionId == detail.id {
             await activity.update(content)
@@ -58,7 +58,7 @@ final class SessionLiveActivityManager: ObservableObject {
             }
             let content = ActivityContent(
                 state: detail.liveActivityContentState(),
-                staleDate: Calendar.current.date(byAdding: .minute, value: 5, to: Date())
+                staleDate: detail.stateFacts.workClaimValidUntil.flatMap(SessionClock.deadline) ?? (detail.isClosed ? nil : Date().addingTimeInterval(300))
             )
             let activity = try Activity<SessionWatchAttributes>.request(
                 attributes: detail.liveActivityAttributes,

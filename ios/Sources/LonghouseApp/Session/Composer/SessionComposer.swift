@@ -442,7 +442,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
         }
         .task(id: detail.stateFacts.activityValidUntil) {
             evidenceNow = Date()
-            guard let deadline = detail.stateFacts.activityValidUntil.flatMap(LonghouseDateParser.parse) else { return }
+            guard let deadline = detail.stateFacts.activityValidUntil.flatMap(SessionClock.deadline) else { return }
             let remaining = deadline.timeIntervalSinceNow
             if remaining > 0 {
                 try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))

@@ -206,6 +206,8 @@ export interface TranscriptWork {
 
 /** Served events and native state: the renderer builds the rows. */
 export interface TranscriptProjection {
+  timeZone?: string;
+  hourCycle?: "h12" | "h23";
   items: AgentSessionProjectionItem[];
   subagents?: SubagentChild[];
   serverUrl?: string | null;

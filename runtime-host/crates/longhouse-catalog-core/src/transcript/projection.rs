@@ -644,11 +644,14 @@ fn build_pending_background_value(
     Some(Value::Object(obj))
 }
 
-fn sealed_pending_by_position(
+pub(super) fn sealed_pending_by_position(
     facts: &[Value],
 ) -> HashMap<(Option<String>, Option<i64>), (BTreeMap<String, i64>, Vec<String>)> {
-    let mut notices: HashMap<(Option<String>, String, String), (i64, Map<String, Value>, String)> =
-        HashMap::new();
+    // The provider owns the task handle. Antigravity echoes it without the
+    // initiating tool call id. Work within one source epoch, and never guess
+    // between two different calls reusing a handle.
+    type Notice = (i64, Map<String, Value>, String);
+    let mut notices: HashMap<(Option<String>, String), Vec<Notice>> = HashMap::new();
     for fact in facts {
         if fact.get("kind").and_then(Value::as_str) != Some("delegation.task_notification") {
             continue;
@@ -677,17 +680,11 @@ fn sealed_pending_by_position(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            let tuid = notice
-                .get("tool_use_id")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let ident = (epoch.clone(), tid, tuid);
-            match notices.get(&ident) {
-                Some((prev_pos, _, _)) if pos >= *prev_pos => {}
-                _ => {
-                    notices.insert(ident, (pos, notice, status));
-                }
+            if !tid.is_empty() {
+                notices
+                    .entry((epoch.clone(), tid))
+                    .or_default()
+                    .push((pos, notice, status));
             }
         }
     }
@@ -711,6 +708,22 @@ fn sealed_pending_by_position(
         HashMap::new();
     let mut starts: HashMap<(Option<String>, String), Map<String, Value>> = HashMap::new();
 
+    let mut positions: HashMap<(Option<String>, String), Vec<i64>> = HashMap::new();
+    for fact in &timeline {
+        if fact["kind"] == "delegation.background" {
+            if let (Some(payload), Some(at)) =
+                (fact_payload_obj(fact), fact["source_position"].as_i64())
+            {
+                if let Some(id) = payload.get("task_id").and_then(Value::as_str) {
+                    let epoch = fact["source_epoch"].as_str().map(String::from);
+                    positions
+                        .entry((epoch, id.to_owned()))
+                        .or_default()
+                        .push(at);
+                }
+            }
+        }
+    }
     for fact in timeline {
         let epoch = fact
             .get("source_epoch")
@@ -745,7 +758,33 @@ fn sealed_pending_by_position(
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                     .unwrap_or(tid.as_str());
-                let terminal = notices.get(&(epoch.clone(), tid.clone(), call));
+                let key = (epoch.clone(), tid.clone());
+                // The seal may outlive its start in a bounded read. The
+                // next reuse of this handle belongs to a different task.
+                let uses = positions.get(&key).map(Vec::as_slice).unwrap_or_default();
+                let split = uses.partition_point(|at| *at <= p);
+                let start_at = uses[..split].last().copied().unwrap_or(i64::MIN);
+                let next_at = uses.get(split).copied().unwrap_or(i64::MAX);
+                let matching = notices
+                    .get(&key)
+                    .into_iter()
+                    .flatten()
+                    .filter(|(at, notice, _)| {
+                        let id = notice
+                            .get("tool_use_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        if !id.is_empty() && !call.is_empty() {
+                            return id == call && *at < next_at && (*at >= start_at || split == 1);
+                        }
+                        *at >= start_at && *at < next_at
+                    });
+                let stopped = notices
+                    .get(&(epoch.clone(), "*".into()))
+                    .into_iter()
+                    .flatten()
+                    .filter(|(at, _, _)| *at >= p && *at < next_at);
+                let terminal = matching.chain(stopped).min_by_key(|(pos, _, _)| *pos);
                 if let Some((tpos, _, _)) = terminal {
                     if *tpos < p {
                         continue;

@@ -12094,6 +12094,8 @@ export interface operations {
             query?: {
                 /** @description Activity window in local calendar days, today included */
                 days?: number;
+                /** @description IANA timezone for local day boundaries, including daylight saving changes */
+                timezone?: string;
                 /** @description Caller's local offset east of UTC, for day buckets */
                 utc_offset_minutes?: number;
             };
@@ -16061,6 +16063,8 @@ export interface operations {
             query?: {
                 /** @description Activity window in local calendar days, today included */
                 days?: number;
+                /** @description IANA timezone for local day boundaries, including daylight saving changes */
+                timezone?: string;
                 /** @description Caller's local offset east of UTC, for day buckets */
                 utc_offset_minutes?: number;
             };

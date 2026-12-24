@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const STATE_CONTRACT_VERSION: u32 = 4;
-pub const PRESENTATION_POLICY_VERSION: u32 = 10;
+pub const PRESENTATION_POLICY_VERSION: u32 = 11;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionStateFacts {

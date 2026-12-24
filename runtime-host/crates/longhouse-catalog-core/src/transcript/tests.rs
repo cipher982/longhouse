@@ -1373,3 +1373,35 @@ fn stop_notices_after_a_clean_turn_end_are_routine_and_others_are_not() {
     assert_eq!(routine_flag(&items, "n6"), None);
     assert_eq!(routine_flag(&page_top, "p0"), None);
 }
+
+#[test]
+fn sealed_wait_retains_count_and_resolves_a_later_task_only_notice() {
+    let mut facts = vec![
+        json!({"source_epoch":"e","source_position":167,"kind":"delegation.background","payload":{"task_id":"task-168","tool_use_id":"call-167","summary":"Review"}}),
+        json!({"source_epoch":"e","source_position":173,"kind":"turn.pending_background","payload":{"open":{"task-168":"shell"}}}),
+        json!({"source_epoch":"other","source_position":174,"kind":"delegation.task_notification","payload":{"task_id":"task-168","status":"failed"}}),
+        json!({"source_epoch":"e","source_position":174,"kind":"delegation.task_notification","payload":{"task_id":"task-168","tool_use_id":"different","status":"failed"}}),
+    ];
+    let details = |facts: &[Value]| {
+        projection::sealed_pending_by_position(facts)[&(Some("e".to_owned()), Some(173))].clone()
+    };
+    assert_eq!(details(&facts).1, ["Review · No outcome recorded"]);
+    let done = json!({"source_epoch":"e","source_position":175,"kind":"delegation.task_notification","payload":{"task_id":"task-168","status":"completed"}});
+    facts.extend([done.clone(), done]);
+    facts.reverse();
+    assert_eq!(details(&facts).0["shell"], 1);
+    assert_eq!(details(&facts).1, ["Completed · Review"]);
+    facts.push(json!({"source_epoch":"e","source_position":198,"kind":"delegation.background","payload":{"task_id":"task-168","tool_use_id":"new-call"}}));
+    assert_eq!(details(&facts).1, ["Completed · Review"]);
+    facts.push(json!({"source_epoch":"e","source_position":199,"kind":"turn.pending_background","payload":{"open":{"task-168":"shell"}}}));
+    let second = |facts: &[Value]| {
+        projection::sealed_pending_by_position(facts)[&(Some("e".to_owned()), Some(199))]
+            .1
+            .clone()
+    };
+    assert_eq!(second(&facts), ["task-168 · No outcome recorded"]);
+    facts.push(json!({"source_epoch":"e","source_position":200,"kind":"delegation.task_notification","payload":{"task_id":"*","status":"stopped"}}));
+    assert_eq!(second(&facts), ["Stopped · task-168"]);
+    facts.retain(|fact| fact["source_position"] != 167 && fact["source_position"] != 174);
+    assert_eq!(details(&facts).1, ["Completed · task-168"]);
+}

@@ -1,3 +1,4 @@
+import { localDeadlineMs } from "@/shared/lib/dateUtils";
 import { useEffect, useMemo, useState } from "react";
 import type { TimelineSessionCard } from "@/shared/api/agents";
 
@@ -8,7 +9,7 @@ function earliestFutureDeadlineMs(windows: readonly (string | null | undefined)[
   let earliest: number | null = null;
   for (const validUntil of windows) {
     if (!validUntil) continue;
-    const deadline = Date.parse(validUntil);
+    const deadline = localDeadlineMs(validUntil);
     if (Number.isNaN(deadline) || deadline <= nowMs) continue;
     if (earliest === null || deadline < earliest) earliest = deadline;
   }
@@ -26,7 +27,7 @@ function earliestFutureDeadlineMs(windows: readonly (string | null | undefined)[
 export function useActivityExpiryClock(cards: readonly TimelineSessionCard[] | undefined): number {
   const windows = useMemo(() => (cards ?? []).flatMap(card => {
     const state = card.head?.session_state;
-    return [state?.activity?.valid_until, state?.delegation?.valid_until];
+    return [state?.presentation?.signal?.valid_until, state?.activity?.valid_until, state?.delegation?.valid_until];
   }), [cards]);
   return useExpiryClock(windows);
 }
@@ -37,9 +38,9 @@ export function useExpiryClock(windows: readonly (string | null | undefined)[]):
 
   useEffect(() => {
     if (deadline === null) return;
-    const timer = window.setTimeout(() => setTickMs(Date.now()), Math.max(0, deadline - Date.now()) + EXPIRY_SLACK_MS);
+    const timer = window.setTimeout(() => setTickMs(Date.now()), Math.min(2_147_483_647, Math.max(0, deadline - Date.now()) + EXPIRY_SLACK_MS));
     return () => window.clearTimeout(timer);
-  }, [deadline]);
+  }, [deadline, tickMs]);
 
   return tickMs;
 }

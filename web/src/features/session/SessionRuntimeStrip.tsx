@@ -4,6 +4,7 @@ import type { SessionInteractionCapabilities } from "@/shared/session/model";
 import { getToolInputRecord } from "@/shared/session/model";
 import { resolveToolInfo } from "@/shared/session/model/toolTiers.generated";
 import type { SessionActivityFeed } from "./sessionActivityFeed";
+import { localDeadlineMs, serverTimeMs } from "@/shared/lib/dateUtils";
 import { useWallClock } from "@/shared/hooks/useWallClock";
 import { useWindowActivity } from "@/shared/hooks/useWindowActivity";
 import { activityEvidenceIsLive, delegationEvidenceIsLive } from "@/shared/session/activityEvidence";
@@ -277,7 +278,7 @@ export function withObservationAge(
     return headline;
   const observedMs = Date.parse(primary.observed_at);
   if (Number.isNaN(observedMs)) return headline;
-  const seconds = Math.floor((nowMs - observedMs) / 1_000);
+  const seconds = Math.floor((serverTimeMs(nowMs) - observedMs) / 1_000);
   if (seconds < 0) return headline;
   if (seconds < 60) return `${headline} \u00B7 just now`;
   if (seconds < 3_600)
@@ -309,7 +310,7 @@ const HOST_STATE_LABELS: Record<AgentSession["session_state"]["host"]["state"], 
 /** "expires in 12s", "expired 3m ago", "not bounded": a claim's window as the ledger words it. */
 function evidenceWindowLabel(validUntil: string | null | undefined, nowMs: number): string {
   const label = expiryLabel(validUntil ?? null, nowMs);
-  return validUntil && Date.parse(validUntil) >= nowMs ? `expires ${label}` : label;
+  return validUntil && localDeadlineMs(validUntil) > nowMs ? `expires ${label}` : label;
 }
 
 /** Build Ledger copy strictly from canonical facts plus the viewer's stream evidence. */
@@ -450,8 +451,8 @@ export function buildSessionLedgerState(
     );
   const elapsedSeconds =
     tone === "working" && Number.isFinite(observedMs)
-      ? Math.max(0, Math.floor((nowMs - observedMs) / 1_000))
-      : tone === "quiet" && facts.last_result_at && session.last_turn
+      ? Math.max(0, Math.floor((serverTimeMs(nowMs) - observedMs) / 1_000))
+      : tone === "quiet" && facts.last_result_at && session.last_turn && session.last_turn.duration_ms >= 1_000
         ? Math.floor(session.last_turn.duration_ms / 1_000)
         : null;
   const primary = facts.presentation.primary;
@@ -521,7 +522,7 @@ export function SessionRuntimeStrip({
   const facts = session.session_state;
   const rawWorking =
     facts.activity.state === "thinking" || facts.activity.state === "executing";
-  const validUntilMs = Date.parse(facts.activity.valid_until ?? "");
+  const validUntilMs = localDeadlineMs(facts.presentation.signal?.valid_until ?? facts.activity.valid_until);
   const renderNowMs = Date.now();
   const hasFutureExpiry =
     !closed && Number.isFinite(validUntilMs) && validUntilMs > renderNowMs;
@@ -537,7 +538,7 @@ export function SessionRuntimeStrip({
   // work-claim expiry still transitions on time without a 1 Hz interval.
   useEffect(() => {
     if (tickClock || !hasFutureExpiry) return;
-    const delay = Math.max(50, validUntilMs - Date.now() + 25);
+    const delay = Math.min(2_147_483_647, Math.max(50, validUntilMs - Date.now() + 25));
     const timer = window.setTimeout(() => setExpiryTick((n) => n + 1), delay);
     return () => window.clearTimeout(timer);
   }, [tickClock, hasFutureExpiry, validUntilMs, expiryTick]);

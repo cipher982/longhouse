@@ -1,3 +1,4 @@
+import { observeServerDate } from "@/shared/lib/dateUtils";
 import { config } from "@/shared/lib/config";
 import { fetchWithAuth } from "@/shared/auth/authFetch";
 import { logger } from "@/shared/lib/logger";
@@ -208,12 +209,16 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     headers.set("X-Test-Worker", String(testWorkerHeader));
   }
 
+  const requestAt = performance.now();
   const response = await fetchRidingOutRestart(url, {
     ...init,
     headers,
     credentials: 'include',
   });
 
+  if (response.ok && !response.headers.has("age") && url.includes("/api/timeline/")) {
+    observeServerDate(response.headers.get("date"), performance.now() - requestAt);
+  }
   const hasBody = response.status !== 204 && response.status !== 205;
   const contentType = response.headers.get("content-type") ?? "";
   const expectsJson = contentType.includes("application/json");

@@ -20798,6 +20798,16 @@
             }
           },
           {
+            "description": "IANA timezone for local day boundaries, including daylight saving changes",
+            "in": "query",
+            "name": "timezone",
+            "required": false,
+            "schema": {
+              "title": "Timezone",
+              "type": "string"
+            }
+          },
+          {
             "description": "Caller's local offset east of UTC, for day buckets",
             "in": "query",
             "name": "utc_offset_minutes",
@@ -25032,7 +25042,7 @@
             "name": "timezone",
             "required": false,
             "schema": {
-              "default": "America/New_York",
+              "default": "UTC",
               "description": "IANA timezone for day boundaries",
               "title": "Timezone",
               "type": "string"
@@ -27457,6 +27467,16 @@
               "minimum": 1,
               "title": "Days",
               "type": "integer"
+            }
+          },
+          {
+            "description": "IANA timezone for local day boundaries, including daylight saving changes",
+            "in": "query",
+            "name": "timezone",
+            "required": false,
+            "schema": {
+              "title": "Timezone",
+              "type": "string"
             }
           },
           {

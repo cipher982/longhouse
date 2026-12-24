@@ -190,7 +190,7 @@ final class SubagentsTests: XCTestCase {
         ]}
         """.utf8))
         let facts = try JSONDecoder.snakeCase.decode(SessionDelegationFacts.self, from: Data("""
-        {"state":"pending","items":[
+        {"state":"pending","valid_until":"2099-01-01T00:00:00Z","items":[
             {"id":"w1","kind":"subagent","status":"waiting"},
             {"id":"w3","kind":"shell","status":"running"},
             {"id":"ignored","kind":"agent","status":"running","internal":true},
@@ -227,7 +227,7 @@ final class SubagentsTests: XCTestCase {
         ]}
         """.utf8))
         let facts = try JSONDecoder.snakeCase.decode(SessionDelegationFacts.self, from: Data("""
-        {"state":"pending","items":[
+        {"state":"pending","valid_until":"2099-01-01T00:00:00Z","items":[
             {"id":"stale","kind":"subagent","session_id":"e","status":"failed"},
             {"id":"stopped","kind":"subagent","session_id":"b","status":"cancelled"},
             {"id":"complete","kind":"subagent","session_id":"f","status":"completed","native_progress":{"status":"running"}},
@@ -282,7 +282,7 @@ final class SubagentsTests: XCTestCase {
         ]}
         """.utf8))
         let facts = try JSONDecoder.snakeCase.decode(SessionDelegationFacts.self, from: Data("""
-        {"state":"pending","items":[{"id":"x","kind":"subagent","status":"running"}]}
+        {"state":"pending","valid_until":"2099-01-01T00:00:00Z","items":[{"id":"x","kind":"subagent","status":"running"}]}
         """.utf8))
         let children = response.children
         let roster = SubagentRoster(children: children, facts: facts)
@@ -329,7 +329,7 @@ final class SubagentsTests: XCTestCase {
         ]}
         """.utf8))
         let facts = try JSONDecoder.snakeCase.decode(SessionDelegationFacts.self, from: Data("""
-        {"state":"pending","recent_items":[{"id":"1","kind":"agent","status":"failed"}],
+        {"state":"pending","valid_until":"2099-01-01T00:00:00Z","recent_items":[{"id":"1","kind":"agent","status":"failed"}],
          "items":[{"id":"1","kind":"agent","status":"running"}]}
         """.utf8))
         let roster = SubagentRoster(children: response.children, facts: facts)
@@ -347,7 +347,7 @@ final class SubagentsTests: XCTestCase {
         ]}
         """.utf8))
         let facts = try JSONDecoder.snakeCase.decode(SessionDelegationFacts.self, from: Data("""
-        {"state":"pending","items":[
+        {"state":"pending","valid_until":"2099-01-01T00:00:00Z","items":[
             {"id":"a","session_id":"a","kind":"subagent","status":"running","native_progress":{"observed_at":"2026-12-10T00:00:08Z"}},
             {"id":"b","session_id":"b","kind":"subagent","status":"running","started_at":"2026-12-10T00:00:03Z"},
             {"id":"d","kind":"subagent","status":"queued","native_progress":{"status":"running"}}

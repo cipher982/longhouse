@@ -1,3 +1,4 @@
+import { localDeadlineMs } from "@/shared/lib/dateUtils";
 /**
  * The one client reading of the server's status vocabulary.
  *
@@ -28,17 +29,18 @@ export const ACTIVITY_UNCERTAIN_LABEL = "Activity uncertain";
 /** The served attention axis (`presentation.signal.state`). */
 export type SessionSignal = "attention" | "working" | "quiet" | "unknown" | "closed";
 
-type StatusFacts = Pick<SessionStateFacts, "presentation">;
+type StatusFacts = Pick<SessionStateFacts, "presentation"> & Partial<Pick<SessionStateFacts, "working_set">>;
 
-type ServedSignal = NonNullable<SessionStateFacts["presentation"]["signal"]>;
-
-function signalWindowPassed(signal: ServedSignal, nowMs: number): boolean {
-  // No window is not an expired window: a question or an idle session carries
-  // no clock, and inventing one would hide it.
-  if (!signal.valid_until) return false;
-  const expiresAtMs = Date.parse(signal.valid_until);
-  // Exclusive, as the server and catalogd treat `valid_until`.
-  return !Number.isNaN(expiresAtMs) && nowMs >= expiresAtMs;
+function signalWindowPassed(facts: StatusFacts, nowMs: number): boolean {
+  const { signal, primary } = facts.presentation;
+  if (!signal) return true;
+  // Durable questions, terminal states and idle have no deadline. Live
+  // work (including quiet background work) always needs a valid one.
+  if (signal.valid_until == null) {
+    if (signal.state === "quiet" && facts.working_set === "history") return false;
+    return signal.state === "working" || primary?.key === "delegated_work" || primary?.key === "stalled";
+  }
+  return !(nowMs < localDeadlineMs(signal.valid_until));
 }
 
 /**
@@ -49,7 +51,7 @@ function signalWindowPassed(signal: ServedSignal, nowMs: number): boolean {
 export function workClaimExpired(facts: StatusFacts, nowMs: number): boolean {
   const signal = facts.presentation.signal;
   if (!signal) return true;
-  return signalWindowPassed(signal, nowMs);
+  return signalWindowPassed(facts, nowMs);
 }
 
 
@@ -61,7 +63,7 @@ export function workClaimExpired(facts: StatusFacts, nowMs: number): boolean {
 export function servedSignal(facts: StatusFacts, nowMs: number): SessionSignal {
   const signal = facts.presentation.signal;
   if (!signal) return "unknown";
-  return signalWindowPassed(signal, nowMs) ? "unknown" : signal.state;
+  return signalWindowPassed(facts, nowMs) ? "unknown" : signal.state;
 }
 
 /** Is the session working, on evidence that is still valid? */
@@ -111,12 +113,12 @@ export function headlineIsLastObservedBackground(
  * a question ("Needs your answer") from an approval ("Needs approval"); a client
  * that invents "Waiting for approval" makes a question read as something else.
  */
-export function pendingInteractionLabel(facts: Pick<SessionStateFacts, "presentation">): string {
+export function pendingInteractionLabel(facts: Pick<SessionStateFacts, "presentation"> & Partial<Pick<SessionStateFacts, "working_set">>): string {
   return facts.presentation.primary?.label?.trim() || "Needs attention";
 }
 
 /** The label for a working session: the served label, verbatim. */
-export function workingStatusLabel(facts: Pick<SessionStateFacts, "presentation">): string {
+export function workingStatusLabel(facts: Pick<SessionStateFacts, "presentation"> & Partial<Pick<SessionStateFacts, "working_set">>): string {
   return facts.presentation.primary?.label?.trim() || "Working";
 }
 
@@ -125,7 +127,7 @@ export function workingStatusLabel(facts: Pick<SessionStateFacts, "presentation"
  * appends ("Thinking", not "Thinking · 3 subagents"), for a surface that
  * shows background work on a line of its own.
  */
-export function mainLoopStatusLabel(facts: Pick<SessionStateFacts, "presentation">): string {
+export function mainLoopStatusLabel(facts: Pick<SessionStateFacts, "presentation"> & Partial<Pick<SessionStateFacts, "working_set">>): string {
   return facts.presentation.primary?.main_label?.trim() || workingStatusLabel(facts);
 }
 

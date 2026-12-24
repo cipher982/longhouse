@@ -24,6 +24,13 @@ const NOW = Date.parse("2026-09-27T12:00:00Z");
 const iso = (offsetMs: number) => new Date(NOW + offsetMs).toISOString();
 
 describe("sessionStatus", () => {
+  it.each([null, "invalid", "2026-09-27T14:00:00"])("rejects a work claim without a usable deadline (%s)", (deadline) => {
+    const facts = makeSessionStateFacts({ activity: "executing", activityValidUntil: iso(60_000) });
+    facts.presentation.signal.valid_until = deadline;
+    expect(workClaimExpired(facts, NOW)).toBe(true);
+    expect(servedSignal(facts, NOW)).toBe("unknown");
+  });
+
   it("treats a fresh work claim as working and an expired one as not", () => {
     const fresh = makeSessionStateFacts({ activity: "executing", activityValidUntil: iso(60_000) });
     const expired = makeSessionStateFacts({ activity: "executing", activityValidUntil: iso(-1) });

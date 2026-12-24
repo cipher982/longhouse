@@ -816,7 +816,7 @@ describe("console desk lifecycle (Open + inline unread + Done)", () => {
     facts.run = { ...facts.run, lifecycle: "running" } as NonNullable<typeof facts.run>;
     expect(canMarkSessionDone(busyConsole)).toBe(false);
     const background = structuredClone(idleOpenConsole);
-    background.head.session_state.delegation = { ...background.head.session_state.delegation, count: 1 } as NonNullable<typeof facts.delegation>;
+    background.head.session_state.delegation = { ...background.head.session_state.delegation, state: "pending", count: 1 } as NonNullable<typeof facts.delegation>;
     expect(canMarkSessionDone(background)).toBe(false);
     expect(canMarkSessionDone(busyConsole)).toBe(false);
     expect(canMarkSessionDone(blockedConsole)).toBe(false);

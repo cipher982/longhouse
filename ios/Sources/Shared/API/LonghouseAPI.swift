@@ -1540,9 +1540,13 @@ struct LonghouseAPI: Sendable {
             request.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
         }
 
+        let sentAt = ProcessInfo.processInfo.systemUptime
         let (data, response) = try await urlSession.data(for: request)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw LonghouseAPIError.requestFailed
+        }
+        if request.url?.path.hasPrefix("/api/timeline/") == true {
+            SessionClock.observe(httpResponse, elapsed: ProcessInfo.processInfo.systemUptime - sentAt)
         }
 
         if httpResponse.statusCode == 401 && !readOnly {
@@ -1580,7 +1584,8 @@ extension LonghouseAPI {
     static func machineSummariesURL(
         baseURL: URL,
         days: Int = 14,
-        utcOffsetMinutes: Int = TimeZone.current.secondsFromGMT() / 60
+        utcOffsetMinutes: Int = TimeZone.current.secondsFromGMT() / 60,
+        timezone: String? = nil
     ) -> URL {
         var components = URLComponents(
             url: baseURL.appendingPathComponent("/api/timeline/machines/summary"),
@@ -1590,6 +1595,7 @@ extension LonghouseAPI {
             URLQueryItem(name: "days", value: String(days)),
             URLQueryItem(name: "utc_offset_minutes", value: String(utcOffsetMinutes)),
         ]
+        if let timezone { components.queryItems?.append(URLQueryItem(name: "timezone", value: timezone)) }
         return components.url!
     }
 
@@ -1598,7 +1604,8 @@ extension LonghouseAPI {
             url: Self.machineSummariesURL(
                 baseURL: baseURL,
                 days: days,
-                utcOffsetMinutes: TimeZone.current.secondsFromGMT() / 60
+                utcOffsetMinutes: TimeZone.current.secondsFromGMT() / 60,
+                timezone: TimeZone.current.identifier
             )
         )
         request.addValue("application/json", forHTTPHeaderField: "Accept")

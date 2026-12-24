@@ -43,6 +43,7 @@ struct SessionView: View {
         let initialAgent: String?
     }
 
+    @State private var clockRevision: UInt64 = 0
     @State private var isShowingPhotoPicker: Bool = false
     @State private var handoffRequest: HandoffSheetRequest?
     @State private var isShowingModelPicker: Bool = false
@@ -181,6 +182,12 @@ struct SessionView: View {
         // Prefetch the machine's model catalog so the chip names the model
         // and the picker opens on rows, not a spinner.
         .task(id: composerModelDeviceId) { await refreshComposerModels() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+            clockRevision &+= 1
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSLocale.currentLocaleDidChangeNotification)) { _ in
+            clockRevision &+= 1
+        }
         .onChange(of: scenePhase) { _, newPhase in
             // SSE over URLSession is foreground-only per Apple's contract.
             // Pause (not stop) on background/inactive so we drop the dead
@@ -191,6 +198,7 @@ struct SessionView: View {
             case .active:
                 Task {
                     await viewModel.start(sessionId: sessionId, appState: appState)
+                    if let detail = viewModel.detail, viewModel.hasFreshSessionFacts { await liveActivityManager.update(detail: detail) }
                     await viewModel.loadContinuationTargets(sessionId: sessionId, appState: appState)
                     await viewModel.acknowledgeUnreadIfNeeded(
                         sessionId: sessionId,
@@ -883,7 +891,7 @@ struct SessionView: View {
                     work: .init(detail: viewModel.detail),
                     sessionActiveCallCount: viewModel.detail?.stateFacts.turn?.activeCallCount,
                     sessionFactsLoaded: viewModel.hasFreshSessionFacts,
-                    contentRevision: viewModel.transcriptRevision,
+                    contentRevision: viewModel.transcriptRevision &+ clockRevision,
                     transcriptReadThrough: viewModel.transcriptReadThrough,
                     retryRevision: viewModel.transcriptRenderRetryRevision,
                     followRevision: followRevision,
@@ -1334,6 +1342,14 @@ struct SessionView: View {
 
     @ViewBuilder
     private func footerActions(detail: SessionDetail) -> some View {
+        if !viewModel.otherAvailableContinuationTargets.isEmpty,
+           (detail.runtimeDisplay.hostState == "offline" || detail.runtimeDisplay.hostState == "stale"),
+           detail.stateFacts.runLifecycle != "ended" {
+            Text("Starting elsewhere won’t stop the original session. Work may resume when that machine reconnects.")
+                .font(.footnote)
+                .foregroundStyle(Ember.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
         ForEach(viewModel.otherAvailableContinuationTargets) { target in
             Button {
                 viewModel.selectContinuationTarget(target)

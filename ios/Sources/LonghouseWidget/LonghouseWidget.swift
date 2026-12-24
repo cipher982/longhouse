@@ -15,6 +15,7 @@ struct SessionEntry: TimelineEntry {
     let isSignedIn: Bool
     let statusTitle: String?
     let statusMessage: String?
+    var isStale = false
 
     static let placeholder = SessionEntry(
         date: .now,
@@ -90,7 +91,20 @@ struct SessionProvider: TimelineProvider {
         Task { @Sendable in
             let entry = await fetchSessions()
             let nextUpdate = Calendar.current.date(byAdding: .minute, value: 2, to: .now)!
-            completion(Timeline(entries: [entry], policy: .after(nextUpdate)))
+            // WidgetKit can delay refreshes. Precompute the demotions so a
+            // cached entry cannot advertise work until the next fetch.
+            let staleAt = entry.date.addingTimeInterval(300)
+            var deadlines = Set(entry.sessions.compactMap {
+                $0.stateFacts.workClaimValidUntil.flatMap(SessionClock.deadline)
+            }.filter { $0 > entry.date && $0 < staleAt })
+            if entry.isSignedIn && !entry.isStale { deadlines.insert(staleAt) }
+            let entries = deadlines.sorted().map { deadline in
+                SessionEntry(date: deadline, sessions: entry.sessions, totalActive: entry.totalActive,
+                             isPlaceholder: entry.isPlaceholder, isSignedIn: entry.isSignedIn,
+                             statusTitle: entry.statusTitle, statusMessage: entry.statusMessage,
+                             isStale: entry.isStale || deadline >= staleAt)
+            }
+            completion(Timeline(entries: [entry] + entries, policy: .after(nextUpdate)))
         }
     }
 
@@ -104,7 +118,8 @@ struct SessionProvider: TimelineProvider {
                 isPlaceholder: false,
                 isSignedIn: true,
                 statusTitle: nil,
-                statusMessage: nil
+                statusMessage: nil,
+                isStale: result.isCached
             )
         }
 
@@ -160,7 +175,7 @@ struct SessionWatchLiveActivityWidget: Widget {
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Text(context.state.displayPhase)
+                    Text(context.isStale ? "Activity uncertain" : context.state.displayPhase)
                         .font(.headline)
                         .lineLimit(1)
                 }
@@ -177,13 +192,13 @@ struct SessionWatchLiveActivityWidget: Widget {
                 }
             } compactLeading: {
                 Image(systemName: context.state.isAttention ? "exclamationmark.circle.fill" : "dot.radiowaves.left.and.right")
-                    .foregroundStyle(liveActivitySignalColor(context.state.signal))
+                    .foregroundStyle(liveActivitySignalColor(context.isStale ? .unknown : context.state.signal))
             } compactTrailing: {
-                Text(context.state.compactStateLabel)
+                Text(context.isStale ? "Unknown" : context.state.compactStateLabel)
                     .font(.caption2.weight(.semibold))
             } minimal: {
                 Image(systemName: context.state.isAttention ? "exclamationmark.circle.fill" : "dot.radiowaves.left.and.right")
-                    .foregroundStyle(liveActivitySignalColor(context.state.signal))
+                    .foregroundStyle(liveActivitySignalColor(context.isStale ? .unknown : context.state.signal))
             }
             .widgetURL(sessionURL(context.attributes.sessionId))
         }
@@ -197,9 +212,9 @@ private struct SessionWatchLiveActivityView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Circle()
-                    .fill(liveActivitySignalColor(context.state.signal))
+                    .fill(liveActivitySignalColor(context.isStale ? .unknown : context.state.signal))
                     .frame(width: 9, height: 9)
-                Text(context.state.displayPhase)
+                Text(context.isStale ? "Activity uncertain" : context.state.displayPhase)
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(Ember.uiHex(0xF6EBD6))
                     .lineLimit(1)

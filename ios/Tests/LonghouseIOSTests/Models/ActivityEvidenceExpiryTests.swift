@@ -30,16 +30,15 @@ struct ActivityEvidenceExpiryTests {
     }
 
     @Test
-    func aMissingWindowIsNotAnExpiredWindow() {
-        // Inventing an expiry would hide live activity.
-        let facts = makeSessionStateFacts(activity: "executing", activityValidUntil: nil)
-        #expect(facts.activityEvidenceIsLive(asOf: at("2030-01-01T00:00:00Z")))
-    }
-
-    @Test
-    func anUnparseableWindowIsNotAnExpiredWindow() {
-        let facts = makeSessionStateFacts(activity: "executing", activityValidUntil: "not-a-timestamp")
-        #expect(facts.activityEvidenceIsLive(asOf: at("2030-01-01T00:00:00Z")))
+    func aLiveClaimRequiresAnExplicitUnexpiredInstant() {
+        let now = at("2026-08-23T12:10:00Z")
+        for raw in [nil, "invalid", "2026-08-23T12:12:00", "2026-08-23T12:10:00Z"] as [String?] {
+            var facts = makeSessionStateFacts(activity: "executing", activityValidUntil: raw)
+            facts.signal = SessionStateSignal(state: "working", validUntil: raw)
+            #expect(!facts.activityEvidenceIsLive(asOf: now))
+            #expect(facts.servedSignal(asOf: now) == .unknown)
+        }
+        #expect(SessionClock.deadline("2026-08-23T07:10:00-05:00") == now)
     }
 
     @Test
@@ -157,12 +156,13 @@ struct ActivityEvidenceExpiryTests {
     @Test
     func startingUsesItsServedWorkClaimRatherThanTheQuietParentClock() {
         let primary = SessionStateLabel(key: "starting", label: "Starting", tone: "active", observedAt: nil)
-        let facts = makeSessionStateFacts(
+        var facts = makeSessionStateFacts(
             activity: "quiescent", launchState: "dispatched", runLifecycle: "starting", workingSet: "open",
             activityValidUntil: "2026-08-23T12:01:00Z", primaryOverride: primary
         )
+        facts.signal = SessionStateSignal(state: "working", validUntil: "2026-08-23T12:06:00Z")
         #expect(facts.ledgerEvidence(asOf: at("2026-08-23T12:05:00Z")) == .working)
-        #expect(facts.workClaimValidUntil == nil)
+        #expect(facts.workClaimExpired(asOf: at("2026-08-23T12:06:00Z")))
     }
 
     @Test

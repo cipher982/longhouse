@@ -75,11 +75,11 @@ struct SessionDelegationTaskSheet: View {
             let liveTick = hasActiveTasks && !reduceMotion
             while !Task.isCancelled {
                 let remaining = facts?.validUntil
-                    .flatMap(LonghouseDateParser.parse)?
+                    .flatMap(SessionClock.deadline)?
                     .timeIntervalSinceNow
                     ?? 30
                 if remaining <= 0 {
-                    sheetNow = facts?.validUntil.flatMap(LonghouseDateParser.parse)
+                    sheetNow = facts?.validUntil.flatMap(SessionClock.deadline)
                         ?? facts?.observedAt.flatMap(LonghouseDateParser.parse)
                         ?? Date()
                     return
@@ -480,8 +480,8 @@ struct SessionDelegationTaskSheet: View {
             }
             return nil
         }
-        let validUntil = facts?.validUntil.flatMap(LonghouseDateParser.parse)
-        let boundedNow = RuntimeElapsed.observedEnd(validUntil: validUntil, now: effectiveNow)
+        let validUntil = facts?.validUntil.flatMap(LonghouseDateParser.parseInternetDateTime)
+        let boundedNow = RuntimeElapsed.observedEnd(validUntil: validUntil, now: SessionClock.serverTime(effectiveNow))
         if let start = (task.startedAt ?? task.firstObservedAt).flatMap(LonghouseDateParser.parse) {
             let interval = boundedNow.timeIntervalSince(start)
             if interval >= 0, interval <= 86_400 {
