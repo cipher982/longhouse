@@ -155,9 +155,14 @@ def run_ios_on_wisp(args: argparse.Namespace, options: dict[str, str]) -> int:
     receipt = json.loads(path.read_text())
     receipt.update(dirty=dirty, transport="ssh", request_id=request)
     path.write_text(json.dumps(receipt, indent=2) + "\n")
-    if not receipt.get("cleanup") or receipt.get("exit_code") != status:
+    # macOS login can exit zero on PTY hangup even when the worker failed.
+    # Never promote a failed receipt or a failed transport to a pass.
+    result = receipt.get("exit_code")
+    if not receipt.get("cleanup") or type(result) is not int:
         raise RuntimeError(f"incomplete Wisp run, inspect {path}")
-    return status
+    if receipt.get("error"):
+        print(receipt["error"], file=sys.stderr)
+    return result or status
 
 
 def run(args: argparse.Namespace) -> int:

@@ -107,7 +107,7 @@ class DispatchRunsOnTheBenchTests(unittest.TestCase):
                 commands.append(argv)
                 if argv[0] == "rsync":
                     (out / "receipt.json").write_text('{"cleanup":true,"exit_code":7}')
-                return subprocess.CompletedProcess(argv, 7 if "-tt" in argv else 0)
+                return subprocess.CompletedProcess(argv, 0)  # macOS PTY masks the failure
 
             with mock.patch.dict(os.environ, {}, clear=True), \
                  mock.patch.object(native, "RUNNER_HOST", "wisp"), \
