@@ -506,9 +506,12 @@ pub async fn serve(addr: SocketAddr, args: &ServeArgs, path: &Path) -> Result<()
     shared.draining.cancel();
     task.await?;
     follow.await?;
-    for tenant in shared.manager.loaded() {
-        tenant.shutdown_and_join(Duration::from_secs(2)).await;
-    }
+    let open = shared.manager.loaded();
+    futures_util::future::join_all(
+        open.iter()
+            .map(|tenant| tenant.shutdown_and_join(Duration::from_secs(2))),
+    )
+    .await;
     shared.manager.shutdown_all();
     host.embedder.shutdown();
     host.normalizer.shutdown();
