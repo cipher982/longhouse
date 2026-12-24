@@ -132,7 +132,7 @@ jobs:
         run: |
           set -euo pipefail
           sha="$(curl -fsS --max-time 30 --retry 5 --retry-all-errors --header "X-Admin-Token: $CONTROL_PLANE_ADMIN_TOKEN" \
-            "$CONTROL_PLANE_URL/api/servers/canary" | jq -er '.deployment | select(.status == "succeeded") | .source_sha')"
+            "$CONTROL_PLANE_URL/api/servers/canary/deployments?limit=50" | jq -er 'first(.[] | select(.status == "succeeded")).source_sha')"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "Hosted Live QA of $sha" >> "$GITHUB_STEP_SUMMARY"
       # The commit under test supplies the tests; the commit this workflow runs from supplies the tooling.
@@ -328,7 +328,7 @@ jobs:
           set -euo pipefail
           case "${INSTANCE_SUBDOMAIN,,}" in
             ""|david010|demo)
-              echo "::error::Configure a dedicated HOSTED_CANARY_SUBDOMAIN; refusing personal dogfood or demo." >&2
+              echo "::error::The canary tenant did not resolve to a test tenant; refusing personal dogfood or demo." >&2
               exit 1
               ;;
           esac

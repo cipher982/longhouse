@@ -29,7 +29,6 @@ so no tenant credential lives in a repository secret.
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import re
 import sys

@@ -14,7 +14,8 @@ run-name: Deploy customers${{ inputs.sha && format(' to {0}', inputs.sha) || '' 
 
 on:
   schedule:
-    - cron: "23 8 * * *"
+    # GitHub starts this repository's schedules up to 10 hours late: evening to early morning in North America.
+    - cron: "23 1 * * *"
   workflow_dispatch:
     inputs:
       sha:

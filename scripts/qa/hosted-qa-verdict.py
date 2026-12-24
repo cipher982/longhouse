@@ -42,7 +42,6 @@ class Verdict:
     verdict: str
     reason: str
     failed_steps: list[str] = field(default_factory=list)
-    superseded_by: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -104,7 +103,7 @@ def decide(
         replaced_by, evidence_error = [], f" (the server's deployments could not be read: {type(exc).__name__}: {exc})"
     if replaced_by:
         names = ", ".join(f"{row['id']} ({(row['source_sha'] or '?')[:9]}, {row['status']})" for row in replaced_by)
-        return Verdict("superseded", f"the canary server was deployed to during the run: {names}", failed, replaced_by)
+        return Verdict("superseded", f"the canary server was deployed to during the run: {names}", failed)
     if failed:
         reason = f"QA step(s) failed with no deployment overlapping the run: {', '.join(failed)}"
     else:

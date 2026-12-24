@@ -358,13 +358,13 @@ jobs:
         if: always() && env.LONGHOUSE_MACHINE_TOKEN_ID != ''
         continue-on-error: true
         run: python3 .qa-tools/scripts/ops/canary_tenant.py revoke --subdomain "$QA_INSTANCE_SUBDOMAIN" --token-id "$LONGHOUSE_MACHINE_TOKEN_ID"
-      # The verdict for this exact commit, read by Deploy Customers. Recorded for every verdict so a
-      # superseded run is visible as such, never as a pass.
+      # The verdict for this exact commit, read by Deploy Customers. A job that broke before its verdict
+      # counts as failed, so customers never get a commit whose QA did not finish.
       - name: Record the Hosted Live QA verdict
-        if: always() && steps.qa.outputs.verdict != ''
+        if: ${{ !cancelled() }}
         env:
           SHA: ${{ needs.plan.outputs.sha }}
-          VERDICT: ${{ steps.qa.outputs.verdict }}
+          VERDICT: ${{ steps.qa.outputs.verdict || 'failed' }}
         run: |
           jq -n --arg sha "$SHA" --arg verdict "$VERDICT" '{schema: "longhouse.hosted-qa-verdict.v1", sha: $sha, verdict: $verdict}' \
             > "$RUNNER_TEMP/receipt.json"
@@ -413,12 +413,14 @@ jobs:
       - uses: ./.github/actions/setup-gh
       - name: Previous release against this server
         run: make engine-compat
-      # Only a run that produced a receipt records one; a `failed` one keeps customers off the commit.
+      # A failed check writes no receipt of its own, and a `failed` one is what keeps customers off the commit.
       - name: Record the engine-compat receipt
-        if: always() && hashFiles('.build/engine-compat/receipt.json') != ''
+        if: ${{ !cancelled() }}
         env:
           SHA: ${{ needs.plan.outputs.sha }}
         run: |
+          mkdir -p .build/engine-compat
+          [ -s .build/engine-compat/receipt.json ] || echo '{"result": "failed"}' > .build/engine-compat/receipt.json
           python3 scripts/ops/ci_receipts.py put engine-compat "$SHA" .build/engine-compat/receipt.json
           jq -c '{result, previous_release_tag, counts}' .build/engine-compat/receipt.json | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Report an engine-compat failure

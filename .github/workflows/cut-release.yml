@@ -130,7 +130,6 @@ jobs:
       # An existing immutable tag already pins the commit. Recreating a branch at
       # an older workflow revision would also require workflow write permission.
       CANDIDATE_REF: ${{ needs.plan.outputs.resume == 'true' && needs.plan.outputs.version || format('cut-release/{0}', needs.plan.outputs.version) }}
-      CANARY_HEALTH_URL: https://${{ vars.HOSTED_CANARY_SUBDOMAIN || 'release-canary-a' }}.longhouse.ai/api/health
       CONTROL_PLANE_URL: ${{ vars.HOSTED_CANARY_CONTROL_PLANE_URL }}
       CONTROL_PLANE_ADMIN_TOKEN: ${{ secrets.HOSTED_CANARY_CONTROL_PLANE_ADMIN_TOKEN }}
     steps:
@@ -140,12 +139,11 @@ jobs:
           filter: blob:none
           show-progress: false
       - uses: ./.github/actions/setup-gh
-      # The canary is the newest active release-canary-* tenant (the Release workflow replaces it after an
-      # infrastructure failure); the variable is only the fallback.
+      # The canary is the newest active release-canary-* tenant.
       - name: Resolve the canary tenant
         run: |
           set -euo pipefail
-          sub="$(python3 scripts/ops/canary_tenant.py resolve --default '${{ vars.HOSTED_CANARY_SUBDOMAIN }}')"
+          sub="$(python3 scripts/ops/canary_tenant.py resolve)"
           echo "CANARY_HEALTH_URL=https://${sub}.longhouse.ai/api/health" >> "$GITHUB_ENV"
 
       # A branch at exactly the candidate: Launch Gate is dispatched on it when the candidate has no run of its own
