@@ -1492,11 +1492,12 @@ pub fn project_catalog_session_facts(
                 observed_at: None,
             },
             Some(obs) => {
-                let state = if bool_field(Some(hb), "is_offline") {
-                    "offline"
-                } else if (now - obs).num_seconds() > HEARTBEAT_STALE_SECONDS
-                    || (now - obs) > Duration::seconds(HEARTBEAT_STALE_SECONDS)
+                // Catalogd reads SQLite's 0/1 flag. Older snapshots may use a JSON boolean.
+                let state = if bool_field(Some(hb), "is_offline")
+                    || i64_field(Some(hb), "is_offline") == Some(1)
                 {
+                    "offline"
+                } else if now - obs >= Duration::seconds(HEARTBEAT_STALE_SECONDS) {
                     "stale"
                 } else {
                     "online"
@@ -1572,7 +1573,7 @@ pub fn project_catalog_session_facts(
     }
 
     // 7. Shadow activity
-    let activity_winner = select_effective_head(
+    let mut activity_winner = select_effective_head(
         heads,
         "activity",
         &session_id,
@@ -1584,6 +1585,15 @@ pub fn project_catalog_session_facts(
         None,
         None,
     );
+    // An explicit disconnect supersedes the last pre-disconnect phase,
+    // even inside its short observation window.
+    if mode == "console" && host.state == "offline" {
+        if let (Some(head), Some(at)) = (activity_winner.as_mut(), heartbeat_at) {
+            if head.observed_at <= at {
+                head.valid_until = head.valid_until.min(at).min(now);
+            }
+        }
+    }
     let mut activity = match &activity_winner {
         None => SessionActivityFacts {
             state: "unknown".to_string(),
@@ -3118,13 +3128,19 @@ mod tests {
             waiting.delegation.valid_until
         );
         let lost = project(&sleeping, "2026-12-24T18:20:00Z").session_state;
+        assert_eq!(lost.host.state, "stale");
         assert_eq!(lost.delegation.state, "unknown");
         assert_eq!(lost.delegation.count, 1);
         assert!(!lost.delegation.blocks_parent);
         assert_eq!(lost.presentation.signal.state, "unknown");
-        sleeping["facts"]["machine_heartbeat"]["is_offline"] = json!(true);
-        let offline = project(&sleeping, "2026-12-24T18:18:16Z").session_state;
-        assert_eq!(offline.delegation.state, "unknown");
+        for flag in [json!(1), json!(true)] {
+            sleeping["facts"]["machine_heartbeat"]["is_offline"] = flag;
+            let offline = project(&sleeping, "2026-12-24T18:18:01Z").session_state;
+            assert_eq!(offline.host.state, "offline");
+            assert_eq!(offline.delegation.state, "unknown");
+            assert_eq!(offline.activity.state, "unknown");
+            assert_eq!(offline.presentation.signal.state, "unknown");
+        }
         let mut parked = row.clone();
         parked["facts"]["latest_run"]["ended_at"] = json!("2026-12-24T18:18:01Z");
         let parked_live = project(&parked, "2026-12-24T18:18:02Z").session_state;
