@@ -953,7 +953,8 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
                     activityTool: isClaudeFidelity ? "Bash" : nil,
                     activitySource: nil,
                     activityObservedAt: isConsoleWorking ? Self.claudeFidelityTimestamp(secondsAgo: 0) : isClaudeFidelity ? Self.claudeFidelityTimestamp(secondsAgo: 2) : nil,
-                    activityValidUntil: isTimelineDelegation ? "2000-01-01T00:00:00Z" : (isClaudeFidelity || isConsoleWorking ? Self.claudeFidelityTimestamp(secondsAgo: -3600) : nil),
+                    // A host always serves a deadline with known activity; without one the app reads it as expired.
+                    activityValidUntil: isTimelineDelegation ? "2000-01-01T00:00:00Z" : (isClaudeFidelity || isConsoleWorking ? Self.claudeFidelityTimestamp(secondsAgo: -3600) : "2099-01-01T00:00:00Z"),
                     controlOwnership: "owned",
                     controlConnection: "connected",
                     workingSet: "open",
