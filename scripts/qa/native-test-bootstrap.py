@@ -250,24 +250,6 @@ def main() -> int:
         )
     direct = os.environ.get("GITHUB_ACTIONS") != "true"
     hosted = not direct and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-    if direct:
-        # SSH allocates a controlling terminal. A disconnect hangs it up.
-        # Also bound the remote job if the connection silently disappears.
-        signal.alarm(int(os.environ["WISP_TIMEOUT"]))
-    if not hosted:
-        hold_bench_lock()
-    if direct:
-        # Only this lock holder can replace the stable Xcode source path.
-        # An abandoned staging mirror remains eligible for bench.sh prune.
-        staging = Path.cwd()
-        if staging.parent != Path.home() / "bench" or not re.fullmatch(r"ios-[0-9a-f]{32}", staging.name):
-            parser.error("expected a request-scoped Wisp mirror")
-        ROOT = Path.home() / "Library/Caches/longhouse/ios-fixture/source"
-        ROOT.parent.mkdir(parents=True, exist_ok=True)
-        if ROOT.exists():
-            shutil.rmtree(ROOT)
-        staging.rename(ROOT)
-        os.chdir(ROOT)
     options = json.loads(os.environ.get("NATIVE_OPTIONS_JSON", "{}"))
     if not isinstance(options, dict) or any(
         key not in OPTIONS or not isinstance(value, str)
@@ -297,6 +279,36 @@ def main() -> int:
     runner_temp = Path(os.environ["RUNNER_TEMP"])
     output = runner_temp / "native-isolation-evidence" / args.target
     output.mkdir(mode=0o700, parents=True)
+    def interrupt(signum, _frame):
+        raise KeyboardInterrupt
+
+    if direct:
+        # A PTY delivers SIGHUP even while waiting for the simulator. Only
+        # the lock holder may move the staged tree to Xcode's stable path.
+        staging = Path.cwd()
+        if staging.parent != Path.home() / "bench" or not re.fullmatch(r"ios-[0-9a-f]{32}", staging.name):
+            parser.error("expected a request-scoped Wisp mirror")
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGALRM):
+            signal.signal(sig, interrupt)
+        signal.alarm(int(os.environ["WISP_TIMEOUT"]))
+        try:
+            hold_bench_lock()
+        except KeyboardInterrupt:
+            signal.alarm(0)
+            os.chdir(output)
+            shutil.rmtree(staging)
+            receipt = {"target": args.target, "lane": "wisp-macos", "cleanup": True,
+                       "exit_code": 130, "error": "cancelled waiting for Wisp"}
+            (output / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+            return 130
+        ROOT = Path.home() / "Library/Caches/longhouse/ios-fixture/source"
+        ROOT.parent.mkdir(parents=True, exist_ok=True)
+        if ROOT.exists():
+            shutil.rmtree(ROOT)
+        staging.rename(ROOT)
+        os.chdir(ROOT)
+    elif not hosted:
+        hold_bench_lock()
     scratch = Path(tempfile.mkdtemp(prefix="longhouse-native-", dir=runner_temp))
     home = scratch / "home"
     environment = {
@@ -380,9 +392,6 @@ def main() -> int:
         "network": "github-hosted" if hosted else "wisp",
         "cleanup": False,
     }
-
-    def interrupt(signum, _frame):
-        raise KeyboardInterrupt
 
     try:
         signals = [signal.SIGINT, signal.SIGTERM]
