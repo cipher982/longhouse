@@ -426,14 +426,16 @@ jobs:
           bash "$fixture_root/antigravity-install.sh" --dir "$home/.local/bin"
           # Keep the disposable home explicit across steps. Live mode logs in
           # with its scoped key; mock mode uses only a non-secret dummy key.
-          echo "HOME=$home" >> "$GITHUB_ENV"
-          echo "XDG_CONFIG_HOME=$home/.config" >> "$GITHUB_ENV"
-          echo "XDG_DATA_HOME=$home/.local/share" >> "$GITHUB_ENV"
-          echo "PATH=$fixture_root/bin:$home/.local/bin:$PATH" >> "$GITHUB_ENV"
-          echo "CODEX_HOME=$home/.codex" >> "$GITHUB_ENV"
-          echo "LONGHOUSE_CLI_BIN=$fixture_root/bin/longhouse" >> "$GITHUB_ENV"
-          echo "LONGHOUSE_ENGINE_BIN=$engine" >> "$GITHUB_ENV"
-          echo "CONSOLE_FIXTURE_ENGINE=$engine" >> "$GITHUB_ENV"
+          {
+            echo "HOME=$home"
+            echo "XDG_CONFIG_HOME=$home/.config"
+            echo "XDG_DATA_HOME=$home/.local/share"
+            echo "PATH=$fixture_root/bin:$home/.local/bin:$PATH"
+            echo "CODEX_HOME=$home/.codex"
+            echo "LONGHOUSE_CLI_BIN=$fixture_root/bin/longhouse"
+            echo "LONGHOUSE_ENGINE_BIN=$engine"
+            echo "CONSOLE_FIXTURE_ENGINE=$engine"
+          } >> "$GITHUB_ENV"
           for pair in \
             "LONGHOUSE_CODEX_BIN=$provider_root/node_modules/.bin/codex" \
             "LONGHOUSE_CLAUDE_BIN=$provider_root/node_modules/.bin/claude" \
@@ -463,7 +465,7 @@ jobs:
             --port-file "$port_file" > "$log_file" 2>&1 < /dev/null &
           endpoint_pid=$!
           printf '%s\n' "$endpoint_pid" > "$owner_file"
-          for attempt in {1..40}; do
+          for _ in {1..40}; do
             if [[ -s "$port_file" ]]; then
               break
             fi
@@ -663,7 +665,7 @@ jobs:
               if [[ "$endpoint_pid" =~ ^[0-9]+$ ]] &&
                 grep -qa 'zerg\.qa\.scripted_model_server' "/proc/$endpoint_pid/cmdline" 2>/dev/null; then
                 kill -TERM "$endpoint_pid" 2>/dev/null || true
-                for attempt in {1..20}; do
+                for _ in {1..20}; do
                   if ! kill -0 "$endpoint_pid" 2>/dev/null; then
                     break
                   fi
@@ -671,7 +673,7 @@ jobs:
                 done
                 if kill -0 "$endpoint_pid" 2>/dev/null; then
                   kill -KILL "$endpoint_pid" 2>/dev/null || true
-                  for attempt in {1..20}; do
+                  for _ in {1..20}; do
                     if ! kill -0 "$endpoint_pid" 2>/dev/null; then
                       break
                     fi
