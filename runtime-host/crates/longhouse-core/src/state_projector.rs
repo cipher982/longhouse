@@ -1479,12 +1479,14 @@ pub fn project_catalog_session_facts(
     };
 
     // 5. Host facts
-    let host = match as_obj(facts.and_then(|f| f.get("machine_heartbeat"))) {
+    let heartbeat = as_obj(facts.and_then(|f| f.get("machine_heartbeat")));
+    let heartbeat_at = opt_catalog_dt(heartbeat.and_then(|hb| hb.get("received_at")));
+    let host = match heartbeat {
         None => SessionHostFacts {
             state: "unknown".to_string(),
             observed_at: None,
         },
-        Some(hb) => match opt_catalog_dt(hb.get("received_at")) {
+        Some(hb) => match heartbeat_at {
             None => SessionHostFacts {
                 state: "unknown".to_string(),
                 observed_at: None,
@@ -1783,7 +1785,7 @@ pub fn project_catalog_session_facts(
     } else {
         durable_run_id.as_deref()
     };
-    let delegation_winner = select_effective_head(
+    let mut delegation_winner = select_effective_head(
         heads,
         "delegation",
         &session_id,
@@ -1795,6 +1797,21 @@ pub fn project_catalog_session_facts(
         None,
         None,
     );
+    // Console registries can be valid for 30 minutes. A sleeping machine
+    // cannot confirm that work. Carry the earlier deadline on the wire so
+    // even a disconnected reader retires the claim without another frame.
+    // A heartbeat can never extend the provider's own deadline. Helm has
+    // its independent attached-control lease below.
+    if mode == "console" {
+        if let (Some(head), Some(heartbeat)) = (delegation_winner.as_mut(), heartbeat_at) {
+            let expires = if host.state == "offline" {
+                heartbeat.min(now)
+            } else {
+                heartbeat + Duration::seconds(HEARTBEAT_STALE_SECONDS)
+            };
+            head.valid_until = head.valid_until.min(expires);
+        }
+    }
     let shadow_delegation =
         project_delegation(delegation_winner.as_ref(), now, delegation_children, None);
 
@@ -3087,6 +3104,27 @@ mod tests {
             "Last observed: 1 command running"
         );
         assert!(!asleep.session_state.delegation.blocks_parent);
+        let mut sleeping = row.clone();
+        sleeping["heads"][1]["value"]["valid_until"] = json!("2026-12-24T18:48:00Z");
+        sleeping["facts"]["machine_heartbeat"] = json!({"received_at":"2026-12-24T18:18:00Z"});
+        let waiting = project(&sleeping, "2026-12-24T18:19:59Z").session_state;
+        assert_eq!(waiting.delegation.state, "pending");
+        assert_eq!(
+            waiting.delegation.valid_until.as_deref(),
+            Some("2026-12-24T18:20:00Z")
+        );
+        assert_eq!(
+            waiting.presentation.signal.valid_until,
+            waiting.delegation.valid_until
+        );
+        let lost = project(&sleeping, "2026-12-24T18:20:00Z").session_state;
+        assert_eq!(lost.delegation.state, "unknown");
+        assert_eq!(lost.delegation.count, 1);
+        assert!(!lost.delegation.blocks_parent);
+        assert_eq!(lost.presentation.signal.state, "unknown");
+        sleeping["facts"]["machine_heartbeat"]["is_offline"] = json!(true);
+        let offline = project(&sleeping, "2026-12-24T18:18:16Z").session_state;
+        assert_eq!(offline.delegation.state, "unknown");
         let mut parked = row.clone();
         parked["facts"]["latest_run"]["ended_at"] = json!("2026-12-24T18:18:01Z");
         let parked_live = project(&parked, "2026-12-24T18:18:02Z").session_state;
