@@ -399,9 +399,9 @@ ios-release-check: ## @internal Unsigned Release archive + App Store upload prec
 ios-unit: ## Hermetic iOS unit tests on this machine (TEST=LonghouseIOSTests/Suite[/test] selects a case)
 	@# Host development goal on purpose, like sim-deploy and phone-deploy: the
 	@# `test-` prefix is reserved for goals that run inside the disposable
-	@# boundary or dispatch to a hosted VM (Makefile:ISOLATED_GOALS), and this
+	@# boundary or dispatch to Wisp (Makefile:ISOLATED_GOALS), and this
 	@# one drives Xcode on this machine. The dispatched lane (`test-ios`) owns
-	@# the merge -- smoke scheme plus fixtures in a disposable VM -- so this is
+	@# the full unit and smoke suites on Wisp, so this is
 	@# an iteration loop, one documented command instead of an xcodebuild
 	@# invocation each agent re-derives with its own destination and scheme.
 	@$(MAKE) ios-project

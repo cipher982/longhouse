@@ -40,7 +40,7 @@ ios-project-check: ## Regenerate and verify Xcode source membership
 	@$(MAKE) ios-project
 	@scripts/build/check_ios_project_fresh.sh
 
-test-ios: ## iOS unit + smoke tests (simulator), the merge gate (IOS_TEST_SCHEMES / IOS_TEST_FILTER run part of it)
+test-ios: ## iOS unit + smoke tests on Wisp over SSH, includes local edits (IOS_TEST_SCHEMES / IOS_TEST_FILTER run part of it)
 	@$(MAKE) ios-project
 	@DESTINATION="$${IOS_DESTINATION:-$$(python3 scripts/ci/select_ios_simulator.py ios/XcodeHarness/LonghouseIOS.xcodeproj Longhouse)}"; \
 	if [ -n "$(IOS_TEST_SCHEMES)$(IOS_TEST_FILTER)" ]; then echo "test-ios: PARTIAL run (schemes '$(or $(IOS_TEST_SCHEMES),$(IOS_MERGE_TEST_SCHEMES))', filter '$(IOS_TEST_FILTER)'); the merge gate is '$(IOS_MERGE_TEST_SCHEMES)'"; fi; \

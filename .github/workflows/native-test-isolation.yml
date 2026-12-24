@@ -43,9 +43,7 @@ permissions:
 
 jobs:
   native:
-    # The wisp bench Mac (a MacBook Neo that is a fixture machine, not a login): hosted macOS is
-    # metered 10x for a private repository. Jobs run one at a time under the bench lock, in a
-    # scratch HOME; scripts/qa/native-test-bootstrap.py refuses any other runner.
+    # Share the Wisp simulator lock with workstation tests and automatic CI.
     runs-on: wisp
     timeout-minutes: 40
     steps:
@@ -71,7 +69,7 @@ jobs:
         # The menu bar harness needs it only for its XCUITest lane.
         if: ${{ (inputs.target != 'menubar-harness' || contains(inputs.options_json, '"xcuitest"')) && inputs.target != 'test-runtime-packaging-macos' && inputs.target != 'test-e2e-onboarding' && inputs.target != 'test-install' }}
         run: scripts/ci/install_xcodegen.sh
-      - name: Run native fixtures in disposable VM
+      - name: Run isolated native fixtures on Wisp
         env:
           NATIVE_TARGET: ${{ inputs.target }}
           NATIVE_OPTIONS_JSON: ${{ inputs.options_json }}

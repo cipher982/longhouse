@@ -12,6 +12,7 @@ import json
 import os
 import secrets
 import stat
+import subprocess
 import sys
 from collections.abc import MutableMapping
 from pathlib import Path
@@ -21,19 +22,25 @@ from pathlib import Path
 BENCH_RUNNER_NAME = "wisp"
 
 
-def native_runner() -> bool:
-    """A macOS Actions job on GitHub's hosted VM or on the bench runner, never a developer login."""
-    if sys.platform != "darwin" or os.environ.get("GITHUB_ACTIONS") != "true":
+def native_runner(target: str | None = None) -> bool:
+    """Accept a known Actions runner or a direct SSH session on the dedicated bench."""
+    if sys.platform != "darwin":
         return False
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        if target != "test-ios" or not os.environ.get("SSH_CONNECTION") or os.environ.get("BENCH_OUT"):
+            return False
+        return subprocess.check_output(
+            ["/usr/sbin/scutil", "--get", "LocalHostName"], text=True
+        ).strip().lower() == BENCH_RUNNER_NAME
     environment = os.environ.get("RUNNER_ENVIRONMENT")
     return environment == "github-hosted" or (
         environment == "self-hosted" and os.environ.get("RUNNER_NAME") == BENCH_RUNNER_NAME
     )
 
 
-def create_boundary(root: Path, environment: MutableMapping[str, str]) -> None:
+def create_boundary(root: Path, environment: MutableMapping[str, str], *, target: str | None = None) -> None:
     container = sys.platform == "linux" and Path("/.dockerenv").is_file()
-    if not (container or native_runner()):
+    if not (container or native_runner(target)):
         raise RuntimeError("test boundaries can only be created in an isolated worker")
     token = secrets.token_hex(32)
     path = root / f"boundary-{token}.json"

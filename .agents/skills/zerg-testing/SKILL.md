@@ -64,15 +64,19 @@ before pushing a provider change. Cell syntax: header of `scripts/ops/prove.py`.
 
 ## iOS
 
-- Dispatched lanes need a clean, pushed revision. A filtered `make test-ios`
-  (`IOS_TEST_SCHEMES`, `IOS_TEST_FILTER`) prints `PARTIAL run`; only the unfiltered run is
-  the gate.
-- To iterate on uncommitted code:
-  `scripts/ops/bench.sh run 'make ios-unit TEST=LonghouseIOSTests/<Suite>[/<test>]'`. Never
-  run a dispatched lane through `bench.sh`: it holds the lock that lane waits for.
-- iOS CI does not gate deploys, so check the iOS job yourself when you touch `ios/`.
-- David's phone is not a test device: install finished work on it (`zerg-ship`), and run
-  tests on simulators.
+- Run `make test-ios` from your checkout. It mirrors uncommitted edits directly to Wisp
+  over SSH, takes the simulator lock once, and returns the receipt and results under
+  `artifacts/test-isolation/`. No push, GitHub dispatch or local Xcode is needed.
+  A filtered run (`IOS_TEST_SCHEMES`, `IOS_TEST_FILTER`) is partial. Run both schemes
+  unfiltered for the full check. Never wrap this command in `bench.sh`.
+- For a quick simulator iteration on Wisp use
+  `scripts/ops/bench.sh run 'make ios-unit TEST=LonghouseIOSTests/<Suite>[/<test>]'`.
+- Automatic iOS CI uses Wisp separately. A queued Actions job says nothing about the
+  result of a direct run. Report the actual host and receipt for each. Other dispatched
+  native lanes still require a clean, pushed revision.
+- Cinder builds and installs the landed app on David's paired iPhone via
+  `make phone-deploy SHA=<landed-sha>` (`zerg-ship`). Test on simulators.
+  Signing and TestFlight stay on hosted Macs.
 
 ## Recovery and terminal fidelity
 

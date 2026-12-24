@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Dispatch native tests to the wisp bench runner (a Mac that is a fixture machine, not a login).
 
-Requires a clean, pushed revision. No local Xcode, provider, simulator, Keychain,
+test-ios mirrors the working tree directly over SSH. Actions lanes require a pushed revision. No local Xcode, provider, simulator, Keychain,
 paid larger runner, or VM networking fallback. The run's evidence stays on wisp and
 is copied back over ssh; nothing goes through GitHub Actions storage.
 """
@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -108,6 +109,57 @@ def require_authenticated_gh() -> None:
         ) from exc
 
 
+def run_ios_on_wisp(args: argparse.Namespace, options: dict[str, str]) -> int:
+    """Mirror the working tree over SSH. Only the bootstrap acquires the simulator lock."""
+    if RUNNER_HOST != "wisp":
+        raise ValueError("test-ios requires the dedicated wisp bench")
+    ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=30", "wisp"]
+    if capture(*ssh, "/usr/sbin/scutil --get LocalHostName").lower() != "wisp":
+        raise ValueError("SSH destination is not wisp")
+    request = uuid.uuid4().hex
+    mirror = f"bench/ios-{request}"
+    evidence = f"{EVIDENCE_DIR}/{request}"
+    artifacts = args.artifact_dir.resolve()
+    artifacts.mkdir(parents=True, mode=0o700, exist_ok=False)
+    dirty = bool(capture("git", "status", "--porcelain", "--untracked-files=normal"))
+    print(f"[test-ios] direct SSH to wisp, dirty={dirty}, evidence={artifacts}", flush=True)
+    subprocess.run(
+        [str(ROOT / "scripts/ops/bench.sh"), "sync"],
+        env={**os.environ, "BENCH_HOST": "wisp", "BENCH_DIR": mirror},
+        check=True, timeout=args.timeout,
+    )
+    # Stage the committed runner separately from the working tree under test.
+    runner = subprocess.check_output(
+        ["git", "archive", "HEAD", "scripts/qa/native-test-bootstrap.py", "scripts/qa/test_boundary.py"],
+        cwd=ROOT,
+    )
+    subprocess.run(
+        [*ssh, f"umask 077 && mkdir -p {evidence} && tar -xf - -C {evidence}"],
+        input=runner, check=True, timeout=60,
+    )
+    command = (
+        f"cd {mirror} && export RUNNER_TEMP={evidence} WISP_TIMEOUT={args.timeout} "
+        f"NATIVE_OPTIONS_JSON={shlex.quote(json.dumps(options))} && "
+        f"exec python3 -E -s {evidence}/scripts/qa/native-test-bootstrap.py --target test-ios"
+    )
+    # A PTY delivers SIGHUP on disconnect. Only the remote lock holder
+    # removes the checkout, after it has reaped the test process group.
+    status = subprocess.run([*ssh, "-tt", command], timeout=args.timeout + 180).returncode
+    transfer = subprocess.run(
+        ["rsync", "-a", f"wisp:{evidence}/native-isolation-evidence/test-ios/", f"{artifacts}/"],
+        timeout=180,
+    )
+    path = artifacts / "receipt.json"
+    if transfer.returncode or not path.is_file():
+        raise RuntimeError(f"Wisp exited {status} without complete evidence, inspect wisp:{evidence}")
+    receipt = json.loads(path.read_text())
+    receipt.update(dirty=dirty, transport="ssh", request_id=request)
+    path.write_text(json.dumps(receipt, indent=2) + "\n")
+    if not receipt.get("cleanup") or receipt.get("exit_code") != status:
+        raise RuntimeError(f"incomplete Wisp run, inspect {path}")
+    return status
+
+
 def run(args: argparse.Namespace) -> int:
     if args.target not in TARGETS:
         raise ValueError(
@@ -144,6 +196,8 @@ def run(args: argparse.Namespace) -> int:
             "native dispatch runs on wisp, and this command already holds the bench lock on it: "
             "dispatch from the workstation, not through bench.sh"
         )
+    if args.target == "test-ios" and os.environ.get("GITHUB_ACTIONS") != "true":
+        return run_ios_on_wisp(args, options)
     if capture("git", "status", "--porcelain", "--untracked-files=normal"):
         raise ValueError(
             "native CI needs a clean source revision; commit and push the worktree first"

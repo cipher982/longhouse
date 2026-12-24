@@ -240,16 +240,34 @@ def remove_simulators(environment: dict[str, str]) -> None:
 
 
 def main() -> int:
+    global ROOT
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True, choices=sorted(TARGETS))
     args = parser.parse_args()
-    if not native_runner() or boundary_active():
+    if not native_runner(args.target) or boundary_active():
         parser.error(
             "native tests require a GitHub-hosted macOS VM or the wisp bench runner; never the developer login"
         )
-    hosted = os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
+    direct = os.environ.get("GITHUB_ACTIONS") != "true"
+    hosted = not direct and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+    if direct:
+        # SSH allocates a controlling terminal. A disconnect hangs it up.
+        # Also bound the remote job if the connection silently disappears.
+        signal.alarm(int(os.environ["WISP_TIMEOUT"]))
     if not hosted:
         hold_bench_lock()
+    if direct:
+        # Only this lock holder can replace the stable Xcode source path.
+        # An abandoned staging mirror remains eligible for bench.sh prune.
+        staging = Path.cwd()
+        if staging.parent != Path.home() / "bench" or not re.fullmatch(r"ios-[0-9a-f]{32}", staging.name):
+            parser.error("expected a request-scoped Wisp mirror")
+        ROOT = Path.home() / "Library/Caches/longhouse/ios-fixture/source"
+        ROOT.parent.mkdir(parents=True, exist_ok=True)
+        if ROOT.exists():
+            shutil.rmtree(ROOT)
+        staging.rename(ROOT)
+        os.chdir(ROOT)
     options = json.loads(os.environ.get("NATIVE_OPTIONS_JSON", "{}"))
     if not isinstance(options, dict) or any(
         key not in OPTIONS or not isinstance(value, str)
@@ -339,7 +357,8 @@ def main() -> int:
         # bench lock, so no simulator left now belongs to a running job.
         remove_simulators(environment)
     if not hosted and uses_xcode(args.target):
-        environment["IOS_DERIVED_DATA_PATH"] = str(kept_derived_data(runner_temp))
+        cache_anchor = ROOT if direct else runner_temp
+        environment["IOS_DERIVED_DATA_PATH"] = str(kept_derived_data(cache_anchor))
         environment["IOS_DERIVED_DATA_KEPT"] = "1"
         if args.target == "test-ios":
             try:
@@ -366,7 +385,10 @@ def main() -> int:
         raise KeyboardInterrupt
 
     try:
-        for sig in (signal.SIGINT, signal.SIGTERM):
+        signals = [signal.SIGINT, signal.SIGTERM]
+        if direct:
+            signals.extend([signal.SIGHUP, signal.SIGALRM])
+        for sig in signals:
             handlers[sig] = signal.signal(sig, interrupt)
         # Resolve dependencies before setting package managers offline. No provider
         # secrets or login state enter this VM; it is discarded after the job.
@@ -455,7 +477,7 @@ def main() -> int:
         # The boundary is created only after dependency preparation, immediately
         # before make. An outer Seatbelt sandbox breaks Xcode/SwiftPM's own
         # sandbox during manifest evaluation.
-        create_boundary(scratch, environment)
+        create_boundary(scratch, environment, target=args.target)
         boundary_path = Path(environment["LONGHOUSE_TEST_BOUNDARY"])
         child = subprocess.Popen(
             ["make", args.target],
@@ -470,6 +492,8 @@ def main() -> int:
         receipt["exit_code"] = 130
         return 130
     finally:
+        if direct:
+            signal.alarm(0)
         for sig in handlers:
             signal.signal(sig, signal.SIG_IGN)
         if child is not None:
@@ -502,6 +526,9 @@ def main() -> int:
                     )
         finally:
             shutil.rmtree(scratch)
+            if direct:
+                os.chdir(output)
+                shutil.rmtree(ROOT)
             receipt["boundary_removed"] = (
                 boundary_path is None or not boundary_path.exists()
             )

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -76,7 +77,51 @@ class NativeRunnerBoundaryTests(unittest.TestCase):
         self.assertFalse(self.runner())
 
 
+    def test_direct_ssh_is_only_for_ios_on_wisp(self):
+        with mock.patch.dict(os.environ, {"SSH_CONNECTION": "test"}, clear=True), \
+             mock.patch.object(boundary.sys, "platform", "darwin"), \
+             mock.patch.object(boundary.subprocess, "check_output", return_value="wisp") as host:
+            self.assertTrue(boundary.native_runner("test-ios"))
+            self.assertFalse(boundary.native_runner("test-install"))
+            self.assertFalse(boundary.native_runner())
+            host.return_value = "cinder"
+            self.assertFalse(boundary.native_runner("test-ios"))
+
+
 class DispatchRunsOnTheBenchTests(unittest.TestCase):
+    def test_automatic_ios_checks_use_wisp(self):
+        workflow = (ROOT / ".github/workflows/contract-first-ci.yml").read_text()
+        job = workflow.split("\n  ios-tests:", 1)[1].split("\n  e2e-core:", 1)[0]
+        self.assertIn("runs-on: wisp", job)
+        self.assertIn("native-test-bootstrap.py --target test-ios", job)
+
+    def test_dirty_ios_runs_without_gh_and_returns_failure_evidence(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            options = Path(scratch) / "options.json"
+            options.write_text('{"IOS_TEST_FILTER":"Example"}')
+            out = Path(scratch) / "out"
+            args = native.argparse.Namespace(target="test-ios", options_json=options, artifact_dir=out, timeout=60)
+            commands = []
+
+            def run(argv, **kwargs):
+                commands.append(argv)
+                if argv[0] == "rsync":
+                    (out / "receipt.json").write_text('{"cleanup":true,"exit_code":7}')
+                return subprocess.CompletedProcess(argv, 7 if "-tt" in argv else 0)
+
+            with mock.patch.dict(os.environ, {}, clear=True), \
+                 mock.patch.object(native, "RUNNER_HOST", "wisp"), \
+                 mock.patch.object(native, "capture", side_effect=["wisp", " M ios/file.swift"]), \
+                 mock.patch.object(native.subprocess, "check_output", return_value=b"archive"), \
+                 mock.patch.object(native.subprocess, "run", side_effect=run):
+                self.assertEqual(native.run(args), 7)
+            receipt = json.loads((out / "receipt.json").read_text())
+            self.assertTrue(receipt["dirty"])
+            self.assertEqual(receipt["transport"], "ssh")
+            self.assertEqual([Path(cmd[0]).name for cmd in commands], ["bench.sh", "ssh", "ssh", "rsync"])
+            self.assertEqual(commands[0][1], "sync")
+            self.assertIn("IOS_TEST_FILTER", commands[2][-1])
+
     def test_dispatch_from_inside_the_bench_lock_is_refused_not_deadlocked(self):
         """bench.sh holds the lock the dispatched job waits for on the same Mac."""
 
@@ -134,7 +179,6 @@ class NoHostedRunnerTests(unittest.TestCase):
         "local-runtime-release.yml": None,
         "cut-release.yml": None,
         "provider-nightly.yml": {"bump"},
-        "contract-first-ci.yml": {"ios-tests"},
         "launch-gate.yml": {
             "installer-smoke",
             "installer-public-canary",

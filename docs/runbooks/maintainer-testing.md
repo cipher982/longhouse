@@ -43,10 +43,12 @@ for the exact workflow and deployment disposition and returns workflow URLs.
 
 ## Native lanes (iOS, macOS, installer, WebKit)
 
-Native iOS, macOS packaging, installer and WebKit onboarding fixtures run only
-for an exact pushed SHA on the `wisp` bench Mac, a self-hosted Actions runner.
-Lane rules are in the `zerg-testing` skill. Facts the
-skill does not repeat:
+Run `make test-ios` from the workstation to test the current checkout on Wisp over
+SSH, including uncommitted app changes. The runner comes from local HEAD. Results
+return to `artifacts/test-isolation/<request>/`. Never nest this command in
+`bench.sh`, which takes the same simulator lock. Automatic iOS CI is a separate
+Wisp job. Other native dispatches still use Actions with an exact pushed SHA.
+Cinder handles paired iPhone installs. Hosted Macs handle signing and TestFlight.
 
 - CI calls `python3 scripts/qa/native-test-bootstrap.py --target TARGET` with
   explicit `NATIVE_OPTIONS_JSON`; it refuses any other self-hosted Mac and

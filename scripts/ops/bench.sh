@@ -11,7 +11,8 @@
 #   scripts/ops/bench.sh prune                remove mirrors unused for BENCH_MIRROR_DAYS (14); sync does this too
 #   scripts/ops/bench.sh ssh                  a shell in the mirror
 #
-#   scripts/ops/bench.sh run make test-ios
+#   make test-ios                            full suite directly from the workstation, never inside bench.sh
+#   scripts/ops/bench.sh run make ios-unit
 #   scripts/ops/bench.sh run scripts/ops/sim.sh deploy
 #   scripts/ops/bench.sh run 'python3 scripts/qa/simlab.py up --build && python3 scripts/qa/simlab.py run --deploy hostile-transcript'
 #
@@ -83,9 +84,8 @@ cmd_sync() {
 # lands in $out/exit so a detached job can be collected later.
 #
 # The bench loads its own credential file when one is provisioned, for commands
-# that need an authenticated gh. The native dispatcher is not one of them: it
-# submits to a job on this same Mac that waits for the lock this command holds,
-# so it refuses to run under bench.sh (dispatch from the workstation).
+# that need an authenticated gh. Run native tests from the workstation.
+# The isolated bootstrap takes this same lock and refuses nested dispatch.
 remote_job() {
   local out="$1"; shift
   printf '%s' "mkdir -p '$out' && cd '$REMOTE_DIR' && \
