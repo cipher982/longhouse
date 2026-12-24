@@ -34,7 +34,68 @@ fn destination(raw: &str) -> Option<String> {
     let path = percent_encoding::percent_decode_str(path)
         .decode_utf8()
         .ok()?;
-    (!path.is_empty() && path.len() <= 4096).then(|| path.into_owned())
+    let trimmed = normalize_trailing_slash(&path);
+    (!trimmed.is_empty() && trimmed.len() <= 4096).then(|| trimmed.to_owned())
+}
+
+/// Collapse trailing slashes (except root `/`) so directory links hash the same
+/// whether written with or without a final slash.
+fn normalize_trailing_slash(path: &str) -> &str {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() && path.starts_with('/') {
+        "/"
+    } else {
+        trimmed
+    }
+}
+
+fn expand_for_key(home: &Path, path: &str) -> std::path::PathBuf {
+    let normalized = normalize_trailing_slash(path);
+    if let Some(rest) = normalized.strip_prefix("~/") {
+        home.join(rest)
+    } else if normalized == "~" {
+        home.to_path_buf()
+    } else {
+        Path::new(normalized).to_path_buf()
+    }
+}
+
+/// Immediate parent path for one-level directory child authorization.
+/// Rejects `.` / `..` final segments so a child request cannot walk sideways
+/// out of a linked directory via lexical parent stripping.
+fn immediate_parent(home: &Path, path: &str) -> Option<String> {
+    let normalized = normalize_trailing_slash(path);
+    let expanded = expand_for_key(home, normalized);
+    let last = expanded.components().next_back()?;
+    if !matches!(last, std::path::Component::Normal(_)) {
+        return None;
+    }
+    let parent = expanded.parent()?;
+    if parent.as_os_str().is_empty() || parent == Path::new("/") {
+        return None;
+    }
+    parent
+        .to_str()
+        .map(normalize_trailing_slash)
+        .map(str::to_owned)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkAuthorization {
+    Direct { cwd: String },
+    ParentDir { cwd: String },
+}
+
+impl LinkAuthorization {
+    pub fn cwd(&self) -> &str {
+        match self {
+            Self::Direct { cwd } | Self::ParentDir { cwd } => cwd,
+        }
+    }
+
+    pub fn is_direct(&self) -> bool {
+        matches!(self, Self::Direct { .. })
+    }
 }
 
 fn links(parsed: &ParseResult) -> impl Iterator<Item = String> + '_ {
@@ -67,9 +128,8 @@ fn links(parsed: &ParseResult) -> impl Iterator<Item = String> + '_ {
 
 // The phone shortens the current user's absolute home prefix to ~/.
 fn key(home: &Path, path: &str) -> [u8; 32] {
-    let expanded = path.strip_prefix("~/").map(|p| home.join(p));
-    let path = expanded.as_deref().unwrap_or_else(|| Path::new(path));
-    Sha256::digest(path.as_os_str().as_encoded_bytes()).into()
+    let expanded = expand_for_key(home, path);
+    Sha256::digest(expanded.as_os_str().as_encoded_bytes()).into()
 }
 
 pub fn observe(conn: &Connection, session: &str, parsed: &ParseResult) {
@@ -113,8 +173,14 @@ pub fn observe_with_home(conn: &Connection, home: &Path, session: &str, parsed: 
     }
 }
 
-pub fn authorized_cwd(conn: &Connection, home: &Path, session: &str, path: &str) -> Option<String> {
+pub fn authorize_path(
+    conn: &Connection,
+    home: &Path,
+    session: &str,
+    path: &str,
+) -> Option<LinkAuthorization> {
     let hash = key(home, path);
+    let parent_hash = immediate_parent(home, path).map(|p| key(home, &p));
     let deleted: bool = conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM session_tombstone WHERE session_id=?1)",
@@ -125,7 +191,7 @@ pub fn authorized_cwd(conn: &Connection, home: &Path, session: &str, path: &str)
     if deleted {
         return None;
     }
-    let cached: Option<String> = conn
+    let direct: Option<String> = conn
         .query_row(
             "SELECT COALESCE(cwd, '') FROM preview_link LEFT JOIN preview_workspace USING (session_id)
              WHERE session_id=?1 AND digest=?2",
@@ -134,12 +200,22 @@ pub fn authorized_cwd(conn: &Connection, home: &Path, session: &str, path: &str)
         )
         .optional()
         .ok()?;
-    if cached.as_deref().is_some_and(|cwd| {
-        !cwd.is_empty()
-            || path.starts_with("~/Drop/")
-            || Path::new(path).starts_with(home.join("Drop"))
-    }) {
-        return cached;
+    if let Some(cwd) = direct {
+        return Some(LinkAuthorization::Direct { cwd });
+    }
+    if let Some(ph) = parent_hash {
+        let via_parent: Option<String> = conn
+            .query_row(
+                "SELECT COALESCE(cwd, '') FROM preview_link LEFT JOIN preview_workspace USING (session_id)
+                 WHERE session_id=?1 AND digest=?2",
+                rusqlite::params![session, ph.as_slice()],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()?;
+        if let Some(cwd) = via_parent {
+            return Some(LinkAuthorization::ParentDir { cwd });
+        }
     }
     // Older managed sessions have a local binding but no link index. Never
     // accept a transcript location from a control frame.
@@ -169,8 +245,19 @@ pub fn authorized_cwd(conn: &Connection, home: &Path, session: &str, path: &str)
         else {
             continue;
         };
-        if links(&parsed).any(|link| key(home, &link) == hash) {
-            return Some(parsed.metadata.cwd.unwrap_or_default());
+        let cwd = parsed.metadata.cwd.clone().unwrap_or_default();
+        let mut matched_parent = false;
+        for link in links(&parsed) {
+            let link_hash = key(home, &link);
+            if link_hash == hash {
+                return Some(LinkAuthorization::Direct { cwd });
+            }
+            if parent_hash.is_some_and(|ph| ph == link_hash) {
+                matched_parent = true;
+            }
+        }
+        if matched_parent {
+            return Some(LinkAuthorization::ParentDir { cwd });
         }
     }
     None
@@ -213,17 +300,22 @@ fn preview_links_require_local_assistant_evidence() {
         [source.to_str().unwrap()],
     )
     .unwrap();
-    let check = |session, path| authorized_cwd(&db, home, session, path);
-    assert_eq!(check("original", "~/Drop/image.png").as_deref(), Some(cwd));
+    let check = |session, path| {
+        authorize_path(&db, home, session, path).map(|a| (a.is_direct(), a.cwd().to_owned()))
+    };
+    assert_eq!(
+        check("original", "~/Drop/image.png"),
+        Some((true, cwd.to_owned()))
+    );
     let mut parsed = parser::parse_session_file_with_provider(&source, 0, Some("codex")).unwrap();
     observe(&db, "indexed", &parsed);
     parsed.metadata.cwd = None;
     parsed.events.last_mut().unwrap().content_text = Some("[later](next.md)".to_string());
     observe(&db, "indexed", &parsed);
-    assert_eq!(check("indexed", "next.md").as_deref(), Some(cwd));
+    assert_eq!(check("indexed", "next.md"), Some((true, cwd.to_owned())));
     for session in ["original", "indexed"] {
-        assert_eq!(check(session, "docs/plan.md").as_deref(), Some(cwd));
-        assert_eq!(check(session, "shot 1.png").as_deref(), Some(cwd));
+        assert_eq!(check(session, "docs/plan.md"), Some((true, cwd.to_owned())));
+        assert_eq!(check(session, "shot 1.png"), Some((true, cwd.to_owned())));
         for path in [
             "docs/other.md",
             "other.md",
@@ -236,6 +328,50 @@ fn preview_links_require_local_assistant_evidence() {
     assert_eq!(check("different", "docs/plan.md"), None);
     crate::state::deleted_session::record(&db, "indexed", "host", "deleted").unwrap();
     assert_eq!(check("indexed", "docs/plan.md"), None);
+
+    // Trailing slash normalization and one-level parent-directory authorization.
+    let dir_source = dir
+        .path()
+        .join("rollout-2026-02-15T17-08-10-019c638d-ea04-7983-a845-d0b68a77fa64.jsonl");
+    let dir_rows = [
+        serde_json::json!({
+            "timestamp": "2026-02-15T17:08:10Z",
+            "type": "session_meta",
+            "payload": {"id": "019c638d-ea04-7983-a845-d0b68a77fa64", "cwd": "/home/demo", "originator": "codex_exec"}
+        })
+        .to_string(),
+        serde_json::json!({
+            "timestamp": "2026-02-15T17:08:11Z",
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "content": [{ "type": "output_text", "text": "[post](file:///home/demo/git/blog/my-post/)" }]
+            }
+        })
+        .to_string(),
+    ];
+    std::fs::write(&dir_source, dir_rows.join("\n") + "\n").unwrap();
+    let parsed_dir =
+        parser::parse_session_file_with_provider(&dir_source, 0, Some("codex")).unwrap();
+    observe_with_home(&db, home, "blog", &parsed_dir);
+    assert_eq!(
+        check("blog", "/home/demo/git/blog/my-post"),
+        Some((true, "/home/demo".to_owned()))
+    );
+    assert_eq!(
+        check("blog", "/home/demo/git/blog/my-post/"),
+        Some((true, "/home/demo".to_owned()))
+    );
+    assert_eq!(
+        check("blog", "/home/demo/git/blog/my-post/index.html"),
+        Some((false, "/home/demo".to_owned()))
+    );
+    assert_eq!(
+        check("blog", "/home/demo/git/blog/my-post/sub/nested.html"),
+        None
+    );
+    assert_eq!(check("blog", "/home/demo/git/blog/my-post/.."), None);
 
     // Autolinks and tilde fences are indexed alongside markdown links.
     let alt_source = dir
@@ -266,6 +402,9 @@ fn preview_links_require_local_assistant_evidence() {
     let parsed_alt =
         parser::parse_session_file_with_provider(&alt_source, 0, Some("codex")).unwrap();
     observe_with_home(&db, home, "alt", &parsed_alt);
-    assert_eq!(check("alt", "~/Drop/auto.txt").as_deref(), Some(cwd));
-    assert_eq!(check("alt", "src/tilde.rs").as_deref(), Some(cwd));
+    assert_eq!(
+        check("alt", "~/Drop/auto.txt"),
+        Some((true, cwd.to_owned()))
+    );
+    assert_eq!(check("alt", "src/tilde.rs"), Some((true, cwd.to_owned())));
 }

@@ -16937,13 +16937,28 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description Successful Response (binary file stream or one-level directory listing) */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/octet-stream": unknown;
+                    "application/json": {
+                        entries: {
+                            blocked_reason?: string;
+                            /** @enum {string} */
+                            kind: "file" | "dir" | "other";
+                            name: string;
+                            previewable: boolean;
+                            size?: number;
+                        }[];
+                        /** @enum {string} */
+                        kind: "directory";
+                        machine?: string;
+                        path: string;
+                        truncated: boolean;
+                    };
                 };
             };
             /** @description Preview forbidden or rejected by policy */

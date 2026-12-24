@@ -5,14 +5,20 @@ import WebKit
 /// Files stay out of the transcript's JavaScript heap. Each presentation owns
 /// its download and a private temporary directory, including the share sheet.
 @MainActor
-final class SessionFileController: UIViewController, QLPreviewControllerDataSource, WKNavigationDelegate {
+final class SessionFileController: UIViewController, QLPreviewControllerDataSource, WKNavigationDelegate, UITableViewDataSource, UITableViewDelegate {
     private var downloadTask: URLSessionDownloadTask?
     private var progressObservation: NSKeyValueObservation?
     private var file: URL?
+    private var directoryListing: DirectoryListing?
+    private var requestBase: URL?
+    private var requestSession: String?
+    private var requestPath: String?
+    private var hasTerminalState = false
     private var closed = false
     private var initialNavigation = true
     private let status = UILabel()
     private let progressView = UIProgressView(progressViewStyle: .default)
+    private let copyPathButton = UIButton(type: .system)
     private let loadingStack = UIStackView()
     private var lastProgressUpdate: CFAbsoluteTime = 0
 
@@ -24,13 +30,19 @@ final class SessionFileController: UIViewController, QLPreviewControllerDataSour
         )
         status.textAlignment = .center
         status.numberOfLines = 0
-        status.text = "Loading from the session machine…"
         progressView.isHidden = true
+        copyPathButton.setTitle("Copy path", for: .normal)
+        copyPathButton.addTarget(self, action: #selector(copyCurrentPath), for: .touchUpInside)
+        if !hasTerminalState {
+            status.text = "Loading from the session machine…"
+            copyPathButton.isHidden = true
+        }
         loadingStack.axis = .vertical
         loadingStack.spacing = 12
         loadingStack.alignment = .fill
         loadingStack.addArrangedSubview(status)
         loadingStack.addArrangedSubview(progressView)
+        loadingStack.addArrangedSubview(copyPathButton)
         loadingStack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(loadingStack)
         let area = view.safeAreaLayoutGuide
@@ -39,6 +51,12 @@ final class SessionFileController: UIViewController, QLPreviewControllerDataSour
             loadingStack.leadingAnchor.constraint(equalTo: area.leadingAnchor, constant: 24),
             loadingStack.trailingAnchor.constraint(equalTo: area.trailingAnchor, constant: -24)
         ])
+    }
+
+    @objc private func copyCurrentPath() {
+        guard let requestPath else { return }
+        UIPasteboard.general.string = requestPath
+        copyPathButton.setTitle("Copied", for: .normal)
     }
 
     private func fill(_ child: UIView) {
@@ -77,20 +95,27 @@ final class SessionFileController: UIViewController, QLPreviewControllerDataSour
     }
 
     func load(base: URL, session: String, path: String, lines: String?) {
-        let name = (path as NSString).lastPathComponent
-        guard !name.isEmpty, name != ".", name != "..", name != "/" else { return }
+        let trimmedPath = path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
+        let name = (trimmedPath as NSString).lastPathComponent
+        guard !name.isEmpty, name != ".", name != ".." else { return }
+        requestBase = base
+        requestSession = session
+        requestPath = trimmedPath
+        hasTerminalState = false
         title = name
         closed = false
         cancelDownload()
         lastProgressUpdate = 0
         progressView.progress = 0
         progressView.isHidden = false
+        copyPathButton.isHidden = true
+        copyPathButton.setTitle("Copy path", for: .normal)
         status.text = "Loading from the session machine…"
 
         var request = URLRequest(url: base.appendingPathComponent("api/timeline/sessions/\(session)/preview-file"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try? JSONEncoder().encode(["path": path])
+        request.httpBody = try? JSONEncoder().encode(["path": trimmedPath])
         if let authorization = SharedAuthStore.authorizationHeader(for: base.absoluteString) {
             request.setValue(authorization, forHTTPHeaderField: "Authorization")
         }
@@ -104,7 +129,7 @@ final class SessionFileController: UIViewController, QLPreviewControllerDataSour
             )
             DispatchQueue.main.async {
                 guard let self else {
-                    if case .success(let (url, _)) = movedResult {
+                    if case .success(.file(let url, _)) = movedResult {
                         try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
                     }
                     return
@@ -141,25 +166,32 @@ final class SessionFileController: UIViewController, QLPreviewControllerDataSour
         }
     }
 
-    private func handleDownloadResult(_ result: Result<(URL, Int), DownloadFailure>, lines: String?) {
+    private func handleDownloadResult(_ result: Result<DownloadPayload, DownloadFailure>, lines: String?) {
         progressObservation?.invalidate()
         progressObservation = nil
         downloadTask = nil
         progressView.isHidden = true
         switch result {
-        case .success(let (url, size)):
+        case .success(.file(let url, let size)):
             if closed {
                 try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
                 return
             }
+            hasTerminalState = true
             file = url
             display(url, size: size, lines: lines)
+        case .success(.directory(let listing)):
+            if closed { return }
+            hasTerminalState = true
+            displayDirectory(listing)
         case .failure(let failure):
             switch failure {
             case .cancelled:
                 return
             case .message(let text):
+                hasTerminalState = true
                 status.text = text
+                copyPathButton.isHidden = requestPath == nil
             }
         }
     }
@@ -169,7 +201,7 @@ final class SessionFileController: UIViewController, QLPreviewControllerDataSour
         response: URLResponse?,
         error: Error?,
         fileName: String
-    ) -> Result<(URL, Int), DownloadFailure> {
+    ) -> Result<DownloadPayload, DownloadFailure> {
         if let error {
             if let location { try? FileManager.default.removeItem(at: location) }
             if let urlError = error as? URLError {
@@ -206,6 +238,15 @@ final class SessionFileController: UIViewController, QLPreviewControllerDataSour
             }
             return .failure(.message(serverMessage ?? "File unavailable (HTTP \(statusCode))."))
         }
+        if response?.mimeType == "application/json" {
+            guard let data = try? Data(contentsOf: location),
+                  let listing = try? JSONDecoder().decode(DirectoryListing.self, from: data),
+                  listing.kind == "directory"
+            else {
+                return .failure(.message("Couldn’t read the directory listing. Try again."))
+            }
+            return .success(.directory(listing))
+        }
         do {
             let size = try location.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? -1
             guard let response,
@@ -220,7 +261,7 @@ final class SessionFileController: UIViewController, QLPreviewControllerDataSour
             let url = dir.appendingPathComponent(fileName)
             try FileManager.default.moveItem(at: location, to: url)
             moved = true
-            return .success((url, size))
+            return .success(.file(url, size))
         } catch {
             return .failure(.message("Couldn’t save this file for preview. Try again."))
         }
@@ -231,6 +272,80 @@ final class SessionFileController: UIViewController, QLPreviewControllerDataSour
         let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
         sheet.popoverPresentationController?.barButtonItem = navigationItem.rightBarButtonItem
         present(sheet, animated: true)
+    }
+
+    private func displayDirectory(_ listing: DirectoryListing) {
+        directoryListing = listing
+        if listing.truncated == true {
+            navigationItem.prompt = "Showing first \(listing.entries.count) items"
+        } else {
+            navigationItem.prompt = nil
+        }
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            image: UIImage(systemName: "doc.on.doc"),
+            style: .plain,
+            target: self,
+            action: #selector(copyCurrentPath)
+        )
+        if listing.entries.isEmpty {
+            loadingStack.isHidden = false
+            status.text = "This directory is empty."
+            copyPathButton.isHidden = true
+            return
+        }
+        loadingStack.isHidden = true
+        let table = UITableView(frame: .zero, style: .insetGrouped)
+        table.dataSource = self
+        table.delegate = self
+        fill(table)
+    }
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        directoryListing?.entries.count ?? 0
+    }
+
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "entry")
+            ?? UITableViewCell(style: .subtitle, reuseIdentifier: "entry")
+        guard let entry = directoryListing?.entries[indexPath.row] else { return cell }
+        cell.textLabel?.text = entry.name
+        cell.textLabel?.font = .monospacedSystemFont(ofSize: 15, weight: .regular)
+        let symbol = entry.kind == "dir" ? "folder" : entry.kind == "file" ? "doc" : "questionmark.square.dashed"
+        cell.imageView?.image = UIImage(systemName: symbol)
+        if let reason = entry.blockedReason {
+            cell.detailTextLabel?.text = "Blocked (\(reason))"
+        } else if entry.kind == "dir" {
+            cell.detailTextLabel?.text = "Folder"
+        } else if entry.kind == "other" {
+            cell.detailTextLabel?.text = "Unsupported"
+        } else if let size = entry.size {
+            cell.detailTextLabel?.text = Self.formatBytes(size)
+        } else {
+            cell.detailTextLabel?.text = nil
+        }
+        cell.textLabel?.textColor = entry.previewable ? .label : .secondaryLabel
+        cell.detailTextLabel?.textColor = .secondaryLabel
+        cell.imageView?.tintColor = entry.previewable ? .tintColor : .tertiaryLabel
+        cell.accessoryType = entry.previewable ? .disclosureIndicator : .none
+        cell.selectionStyle = entry.previewable ? .default : .none
+        return cell
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard let listing = directoryListing,
+              let base = requestBase,
+              let session = requestSession
+        else { return }
+        let entry = listing.entries[indexPath.row]
+        guard entry.previewable else { return }
+        let dirBase = listing.path.hasSuffix("/") && listing.path != "/"
+            ? String(listing.path.dropLast())
+            : listing.path
+        let childPath = dirBase == "/" ? "/\(entry.name)" : "\(dirBase)/\(entry.name)"
+        let next = SessionFileController()
+        next.load(base: base, session: session, path: childPath, lines: nil)
+        navigationController?.pushViewController(next, animated: true)
     }
 
     private func display(_ url: URL, size: Int, lines: String?) {
@@ -315,6 +430,35 @@ final class SessionFileController: UIViewController, QLPreviewControllerDataSour
 
     func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
         file! as NSURL
+    }
+}
+
+private enum DownloadPayload: Sendable {
+    case file(URL, Int)
+    case directory(DirectoryListing)
+}
+
+private struct DirectoryListing: Decodable, Sendable {
+    let kind: String
+    let path: String
+    let machine: String?
+    let entries: [DirectoryEntry]
+    let truncated: Bool?
+}
+
+private struct DirectoryEntry: Decodable, Sendable {
+    let name: String
+    let kind: String
+    let size: Int64?
+    let previewable: Bool
+    let blockedReason: String?
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case kind
+        case size
+        case previewable
+        case blockedReason = "blocked_reason"
     }
 }
 

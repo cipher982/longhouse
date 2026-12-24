@@ -18,8 +18,40 @@ const SANDBOX_ACK_TIMEOUT_MS = 2000;
 
 export type PreviewProgress = (loaded: number, total: number | null) => void;
 
+export interface DirectoryEntry {
+  name: string;
+  kind: "file" | "dir" | "other";
+  size?: number;
+  previewable: boolean;
+  blocked_reason?: string;
+}
+
+export interface DirectoryListing {
+  kind: "directory";
+  path: string;
+  machine?: string;
+  entries: DirectoryEntry[];
+  truncated?: boolean;
+}
+
+export type PreviewPayload = Blob | DirectoryListing;
+
+export function isDirectoryListing(value: PreviewPayload): value is DirectoryListing {
+  return !(value instanceof Blob) && typeof value === "object" && value !== null && value.kind === "directory";
+}
+
+function joinDirChild(dirPath: string, name: string): string {
+  const base = dirPath.endsWith("/") && dirPath !== "/" ? dirPath.slice(0, -1) : dirPath;
+  return base === "/" ? `/${name}` : `${base}/${name}`;
+}
+
 export class FilePreviewError extends Error {
-  constructor(message: string, public readonly code?: string) {
+  constructor(
+    message: string,
+    public readonly code?: string,
+    public readonly machine?: string,
+    public readonly rule?: string,
+  ) {
     super(message);
     this.name = "FilePreviewError";
   }
@@ -38,7 +70,9 @@ export async function parsePreviewError(response: Response): Promise<FilePreview
     if (detail && typeof detail === "object") {
       const message = typeof detail.message === "string" && detail.message.trim() ? detail.message.trim() : "";
       const code = typeof detail.code === "string" ? detail.code : undefined;
-      if (message) return new FilePreviewError(message, code);
+      const machine = typeof detail.machine === "string" ? detail.machine : undefined;
+      const rule = typeof detail.rule === "string" ? detail.rule : undefined;
+      if (message) return new FilePreviewError(message, code, machine, rule);
     }
     if (typeof detail === "string" && detail.trim()) {
       return new FilePreviewError(detail.trim());
@@ -230,11 +264,12 @@ export async function previewFile(
     path: string,
     signal: AbortSignal,
     onProgress?: PreviewProgress,
-  ) => Promise<Blob>,
+  ) => Promise<PreviewPayload>,
   options?: {
     inlineImage?: (image: Blob) => void;
     markdown?: (body: HTMLElement, text: string) => () => void;
     highlight?: (body: HTMLElement, text: string, path: string, lines: number[]) => (() => void) | undefined;
+    parentDir?: string;
   },
 ) {
   const file = parseFileTarget(raw);
@@ -243,6 +278,18 @@ export async function previewFile(
   dialog.className = "session-preview";
   dialog.setAttribute("aria-label", basename(file.path));
   const header = document.createElement("header");
+  if (options?.parentDir) {
+    const back = document.createElement("button");
+    back.type = "button";
+    back.textContent = "← Back";
+    const parent = options.parentDir;
+    back.onclick = () => {
+      dialog.close();
+      const { parentDir: _ignored, ...rest } = options;
+      void previewFile(parent, session, load, rest);
+    };
+    header.append(back);
+  }
   const label = document.createElement("strong");
   label.textContent = file.path;
   header.append(label);
@@ -319,6 +366,69 @@ export async function previewFile(
     };
     const payload = await load(session, file.path, controller.signal, onProgress);
     if (!dialog.open) return;
+    if (isDirectoryListing(payload)) {
+      const count = document.createElement("small");
+      count.textContent = payload.truncated
+        ? `First ${payload.entries.length} items`
+        : `${payload.entries.length} ${payload.entries.length === 1 ? "item" : "items"}`;
+      label.append(" ", count);
+      body.replaceChildren();
+      if (payload.entries.length === 0) {
+        const empty = document.createElement("p");
+        empty.className = "preview-dir-empty";
+        empty.textContent = "This directory is empty.";
+        body.append(empty);
+        return;
+      }
+      const list = document.createElement("ul");
+      list.className = "preview-dir-list";
+      for (const entry of payload.entries) {
+        const li = document.createElement("li");
+        li.className = `preview-dir-item preview-dir-${entry.kind}`;
+        const badge = document.createElement("span");
+        badge.className = "preview-dir-kind";
+        badge.textContent = entry.kind === "dir" ? "dir" : entry.kind === "file" ? "file" : "other";
+        const meta = document.createElement("span");
+        meta.className = "preview-dir-meta";
+        if (entry.blocked_reason) {
+          meta.textContent = `Blocked (${entry.blocked_reason})`;
+        } else if (entry.kind === "dir") {
+          meta.textContent = "folder";
+        } else if (entry.kind === "other") {
+          meta.textContent = "unsupported";
+        } else if (typeof entry.size === "number") {
+          meta.textContent = formatBytes(entry.size);
+        }
+        if (entry.previewable) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "preview-dir-entry";
+          const nameSpan = document.createElement("span");
+          nameSpan.className = "preview-dir-name";
+          nameSpan.textContent = entry.name;
+          btn.append(badge, nameSpan, meta);
+          btn.onclick = () => {
+            const parentPath = payload.path || file.path;
+            const childPath = joinDirChild(parentPath, entry.name);
+            dialog.close();
+            void previewFile(childPath, session, load, { ...options, parentDir: parentPath });
+          };
+          li.append(btn);
+        } else {
+          const row = document.createElement("div");
+          row.className = "preview-dir-entry preview-dir-disabled";
+          row.setAttribute("aria-disabled", "true");
+          const nameSpan = document.createElement("span");
+          nameSpan.className = "preview-dir-name";
+          nameSpan.textContent = entry.name;
+          row.append(badge, nameSpan, meta);
+          li.append(row);
+        }
+        list.append(li);
+      }
+      body.append(list);
+      return;
+    }
     const name = basename(file.path);
     const ext = name.split(".").pop()?.toLowerCase() ?? "";
     const type = Object.hasOwn(media, ext) ? media[ext] : "application/octet-stream";
@@ -504,9 +614,10 @@ export async function previewFile(
     body.append(pre);
     markLines(pre, text, file.lines);
   } catch (error) {
-    body.textContent = error instanceof FilePreviewError && error.message.trim()
+    const message = error instanceof FilePreviewError && error.message.trim()
       ? error.message.trim()
-      : "Couldn’t open this file. Check that the machine is online and the linked file is still in the session workspace or ~/Drop. Maximum size is 256 MiB.";
+      : "Couldn’t open this file. Check that the machine is online and the linked file is still available.";
+    body.textContent = message;
   }
 }
 

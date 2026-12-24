@@ -39,6 +39,74 @@ it("keeps the path available when the source machine is offline", async () => {
   await previewFile("demo.png", "demo", async () => { throw new Error("offline"); });
   expect(document.querySelector("dialog strong")?.textContent).toBe("demo.png");
   expect(document.querySelector("dialog section")?.textContent).toContain("online");
+  expect(document.querySelector("dialog section")?.textContent).not.toContain("~/Drop");
+});
+
+it("renders a one-level directory listing, disables blocked items, and opens clicked files", async () => {
+  const load = vi.fn(async (_session: string, path: string) => {
+    if (path.replace(/\/+$/, "") === "/tmp/blog/post") {
+      return {
+        kind: "directory" as const,
+        path: "/tmp/blog/post",
+        machine: "cube-ws",
+        entries: [
+          { name: "index.html", kind: "file" as const, size: 14815, previewable: true },
+          { name: "assets", kind: "dir" as const, previewable: false },
+          { name: ".env", kind: "file" as const, size: 20, previewable: false, blocked_reason: ".env" },
+        ],
+        truncated: false,
+      };
+    }
+    return new Blob(["<h1>Blog</h1>"]);
+  });
+  await previewFile("/tmp/blog/post/", "demo", load);
+  expect(document.querySelector("dialog small")?.textContent).toBe("3 items");
+  const buttons = [...document.querySelectorAll<HTMLButtonElement>("button.preview-dir-entry")];
+  expect(buttons.map((b) => b.querySelector(".preview-dir-name")?.textContent)).toEqual(["index.html"]);
+  const disabled = [...document.querySelectorAll(".preview-dir-disabled")];
+  expect(disabled.length).toBe(2);
+  expect(disabled[1].textContent).toContain("Blocked (.env)");
+  buttons[0].click();
+  await vi.waitFor(() => {
+    expect(load).toHaveBeenCalledWith("demo", "/tmp/blog/post/index.html", expect.any(AbortSignal), expect.any(Function));
+  });
+  await vi.waitFor(() => {
+    const back = [...document.querySelectorAll<HTMLButtonElement>("dialog button")].find((b) => b.textContent === "← Back");
+    expect(back).toBeTruthy();
+    back!.click();
+  });
+  await vi.waitFor(() => {
+    expect(document.querySelector("dialog small")?.textContent).toBe("3 items");
+  });
+});
+
+it("shows empty and truncated directory states and parses machine/rule error details", async () => {
+  await previewFile("/tmp/empty", "demo", async () => ({
+    kind: "directory",
+    path: "/tmp/empty",
+    entries: [],
+    truncated: false,
+  }));
+  expect(document.querySelector("dialog section")?.textContent).toContain("empty");
+  document.querySelector("dialog")!.close();
+
+  await previewFile("/tmp/many", "demo", async () => ({
+    kind: "directory",
+    path: "/tmp/many",
+    entries: [{ name: "a.txt", kind: "file", size: 1, previewable: true }],
+    truncated: true,
+  }));
+  expect(document.querySelector("dialog small")?.textContent).toBe("First 1 items");
+  document.querySelector("dialog")!.close();
+
+  const errResp = new Response(
+    JSON.stringify({ detail: { code: "sensitive_file", message: "Blocked (.env).", machine: "cube-ws", rule: ".env" } }),
+    { status: 403, headers: { "content-type": "application/json" } },
+  );
+  const parsed = await parsePreviewError(errResp);
+  expect(parsed.code).toBe("sensitive_file");
+  expect(parsed.machine).toBe("cube-ws");
+  expect(parsed.rule).toBe(".env");
 });
 
 it.each(["report.pptx", "report.unrecognized", "Makefile"])("downloads binary %s without decoding it", async name => {

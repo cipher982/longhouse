@@ -3,7 +3,7 @@ import { fetchWithAuth } from "@/shared/auth/authFetch";
 import { createRoot } from "react-dom/client";
 import { SyntaxHighlighter, emberPrismTheme, resolveHighlightLanguage } from "./syntaxHighlighter";
 import { useParams } from "react-router";
-import { FilePreviewError, parsePreviewError, previewFile, readPreviewStream, type PreviewProgress } from "../../shared/session/filePreview";
+import { FilePreviewError, parsePreviewError, previewFile, readPreviewStream, type PreviewPayload, type PreviewProgress } from "../../shared/session/filePreview";
 import "../../shared/session/filePreview.css";
 import { Children, createContext, isValidElement, memo, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
@@ -220,13 +220,21 @@ async function loadPreview(
   path: string,
   signal: AbortSignal,
   onProgress?: PreviewProgress,
-) {
+): Promise<PreviewPayload> {
   const response = await fetchWithAuth(
     buildUrl(`/timeline/sessions/${encodeURIComponent(session)}/preview-file`),
     { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path }), signal },
   );
   if (!response.ok) throw await parsePreviewError(response);
-  if (response.headers.get("content-type") !== "application/octet-stream") {
+  const mediaType = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+  if (mediaType === "application/json") {
+    const body = await response.json();
+    if (body && typeof body === "object" && body.kind === "directory" && Array.isArray(body.entries)) {
+      return body as PreviewPayload;
+    }
+    throw new FilePreviewError("Unexpected directory response while opening this path.");
+  }
+  if (mediaType !== "application/octet-stream") {
     throw new FilePreviewError("Unexpected response while opening this file.");
   }
   return readPreviewStream(response, onProgress);

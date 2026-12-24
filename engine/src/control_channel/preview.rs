@@ -1,5 +1,9 @@
-//! Click-to-read transcript files. Walk from a trusted directory descriptor so
-//! replacing a parent with a symlink during a read cannot escape the workspace.
+//! Click-to-read transcript files and one-level directory listings.
+//!
+//! Authorization is link-based (see `state::preview_links`), not folder-contained.
+//! A short denylist prevents accidentally streaming credential files through the
+//! hosted relay; it is a guard against accidents, not a security boundary on a
+//! machine where the control channel can already launch or steer agents.
 //!
 //! Small files (<= `INLINE_MAX_BYTES`, including 0-byte files) return as a
 //! single binary WebSocket frame so they hit the `RTT_b + RTT_e` floor with no
@@ -7,11 +11,12 @@
 //! file is opened and stream raw or zstd-compressed bytes over dedicated
 //! keep-alive HTTP PUT segments (<= `SEGMENT_BYTES` each to stay below
 //! Cloudflare's 100 MB request-body cap).
+use std::ffi::CStr;
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{FileExt, MetadataExt};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -27,6 +32,8 @@ pub(super) const FILE_LIMIT: u64 = 256 * 1024 * 1024;
 pub(super) const INLINE_MAX_BYTES: u64 = 256 * 1024;
 pub(super) const SEGMENT_BYTES: u64 = 16 * 1024 * 1024;
 pub(super) const ZSTD_WINDOW_LOG: u32 = 22;
+const MAX_DIR_ENTRIES: usize = 200;
+const MAX_DIR_SCAN: usize = 5000;
 
 const READ_CHUNK_BYTES: usize = 64 * 1024;
 const ZSTD_LEVEL: i32 = 1;
@@ -72,46 +79,20 @@ impl FileStamp {
 
     fn matches(&self, meta: &std::fs::Metadata) -> bool {
         meta.len() == self.size
-            && meta.nlink() == 1
             && meta.modified().ok() == Some(self.modified)
             && meta.ctime() == self.ctime
             && meta.ctime_nsec() == self.ctime_nsec
     }
 }
 
-/// Allow exact `~/.local/state/hatch/runs/hatch_<id>/result.txt` so Hatch
-/// review links written by an assistant preview without opening `.local`.
-fn is_hatch_result_path(relative: &Path) -> bool {
-    let parts: Vec<&str> = relative
-        .components()
-        .filter_map(|c| match c {
-            Component::Normal(os) => os.to_str(),
-            _ => None,
-        })
-        .collect();
-    if parts.len() != 6 || relative.components().count() != 6 {
-        return false;
-    }
-    let id = parts[4];
-    parts[0] == ".local"
-        && parts[1] == "state"
-        && parts[2] == "hatch"
-        && parts[3] == "runs"
-        && parts[5] == "result.txt"
-        && id.starts_with("hatch_")
-        && id.len() > "hatch_".len()
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
-        && !id.contains("..")
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OpenError {
-    NotAuthorized,
+    NotLinked,
+    NestedDirectory,
     NotFound,
-    PolicyRejected,
-    Hardlink,
+    SensitiveFile(&'static str),
+    PermissionDenied,
+    UnsupportedType,
     TooLarge,
     OpenFailed,
 }
@@ -119,14 +100,213 @@ enum OpenError {
 impl OpenError {
     fn reason(self) -> &'static str {
         match self {
-            Self::NotAuthorized => "not_authorized",
+            Self::NotLinked => "not_linked",
+            Self::NestedDirectory => "nested_directory",
             Self::NotFound => "not_found",
-            Self::PolicyRejected => "policy_rejected",
-            Self::Hardlink => "hardlink",
+            Self::SensitiveFile(_) => "sensitive_file",
+            Self::PermissionDenied => "permission_denied",
+            Self::UnsupportedType => "unsupported_type",
             Self::TooLarge => "too_large",
             Self::OpenFailed => "open_failed",
         }
     }
+
+    fn rule(self) -> Option<&'static str> {
+        match self {
+            Self::SensitiveFile(rule) => Some(rule),
+            _ => None,
+        }
+    }
+}
+
+enum OpenedTarget {
+    File(File, std::fs::Metadata),
+    Directory { file: File, resolved: PathBuf },
+}
+
+const DENIED_HOME_DIRS: &[&str] = &[
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".azure",
+    ".kube",
+    ".docker",
+    ".password-store",
+    ".longhouse",
+];
+
+const DENIED_HOME_SUBDIRS: &[(&str, &str, &str)] = &[
+    (".config", "gcloud", ".config/gcloud"),
+    (".config", "gh", ".config/gh"),
+];
+
+const DENIED_HOME_EXACT_FILES: &[(&str, &str, &str)] = &[
+    (".codex", "auth.json", "~/.codex/auth.json"),
+    (
+        ".claude",
+        ".credentials.json",
+        "~/.claude/.credentials.json",
+    ),
+];
+
+const DENIED_SYSTEM_ROOTS: &[(&str, &str)] =
+    &[("/proc", "/proc"), ("/sys", "/sys"), ("/dev", "/dev")];
+
+const DENIED_EXTENSIONS: &[(&str, &str)] = &[
+    ("env", "*.env"),
+    ("pem", "*.pem"),
+    ("key", "*.key"),
+    ("p12", "*.p12"),
+    ("pfx", "*.pfx"),
+    ("p8", "*.p8"),
+    ("ppk", "*.ppk"),
+    ("jks", "*.jks"),
+    ("keystore", "*.keystore"),
+    ("kdbx", "*.kdbx"),
+    ("tfstate", "*.tfstate"),
+];
+
+fn match_denied_filename(name: &str) -> Option<&'static str> {
+    let lower = name.to_ascii_lowercase();
+    if lower == ".env" {
+        return Some(".env");
+    }
+    if lower.starts_with(".env.")
+        && !matches!(
+            lower.as_str(),
+            ".env.example" | ".env.sample" | ".env.template"
+        )
+    {
+        return Some(".env.*");
+    }
+    match lower.as_str() {
+        "env.production" => return Some("env.production"),
+        ".netrc" => return Some(".netrc"),
+        ".npmrc" => return Some(".npmrc"),
+        ".pypirc" => return Some(".pypirc"),
+        ".git-credentials" => return Some(".git-credentials"),
+        ".pgpass" => return Some(".pgpass"),
+        "kubeconfig" => return Some("kubeconfig"),
+        "id_rsa" => return Some("id_rsa"),
+        "id_ed25519" => return Some("id_ed25519"),
+        "id_dsa" => return Some("id_dsa"),
+        "id_ecdsa" => return Some("id_ecdsa"),
+        _ => {}
+    }
+    if lower.starts_with("service-account") && lower.ends_with(".json") {
+        return Some("service-account*.json");
+    }
+    if lower.contains(".tfstate.") {
+        return Some("*.tfstate.*");
+    }
+    if !lower.ends_with(".pub")
+        && (lower.starts_with("id_rsa.")
+            || lower.starts_with("id_ed25519.")
+            || (lower.starts_with("id_") && lower.ends_with("_sk")))
+    {
+        return Some("SSH private key");
+    }
+    if let Some(ext) = Path::new(&lower).extension().and_then(|e| e.to_str()) {
+        for (denied, rule) in DENIED_EXTENSIONS {
+            if ext == *denied {
+                return Some(rule);
+            }
+        }
+    }
+    None
+}
+
+fn lower_normal_components(path: &Path) -> Vec<String> {
+    path.components()
+        .filter_map(|c| match c {
+            Component::Normal(os) => Some(os.to_string_lossy().to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Strip `base` from `target` using ASCII case-insensitive component comparison
+/// so default case-insensitive filesystems (macOS APFS) cannot bypass home or
+/// system-root checks via casing like `~/.SSH/config`.
+fn strip_prefix_icase(target: &Path, base: &Path) -> Option<Vec<String>> {
+    if !target.is_absolute() || !base.is_absolute() {
+        return None;
+    }
+    let t = lower_normal_components(target);
+    let b = lower_normal_components(base);
+    if t.len() < b.len() {
+        return None;
+    }
+    if t[..b.len()] == b[..] {
+        Some(t[b.len()..].to_vec())
+    } else {
+        None
+    }
+}
+
+/// Short accident guard against streaming credential files through the hosted
+/// relay. Checked against both the linked path and the canonicalized target.
+fn check_denylist(target: &Path, home: &Path, canon_home: Option<&Path>) -> Option<&'static str> {
+    for (root, rule) in DENIED_SYSTEM_ROOTS {
+        if strip_prefix_icase(target, Path::new(root)).is_some() {
+            return Some(rule);
+        }
+    }
+    for base in std::iter::once(home).chain(canon_home) {
+        if let Some(parts) = strip_prefix_icase(target, base) {
+            if let Some(first) = parts.first().map(String::as_str) {
+                if first == "library" {
+                    return Some("~/Library");
+                }
+                if first == ".longhouse" {
+                    return Some(".longhouse");
+                }
+                for &denied in DENIED_HOME_DIRS {
+                    if first == denied {
+                        return Some(denied);
+                    }
+                }
+            }
+            if parts.len() >= 2 {
+                for &(a, b, rule) in DENIED_HOME_SUBDIRS {
+                    if parts[0] == a && parts[1] == b {
+                        return Some(rule);
+                    }
+                }
+                if parts.len() >= 3
+                    && parts[0] == ".local"
+                    && parts[1] == "share"
+                    && parts[2] == "keyrings"
+                {
+                    return Some(".local/share/keyrings");
+                }
+            }
+        }
+    }
+    // Check sensitive credential directories, provider logins, and filenames
+    // anywhere in the path (not only directly under $HOME). Keep `Library` and
+    // `.longhouse` scoped to $HOME above so `src/library/` and repos named
+    // `.longhouse` are not blocked.
+    let lower_parts = lower_normal_components(target);
+    for (idx, name) in lower_parts.iter().enumerate() {
+        for &denied in DENIED_HOME_DIRS {
+            if denied != ".longhouse" && name == denied {
+                return Some(denied);
+            }
+        }
+        if idx + 1 < lower_parts.len() {
+            let next = lower_parts[idx + 1].as_str();
+            for &(a, b, rule) in DENIED_HOME_EXACT_FILES {
+                if name == a && next == b {
+                    return Some(rule);
+                }
+            }
+        }
+        if let Some(rule) = match_denied_filename(name) {
+            return Some(rule);
+        }
+    }
+    None
 }
 
 fn should_compress_path(path: &str) -> bool {
@@ -185,82 +365,59 @@ pub(super) fn shared_http_client() -> Result<&'static reqwest::Client, String> {
     }
 }
 
-fn open(home: &Path, cwd: &Path, path: &str) -> Result<File, OpenError> {
-    let target = if let Some(rest) = path.strip_prefix("~/") {
-        home.join(rest)
+fn resolve_linked_target(home: &Path, cwd: &Path, path: &str) -> Result<PathBuf, OpenError> {
+    if let Some(rest) = path.strip_prefix("~/") {
+        Ok(home.join(rest))
+    } else if path == "~" {
+        Ok(home.to_path_buf())
+    } else if Path::new(path).is_absolute() {
+        Ok(PathBuf::from(path))
+    } else if !cwd.as_os_str().is_empty() && cwd.is_absolute() {
+        Ok(cwd.join(path))
     } else {
-        cwd.join(path)
-    };
-    let relative = target
-        .strip_prefix(home)
-        .map_err(|_| OpenError::PolicyRejected)?;
-    let project = cwd.strip_prefix(home).ok();
-    let in_project =
-        project.is_some_and(|p| p.components().next().is_some()) && target.starts_with(cwd);
-    let hatch_result = is_hatch_result_path(relative);
-    if !(relative.starts_with("Drop") || in_project || hatch_result) {
-        return Err(OpenError::PolicyRejected);
+        Err(OpenError::NotFound)
     }
-    if matches!(
-        target
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .as_str(),
-        "key"
-            | "pem"
-            | "p12"
-            | "pfx"
-            | "jks"
-            | "kdbx"
-            | "env"
-            | "keystore"
-            | "ppk"
-            | "gpg"
-            | "asc"
-            | "der"
-            | "p8"
-            | "tfstate"
-    ) {
-        return Err(OpenError::PolicyRejected);
+}
+
+fn open_target(
+    home: &Path,
+    cwd: &Path,
+    path: &str,
+    is_direct: bool,
+) -> Result<OpenedTarget, OpenError> {
+    let linked_target = resolve_linked_target(home, cwd, path)?;
+    let canon_home = std::fs::canonicalize(home).ok();
+    if let Some(rule) = check_denylist(&linked_target, home, canon_home.as_deref()) {
+        return Err(OpenError::SensitiveFile(rule));
     }
-    // Run all lexical policy checks before opening any directory descriptor so
-    // name rejections do not depend on whether parent directories exist.
+    let resolved = std::fs::canonicalize(&linked_target).map_err(|err| match err.kind() {
+        std::io::ErrorKind::NotFound => OpenError::NotFound,
+        std::io::ErrorKind::PermissionDenied => OpenError::PermissionDenied,
+        _ if err.raw_os_error() == Some(libc::ELOOP) => OpenError::UnsupportedType,
+        _ => OpenError::OpenFailed,
+    })?;
+    if let Some(rule) = check_denylist(&resolved, home, canon_home.as_deref()) {
+        return Err(OpenError::SensitiveFile(rule));
+    }
+
     let mut names: Vec<std::ffi::CString> = Vec::new();
-    for (idx, part) in relative.components().enumerate() {
-        let Component::Normal(name) = part else {
-            return Err(OpenError::PolicyRejected);
-        };
-        let name = name.to_str().ok_or(OpenError::PolicyRejected)?;
-        let lower = name.to_ascii_lowercase();
-        let allow_dot_local = hatch_result && idx == 0 && name == ".local";
-        if (name.starts_with('.') && !allow_dot_local)
-            || matches!(
-                lower.as_str(),
-                "library"
-                    | "appdata"
-                    | "id_rsa"
-                    | "id_ed25519"
-                    | "id_dsa"
-                    | "id_ecdsa"
-                    | "kubeconfig"
-                    | "env.production"
-            )
-            || lower.starts_with("id_rsa.")
-            || lower.starts_with("id_ed25519.")
-            || (lower.starts_with("id_") && lower.ends_with("_sk"))
-            || (lower.starts_with("service-account") && lower.ends_with(".json"))
-            || lower.contains(".tfstate.")
-            || ["credential", "secret", "token", "password", "private_key"]
-                .iter()
-                .any(|key| lower.contains(key))
-        {
-            return Err(OpenError::PolicyRejected);
+    for part in resolved.components() {
+        match part {
+            Component::RootDir => continue,
+            Component::Normal(name) => {
+                let s = name.to_str().ok_or(OpenError::OpenFailed)?;
+                names.push(std::ffi::CString::new(s).map_err(|_| OpenError::OpenFailed)?);
+            }
+            _ => return Err(OpenError::OpenFailed),
         }
-        names.push(std::ffi::CString::new(name).map_err(|_| OpenError::PolicyRejected)?);
     }
-    let mut file = File::open(home).map_err(|_| OpenError::OpenFailed)?;
+
+    // Walk the canonical path component-by-component with O_NOFOLLOW so a swap
+    // between canonicalize and open cannot redirect to a denied file.
+    let mut file = File::open("/").map_err(|err| match err.kind() {
+        std::io::ErrorKind::PermissionDenied => OpenError::PermissionDenied,
+        _ => OpenError::OpenFailed,
+    })?;
     let last_idx = names.len().saturating_sub(1);
     for (idx, name) in names.iter().enumerate() {
         let mut flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK;
@@ -273,24 +430,173 @@ fn open(home: &Path, cwd: &Path, path: &str) -> Result<File, OpenError> {
             let errno = std::io::Error::last_os_error().raw_os_error();
             return Err(match errno {
                 Some(libc::ENOENT | libc::ENOTDIR) => OpenError::NotFound,
-                Some(libc::ELOOP) => OpenError::PolicyRejected,
+                Some(libc::EACCES | libc::EPERM) => OpenError::PermissionDenied,
+                Some(libc::ELOOP) => OpenError::UnsupportedType,
                 _ => OpenError::OpenFailed,
             });
         }
         // SAFETY: openat returned a new owned descriptor.
         file = unsafe { File::from_raw_fd(fd) };
     }
+
     let meta = file.metadata().map_err(|_| OpenError::OpenFailed)?;
-    if !meta.is_file() {
-        return Err(OpenError::PolicyRejected);
+    if meta.is_file() {
+        if meta.len() > FILE_LIMIT {
+            return Err(OpenError::TooLarge);
+        }
+        return Ok(OpenedTarget::File(file, meta));
     }
-    if meta.nlink() != 1 {
-        return Err(OpenError::Hardlink);
+    if meta.is_dir() {
+        if !is_direct {
+            return Err(OpenError::NestedDirectory);
+        }
+        return Ok(OpenedTarget::Directory { file, resolved });
     }
-    if meta.len() > FILE_LIMIT {
-        return Err(OpenError::TooLarge);
+    Err(OpenError::UnsupportedType)
+}
+
+#[cfg(test)]
+fn open(home: &Path, cwd: &Path, path: &str) -> Result<File, OpenError> {
+    match open_target(home, cwd, path, true)? {
+        OpenedTarget::File(file, _) => Ok(file),
+        OpenedTarget::Directory { .. } => Err(OpenError::UnsupportedType),
     }
-    Ok(file)
+}
+
+struct DirGuard(*mut libc::DIR);
+
+impl Drop for DirGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: owned DIR* returned by fdopendir.
+            unsafe {
+                libc::closedir(self.0);
+            }
+        }
+    }
+}
+
+struct DirEntryItem {
+    name: String,
+    kind: &'static str,
+    size: Option<u64>,
+    previewable: bool,
+    blocked_reason: Option<&'static str>,
+}
+
+fn dir_entry_rank(item: &DirEntryItem) -> (u8, u8, String) {
+    let lower = item.name.to_ascii_lowercase();
+    let priority = if item.kind == "file" && lower == "index.html" {
+        0
+    } else if item.kind == "file" && lower == "readme.md" {
+        1
+    } else if item.kind == "dir" {
+        2
+    } else if item.kind == "file" {
+        3
+    } else {
+        4
+    };
+    (priority, 0, lower)
+}
+
+fn read_directory_listing(
+    dir_file: &File,
+    resolved: &Path,
+    home: &Path,
+) -> Result<(Vec<DirEntryItem>, bool), OpenError> {
+    let canon_home = std::fs::canonicalize(home).ok();
+    // SAFETY: dup clones the already-opened directory fd so fdopendir owns its
+    // own descriptor and DirGuard::drop closes it without affecting dir_file.
+    let dup_fd = unsafe { libc::dup(dir_file.as_raw_fd()) };
+    if dup_fd < 0 {
+        return Err(OpenError::OpenFailed);
+    }
+    let dir_ptr = unsafe { libc::fdopendir(dup_fd) };
+    if dir_ptr.is_null() {
+        unsafe { libc::close(dup_fd) };
+        return Err(OpenError::OpenFailed);
+    }
+    let _guard = DirGuard(dir_ptr);
+
+    let mut entries = Vec::new();
+    let mut scanned = 0usize;
+    let mut truncated = false;
+    loop {
+        // SAFETY: dir_ptr is a live DIR* owned exclusively by this call.
+        let ent = unsafe { libc::readdir(dir_ptr) };
+        if ent.is_null() {
+            break;
+        }
+        scanned += 1;
+        if scanned > MAX_DIR_SCAN {
+            truncated = true;
+            break;
+        }
+        let c_name = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
+        let Ok(name) = c_name.to_str() else {
+            continue;
+        };
+        if name == "." || name == ".." {
+            continue;
+        }
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        let rc = unsafe {
+            libc::fstatat(
+                dir_file.as_raw_fd(),
+                c_name.as_ptr(),
+                &mut st,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if rc != 0 {
+            continue;
+        }
+        let mode = st.st_mode & libc::S_IFMT;
+        let (kind, size) = match mode {
+            libc::S_IFREG => ("file", Some(st.st_size.max(0) as u64)),
+            libc::S_IFDIR => ("dir", None),
+            libc::S_IFLNK => {
+                let mut target_st: libc::stat = unsafe { std::mem::zeroed() };
+                let trc = unsafe {
+                    libc::fstatat(dir_file.as_raw_fd(), c_name.as_ptr(), &mut target_st, 0)
+                };
+                if trc != 0 {
+                    ("other", None)
+                } else {
+                    match target_st.st_mode & libc::S_IFMT {
+                        libc::S_IFREG => ("file", Some(target_st.st_size.max(0) as u64)),
+                        libc::S_IFDIR => ("dir", None),
+                        _ => ("other", None),
+                    }
+                }
+            }
+            _ => ("other", None),
+        };
+        let entry_path = resolved.join(name);
+        let mut blocked_reason = check_denylist(&entry_path, home, canon_home.as_deref());
+        if blocked_reason.is_none() && mode == libc::S_IFLNK {
+            if let Ok(target) = std::fs::canonicalize(&entry_path) {
+                blocked_reason = check_denylist(&target, home, canon_home.as_deref());
+            }
+        }
+        let previewable =
+            kind == "file" && blocked_reason.is_none() && size.is_some_and(|s| s <= FILE_LIMIT);
+        entries.push(DirEntryItem {
+            name: name.to_owned(),
+            kind,
+            size,
+            previewable,
+            blocked_reason,
+        });
+    }
+
+    entries.sort_by_key(dir_entry_rank);
+    if entries.len() > MAX_DIR_ENTRIES {
+        entries.truncate(MAX_DIR_ENTRIES);
+        truncated = true;
+    }
+    Ok((entries, truncated))
 }
 
 fn verify_unchanged(file: &File, stamp: FileStamp) -> bool {
@@ -346,6 +652,14 @@ fn command_error_msg(command_id: &str, code: &str, message: &str) -> Message {
             .to_string()
             .into(),
     )
+}
+
+fn command_error_with_rule(command_id: &str, code: &str, message: &str, rule: &str) -> Message {
+    let mut val = super::command_error(command_id, code, message);
+    if let Some(obj) = val.get_mut("error").and_then(|v| v.as_object_mut()) {
+        obj.insert("rule".to_owned(), json!(rule));
+    }
+    Message::Text(val.to_string().into())
 }
 
 pub(super) struct UploadJob {
@@ -777,46 +1091,103 @@ fn prepare_file_stream_with_home(
             None,
         );
     };
-    let Some(cwd) = crate::state::preview_links::authorized_cwd(&conn, home, session, path) else {
+    let Some(auth) = crate::state::preview_links::authorize_path(&conn, home, session, path) else {
         tracing::info!(
             session_id = %session,
+            path = %path,
             outcome = "rejected",
-            reason = OpenError::NotAuthorized.reason(),
+            reason = OpenError::NotLinked.reason(),
             "Session file preview"
         );
         return (
-            command_error_msg(raw_cid, "unavailable", "File unavailable"),
+            command_error_msg(raw_cid, "not_linked", "Path not linked in session"),
             None,
         );
     };
-    let file = match open(home, Path::new(&cwd), path) {
-        Ok(file) => file,
+    let (file, meta) = match open_target(home, Path::new(auth.cwd()), path, auth.is_direct()) {
+        Ok(OpenedTarget::File(file, meta)) => (file, meta),
+        Ok(OpenedTarget::Directory {
+            file: dir_file,
+            resolved,
+        }) => {
+            return match read_directory_listing(&dir_file, &resolved, home) {
+                Ok((entries, truncated)) => {
+                    let display_path = path.trim_end_matches('/');
+                    let display_path = if display_path.is_empty() && path.starts_with('/') {
+                        "/"
+                    } else {
+                        display_path
+                    };
+                    let json_entries: Vec<serde_json::Value> = entries
+                        .into_iter()
+                        .map(|e| {
+                            let mut obj = json!({
+                                "name": e.name,
+                                "kind": e.kind,
+                                "previewable": e.previewable,
+                            });
+                            if let Some(size) = e.size {
+                                obj["size"] = json!(size);
+                            }
+                            if let Some(reason) = e.blocked_reason {
+                                obj["blocked_reason"] = json!(reason);
+                            }
+                            obj
+                        })
+                        .collect();
+                    tracing::info!(
+                        session_id = %session,
+                        path = %display_path,
+                        outcome = "directory",
+                        entries = json_entries.len(),
+                        truncated,
+                        elapsed_ms = started_at.elapsed().as_millis() as u64,
+                        "Session file preview"
+                    );
+                    let reply = json!({
+                        "type": "command_result",
+                        "command_id": raw_cid,
+                        "ok": true,
+                        "result": {
+                            "mode": "directory",
+                            "path": display_path,
+                            "entries": json_entries,
+                            "truncated": truncated,
+                        },
+                    });
+                    (Message::Text(reply.to_string().into()), None)
+                }
+                Err(err) => {
+                    tracing::info!(
+                        session_id = %session,
+                        path = %path,
+                        outcome = "rejected",
+                        reason = err.reason(),
+                        "Session file preview"
+                    );
+                    (
+                        command_error_msg(raw_cid, err.reason(), "Directory unavailable"),
+                        None,
+                    )
+                }
+            };
+        }
         Err(err) => {
             tracing::info!(
                 session_id = %session,
+                path = %path,
                 outcome = "rejected",
                 reason = err.reason(),
+                rule = err.rule().unwrap_or(""),
                 "Session file preview"
             );
-            let code = match err {
-                OpenError::TooLarge => "too_large",
-                OpenError::PolicyRejected | OpenError::Hardlink => "policy_rejected",
-                _ => "unavailable",
+            let msg = if let Some(rule) = err.rule() {
+                command_error_with_rule(raw_cid, err.reason(), "Sensitive file blocked", rule)
+            } else {
+                command_error_msg(raw_cid, err.reason(), "File unavailable")
             };
-            return (command_error_msg(raw_cid, code, "File unavailable"), None);
+            return (msg, None);
         }
-    };
-    let Ok(meta) = file.metadata() else {
-        tracing::info!(
-            session_id = %session,
-            outcome = "rejected",
-            reason = "stat_failed",
-            "Session file preview"
-        );
-        return (
-            command_error_msg(raw_cid, "unavailable", "File unavailable"),
-            None,
-        );
     };
     let Some(stamp) = FileStamp::from_meta(&meta) else {
         tracing::info!(
@@ -938,7 +1309,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preview_scope() {
+    fn preview_policy_denylist_and_symlinks_and_hardlinks() {
         fn read(home: &Path, cwd: &Path, path: &str) -> Result<Vec<u8>, OpenError> {
             use std::io::Read;
             let mut bytes = Vec::new();
@@ -949,52 +1320,168 @@ mod tests {
         let home = dir.path();
         let cwd = home.join("git/demo");
         std::fs::create_dir_all(&cwd).unwrap();
-        std::fs::create_dir(home.join("Drop")).unwrap();
-        std::fs::write(home.join("Drop/example.png"), b"image").unwrap();
+        std::fs::create_dir_all(home.join("git/blog/my-post")).unwrap();
+        std::fs::write(home.join("git/blog/my-post/index.html"), b"<h1>hi</h1>").unwrap();
+        std::fs::write(home.join("git/blog/my-post/meta.json"), b"{}").unwrap();
+        std::fs::create_dir_all(cwd.join("src/library")).unwrap();
+        std::fs::write(cwd.join("src/library/mod.rs"), b"pub fn ok() {}").unwrap();
+        std::fs::write(cwd.join("tokenizer.py"), b"tok").unwrap();
+        std::fs::write(cwd.join("design-tokens.css"), b":root{}").unwrap();
+        std::fs::write(cwd.join(".env.example"), b"FOO=").unwrap();
+        std::fs::write(cwd.join("id_ed25519.pub"), b"ssh-ed25519 AAA").unwrap();
+        std::fs::write(cwd.join("notes.asc"), b"pgp").unwrap();
         std::fs::write(cwd.join("demo.md"), b"ok").unwrap();
-        assert_eq!(read(home, &cwd, "demo.md").unwrap(), b"ok");
-        assert_eq!(read(home, &cwd, "~/Drop/example.png").unwrap(), b"image");
-        std::os::unix::fs::symlink(home.join("Drop"), cwd.join("escape")).unwrap();
-        for name in [
-            "escape/example.png",
-            "../../Drop/example.png",
-            "/etc/passwd",
-            "../demo/demo.md",
-        ] {
-            assert!(read(home, &cwd, name).is_err());
-        }
-        std::fs::write(home.join("outside.md"), b"no").unwrap();
-        std::fs::hard_link(home.join("outside.md"), cwd.join("alias.md")).unwrap();
+
+        // Cross-repo from $HOME cwd is allowed when linked.
         assert_eq!(
-            read(home, &cwd, "alias.md").unwrap_err(),
-            OpenError::Hardlink
+            read(
+                home,
+                home,
+                home.join("git/blog/my-post/index.html").to_str().unwrap()
+            )
+            .unwrap(),
+            b"<h1>hi</h1>"
         );
-        assert!(read(home, &cwd, home.join("outside.md").to_str().unwrap()).is_err());
-        let other = home.join("Code/demo");
-        std::fs::create_dir_all(&other).unwrap();
-        for name in ["report.pptx", "page.html", "model.unknown", "Makefile"] {
-            std::fs::write(other.join(name), b"ok").unwrap();
-            assert!(open(home, &other, name).is_ok());
-            assert!(open(home, home, other.join(name).to_str().unwrap()).is_err());
+        // Former false positives are now allowed.
+        for name in [
+            "src/library/mod.rs",
+            "tokenizer.py",
+            "design-tokens.css",
+            ".env.example",
+            "id_ed25519.pub",
+            "notes.asc",
+            "demo.md",
+        ] {
+            assert!(open(home, &cwd, name).is_ok(), "should allow {name}");
         }
+        // Hardlinks are allowed (no nlink == 1 restriction).
+        std::fs::write(home.join("shared.md"), b"hardlink-ok").unwrap();
+        std::fs::hard_link(home.join("shared.md"), cwd.join("alias.md")).unwrap();
+        assert_eq!(read(home, &cwd, "alias.md").unwrap(), b"hardlink-ok");
+
+        // Symlink to a harmless file resolves and opens.
+        std::os::unix::fs::symlink(
+            home.join("git/blog/my-post/index.html"),
+            cwd.join("linked.html"),
+        )
+        .unwrap();
+        assert_eq!(read(home, &cwd, "linked.html").unwrap(), b"<h1>hi</h1>");
+
+        // Symlink to a sensitive file is rejected after canonicalization.
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::write(home.join(".ssh/id_ed25519"), b"SECRET").unwrap();
+        std::os::unix::fs::symlink(home.join(".ssh/id_ed25519"), cwd.join("innocent.txt")).unwrap();
+        assert_eq!(
+            open(home, &cwd, "innocent.txt").unwrap_err(),
+            OpenError::SensitiveFile(".ssh")
+        );
+
+        // Dotfile traversal via `..` into `.ssh` is caught by `.ssh` directory rule.
+        assert_eq!(
+            open(home, &cwd, "../../.ssh/id_ed25519").unwrap_err(),
+            OpenError::SensitiveFile(".ssh")
+        );
+        std::fs::write(home.join(".ssh/config"), b"Host *").unwrap();
+        assert_eq!(
+            open(home, &cwd, "../../.ssh/config").unwrap_err(),
+            OpenError::SensitiveFile(".ssh")
+        );
+
+        // ~/Library is blocked, src/library is not.
+        std::fs::create_dir_all(home.join("Library/Keychains")).unwrap();
+        std::fs::write(home.join("Library/Keychains/login.db"), b"secret").unwrap();
+        assert_eq!(
+            open(home, &cwd, "~/Library/Keychains/login.db").unwrap_err(),
+            OpenError::SensitiveFile("~/Library")
+        );
+
+        // Case-insensitive home & system checks (macOS APFS).
+        assert_eq!(
+            open(home, &cwd, "~/.SSH/config").unwrap_err(),
+            OpenError::SensitiveFile(".ssh")
+        );
+        // Project-local credential dirs & provider logins are blocked anywhere.
+        std::fs::create_dir_all(cwd.join(".aws")).unwrap();
+        std::fs::write(cwd.join(".aws/credentials"), b"secret").unwrap();
+        assert_eq!(
+            open(home, &cwd, ".aws/credentials").unwrap_err(),
+            OpenError::SensitiveFile(".aws")
+        );
+        std::fs::create_dir_all(cwd.join(".codex")).unwrap();
+        std::fs::write(cwd.join(".codex/auth.json"), b"{}").unwrap();
+        assert_eq!(
+            open(home, &cwd, ".codex/auth.json").unwrap_err(),
+            OpenError::SensitiveFile("~/.codex/auth.json")
+        );
+        // Directory opened directly succeeds via open_target, rejected for ParentDir.
+        assert!(matches!(
+            open_target(
+                home,
+                home,
+                home.join("git/blog/my-post").to_str().unwrap(),
+                true
+            ),
+            Ok(OpenedTarget::Directory { .. })
+        ));
+        assert_eq!(
+            open_target(
+                home,
+                home,
+                home.join("git/blog/my-post").to_str().unwrap(),
+                false
+            )
+            .err()
+            .unwrap(),
+            OpenError::NestedDirectory
+        );
+
+        // File size cap still applies.
         File::create(cwd.join("huge"))
             .unwrap()
             .set_len(FILE_LIMIT + 1)
             .unwrap();
         assert_eq!(open(home, &cwd, "huge").unwrap_err(), OpenError::TooLarge);
-        for name in [
-            ".env.txt",
-            "credentials.txt",
-            "private.pem",
-            "id_rsa",
-            "bundle.p12",
+
+        // Denied filenames / extensions / provider logins / system paths.
+        for (rel, expected_rule) in [
+            (".env", ".env"),
+            (".env.local", ".env.*"),
+            ("env.production", "env.production"),
+            ("private.pem", "*.pem"),
+            ("id_rsa", "id_rsa"),
+            ("bundle.p12", "*.p12"),
+            ("service-account-prod.json", "service-account*.json"),
+            ("terraform.tfstate", "*.tfstate"),
+            ("terraform.tfstate.backup", "*.tfstate.*"),
+            ("AuthKey_ABC123.p8", "*.p8"),
+            ("kubeconfig", "kubeconfig"),
+            ("id_ed25519_sk", "SSH private key"),
+            (".netrc", ".netrc"),
+            (".npmrc", ".npmrc"),
         ] {
-            std::fs::write(cwd.join(name), b"no").unwrap();
+            std::fs::write(cwd.join(rel), b"no").unwrap();
             assert_eq!(
-                open(home, &cwd, name).unwrap_err(),
-                OpenError::PolicyRejected
+                open(home, &cwd, rel).unwrap_err(),
+                OpenError::SensitiveFile(expected_rule),
+                "{rel}"
             );
         }
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        std::fs::write(home.join(".codex/auth.json"), b"{}").unwrap();
+        assert_eq!(
+            open(home, &cwd, "~/.codex/auth.json").unwrap_err(),
+            OpenError::SensitiveFile("~/.codex/auth.json")
+        );
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::write(home.join(".claude/.credentials.json"), b"{}").unwrap();
+        assert_eq!(
+            open(home, &cwd, "~/.claude/.credentials.json").unwrap_err(),
+            OpenError::SensitiveFile("~/.claude/.credentials.json")
+        );
+        assert_eq!(
+            open(home, &cwd, "/proc/self/environ").unwrap_err(),
+            OpenError::SensitiveFile("/proc")
+        );
         assert_eq!(
             open(home, &cwd, "missing.txt").unwrap_err(),
             OpenError::NotFound
@@ -1041,55 +1528,45 @@ mod tests {
     }
 
     #[test]
-    fn hatch_result_allowlist_and_sensitive_names() {
+    fn directory_listing_sorts_marks_denied_and_allows_direct_children() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
-        let cwd = home.join("git/demo");
-        std::fs::create_dir_all(&cwd).unwrap();
-        let run_dir = home.join(".local/state/hatch/runs/hatch_20261219T000000Z_abc123");
-        std::fs::create_dir_all(&run_dir).unwrap();
-        std::fs::write(run_dir.join("result.txt"), b"review ok").unwrap();
-        std::fs::write(run_dir.join("request.txt"), b"no").unwrap();
-        std::fs::write(run_dir.join("stdout.jsonl"), b"no").unwrap();
-        let nested = run_dir.join("sub");
-        std::fs::create_dir_all(&nested).unwrap();
-        std::fs::write(nested.join("result.txt"), b"no").unwrap();
+        let post_dir = home.join("git/drose_io/content/blog/my-post");
+        std::fs::create_dir_all(post_dir.join("assets")).unwrap();
+        std::fs::write(post_dir.join("meta.json"), b"{}").unwrap();
+        std::fs::write(post_dir.join("index.html"), b"<h1>hello</h1>").unwrap();
+        std::fs::write(post_dir.join("README.md"), b"# post").unwrap();
+        std::fs::write(post_dir.join(".env"), b"KEY=1").unwrap();
+        std::fs::write(post_dir.join("alpha.txt"), b"a").unwrap();
 
-        let ok_path = run_dir.join("result.txt");
-        assert!(open(home, &cwd, ok_path.to_str().unwrap()).is_ok());
+        let (dir_file, resolved) =
+            match open_target(home, home, post_dir.to_str().unwrap(), true).unwrap() {
+                OpenedTarget::Directory { file, resolved } => (file, resolved),
+                _ => panic!("expected directory"),
+            };
+        let (entries, truncated) = read_directory_listing(&dir_file, &resolved, home).unwrap();
+        assert!(!truncated);
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(
-            open(home, &cwd, run_dir.join("request.txt").to_str().unwrap()).unwrap_err(),
-            OpenError::PolicyRejected
+            names,
+            vec![
+                "index.html",
+                "README.md",
+                "assets",
+                ".env",
+                "alpha.txt",
+                "meta.json"
+            ]
         );
-        assert_eq!(
-            open(home, &cwd, run_dir.join("stdout.jsonl").to_str().unwrap()).unwrap_err(),
-            OpenError::PolicyRejected
-        );
-        assert_eq!(
-            open(home, &cwd, nested.join("result.txt").to_str().unwrap()).unwrap_err(),
-            OpenError::PolicyRejected
-        );
-        std::fs::write(home.join(".local/other.txt"), b"no").unwrap();
-        assert_eq!(
-            open(home, &cwd, home.join(".local/other.txt").to_str().unwrap()).unwrap_err(),
-            OpenError::PolicyRejected
-        );
-        for name in [
-            "service-account-prod.json",
-            "terraform.tfstate",
-            "terraform.tfstate.backup",
-            "AuthKey_ABC123.p8",
-            "kubeconfig",
-            "id_ed25519_sk",
-            "env.production",
-        ] {
-            std::fs::write(cwd.join(name), b"no").unwrap();
-            assert_eq!(
-                open(home, &cwd, name).unwrap_err(),
-                OpenError::PolicyRejected,
-                "{name}"
-            );
-        }
+        let env_entry = entries.iter().find(|e| e.name == ".env").unwrap();
+        assert!(!env_entry.previewable);
+        assert_eq!(env_entry.blocked_reason, Some(".env"));
+        let assets_entry = entries.iter().find(|e| e.name == "assets").unwrap();
+        assert_eq!(assets_entry.kind, "dir");
+        assert!(!assets_entry.previewable);
+        let html_entry = entries.iter().find(|e| e.name == "index.html").unwrap();
+        assert!(html_entry.previewable);
+        assert_eq!(html_entry.size, Some(14));
     }
 
     #[test]

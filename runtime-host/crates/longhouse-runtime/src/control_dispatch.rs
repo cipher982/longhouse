@@ -49,7 +49,7 @@ use crate::agent_auth::{
     AgentAuthError,
 };
 use crate::http_util::json_err;
-use crate::routes_auth::{authenticate_user, AuthenticatedCaller};
+use crate::routes_auth::{authenticate_user, refuse_device_credential, AuthenticatedCaller};
 use crate::AppState;
 
 // ---------------------------------------------------------------------------
@@ -1407,15 +1407,11 @@ pub enum PreviewPathError {
     Empty,
     TooLong,
     ControlChars,
-    Traversal,
 }
 
 impl PreviewPathError {
     pub fn code(self) -> &'static str {
-        match self {
-            Self::Traversal => "not_previewable",
-            Self::Empty | Self::TooLong | Self::ControlChars => "invalid_path",
-        }
+        "invalid_path"
     }
 
     pub fn message(self) -> &'static str {
@@ -1423,13 +1419,13 @@ impl PreviewPathError {
             Self::Empty => "path must not be empty",
             Self::TooLong => "path exceeds 4096 byte limit",
             Self::ControlChars => "path contains disallowed control characters",
-            Self::Traversal => "Paths containing '..' cannot be previewed.",
         }
     }
 }
 
-/// Rejects empty paths, oversized paths (> 4096 bytes), NUL / control characters, and
-/// parent-directory traversal segments (`..`).
+/// Rejects empty paths, oversized paths (> 4096 bytes), and NUL / control characters.
+/// Parent-directory segments (`..`) are resolved and checked on the engine after
+/// link authorization and canonicalization.
 pub fn validate_preview_file_path(raw: &str) -> Result<String, PreviewPathError> {
     if raw.is_empty() || raw.trim().is_empty() {
         return Err(PreviewPathError::Empty);
@@ -1439,11 +1435,6 @@ pub fn validate_preview_file_path(raw: &str) -> Result<String, PreviewPathError>
     }
     if raw.bytes().any(|b| b == 0 || b < 0x20 || b == 0x7f) {
         return Err(PreviewPathError::ControlChars);
-    }
-    for segment in raw.split(['/', '\\']) {
-        if segment == ".." {
-            return Err(PreviewPathError::Traversal);
-        }
     }
     Ok(raw.to_string())
 }
@@ -2887,6 +2878,9 @@ pub async fn preview_session_file_handler(
         Ok(c) => c,
         Err(resp) => return resp,
     };
+    if let Err(resp) = refuse_device_credential(&caller, "preview files") {
+        return resp;
+    }
     let parsed_sid = match Uuid::parse_str(session_id.trim()) {
         Ok(u) => u.hyphenated().to_string(),
         Err(_) => {
@@ -2975,6 +2969,13 @@ pub async fn preview_session_file_handler(
             "This file is unavailable on the session machine.",
         );
     };
+    let machine_name = snapshot
+        .pointer("/facts/catalog/machine_name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| device_id.clone());
     if let Err(resp) = caller
         .machine_scope()
         .allow(Some(&device_id), "preview files")
@@ -3046,44 +3047,139 @@ pub async fn preview_session_file_handler(
                     .pointer("/error/code")
                     .and_then(Value::as_str)
                     .unwrap_or("unavailable");
+                let rule = val
+                    .pointer("/error/rule")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
                 tracing::info!(
                     session_id = %parsed_sid,
                     device_id = %device_id,
                     engine_code = code,
+                    rule = rule.unwrap_or(""),
                     "Preview open rejected"
                 );
-                return match code {
-                    "unsupported_command" => preview_err(
+                let (status, out_code, message) = match code {
+                    "unsupported_command" => (
                         StatusCode::FAILED_DEPENDENCY,
                         "engine_upgrade_required",
-                        "Update Longhouse on that machine to preview files.",
+                        format!("Update Longhouse on {machine_name} to preview files."),
                     ),
-                    "busy" => preview_err(
+                    "busy" => (
                         StatusCode::TOO_MANY_REQUESTS,
                         "transfer_busy",
-                        "Too many file transfers are running on that machine.",
+                        format!("Too many file transfers are running on {machine_name}."),
                     ),
-                    "too_large" => preview_err(
+                    "too_large" => (
                         StatusCode::PAYLOAD_TOO_LARGE,
                         "file_too_large",
-                        "This file exceeds the 256 MiB preview limit.",
+                        "This file exceeds the 256 MiB preview limit.".to_owned(),
                     ),
-                    "policy_rejected" => preview_err(
+                    "not_linked" => (
+                        StatusCode::FORBIDDEN,
+                        "not_linked",
+                        "This session's agent hasn't linked this file, or the link hasn't synced yet.".to_owned(),
+                    ),
+                    "nested_directory" => (
+                        StatusCode::FORBIDDEN,
+                        "nested_directory",
+                        "Only directly linked folders can be opened.".to_owned(),
+                    ),
+                    "not_found" => (
+                        StatusCode::NOT_FOUND,
+                        "not_found",
+                        format!("No file at this path on {machine_name}. It may have moved."),
+                    ),
+                    "sensitive_file" => (
+                        StatusCode::FORBIDDEN,
+                        "sensitive_file",
+                        if let Some(rule) = rule {
+                            format!("Longhouse doesn't send credential files to the browser (matched `{rule}`). Open it on {machine_name}.")
+                        } else {
+                            format!("Longhouse doesn't send credential files to the browser. Open it on {machine_name}.")
+                        },
+                    ),
+                    "permission_denied" => (
+                        StatusCode::FORBIDDEN,
+                        "permission_denied",
+                        format!("Longhouse can't read this file on {machine_name}."),
+                    ),
+                    "unsupported_type" => (
+                        StatusCode::FORBIDDEN,
+                        "unsupported_type",
+                        "This is a socket, device or pipe, not a file.".to_owned(),
+                    ),
+                    "open_failed" => (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "open_failed",
+                        format!("Couldn't open this file on {machine_name}."),
+                    ),
+                    "invalid_command" => (
+                        StatusCode::BAD_GATEWAY,
+                        "transfer_failed",
+                        format!("The source machine rejected the preview request on {machine_name}."),
+                    ),
+                    "policy_rejected" => (
                         StatusCode::FORBIDDEN,
                         "not_previewable",
-                        "This file cannot be previewed because it is outside allowed folders, hidden, a hardlink, or restricted by policy.",
+                        format!("This file cannot be previewed on {machine_name} due to engine policy. Update Longhouse on {machine_name}."),
                     ),
-                    "changed" => preview_err(
+                    "changed" => (
                         StatusCode::CONFLICT,
                         "file_changed",
-                        "The file changed while it was being read. Try again.",
+                        "The file changed while it was being read. Try again.".to_owned(),
                     ),
-                    _ => preview_err(
+                    _ => (
                         StatusCode::NOT_FOUND,
                         "file_unavailable",
-                        "This file is unavailable on the session machine.",
+                        format!("This file is unavailable on {machine_name}."),
                     ),
                 };
+                let mut detail = json!({
+                    "code": out_code,
+                    "message": message,
+                    "machine": machine_name,
+                });
+                if let Some(rule) = rule {
+                    detail["rule"] = json!(rule);
+                }
+                return json_err(status, detail);
+            }
+            if val.pointer("/result/mode").and_then(Value::as_str) == Some("directory") {
+                ticket_guard.completed = true;
+                drop(ticket_guard);
+                let dir_path = val
+                    .pointer("/result/path")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&clean_path);
+                let entries = val
+                    .pointer("/result/entries")
+                    .cloned()
+                    .unwrap_or_else(|| json!([]));
+                let truncated = val
+                    .pointer("/result/truncated")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let mut resp = (
+                    StatusCode::OK,
+                    axum::Json(json!({
+                        "kind": "directory",
+                        "path": dir_path,
+                        "machine": machine_name,
+                        "entries": entries,
+                        "truncated": truncated,
+                    })),
+                )
+                    .into_response();
+                resp.headers_mut().insert(
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static("private, no-store"),
+                );
+                resp.headers_mut().insert(
+                    HeaderName::from_static("x-content-type-options"),
+                    HeaderValue::from_static("nosniff"),
+                );
+                return resp;
             }
             let Some(expected_size) = val.pointer("/result/size").and_then(Value::as_u64) else {
                 return preview_err(
@@ -5322,10 +5418,9 @@ pub(crate) mod tests {
         assert!(validate_preview_file_path("/tmp/foo\nbar").is_err());
         assert!(validate_preview_file_path("/tmp/foo\rbar").is_err());
 
-        // Traversal segments
-        assert!(validate_preview_file_path("/tmp/../etc/passwd").is_err());
-        assert!(validate_preview_file_path("../secret").is_err());
-        assert!(validate_preview_file_path("a\\..\\b").is_err());
+        // Parent-directory segments pass through here; engine authorizes by link and canonicalizes.
+        assert!(validate_preview_file_path("/tmp/../etc/passwd").is_ok());
+        assert!(validate_preview_file_path("../secret").is_ok());
         // Legitimate filenames containing double dots are fine
         assert!(validate_preview_file_path("/tmp/foo..bar.txt").is_ok());
 
@@ -5602,7 +5697,7 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::CONFLICT);
 
-        // 7. POST /api/timeline/sessions/{id}/preview-file traversal -> 422
+        // 7. POST /api/timeline/sessions/{id}/preview-file empty path -> 422
         let resp = app
             .clone()
             .oneshot(
@@ -5611,7 +5706,7 @@ pub(crate) mod tests {
                     .uri("/api/timeline/sessions/11111111-1111-4111-8111-111111111111/preview-file")
                     .header("content-type", "application/json")
                     .body(Body::from(
-                        json!({"path": "/tmp/../etc/passwd"}).to_string(),
+                        json!({"path": "   "}).to_string(),
                     ))
                     .unwrap(),
             )
@@ -6397,7 +6492,7 @@ pub(crate) mod tests {
         }
         assert_eq!(state.console_dispatcher.preview_streams.len(), 1);
 
-        // Right owner + matching device succeeds!
+        // Right owner + matching device succeeds on segment PUT...
         let resp = app
             .clone()
             .oneshot(
@@ -6412,6 +6507,28 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(state.console_dispatcher.preview_streams.len(), 0);
+
+        // ...but device tokens cannot call POST /api/timeline/sessions/{id}/preview-file.
+        let sid = Uuid::new_v4().hyphenated().to_string();
+        let resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method(Method::POST)
+                    .uri(format!("/api/timeline/sessions/{sid}/preview-file"))
+                    .header("authorization", format!("Bearer {token_right}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({"path": "~/Drop/a.txt"}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        let body = axum::body::to_bytes(resp.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let err_json: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(err_json["detail"]["code"], "device_token_not_allowed");
 
         drop(app);
         drop(state);
@@ -6792,22 +6909,42 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(r_plain.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
 
-        // 6. Traversal segment '..' -> 422 structured not_previewable.
-        let r_dotdot = http
-            .post(&preview_url)
-            .header("content-type", "application/json; charset=utf-8")
-            .body(r#"{"path":"~/Drop/../.ssh/id_ed25519"}"#)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r_dotdot.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        let dotdot_json: Value = r_dotdot.json().await.unwrap();
-        assert_eq!(dotdot_json["detail"]["code"], "not_previewable");
-
-        // 7. Engine policy_rejected -> 403 not_previewable, changed -> 409 file_changed.
-        for (engine_code, expected_status, expected_code) in [
-            ("policy_rejected", StatusCode::FORBIDDEN, "not_previewable"),
-            ("changed", StatusCode::CONFLICT, "file_changed"),
+        // 6. Specific engine error codes + directory listing response.
+        for (engine_code, rule, expected_status, expected_code) in [
+            ("not_linked", None, StatusCode::FORBIDDEN, "not_linked"),
+            (
+                "nested_directory",
+                None,
+                StatusCode::FORBIDDEN,
+                "nested_directory",
+            ),
+            ("not_found", None, StatusCode::NOT_FOUND, "not_found"),
+            (
+                "sensitive_file",
+                Some(".env"),
+                StatusCode::FORBIDDEN,
+                "sensitive_file",
+            ),
+            (
+                "permission_denied",
+                None,
+                StatusCode::FORBIDDEN,
+                "permission_denied",
+            ),
+            (
+                "unsupported_type",
+                None,
+                StatusCode::FORBIDDEN,
+                "unsupported_type",
+            ),
+            (
+                "open_failed",
+                None,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "open_failed",
+            ),
+            ("policy_rejected", None, StatusCode::FORBIDDEN, "not_previewable"),
+            ("changed", None, StatusCode::CONFLICT, "file_changed"),
         ] {
             let post = tokio::spawn({
                 let http = http.clone();
@@ -6832,12 +6969,16 @@ pub(crate) mod tests {
                     _ => continue,
                 }
             };
+            let mut err_obj = json!({ "code": engine_code, "message": engine_code });
+            if let Some(r) = rule {
+                err_obj["rule"] = json!(r);
+            }
             ws.send(WsMsg::Text(
                 json!({
                     "type": "command_result",
                     "command_id": frame["command_id"],
                     "ok": false,
-                    "error": { "code": engine_code, "message": engine_code },
+                    "error": err_obj,
                 })
                 .to_string()
                 .into(),
@@ -6848,7 +6989,64 @@ pub(crate) mod tests {
             assert_eq!(resp.status(), expected_status);
             let err_json: Value = resp.json().await.unwrap();
             assert_eq!(err_json["detail"]["code"], expected_code);
+            if let Some(r) = rule {
+                assert_eq!(err_json["detail"]["rule"], r);
+                assert!(err_json["detail"]["message"].as_str().unwrap().contains(r));
+            }
         }
+
+        // 7. Directory listing JSON response.
+        let post = tokio::spawn({
+            let http = http.clone();
+            let preview_url = preview_url.clone();
+            async move {
+                http.post(&preview_url)
+                    .header("content-type", "application/json; charset=utf-8")
+                    .json(&json!({"path": "/tmp/blog/post"}))
+                    .send()
+                    .await
+                    .unwrap()
+            }
+        });
+        let frame: Value = loop {
+            match ws.next().await.unwrap().unwrap() {
+                WsMsg::Text(txt) => {
+                    let v: Value = serde_json::from_str(&txt).unwrap();
+                    if v["type"] == "command" {
+                        break v;
+                    }
+                }
+                _ => continue,
+            }
+        };
+        ws.send(WsMsg::Text(
+            json!({
+                "type": "command_result",
+                "command_id": frame["command_id"],
+                "ok": true,
+                "result": {
+                    "mode": "directory",
+                    "path": "/tmp/blog/post",
+                    "entries": [
+                        { "name": "index.html", "kind": "file", "size": 123, "previewable": true }
+                    ],
+                    "truncated": false,
+                },
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        let dir_resp = post.await.unwrap();
+        assert_eq!(dir_resp.status(), StatusCode::OK);
+        assert_eq!(
+            dir_resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/json"
+        );
+        let dir_json: Value = dir_resp.json().await.unwrap();
+        assert_eq!(dir_json["kind"], "directory");
+        assert_eq!(dir_json["entries"][0]["name"], "index.html");
 
         server_handle.abort();
         drop(app);

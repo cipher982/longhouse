@@ -29612,9 +29612,70 @@
         "responses": {
           "200": {
             "content": {
-              "application/octet-stream": {}
+              "application/octet-stream": {},
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "entries": {
+                      "items": {
+                        "properties": {
+                          "blocked_reason": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "enum": [
+                              "file",
+                              "dir",
+                              "other"
+                            ],
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "previewable": {
+                            "type": "boolean"
+                          },
+                          "size": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "kind",
+                          "previewable"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "kind": {
+                      "enum": [
+                        "directory"
+                      ],
+                      "type": "string"
+                    },
+                    "machine": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "truncated": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "path",
+                    "entries",
+                    "truncated"
+                  ],
+                  "type": "object"
+                }
+              }
             },
-            "description": "Successful Response"
+            "description": "Successful Response (binary file stream or one-level directory listing)"
           },
           "403": {
             "content": {
