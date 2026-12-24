@@ -3,7 +3,7 @@ import { Fragment, useId, useMemo, useRef, useState, type ReactNode } from "reac
 import { Link, useInRouterContext } from "react-router";
 import type { SessionStateFacts } from "@/shared/api/agents";
 import { useDismiss } from "@/shared/hooks/useDismiss";
-import { delegationEvidenceIsLive } from "@/shared/session/activityEvidence";
+import { activityEvidenceIsLive } from "@/shared/session/activityEvidence";
 import { formatTurnDuration } from "@/shared/session/model";
 import { instantMs, parseUTC, serverTimeMs } from "@/shared/lib/dateUtils";
 import "./chat/session-status-strip.css";
@@ -364,7 +364,7 @@ export function longestRunningWork(
   delegation: SessionStateFacts["delegation"] | null | undefined,
   nowMs: number,
 ): string | null {
-  if (!delegationEvidenceIsLive(delegation, nowMs)) return null;
+  if (!activityEvidenceIsLive(delegation, nowMs)) return null;
   const longestMs = (delegation?.items ?? []).filter(isVisible).reduce<number | null>((longest, task) => {
     if (taskStatusTone(task) !== "running") return longest;
     const elapsed = formatTaskElapsedMs(task, nowMs, delegation);
@@ -418,7 +418,7 @@ export function BackgroundWorkLine({
   const aggregateCount = delegation && delegation.state !== "none" ? delegation.count ?? 0 : 0;
   if (active.length === 0 && pending <= 0 && aggregateCount <= 0) return null;
 
-  const live = delegation?.state === "pending" && delegationEvidenceIsLive(delegation, nowMs);
+  const live = delegation?.state === "pending" && activityEvidenceIsLive(delegation, nowMs);
   // The server counts the work (each piece once, a finished agent's leftover
   // command as a command) and writes the line, so it matches the session's
   // label everywhere; the local count is for a delegation without one.

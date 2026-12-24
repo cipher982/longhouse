@@ -7,7 +7,7 @@ import type { SessionActivityFeed } from "./sessionActivityFeed";
 import { localDeadlineMs, serverTimeMs } from "@/shared/lib/dateUtils";
 import { useWallClock } from "@/shared/hooks/useWallClock";
 import { useWindowActivity } from "@/shared/hooks/useWindowActivity";
-import { activityEvidenceIsLive, delegationEvidenceIsLive } from "@/shared/session/activityEvidence";
+import { activityEvidenceIsLive } from "@/shared/session/activityEvidence";
 import { needsSessionAttention, resolveSessionRuntimeState, sessionHasFailedRun } from "@/shared/session/sessionRuntime";
 import {
   getRuntimeDisplayCopy,
@@ -77,7 +77,7 @@ function buildBackgroundInspector(
 ): SessionBackgroundInspector | null {
   const delegation = facts.delegation;
   if (!delegation || !delegation.observed_at) return null;
-  const state = delegationEvidenceIsLive(delegation, nowMs) ? delegation.state : "unknown";
+  const state = activityEvidenceIsLive(delegation, nowMs) ? delegation.state : "unknown";
   const tasks: SessionBackgroundTask[] = [];
   if (state !== "unknown" || (delegation.recent_items?.length ?? 0) > 0) {
     for (let section = 0; section < 2; section++) {

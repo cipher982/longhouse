@@ -1,5 +1,5 @@
 import type { SessionStateFacts, SessionSubagent, SubagentReference } from "@/shared/api/agents";
-import { delegationEvidenceIsLive } from "@/shared/session/activityEvidence";
+import { activityEvidenceIsLive } from "@/shared/session/activityEvidence";
 import { flattenSubagentTree, normalizeAgentKey, subagentLiveTone } from "@/shared/session/model/subagents";
 
 type Delegation = SessionStateFacts["delegation"];
@@ -40,7 +40,7 @@ export function taskStatus(task: Task) {
 // Workers can publish before their transcript arrives, and their commits
 // need not advance the parent's stream. Only follow live assignments.
 export function followWorkers(delegation: Delegation, now: number) {
-  return delegation?.state === "pending" && delegationEvidenceIsLive(delegation, now)
+  return delegation?.state === "pending" && activityEvidenceIsLive(delegation, now)
     && !!delegation.items?.some(isWorkerTask);
 }
 
@@ -144,7 +144,7 @@ export function subagentRoster(
   // A terminal observation survives expiry. A bare job ID from a past
   // registry cannot establish another child on its own.
   const recent = delegation?.recent_items?.filter(task => terminal(normalizeStatus(task.status))) ?? [];
-  const active = delegation?.state === "pending" && delegationEvidenceIsLive(delegation, now)
+  const active = delegation?.state === "pending" && activityEvidenceIsLive(delegation, now)
     ? delegation.items ?? [] : [];
   const tasks = new Map<string, Task>();
   for (const task of [...recent, ...active]) {

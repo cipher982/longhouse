@@ -17,7 +17,7 @@
  */
 
 import type { AgentSession, SessionStateFacts } from "@/shared/api/agents";
-import { delegationEvidenceIsLive } from "@/shared/session/activityEvidence";
+import { activityEvidenceIsLive } from "@/shared/session/activityEvidence";
 import { delegatedWorkLabel, executingToolName } from "@/shared/session/sessionStatus";
 
 export type HearthMode = "working" | "waiting" | "background" | "idle" | "ended";
@@ -490,7 +490,7 @@ export function hearthSnapshotFromSession(
     delegation &&
       delegation.state === "pending" &&
       delegation.count > 0 &&
-      delegationEvidenceIsLive(delegation, nowMs),
+      activityEvidenceIsLive(delegation, nowMs),
   );
   const subagentCount = delegation?.kinds?.subagent;
   const freshSubagentCount =

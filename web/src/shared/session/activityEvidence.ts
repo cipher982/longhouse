@@ -21,8 +21,6 @@ export function activityEvidenceIsLive(activity: ActivityEvidence | null | undef
   return nowMs < localDeadlineMs(activity.valid_until);
 }
 
-export const delegationEvidenceIsLive = activityEvidenceIsLive;
-
 /** Is the session actively working, according to evidence that is still valid? */
 export function isActivityExecuting(activity: ActivityEvidence | null | undefined, nowMs: number): boolean {
   if (!activityEvidenceIsLive(activity, nowMs)) return false;
