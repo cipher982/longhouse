@@ -284,7 +284,15 @@ cmd_install() {
   local app
   app="$(built_app)"
   test -d "$app" || die "no build at $app; run build first"
-  xcrun devicectl device install app --device "$DEVICE" "$app" >/dev/null
+  # The wireless tunnel to a phone that was idle often drops the first attempt
+  # ("Connection reset by peer") and takes the next one.
+  local attempt
+  for attempt in 1 2 3; do
+    xcrun devicectl device install app --device "$DEVICE" "$app" >/dev/null && break
+    [[ $attempt == 3 ]] && die "NOT on the phone: the install failed 3 times; run make phone-deploy again (it reuses the build)"
+    echo "phone: install attempt $attempt failed; trying again" >&2
+    sleep "${PHONE_RETRY_SECONDS:-5}"
+  done
   echo "installed $app"
   local rc=0
   cmd_launch || rc=$?
