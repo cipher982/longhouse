@@ -556,7 +556,9 @@ jobs:
     # per-run scratch directory). When a UI test is red, inject the fault (a 300 ms stream delay, SIGSTOP of the
     # simulator's WebKit GPU process for 12 s) instead of loading the CPU: load never reproduced a timing failure in 50
     # runs, injection did. Fix the wait, then prove it under the same injection.
-    runs-on: macos-latest
+    # Named by version like the other macOS jobs. Both labels give the macos-26 arm64 image, but on 2026-12-23
+    # GitHub refused six macos-latest attempts here a runner while macos-26 jobs (TestFlight) got one.
+    runs-on: macos-26
     # The timeout was 25 and cancelled healthy runs (the v0.1.56 and v0.1.58
     # release gates); 40 leaves headroom over the slowest success.
     timeout-minutes: 40
