@@ -351,7 +351,7 @@ final class WebTranscriptScrollPinningTests: XCTestCase, WKNavigationDelegate {
             )
         }
         let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(30))
+        let deadline = clock.now.advanced(by: Self.webKitCeiling)
         while !documentNavigationFinished && clock.now < deadline {
             try await Task.sleep(nanoseconds: 50_000_000)
         }
