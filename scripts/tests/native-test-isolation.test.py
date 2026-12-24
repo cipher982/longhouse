@@ -112,9 +112,10 @@ class DispatchRunsOnTheBenchTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {}, clear=True), \
                  mock.patch.object(native, "RUNNER_HOST", "wisp"), \
                  mock.patch.object(native, "capture", side_effect=["wisp", " M ios/file.swift"]), \
-                 mock.patch.object(native.subprocess, "check_output", return_value=b"archive"), \
+                 mock.patch.object(native.subprocess, "check_output", return_value=b"archive") as archive, \
                  mock.patch.object(native.subprocess, "run", side_effect=run):
                 self.assertEqual(native.run(args), 7)
+            self.assertIn("scripts/ci/select_ios_simulator.py", archive.call_args.args[0])
             receipt = json.loads((out / "receipt.json").read_text())
             self.assertTrue(receipt["dirty"])
             self.assertEqual(receipt["transport"], "ssh")

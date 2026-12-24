@@ -130,7 +130,10 @@ def run_ios_on_wisp(args: argparse.Namespace, options: dict[str, str]) -> int:
     )
     # Stage the committed runner separately from the working tree under test.
     runner = subprocess.check_output(
-        ["git", "archive", "HEAD", "scripts/qa/native-test-bootstrap.py", "scripts/qa/test_boundary.py"],
+        [
+            "git", "archive", "HEAD", "scripts/qa/native-test-bootstrap.py",
+            "scripts/qa/test_boundary.py", "scripts/ci/select_ios_simulator.py",
+        ],
         cwd=ROOT,
     )
     subprocess.run(

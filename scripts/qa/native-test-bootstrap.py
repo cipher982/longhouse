@@ -177,7 +177,8 @@ def _settle(udid: str) -> None:
 def cloned_simulator() -> str:
     """Clone the kept template (making it first when needed) and return the clone as a destination."""
 
-    sys.path.insert(0, str(ROOT / "scripts" / "ci"))
+    # Resolve beside the committed bootstrap even when ROOT is a dirty mirror.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
     import select_ios_simulator as select  # the runtime and device type `make test-ios` would pick
 
     runtime = select._choose_runtime(select._load_available_runtimes())
