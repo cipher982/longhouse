@@ -1,6 +1,6 @@
 ---
 name: zerg-hosted-debug
-description: Debug a live hosted Longhouse tenant (a hosted Runtime Host): a session's served state, hosted 502s, slow startup, large tenant SQLite or WAL, disk pressure, tenant container health, hosted auth, or control-plane-managed tenants. Not for local `make dev` (use zerg-dev).
+description: Debug a live hosted Longhouse tenant (a hosted Runtime Host): a session's served state, hosted 502s, slow startup, large tenant SQLite or WAL, disk pressure, server container health, hosted auth, or control-plane-managed tenants. Not for local `make dev` (use zerg-dev).
 ---
 
 # Zerg Hosted Debug
@@ -16,19 +16,22 @@ Host names, ssh aliases, tenant names, compose directories and credential routes
 are private and live in `control-plane/docs/runbooks/hosted-operations.md`
 (including the rule that the dogfood tenant carries no test traffic,
 how to get the control-plane admin token, and alpha-tester commands). In this
-skill `<runtime-host>` is the ssh alias of the host that runs tenant containers
-(`longhouse-<tenant>`, data under `/var/app-data/longhouse/<tenant>`, mounted at
-`/data`). The control plane runs on a separate host and drives tenant containers
-through the runtime host's host agent. Canary and QA tenants run on the runtime
-host too. Its `/tmp` is a small RAM disk, so keep scratch elsewhere, and `rg` is
-not installed; use `grep` in remote commands. Read what a host runs from
-`curl -sL https://<host>/api/health` (`build.commit`) or `make deploy-status`.
+skill `<runtime-host>` is the ssh alias of a host that runs Longhouse servers.
 
-Tenant files in `/data`: `longhouse-live.db` (the live catalog, the authoritative
-served-state store and by far the largest file), `longhouse.db` (archive database,
-`DATABASE_URL`, the target of `db doctor`, `db optimize` and `migrate`), plus their
-`-wal`/`-shm` files and the sealed `archive/` objects. Do not assume the generic VPS
-`/var/lib/docker/data/...` layout.
+One server process holds many tenants. A server is a container `longhouse-server-<server>`
+(`canary`, `dogfood` for David alone, `customers`); the tenant's `server` field in the control
+plane (`GET /api/instances`) says which one. A tenant is a directory: `<root>/<server>/<tenant>` on
+the host (the `data_path` field), `/data/<tenant>` in the container. The server follows
+`<root>/.servers/<server>/tenants.json`, which the host agent writes: a tenant added, changed,
+suspended or removed never restarts it, and one tenant that cannot open answers 503 on its own
+hostname while the others serve. The control plane runs on another host and drives servers through
+each runtime host's host agent. Read what a server runs from `curl -sL https://<tenant>/api/health`
+(`build.commit`), `make deploy-status` or `GET /api/servers`.
+
+Tenant files: `longhouse-live.db` (the live catalog, the authoritative served-state store),
+`search.db`, `longhouse.db` (small, the legacy archive database), their `-wal`/`-shm` files, and the
+sealed raw history under `objects-v2/`. The container has no Python, `sqlite3` or `rg`: read databases from
+the host, read-only.
 
 ## Start here
 
@@ -42,12 +45,11 @@ It resolves the tenant through the control plane, opens `longhouse-live.db`
 read-only over ssh, summarizes the session's `live_sessions`, `live_runtime_state`,
 `live_interaction_requests`, `live_timeline_cards` and client-render observations
 (a database without live tables falls back to the legacy tables), and summarizes
-WriteSerializer pressure and request counts from tenant logs. It needs
+WriteSerializer pressure and request counts from the server's logs (shared by its tenants). It needs
 `CONTROL_PLANE_ADMIN_TOKEN` or `ADMIN_TOKEN` (Infisical, see the hosted-operations runbook) and
 ssh to the runtime host that holds the tenant (`HOSTED_SESSION_DEBUG_SSH_TARGET`, plus
 `HOSTED_SESSION_DEBUG_SSH_OPTS` for a host reached with its own key; the runbook says which host
-holds which tenant). It refuses when the tenant's container is not running on that host, because a
-tenant that moved leaves a stale copy of its data behind. Pass `--subdomain`
+holds which server). It refuses when the tenant's server does not run on that host. Pass `--subdomain`
 or set `LONGHOUSE_DEFAULT_SUBDOMAIN`. Prefer it over
 hand-written `ssh` plus guessed DB paths. Auth helpers are in
 `scripts/lib/hosted-instance.sh`.
@@ -60,21 +62,21 @@ full logs last. `session_runtime_state` is legacy evidence, not authority.
 
 ## Tenant down, 502 or slow to start
 
-Anchor the incident to an exact runtime image SHA, container name and health result,
-never "latest".
+First decide whether it is one tenant or its whole server: `/api/readyz` on another tenant's
+hostname, or the container's own health. Anchor the incident to an exact image digest, server and
+health result, never "latest".
 
 ```bash
-curl -fsS https://<tenant>.longhouse.ai/api/readyz
+curl -fsS https://<tenant>.longhouse.ai/api/readyz          # 503 still opening or cannot open, 421 not on this server
 curl -fsS https://<tenant>.longhouse.ai/api/health          # build.commit
-ssh <runtime-host> "docker ps -a --filter name=longhouse-<tenant>"
-ssh <runtime-host> "df -h /var/app-data && ls -lh /var/app-data/longhouse/<tenant>/*.db*"
-ssh <runtime-host> "docker logs --tail 300 longhouse-<tenant> 2>&1 | grep -E 'Startup step|Database initialization step|Application startup|readyz|ERROR'"
+ssh <runtime-host> "docker ps -a --filter name=longhouse-server-"
+ssh <runtime-host> "docker logs --tail 300 longhouse-server-<server> 2>&1 | grep <tenant>"
+ssh <runtime-host> "df -h <root> && ls -lh <root>/<server>/<tenant>/*.db*"
 ```
 
-Startup logs carry `Startup step complete: initialize_database elapsed_ms=...` and
-`Database initialization step complete:` lines for `metadata_create_all`,
-`residual_agents_migrations` and `agents_fts`. Use those timings as first evidence
-before guessing about locks, FTS, migrations or health checks.
+A failed deployment puts the old image back by itself; `GET /api/servers/<server>/deployments` holds
+each one's outcome and error. The control plane restarts a server that stays unready for three
+minutes, at most every half hour, and alerts.
 
 ## Hosted auth
 
@@ -93,65 +95,32 @@ failure shape to look for.
 
 ## Slow tenant that is not CPU-bound
 
-A tenant's memory limit is a cgroup limit that counts page cache. A tenant with a large SQLite
+A server's memory limit is a cgroup limit that counts page cache, shared by its tenants. A large SQLite
 working set under a limit near its anonymous size thrashes the cache: look for `memory.max` events
 and `workingset_refault_file` growing in its cgroup `memory.stat` while IO pressure stays low. Size
-the limit from the working set. Separately, a catalog on copy-on-write btrfs fragments heavily
+the limit from the working set (`memory_bytes`, applied by the next deployment). Separately, a catalog on copy-on-write btrfs fragments heavily
 (millions of extents for a 12 GB file); reading it in order is a random read per extent
 (about 4-5 MB/s), so anything that reads a whole database while the tenant is stopped or busy
 (hashing, copying) is slow. Never use the `autodefrag` mount option on that volume.
 
-## DB doctor and optimize
+## Database maintenance
 
-`longhouse-server` is on PATH in the runtime image. (An image from before the
-2026-10-07 entry-point fix has a dead shebang, exit 127; use `python -m zerg.cli.main`.)
-Run inside the container, or, when it cannot stay up, in a throwaway container with
-the data mounted (use the incident's runtime image SHA where possible):
-
-```bash
-ssh <runtime-host> "docker exec longhouse-<tenant> longhouse-server db doctor --json"
-ssh <runtime-host> "docker run --rm -v /var/app-data/longhouse/<tenant>:/data \
-  -e DATABASE_URL=sqlite:////data/longhouse.db <image> longhouse-server db doctor --json"
-```
-
-Fields that matter: `db_bytes`, `wal_bytes`, `disk_free_bytes`/`disk_free_ratio`,
-`db_page_size`/`db_page_count`, `db_freelist_count`/`db_freelist_bytes` (reclaimable
-by an offline compact), `backup_bytes`/`backup_file_count`/`backup_scan_truncated`
-(the scan is capped), `schema.sqlite_stat1_estimated_rows`,
-`schema.raw_json_pending_indexes`.
-
-`--deep` runs only indexed backlog counts. `--deep --identity-counts` can scan large
-archive tables; use it sparingly.
-
-`db optimize --json` (same two invocation forms) runs `PRAGMA optimize` when
-`sqlite_stat1` is missing or stale. It may improve planning; it does not shrink the
-file and is not compaction.
-
-## Heavy migrations
-
-Startup schema convergence stays lightweight; historical rewrites are explicit
-operator commands. Plan first, apply only after reviewing the plan:
+`longhouse-server db doctor` checks a tenant's databases (`quick_check`, `integrity_check`, sizes, row
+counts); `db optimize` refreshes the planner statistics and truncates the WAL, and does not shrink the
+file. Name the tenant's directory, which the container does not default to:
 
 ```bash
-longhouse-server migrate --database-url sqlite:////data/longhouse.db --no-schema-converge --json   # heavy migrations only
-longhouse-server migrate --database-url sqlite:////data/longhouse.db --schema-converge --json      # with lightweight convergence
-longhouse-server migrate --database-url sqlite:////data/longhouse.db --apply --json
+ssh <runtime-host> "docker exec -e LONGHOUSE_DATA_DIR=/data/<tenant> longhouse-server-<server> longhouse-server db doctor --json"
 ```
-
-Render branch-count upgrade (`db repair-render-counts`): procedure and maintenance
-window rules are in `docs/runbooks/runtime-data-upgrades.md`. On a tenant run it in
-the container, keep the cache on the data mount, and never infer readiness from
-process health (the API must stop returning `branch_projection_pending`).
 
 ## Guardrails
 
 - No `DELETE` on historical archive tables as recovery.
 - No live `VACUUM` on a large tenant DB without an offline plan, space check, backup
   and rollback path.
-- No broad startup backfills. Startup may create tables, add columns, create indexes
-  and verify FTS.
+- No broad startup backfills.
 - Change nothing on the runtime host from a diagnosis session beyond the commands above; deploys
-  and deploys go through the Release workflow (`zerg-ship`).
+  go through the Release workflow (`zerg-ship`).
 
 ## Storage rules
 
@@ -182,7 +151,7 @@ commits (the `history` writer lane).
   media or named Docker volumes: no `docker system prune --volumes`, no wildcard deletes of
   tenant paths. Image collection is host-local.
 - Capacity gates fail closed before a large pull, build, migration or backup stage. A
-  collector failure never turns a successful tenant rollout into a rollback.
+  collector failure never turns a successful deployment into a rollback.
 - Backup success means the expected live databases and blob roots are in a fresh, restorable
   snapshot; exit code zero is not enough. Large SQLite scratch goes on the tenant-data
   filesystem, never `/tmp`. To prove a restore without disk space, stream the snapshot object

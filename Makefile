@@ -59,7 +59,7 @@ SOURCE_REVIEW_NOTE ?= Provider release proof invoked from Makefile.
 BASELINE_ROOT ?= .provider-release-proofs
 PERF_PROOF_OUTPUT ?= artifacts/perf-proof/perf-proof.json
 
-.PHONY: ios-transcript-stability help check-push-readiness install-precommit-autofix dev dev-demo stop test test-backend-single test-session-state test-session-propagation-sla test-ios test-ios-perf test-ios-session-open profile-ios-live-cold benchmark-ios-transcript ios-marketing test-mobile-chat test-mobile-chat-stress test-mobile-chat-replay test-ios-helper test-frontend test-engine test-codex-console-warm-canary test-claude-console-live-canary test-cursor-console-live-canary test-omp-console-live-canary test-opencode-console-live-canary test-opencode-console-product-e2e test-console-served-state-e2e test-cursor-helm-gate0 test-cursor-helm-product-e2e test-e2e test-e2e-core qa-landing-live public-site hero-frames test-e2e-a11y test-e2e-single test-ci test-full install-engine validate validate-web-api-routes validate-web-layout validate-web-polls validate-dockerignore-copies validate-codemap validate-ios-transcript generate-ios-transcript validate-ws validate-sdk validate-ios-api validate-provider-brands validate-tool-tiers validate-makefile validate-build-identity validate-build-scripts validate-public-surface validate-managed-codex-contract validate-managed-session-contract validate-session-state-contract validate-phase-contract generate-phase-contract generate-managed-identity validate-managed-identity validate-qa-scripts validate-ops-scripts validate-managed-provider-contracts validate-coordination-contract validate-provider-capabilities generate-provider-capabilities validate-provider-census validate-transcript-shape-vectors provider-parity validate-session-state-fault-matrix validate-session-state-deep-health validate-no-python-device-path validate-provider-cli-canaries validate-ship-monitor validate-ship-register prepush-gate provider-release-proof provider-release-proof-accept provider-release-proof-diff provider-release-proof-old-new provider-release-proof-staged-old-new provider-release-proof-universal-smoke provider-release-proof-status provider-release-proof-status-all regen-ws generate-sdk generate-ios-api generate-provider-brands generate-provider-census qa-live hosted-shipper-mixed-bench render-shadow-proof qa-unmanaged render-canary cold-open-probe session-propagation-sla transcript-latency managed-claude-truth-probe managed-claude-poc reprovision deploy-status launch-readiness funnel recall-eval ship-watch ship ci-sha prove release release-watch ui-capture ui-gallery ui-sweep test-ui-sweep test-transcript-stability test-ios-transcript-stability test-web-transcript-stability web-send-handoff test-web-send-handoff web-history-scroll test-web-history-scroll session-replay test-session-replay import-bench landing-screenshots demo-render qa-remote-scene qa-ui-workbench qa-ui-baseline qa-ui-baseline-update qa-ui-baseline-mobile qa-visual-compare test-shipper-e2e engine-compat test-engine-compat test-shipper-synthetic-bench test-shipper-premerge test-managed-launch-lifecycle test-install test-hosted-instance test-runtime-packaging-macos test-e2e-onboarding test-readmes test-codex-bridge-e2e test-hooks onboarding-funnel launch-gate-local lint-test-patterns import-smoke ensure-js-deps ensure-playwright-browser demo-db menubar-harness qa-oss vibetest dogfood dogfood-refresh dogfood-check dogfood-autorefresh observability-up observability-down send-timeline
+.PHONY: ios-transcript-stability help check-push-readiness install-precommit-autofix dev dev-demo stop test test-backend-single test-session-state test-session-propagation-sla test-ios test-ios-perf test-ios-session-open profile-ios-live-cold benchmark-ios-transcript ios-marketing test-mobile-chat test-mobile-chat-stress test-mobile-chat-replay test-ios-helper test-frontend test-engine test-codex-console-warm-canary test-claude-console-live-canary test-cursor-console-live-canary test-omp-console-live-canary test-opencode-console-live-canary test-opencode-console-product-e2e test-console-served-state-e2e test-cursor-helm-gate0 test-cursor-helm-product-e2e test-e2e test-e2e-core qa-landing-live public-site hero-frames test-e2e-a11y test-e2e-single test-ci test-full install-engine validate validate-web-api-routes validate-web-layout validate-web-polls validate-dockerignore-copies validate-codemap validate-ios-transcript generate-ios-transcript validate-ws validate-sdk validate-ios-api validate-provider-brands validate-tool-tiers validate-makefile validate-build-identity validate-build-scripts validate-public-surface validate-managed-codex-contract validate-managed-session-contract validate-session-state-contract validate-phase-contract generate-phase-contract generate-managed-identity validate-managed-identity validate-qa-scripts validate-ops-scripts validate-managed-provider-contracts validate-coordination-contract validate-provider-capabilities generate-provider-capabilities validate-provider-census validate-transcript-shape-vectors provider-parity validate-session-state-fault-matrix validate-session-state-deep-health validate-no-python-device-path validate-provider-cli-canaries validate-ship-monitor validate-ship-register prepush-gate provider-release-proof provider-release-proof-accept provider-release-proof-diff provider-release-proof-old-new provider-release-proof-staged-old-new provider-release-proof-universal-smoke provider-release-proof-status provider-release-proof-status-all regen-ws generate-sdk generate-ios-api generate-provider-brands generate-provider-census qa-live hosted-shipper-mixed-bench render-shadow-proof qa-unmanaged render-canary cold-open-probe session-propagation-sla transcript-latency managed-claude-truth-probe managed-claude-poc deploy-server deploy-status launch-readiness funnel recall-eval ship-watch ship ci-sha prove release release-watch ui-capture ui-gallery ui-sweep test-ui-sweep test-transcript-stability test-ios-transcript-stability test-web-transcript-stability web-send-handoff test-web-send-handoff web-history-scroll test-web-history-scroll session-replay test-session-replay import-bench landing-screenshots demo-render qa-remote-scene qa-ui-workbench qa-ui-baseline qa-ui-baseline-update qa-ui-baseline-mobile qa-visual-compare test-shipper-e2e engine-compat test-engine-compat test-shipper-synthetic-bench test-shipper-premerge test-managed-launch-lifecycle test-install test-hosted-instance test-runtime-packaging-macos test-e2e-onboarding test-readmes test-codex-bridge-e2e test-hooks onboarding-funnel launch-gate-local lint-test-patterns import-smoke ensure-js-deps ensure-playwright-browser demo-db menubar-harness qa-oss vibetest dogfood dogfood-refresh dogfood-check dogfood-autorefresh observability-up observability-down send-timeline
 .PHONY: lint-frontend lint-engine validate-web-dead-code build-runtime-host ensure-runtime-host-test-bins runtime-host-test
 .PHONY: terminal-truth terminal-truth-selfcheck terminal-truth-mutations terminal-truth-all terminal-truth-engine web-paint
 .PHONY: test-opencode-console-steer-live-canary
@@ -728,10 +728,7 @@ test-install: ## Installer syntax + first-run smoke
 
 test-hosted-instance: ## @internal Hosted-instance helper tests
 	@bash scripts/tests/hosted-instance-auth.test.sh
-	@bash scripts/tests/hosted-build-identity.test.sh
 	@bash scripts/tests/hosted-session-debug.test.sh
-	@python3 scripts/tests/oci-registry.test.py
-	@python3 scripts/tests/image-build-identity.test.py
 
 test-runtime-packaging-macos: ## @internal Build/sign/zip Longhouse.app locally
 	@./scripts/qa/test-local-runtime-packaging.sh
@@ -994,8 +991,7 @@ generate-managed-identity: ## Regenerate the engine managed-identity vocabulary 
 validate-qa-scripts: ## @internal Every scripts/qa check is reachable or declares why it is not
 	@cd server && uv run python ../scripts/qa/check-qa-scripts-are-read.py
 
-validate-ops-scripts: ## @internal Ops script contracts (backup/restore retention)
-	@bash scripts/qa/test-zerg-ops.sh
+validate-ops-scripts: ## @internal Ops script contracts
 	@uv run --no-project --with pyyaml python scripts/tests/release.test.py
 	@python3 scripts/tests/ci-sha-make.test.py
 	@python3 scripts/tests/test-isolation-image-key.test.py
@@ -1005,7 +1001,7 @@ validate-ops-scripts: ## @internal Ops script contracts (backup/restore retentio
 	@python3 scripts/tests/release-qa-isolation.test.py
 	@python3 scripts/tests/engine-compat-receipt.test.py
 	@python3 scripts/tests/machine-release-proof.test.py
-	@python3 scripts/tests/promote-user-tenants.test.py
+	@python3 scripts/tests/server-deploy.test.py
 	@python3 scripts/tests/canary-tenant.test.py
 	@cd server && uv run python ../scripts/tests/testflight.test.py
 	@python3 scripts/tests/ios-upload-preconditions.test.py
@@ -1355,25 +1351,13 @@ managed-claude-poc: ## Launch one managed Claude channel POC and capture truth a
 qa-unmanaged: ## @internal Local smoke for bare Claude/Codex compatibility ingest
 	@./scripts/qa/qa-unmanaged.sh
 
-reprovision: ## Reprovision an explicit immutable image (SUBDOMAIN=..., IMAGE=...@sha256:...)
-	@TARGET_SUBDOMAIN="$(or $(SUBDOMAIN),$(LONGHOUSE_DEFAULT_SUBDOMAIN),demo)" TARGET_IMAGE="$(IMAGE)" bash -c '\
-		source scripts/lib/hosted-instance.sh && \
-		lh_hosted_prepare_control_plane_auth && \
-		lh_hosted_resolve_instance "$$TARGET_SUBDOMAIN" && \
-		_lh_hosted_resolve_image_metadata "$$TARGET_IMAGE" && \
-		LH_DEPLOYMENT_SOURCE_WORKFLOW="$${LH_DEPLOYMENT_SOURCE_WORKFLOW:-manual-reprovision}" && \
-		LH_DEPLOYMENT_SOURCE_ORDER="$${LH_DEPLOYMENT_SOURCE_ORDER:-$$(date +%s)}" && \
-		LH_DEPLOYMENT_QUALIFICATION_ID="$${LH_DEPLOYMENT_QUALIFICATION_ID:-operator-image-$${TARGET_IMAGE##*@sha256:}}" && \
-		LH_DEPLOYMENT_IDEMPOTENCY_KEY="$${LH_DEPLOYMENT_IDEMPOTENCY_KEY:-manual-$$(python3 -c "import uuid; print(uuid.uuid4().hex)")}" && \
-		LH_DEPLOYMENT_REASON="$${LH_DEPLOYMENT_REASON:-operator-requested immutable image metadata qualification}" && \
-		export LH_DEPLOYMENT_SOURCE_WORKFLOW LH_DEPLOYMENT_SOURCE_ORDER LH_DEPLOYMENT_QUALIFICATION_ID \
-			LH_DEPLOYMENT_IDEMPOTENCY_KEY LH_DEPLOYMENT_REASON && \
-		lh_hosted_reprovision "$$LH_INSTANCE_ID" "$$TARGET_IMAGE"'
+deploy-server: ## Move a hosted server to an image by hand (SERVER=, IMAGE=...@sha256:..., SHA=<its commit>, REASON=, ARGS="--rollback")
+	@python3 scripts/ops/server_deploy.py --server "$(SERVER)" --image "$(IMAGE)" --sha "$(SHA)" --reason "$(REASON)" $(ARGS)
 
 # The Release workflow (.github/workflows/release.yml) deploys every green main commit on its own. This is the
 # manual rollback of dogfood to an earlier commit: the same chain (image reused, canary, QA gate), one run at a
 # time, never cancelled. Read RELEASE.md "Rollback" first: an image that predates a schema migration may not
-# read the newer data. The control plane fences nothing here because every Release run orders after the last.
+# read the newer data.
 .PHONY: rollback
 rollback: ## Roll dogfood back to an earlier commit through Release (SHA=<full sha> required)
 	@[ -n "$(SHA)" ] || { echo "SHA=<full commit sha to roll back to> is required" >&2; exit 2; }

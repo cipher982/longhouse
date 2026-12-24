@@ -247,7 +247,6 @@ class PlanTests(RepoFixture):
     def test_runtime_image_globs_come_from_the_path_filters(self):
         globs = rp.runtime_image_globs()
         self.assertIn("server/**", globs)
-        self.assertIn("scripts/ops/oci_registry.py", globs)
         # The Runtime Host's shape canary compiles the catalogs in; the census script does not ship.
         self.assertIn("schemas/transcript_shapes/**", globs)
         self.assertNotIn("scripts/qa/transcript_census.py", globs)

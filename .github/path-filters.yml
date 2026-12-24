@@ -103,8 +103,6 @@ runtime_image:
   - 'video/src/**'
   - 'video/scripts/**'
   - 'scripts/ops/runtime-schema.py'
-  - 'scripts/ops/oci_registry.py'
-  - 'scripts/ops/image-build-identity.py'
 
 # Terminal Truth's path list is not here: it is its own workflow's push filter (.github/workflows/terminal-truth.yml).
 

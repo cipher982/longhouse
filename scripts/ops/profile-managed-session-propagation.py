@@ -104,7 +104,6 @@ CODEX_SESSIONS_ROOT = Path.home() / ".codex" / "sessions"
 CODEX_HOOKS_JSON = Path.home() / ".codex" / "hooks.json"
 CODEX_LONGHOUSE_HOOK_SCRIPT = Path.home() / ".codex" / "hooks" / "longhouse-codex-hook.sh"
 BROWSER_UI_OBSERVER_SCRIPT = ROOT / "scripts" / "ops" / "managed_profiler" / "browser_ui_observer.mjs"
-HOSTED_CONTAINER_PREFIX = "longhouse-"
 HOSTED_RUNTIME_OBSERVATION_LIMIT = 200
 METRICS_SCHEMA_VERSION = 6
 BATCH_METRICS_SCHEMA_VERSION = 5
@@ -390,7 +389,7 @@ class Profiler:
         self.started_monotonic_ms = monotonic_ms()
         self.project = args.project
         self.subdomain = args.subdomain
-        self.container = args.container or f"{HOSTED_CONTAINER_PREFIX}{self.subdomain}"
+        self.container = args.container
         self.browser_ui_base_url = args.browser_ui_base_url or f"https://{self.subdomain}.longhouse.ai"
         self.sla_case = resolve_sla_case(args)
         self.profile_class = args.profile_class or (
@@ -5886,11 +5885,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--provider", choices=["claude", "codex", "cursor", "omp", "antigravity"], default="codex")
     parser.add_argument("--ownership", choices=["managed", "unmanaged", "all"], default="all")
     parser.add_argument("--subdomain", default=os.environ.get("LONGHOUSE_DEFAULT_SUBDOMAIN", "demo"))
-    parser.add_argument("--container")
+    parser.add_argument("--container", default="longhouse-server-dogfood")
     parser.add_argument(
         "--ssh-target",
         default=os.environ.get("HOSTED_SESSION_DEBUG_SSH_TARGET", "zerg"),
-        help="SSH host that runs the hosted Runtime Host and tenant containers.",
+        help="SSH host that runs the hosted server's container.",
     )
     parser.add_argument("--project", default="zerg")
     parser.add_argument("--name-prefix", default="lh-probe")

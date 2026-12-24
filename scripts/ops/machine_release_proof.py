@@ -62,22 +62,22 @@ def oldest_server(shas: list[str], is_ancestor: Callable[[str, str], bool]) -> s
 
 
 def serving_shas(environ: dict[str, str], served: Callable[[str], str | None], get: Callable[[str], Any]) -> list[str]:
-    """What the servers users depend on run now: dogfood, and every active user tenant when the production control
-    plane is configured. A server that cannot be read refuses (Refused) rather than dropping out: the oldest one
-    could be the one that did not answer."""
-    shas = []
+    """What the servers users depend on run now: dogfood, and the servers holding the other active tenants when the
+    production control plane is configured. A server that cannot be read refuses (Refused) rather than dropping out: the
+    oldest one could be the one that did not answer."""
     dogfood = served(plan.HEALTH_URL)
     if not dogfood:
         raise Refused(f"cannot read the commit {plan.DOGFOOD} serves")
-    shas.append(dogfood)
+    shas = [dogfood]
     if environ.get("PRODUCTION_CONTROL_PLANE_ADMIN_TOKEN"):
-        for inst in get("/api/instances").get("instances", []):
-            if inst.get("status") == "active" and inst.get("runtime_mode") != "demo" and inst["subdomain"].lower() != plan.DOGFOOD.lower():
-                url = inst["url"].rstrip("/") if inst.get("url") else f"https://{inst['subdomain']}.longhouse.ai"
-                sha = served(url + "/api/health")
-                if not sha:
-                    raise Refused(f"cannot read the commit tenant {inst['subdomain']} serves")
-                shas.append(sha)
+        # One tenant answers for its whole server: they share a process.
+        by_server = {inst["server"]: inst for inst in get("/api/instances").get("instances", [])
+                     if inst.get("status") == "active" and inst["subdomain"].lower() != plan.DOGFOOD.lower()}
+        for server, inst in sorted(by_server.items()):
+            sha = served(inst["url"].rstrip("/") + "/api/health")
+            if not sha:
+                raise Refused(f"cannot read the commit server {server} runs")
+            shas.append(sha)
     return shas
 
 

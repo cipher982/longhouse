@@ -45,13 +45,13 @@ class OldestServer(unittest.TestCase):
         self.assertIsNone(proof.oldest_server(["a", "b"], lambda x, y: False))
 
     def test_a_server_that_cannot_be_read_refuses_instead_of_dropping_out(self):
-        tenants = {"instances": [{"status": "active", "subdomain": "alice", "runtime_mode": "hosted"},
-                                 {"status": "active", "subdomain": "demo1", "runtime_mode": "demo"}]}
+        tenants = {"instances": [{"status": "active", "subdomain": "alice", "server": "customers", "url": "https://alice.longhouse.ai"},
+                                 {"status": "deprovisioned", "subdomain": "bob", "server": "old", "url": "https://bob.longhouse.ai"}]}
         reads = {proof.plan.HEALTH_URL: "a" * 40}
         env = {"PRODUCTION_CONTROL_PLANE_ADMIN_TOKEN": "x"}
         with self.assertRaises(proof.Refused) as raised:
             proof.serving_shas(env, reads.get, lambda path: tenants)
-        self.assertIn("alice", str(raised.exception))
+        self.assertIn("customers", str(raised.exception))
         reads["https://alice.longhouse.ai/api/health"] = "b" * 40
         self.assertEqual(proof.serving_shas(env, reads.get, lambda path: tenants), ["a" * 40, "b" * 40])
         self.assertEqual(proof.serving_shas({}, reads.get, lambda path: tenants), ["a" * 40])

@@ -11,9 +11,8 @@ run-name: Release ${{ inputs.sha || github.sha }}
 #
 #   plan ──> build ──┬─> latest                   move the `latest` tag to main's head, off the critical path
 #                    ├─> dogfood                  fast lane: deploy + smoke on david010 at once
-#                    ├─> canary                   deploy + smoke on the one canary tenant; a failure that is the
-#                    │     └─> qa                 infrastructure's replaces the tenant once. Hosted Live QA then runs on the
-#                    │                          same tenant, for a sensitive range (releases are serialized, so it is never shared)
+#                    ├─> canary                   deploy the canary server + smoke on its standing test tenant
+#                    │     └─> qa                 then Hosted Live QA on the same tenant, for a sensitive range
 #                    └─> engine-compat            the previous released engine and facade against this server, for a
 #                                                 sensitive range (or -f engine_compat=true); gates nothing here
 #                          └──────> dogfood-gated schema lane: after the canary (and QA, and Terminal Truth)
@@ -21,11 +20,9 @@ run-name: Release ${{ inputs.sha || github.sha }}
 # Gates (scripts/ops/release_plan.py): never backwards or sideways, nothing to do when no runtime input changed; a
 # schema range (dogfood-sensitive-paths.toml schema_paths, or a catalogd *_GENERATION marker) waits in Plan for green
 # CI on the exact SHA and takes the gated lane. A red main after a fast deploy is fixed forward (ship watch and the
-# CI fixer); the control plane rolls back an image that fails readiness. User tenants never move from here: they move
-# only through the manual Promote User Tenants workflow (promote-user-tenants.yml), which requires, for the exact SHA,
-# green CI, a passed canary receipt, a passed Hosted Live QA receipt and a passed engine-compat receipt (all recorded by
-# this workflow), a soak on dogfood, and a health check after each tenant. Only the image new signups start on
-# also follows automatically: advance-signup-default.yml moves it to the newest soaked commit every few hours.
+# CI fixer); the control plane puts the old image back when a tenant does not serve on the new one. Customers never move
+# from here: deploy-customers.yml moves their server every night to the newest commit that has run on dogfood for a day
+# with a passed canary receipt and no failed QA or engine-compat receipt (all recorded by this workflow).
 #
 # One release at a time, never cancelled mid-run. GitHub keeps only the newest pending run, so a newer push replaces
 # a waiting one (it contains it); dogfood refuses any SHA that does not contain what david010 serves.
@@ -33,7 +30,7 @@ run-name: Release ${{ inputs.sha || github.sha }}
 # Starts on every push to main, or by hand:
 #   gh workflow run release.yml -f sha=<full sha>                canary only (green CI required)
 #   gh workflow run release.yml -f sha=<full sha> -f dogfood=true
-# Qualify a commit for a user-tenant promotion (canary only, with both receipts the promotion requires):
+# Run Hosted Live QA and engine-compat on a commit that did not touch what they cover (canary only):
 #   gh workflow run release.yml -f sha=<full sha> -f qa=true -f engine_compat=true
 # A schema range waits for the quiet window (DOGFOOD_SCHEMA_WINDOW) unless it is dispatched with schema_now=true and
 # schema_now_confirm set to today's UTC date (by David, or by an agent he asked to; it stops david010 outside the window):
@@ -231,8 +228,7 @@ jobs:
     name: "Canary deploy and smoke"
     needs: [plan, build]
     runs-on: ci-deploy
-    # Two deploy attempts at most (the second on a replacement tenant), then the smoke.
-    timeout-minutes: 60
+    timeout-minutes: 40
     env:
       CONTROL_PLANE_URL: ${{ vars.HOSTED_CANARY_CONTROL_PLANE_URL }}
       CONTROL_PLANE_ADMIN_TOKEN: ${{ secrets.HOSTED_CANARY_CONTROL_PLANE_ADMIN_TOKEN }}
@@ -241,13 +237,6 @@ jobs:
       CI_RECEIPTS_S3_PREFIX: ${{ secrets.CI_RECEIPTS_S3_PREFIX }}
       CI_RECEIPTS_S3_ACCESS_KEY_ID: ${{ secrets.CI_RECEIPTS_S3_ACCESS_KEY_ID }}
       CI_RECEIPTS_S3_SECRET_ACCESS_KEY: ${{ secrets.CI_RECEIPTS_S3_SECRET_ACCESS_KEY }}
-      RUNTIME_SOURCE_SHA: ${{ needs.plan.outputs.sha }}
-      RUNTIME_SOURCE_WORKFLOW: Release
-      RUNTIME_SOURCE_ORDER: ${{ github.run_number }}
-      RUNTIME_QUALIFICATION_ID: release-${{ github.run_id }}-${{ github.run_attempt }}
-      RUNTIME_DEPLOYMENT_REASON: release canary of ${{ needs.plan.outputs.sha }}
-      REGISTRY_USERNAME: ${{ github.actor }}
-      REGISTRY_PASSWORD: ${{ github.token }}
     steps:
       # Tooling comes from the commit this workflow runs from, like every deploy script before it.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -255,45 +244,22 @@ jobs:
           fetch-depth: 1
           filter: blob:none
           show-progress: false
-      # The one canary tenant of the canary control plane: the newest active release-canary-*. The tool refuses
-      # anything else, david010 and the production control plane included. Hosted Live QA runs on this tenant too.
+      # The one standing canary tenant on that server: the newest active release-canary-*. The tool refuses anything
+      # else, david010 and the production control plane included. Hosted Live QA runs on this tenant too.
       - name: Resolve the canary tenant
         run: |
           set -euo pipefail
-          . scripts/lib/hosted-instance.sh
-          lh_hosted_require_env CONTROL_PLANE_URL CONTROL_PLANE_ADMIN_TOKEN
-          echo "INSTANCE_SUBDOMAIN=$(python3 scripts/ops/canary_tenant.py resolve --default '${{ vars.HOSTED_CANARY_SUBDOMAIN }}')" >> "$GITHUB_ENV"
-      - name: Deploy the exact image
-        id: deploy
-        continue-on-error: true
-        env:
-          RUNTIME_DEPLOYMENT_IDEMPOTENCY_KEY: release-${{ github.run_id }}-${{ github.run_attempt }}-canary
-        run: |
-          set -eo pipefail
-          ./scripts/ci/wait-for-http.sh "$CONTROL_PLANE_URL/health" "Control plane" 60 5  # 5 min: rides out a canary control-plane restart
-          ./scripts/ops/runtime-deploy.sh "$INSTANCE_SUBDOMAIN" --docker-ref "${{ needs.build.outputs.ref }}" 2>&1 | tee "$RUNNER_TEMP/canary-deploy.log"
-      # Self-heal, once. A failed deploy is recorded (deployment id, the control plane's error, the log tail) in this
-      # summary and as an ops alert. When the failure is the infrastructure's (a paused or ineligible target, a host agent
-      # or read timeout) the tenant is deprovisioned and recreated and the deploy retried below; any other failure
-      # (the image, a rollback, a newer deployment) fails the job here. It never touches david010.
-      - name: Replace the canary tenant after an infrastructure failure
-        id: heal
-        if: steps.deploy.outcome == 'failure'
-        run: |
-          python3 scripts/ops/canary_tenant.py heal --subdomain "$INSTANCE_SUBDOMAIN" --log "$RUNNER_TEMP/canary-deploy.log" \
-            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-      - name: Deploy the exact image on the new tenant (the one retry)
-        id: redeploy
-        if: steps.heal.outcome == 'success'
-        env:
-          RUNTIME_DEPLOYMENT_IDEMPOTENCY_KEY: release-${{ github.run_id }}-${{ github.run_attempt }}-canary-healed
-        run: ./scripts/ops/runtime-deploy.sh "$INSTANCE_SUBDOMAIN" --docker-ref "${{ needs.build.outputs.ref }}"
+          sub="$(python3 scripts/ops/canary_tenant.py resolve)"
+          echo "INSTANCE_SUBDOMAIN=$sub" >> "$GITHUB_ENV"
+      - name: Deploy the exact image to the canary server
+        run: >-
+          python3 scripts/ops/server_deploy.py --server canary --image "${{ needs.build.outputs.ref }}"
+          --sha "${{ needs.plan.outputs.sha }}" --reason "release canary, run $GITHUB_RUN_ID"
+          ${{ needs.plan.outputs.schema != '' && '--schema-affecting' || '' }}
       # Each job mints its own device token and browser session cookie: no tenant credential is a secret.
       - name: Mint a device token for the smoke
-        if: steps.deploy.outcome == 'success' || steps.redeploy.outcome == 'success'
         run: python3 scripts/ops/canary_tenant.py mint --subdomain "$INSTANCE_SUBDOMAIN" --device-id "ci-canary-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" --github-env SMOKE_RUNTIME_TOKEN
       - name: Mint a hosted browser session cookie for the smoke
-        if: steps.deploy.outcome == 'success' || steps.redeploy.outcome == 'success'
         run: python3 scripts/ops/canary_tenant.py mint-browser-session --subdomain "$INSTANCE_SUBDOMAIN" --github-env SMOKE_BROWSER_SESSION_TOKEN
       - name: Smoke
         run: ./scripts/qa/smoke-prod.sh --fast --no-llm
@@ -306,8 +272,8 @@ jobs:
         if: always() && env.SMOKE_RUNTIME_TOKEN_ID != ''
         continue-on-error: true
         run: python3 scripts/ops/canary_tenant.py revoke --subdomain "$INSTANCE_SUBDOMAIN" --token-id "$SMOKE_RUNTIME_TOKEN_ID"
-      # The canary deploy and smoke for this exact commit, read by the Promote User Tenants workflow (a user-tenant
-      # promotion needs `passed`). Recorded for a failed run too, so the newest receipt is never a stale pass.
+      # The canary deploy and smoke for this exact commit, read by Deploy Customers (customers get
+      # only a commit whose newest one says `passed`). Recorded for a failed run too, so the newest is never a stale pass.
       - name: Record the canary receipt
         if: always() && !cancelled()
         env:
@@ -363,24 +329,20 @@ jobs:
           path: .qa-tools
           sparse-checkout: |
             .github/actions/hosted-live-qa
-            scripts/lib/hosted-instance.sh
-            scripts/ci/wait-for-http.sh
             scripts/ops/canary_tenant.py
             scripts/ops/ci_receipts.py
-            scripts/ops/image-build-identity.py
-            scripts/ops/oci_registry.py
+            scripts/ops/control_plane_api.py
             scripts/ops/release_health.py
-            scripts/ops/runtime-deploy.sh
             scripts/qa/hosted-qa-verdict.py
             scripts/qa/run-hosted-target.sh
           sparse-checkout-cone-mode: false
           fetch-depth: 1
           show-progress: false
-      # The canary tenant (the canary job may have replaced it), and a device token of this job's own.
+      # The canary tenant, and a device token of this job's own.
       - name: Resolve the canary tenant and mint a QA device token
         run: |
           set -euo pipefail
-          sub="$(python3 .qa-tools/scripts/ops/canary_tenant.py resolve --default '${{ vars.HOSTED_CANARY_SUBDOMAIN }}')"
+          sub="$(python3 .qa-tools/scripts/ops/canary_tenant.py resolve)"
           {
             echo "QA_INSTANCE_SUBDOMAIN=$sub"
             echo "QA_ARGS_BASE=https://$sub.longhouse.ai"
@@ -392,14 +354,12 @@ jobs:
         uses: ./.qa-tools/.github/actions/hosted-live-qa
         with:
           sha: ${{ needs.plan.outputs.sha }}
-          image_ref: ${{ needs.build.outputs.ref }}
-          source_workflow: Release
       - name: Revoke the QA device token
         if: always() && env.LONGHOUSE_MACHINE_TOKEN_ID != ''
         continue-on-error: true
         run: python3 .qa-tools/scripts/ops/canary_tenant.py revoke --subdomain "$QA_INSTANCE_SUBDOMAIN" --token-id "$LONGHOUSE_MACHINE_TOKEN_ID"
-      # The verdict for this exact commit, read by the Promote User Tenants workflow (a user-tenant promotion
-      # needs `passed`). Recorded for every verdict so a superseded run is visible as such, never as a pass.
+      # The verdict for this exact commit, read by Deploy Customers. Recorded for every verdict so a
+      # superseded run is visible as such, never as a pass.
       - name: Record the Hosted Live QA verdict
         if: always() && steps.qa.outputs.verdict != ''
         env:
@@ -429,7 +389,7 @@ jobs:
     needs: plan
     # The previous released engine and facade (what users' Machine Agents run while they lag the server) against the
     # server built from this commit: shipping for each launch-tier provider, send/interrupt, a Console turn. It gates
-    # nothing here, dogfood included; a user-tenant promotion refuses a commit without its passed receipt. It needs no
+    # nothing here, dogfood included; customers get no commit while the last result up to it failed. It needs no
     # image: the server runs from the checkout inside the isolated test container.
     if: >-
       needs.plan.outputs.deploy == 'true' &&
@@ -453,7 +413,7 @@ jobs:
       - uses: ./.github/actions/setup-gh
       - name: Previous release against this server
         run: make engine-compat
-      # Only a run that produced a receipt records one; `passed` is the only result a promotion accepts.
+      # Only a run that produced a receipt records one; a `failed` one keeps customers off the commit.
       - name: Record the engine-compat receipt
         if: always() && hashFiles('.build/engine-compat/receipt.json') != ''
         env:
@@ -466,7 +426,7 @@ jobs:
         run: |
           {
             echo "### Engine compatibility failed for ${{ needs.plan.outputs.sha }}"
-            echo "The previous released engine does not work against this server. Nothing deploys differently, but this commit cannot be promoted to user tenants."
+            echo "The previous released engine does not work against this server. Nothing deploys differently, but customers do not get this commit or a later one until it passes."
           } >> "$GITHUB_STEP_SUMMARY"
 
   # The fast lane: a range that leaves dogfood's database alone deploys as soon as its image exists.
@@ -492,7 +452,6 @@ jobs:
         with:
           sha: ${{ needs.plan.outputs.sha }}
           image-ref: ${{ needs.build.outputs.ref }}
-          build-identity: ${{ needs.build.outputs.identity }}
           qualified-by: fast lane; CI, canary and QA qualify it beside
 
   # The schema lane: after the canary, and QA when it ran with only a `passed` verdict going on.
@@ -521,8 +480,8 @@ jobs:
         with:
           sha: ${{ needs.plan.outputs.sha }}
           image-ref: ${{ needs.build.outputs.ref }}
-          build-identity: ${{ needs.build.outputs.identity }}
           tt-commit: ${{ needs.plan.outputs.tt_commit }}
           # A rollback takes this lane too but changes no schema: only a schema range sends schema_affecting.
           schema-affecting: ${{ needs.plan.outputs.schema != '' && '1' || '0' }}
+          rollback: ${{ inputs.rollback == true && '1' || '0' }}
           qualified-by: schema lane; green CI and canary${{ needs.qa.result == 'success' && ' and QA' || '' }}

@@ -6,17 +6,17 @@ against the candidate server built from this commit: a
 transcript shipped for every launch-tier provider, then Helm launch, send and
 interrupt for each provider and a Console turn through the Runtime Host, all
 against scripted provider binaries. The Release workflow records this receipt in
-the CI receipt store as `engine-compat/<sha>`, and the Promote User Tenants
-workflow refuses a commit that has no receipt saying `passed`
-(scripts/ops/promote_user_tenants.py): the server keeps working for the engines
-users already run before their tenants move.
+the CI receipt store as `engine-compat/<sha>`, and Deploy Customers
+passes over a commit while the last receipt up to it says `failed`
+(scripts/ops/deploy_customers.py): the server keeps working for the engines
+users already run before their server moves.
 
 The result is derived from the reports, never from an exit code alone. A run
 whose tests were all skipped exits 0 and proves nothing, so `passed` needs the
 shipping report to show an executed, unskipped test for each launch-tier provider,
 and the lifecycle log to show each required scenario's own line. A commit with no
-previous release for this platform is recorded as `skipped`, which no promotion
-accepts.
+previous release for this platform is recorded as `skipped`, which says
+nothing either way.
 
 Exit 0 when a receipt was written with result passed or skipped, 1 otherwise.
 """

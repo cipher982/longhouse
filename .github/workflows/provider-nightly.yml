@@ -113,10 +113,9 @@ jobs:
         run: npm install -g @lhci/cli && lhci autorun
         working-directory: web
   hosted-live-qa:
-    # The newest published runtime image (`latest` moves to main's head on every release that builds one), deployed to
-    # a tenant created for this run and put through the same checks Release runs before a sensitive deploy
-    # (.github/actions/hosted-live-qa). This job runs outside Release's concurrency group, so it never shares the
-    # canary tenant: it creates an rh-* tenant on the canary control plane and deprovisions it at the end.
+    # Whatever the canary server runs (Release moves it on every push that changes the image), on a tenant created for
+    # this run, through the same checks Release runs before a sensitive deploy (.github/actions/hosted-live-qa). A
+    # release that moves the server mid-run makes the verdict `superseded`, not failed.
     if: github.repository == 'cipher982/longhouse'
     runs-on: ci-browser
     timeout-minutes: 30
@@ -127,38 +126,27 @@ jobs:
       CONTROL_PLANE_URL: ${{ vars.HOSTED_CANARY_CONTROL_PLANE_URL }}
       CONTROL_PLANE_ADMIN_TOKEN: ${{ secrets.HOSTED_CANARY_CONTROL_PLANE_ADMIN_TOKEN }}
       LONGHOUSE_TEST_PULL_TOKEN: ${{ github.token }}
-      IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/longhouse-runtime
     steps:
-      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-      - name: Find the newest published image and the commit it was built from
-        id: image
+      - name: Find the commit the canary server runs
+        id: canary
         run: |
           set -euo pipefail
-          digest="$(docker buildx imagetools inspect "$IMAGE_NAME:latest" --format '{{.Manifest.Digest}}')"
-          sha="$(docker buildx imagetools inspect "$IMAGE_NAME@$digest" --format '{{json .Image}}' | jq -er '.config.Labels["org.opencontainers.image.revision"] | select(test("^[0-9a-f]{40}$"))')"
-          echo "ref=$IMAGE_NAME@$digest" >> "$GITHUB_OUTPUT"
+          sha="$(curl -fsS --max-time 30 --retry 5 --retry-all-errors --header "X-Admin-Token: $CONTROL_PLANE_ADMIN_TOKEN" \
+            "$CONTROL_PLANE_URL/api/servers/canary" | jq -er '.deployment | select(.status == "succeeded") | .source_sha')"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "Hosted Live QA of $sha ($IMAGE_NAME@$digest)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Hosted Live QA of $sha" >> "$GITHUB_STEP_SUMMARY"
       # The commit under test supplies the tests; the commit this workflow runs from supplies the tooling.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ steps.image.outputs.sha }}
+          ref: ${{ steps.canary.outputs.sha }}
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ github.sha }}
           path: .qa-tools
           sparse-checkout: |
             .github/actions/hosted-live-qa
-            scripts/lib/hosted-instance.sh
-            scripts/ci/wait-for-http.sh
             scripts/ops/canary_tenant.py
-            scripts/ops/image-build-identity.py
-            scripts/ops/oci_registry.py
-            scripts/ops/runtime-deploy.sh
+            scripts/ops/control_plane_api.py
             scripts/qa/hosted-qa-verdict.py
             scripts/qa/run-hosted-target.sh
           sparse-checkout-cone-mode: false
@@ -180,9 +168,7 @@ jobs:
           echo "Nightly Hosted Live QA tenant: $sub" >> "$GITHUB_STEP_SUMMARY"
       - uses: ./.qa-tools/.github/actions/hosted-live-qa
         with:
-          sha: ${{ steps.image.outputs.sha }}
-          image_ref: ${{ steps.image.outputs.ref }}
-          source_workflow: Provider Nightly
+          sha: ${{ steps.canary.outputs.sha }}
       # The tenant exists for this run only. Deprovision asks the control plane worker to erase it; the job does not wait.
       - name: Deprovision this run's tenant
         if: always() && env.CREATED_TENANT != ''
@@ -199,7 +185,7 @@ jobs:
       - name: Resolve the canary tenant and mint a device token
         run: |
           set -euo pipefail
-          sub="$(python3 scripts/ops/canary_tenant.py resolve --default '${{ vars.HOSTED_CANARY_SUBDOMAIN }}')"
+          sub="$(python3 scripts/ops/canary_tenant.py resolve)"
           echo "INSTANCE_SUBDOMAIN=$sub" >> "$GITHUB_ENV"
           python3 scripts/ops/canary_tenant.py mint --subdomain "$sub" --device-id "ci-nightly-smoke-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" --github-env SMOKE_RUNTIME_TOKEN
           python3 scripts/ops/canary_tenant.py mint-browser-session --subdomain "$sub" --github-env SMOKE_BROWSER_SESSION_TOKEN
@@ -329,7 +315,7 @@ jobs:
           CONTROL_PLANE_ADMIN_TOKEN: ${{ secrets.HOSTED_CANARY_CONTROL_PLANE_ADMIN_TOKEN }}
         run: |
           set -euo pipefail
-          sub="$(python3 scripts/ops/canary_tenant.py resolve --default '${{ vars.HOSTED_CANARY_SUBDOMAIN }}')"
+          sub="$(python3 scripts/ops/canary_tenant.py resolve)"
           {
             echo "INSTANCE_SUBDOMAIN=$sub"
             echo "LONGHOUSE_API_URL=https://$sub.longhouse.ai"

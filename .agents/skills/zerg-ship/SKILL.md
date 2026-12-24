@@ -13,14 +13,14 @@ procedure is [RELEASE.md](../../../RELEASE.md).
 
 | Change touches | What ships it |
 |---|---|
-| `server/`, `web/`, `engine/`, `config/`, runtime Dockerfile | The push. Release deploys the canary and David's dogfood tenant. |
+| `server/`, `web/`, `engine/`, `config/`, runtime Dockerfile | The push. Release deploys the `canary` server and David's `dogfood` server. |
 | CLI, hooks, installer, engine, Desktop App | Development machines follow dogfood (`make dogfood-autorefresh STATUS=1`), or `make dogfood-refresh`. Packages come from the nightly Cut Release. |
 | `ios/`, including the generated `transcript.html` | `make phone-deploy SHA=<full sha>` after landing |
 | Public site | `make public-site` |
 | Control plane | `~/git/zerg/control-plane` README |
 
-A commit that spans rows needs each one done and verified. Other user tenants move only
-through Promote User Tenants (below).
+A commit that spans rows needs each one done and verified. Customers move
+only through Deploy Customers, nightly (below).
 
 ## Land (`cowbell`)
 
@@ -69,8 +69,6 @@ Every agent shares one GitHub request budget, and watchers have exhausted it. Us
 
 - If the range has no runtime changes, only Plan runs. Do not say the canary changed.
 - Hosted Live QA runs only for sensitive ranges, or with `-f qa=true`.
-- If the canary was replaced after an infrastructure failure, set the repository variable
-  `HOSTED_CANARY_SUBDOMAIN` to the new name so `make deploy-status` reads the right host.
 - For catalog, storage or transport changes, check a real user route (machines, timeline,
   detail), not just health.
 
@@ -101,12 +99,13 @@ State the full SHA and the commits it sweeps in.
   `-f dogfood=true` to continue to dogfood.
 - Roll back: `make rollback SHA=<full-sha>`. Never across a schema migration without a
   backup and David's decision (RELEASE.md, "Rollback").
-- Repin a tenant: `make reprovision SUBDOMAIN=<name> IMAGE=<image@digest>`. Always pass
-  `SUBDOMAIN`. Never deploy a tenant over SSH or Compose.
-- Promote user tenants, only for a SHA David asked to promote:
-  `gh workflow run promote-user-tenants.yml -f sha=<full sha>` is a dry run; add
-  `-f dry_run=false` to move them. A refusal prints the command that produces the missing
-  receipt.
+- Move a server to an image: `make deploy-server SERVER=canary|dogfood|customers IMAGE=<image@digest>
+  SHA=<its commit> REASON="..."` (`ARGS=--rollback` to go back). A deployment moves a whole server;
+  no tenant has an image of its own. Never deploy over SSH or Compose.
+- Customers: `deploy-customers.yml` moves them every night to the newest commit that has run on
+  dogfood for a day and passed its checks. By hand it is a dry run unless `-f dry_run=false`;
+  `-f sha=<full sha>` names one commit, only when David asked for it. The summary says why a commit
+  was passed over.
 - CLI release: automatic and nightly. `make release` cuts one by hand; never bump manifests
   on main.
 

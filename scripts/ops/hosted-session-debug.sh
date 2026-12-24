@@ -134,24 +134,22 @@ print_header() {
 }
 
 lh_hosted_resolve_instance "$INSTANCE_SUBDOMAIN"
-lh_hosted_get_instance "$LH_INSTANCE_ID"
 
 INSTANCE_URL="$LH_INSTANCE_URL"
-CONTAINER_NAME="${LH_INSTANCE_CONTAINER_NAME:-}"
-HOST_DATA_PATH="${LH_INSTANCE_DATA_PATH:-/var/app-data/longhouse/${INSTANCE_SUBDOMAIN}}"
+CONTAINER_NAME="longhouse-server-${LH_INSTANCE_SERVER:-}"
+HOST_DATA_PATH="${LH_INSTANCE_DATA_PATH:-}"
 # The served-state catalog this script reads. The archive database
 # (longhouse.db) sits beside it and is not what is queried below.
 DB_FILENAME="longhouse-live.db"
 HOST_DB_PATH="${HOST_DATA_PATH%/}/${DB_FILENAME}"
-CONTAINER_DB_PATH="/data/${DB_FILENAME}"
+CONTAINER_DB_PATH="/data/${INSTANCE_SUBDOMAIN}/${DB_FILENAME}"
 
-if [[ -z "$CONTAINER_NAME" ]]; then
-  echo "Control-plane response did not include a container name for $INSTANCE_SUBDOMAIN" >&2
+if [[ -z "${LH_INSTANCE_SERVER:-}" || -z "$HOST_DATA_PATH" ]]; then
+  echo "The control plane names no server or data path for $INSTANCE_SUBDOMAIN" >&2
   exit 1
 fi
 
-# A tenant that moved leaves its old data behind on the previous host. Reading that copy reports
-# the session as missing, so refuse unless the tenant's container runs on the host being read.
+# Refuse a host where the tenant's server does not run: any copy of its data there is not the live one.
 CONTAINER_STATE="$(remote "docker inspect -f '{{.State.Running}}' '$CONTAINER_NAME' 2>/dev/null || echo missing")"
 if [[ "$CONTAINER_STATE" != "true" ]]; then
   echo "$CONTAINER_NAME is not running on $SSH_TARGET (${CONTAINER_STATE:-no answer}), so its data there is not live." >&2

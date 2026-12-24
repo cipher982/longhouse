@@ -1,8 +1,8 @@
 name: Deploy dogfood
 description: >-
-  Deploy one exact runtime image to personal dogfood (david010) through the control plane and check it serves that
-  commit. The job sets CONTROL_PLANE_URL, CONTROL_PLANE_ADMIN_TOKEN and INSTANCE_SUBDOMAIN and checks out the repo
-  with history first.
+  Deploy one exact runtime image to the dogfood server, which holds david010 alone, and check it serves that commit.
+  The job sets CONTROL_PLANE_URL, CONTROL_PLANE_ADMIN_TOKEN and INSTANCE_SUBDOMAIN and checks out the repo with
+  history first.
 
 inputs:
   sha:
@@ -11,10 +11,6 @@ inputs:
   image-ref:
     description: The immutable IMAGE@sha256:DIGEST to deploy
     required: true
-  build-identity:
-    description: The image's build identity JSON from the build job (empty when the image was built by an earlier run)
-    required: false
-    default: ""
   tt-commit:
     description: A commit whose Terminal Truth verdict must pass first (empty for none)
     required: false
@@ -24,8 +20,12 @@ inputs:
     required: true
   schema-affecting:
     description: >-
-      "1" when the range changes what the tenant's databases hold: the control plane stops the tenant, takes a
-      recovery point and migrates first, and restores it if the candidate fails before it is reopened
+      "1" when the range changes what the databases hold: the control plane copies them before the switch and restores
+      them if the new image does not serve
+    required: false
+    default: "0"
+  rollback:
+    description: '"1" to put an earlier image back: no quiet period, and a redeploy of the served commit is allowed'
     required: false
     default: "0"
 
@@ -56,26 +56,19 @@ runs:
         set -euo pipefail
         curl -fsS --max-time 15 "https://${INSTANCE_SUBDOMAIN}.longhouse.ai/api/health" | tee "$RUNNER_TEMP/before.json" | jq -c '{status, build}'
         echo "- before: \`$(jq -r '.build.commit' "$RUNNER_TEMP/before.json")\`" >> "$GITHUB_STEP_SUMMARY"
-    # A durable control-plane deployment, observed by id until the instance reports this exact build. The control
-    # plane fences a lower source order and rolls back an image that fails readiness. The build identity comes from
-    # the build job when it has one, so the deploy does not pull the image just to read it.
     - name: Deploy the exact image
       shell: bash
       env:
-        RUNTIME_SOURCE_SHA: ${{ inputs.sha }}
-        RUNTIME_SOURCE_WORKFLOW: Release
-        RUNTIME_SOURCE_ORDER: ${{ github.run_number }}
-        RUNTIME_QUALIFICATION_ID: release-${{ github.run_id }}-${{ github.run_attempt }}
-        RUNTIME_DEPLOYMENT_IDEMPOTENCY_KEY: release-${{ github.run_id }}-${{ github.run_attempt }}-dogfood
-        RUNTIME_DEPLOYMENT_REASON: release of ${{ inputs.sha }} (${{ inputs.qualified-by }})
-        RUNTIME_BUILD_IDENTITY: ${{ inputs.build-identity }}
-        RUNTIME_SCHEMA_AFFECTING: ${{ inputs.schema-affecting }}
-        REGISTRY_USERNAME: ${{ github.actor }}
-        REGISTRY_PASSWORD: ${{ github.token }}
-        DEPLOY_IMAGE_REF: ${{ inputs.image-ref }}
-        # Covers the control plane's 15-minute quiet period plus the converge itself.
-        RUNTIME_DEPLOY_TIMEOUT: "1500"
-      run: ./scripts/ops/runtime-deploy.sh "$INSTANCE_SUBDOMAIN" --docker-ref "$DEPLOY_IMAGE_REF"
+        SHA: ${{ inputs.sha }}
+        IMAGE: ${{ inputs.image-ref }}
+        REASON: release (${{ inputs.qualified-by }}), run ${{ github.run_id }}
+        SCHEMA_AFFECTING: ${{ inputs.schema-affecting }}
+        ROLLBACK: ${{ inputs.rollback }}
+      run: |
+        args=(--server dogfood --image "$IMAGE" --sha "$SHA" --reason "$REASON")
+        [[ "$SCHEMA_AFFECTING" != 1 ]] || args+=(--schema-affecting)
+        [[ "$ROLLBACK" != 1 ]] || args+=(--rollback)
+        python3 scripts/ops/server_deploy.py "${args[@]}"
     # Read-only checks: unauthenticated GETs, no test tokens, nothing written to the tenant.
     - name: Smoke and health after
       shell: bash

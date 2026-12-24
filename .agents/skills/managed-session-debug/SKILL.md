@@ -142,7 +142,7 @@ If you suspect one is blocking, time a synthetic event before blaming hosted tel
 ## Sources
 
 - Claude transcript: `~/.claude/projects/**/<id>.jsonl`; channel state: `~/.claude/channels/longhouse/sessions/<id>.json`
-- Hosted live catalog: `/var/app-data/longhouse/<tenant>/longhouse-live.db` on cube; container `longhouse-<tenant>`
+- Hosted live catalog: `longhouse-live.db` in the tenant's `data_path`; container `longhouse-server-<server>` (`zerg-hosted-debug`)
 
 ## Verdict
 

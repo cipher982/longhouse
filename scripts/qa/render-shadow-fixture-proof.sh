@@ -31,7 +31,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CANARY_TENANT=(python3 "$ROOT_DIR/scripts/ops/canary_tenant.py")
 SUBDOMAIN="${QA_INSTANCE_SUBDOMAIN:-$("${CANARY_TENANT[@]}" resolve)}"
 API_URL="https://${SUBDOMAIN}.longhouse.ai"
-CONTAINER="longhouse-${SUBDOMAIN}"
+CONTAINER="longhouse-server-canary"
 SSH_TARGET="${RENDER_SHADOW_PROOF_SSH_TARGET:-cube}"
 # Longer than the shadow's 30-minute session cooldown, so a session compared
 # before its last envelope landed is compared again inside the wait.
@@ -46,7 +46,7 @@ SESSION_IDS=()
 
 # The runtime image has no Python or sqlite3, so read the tenant catalog from
 # the host, through the container's /data mount, read-only.
-TENANT_DB="$(ssh "$SSH_TARGET" "docker inspect -f '{{range .Mounts}}{{if eq .Destination \"/data\"}}{{.Source}}{{end}}{{end}}' ${CONTAINER}")/longhouse-live.db"
+TENANT_DB="$(ssh "$SSH_TARGET" "docker inspect -f '{{range .Mounts}}{{if eq .Destination \"/data\"}}{{.Source}}{{end}}{{end}}' ${CONTAINER}")/${SUBDOMAIN}/longhouse-live.db"
 
 # The agents session list does not return sessions from a machine with no
 # heartbeat, so read this machine's sessions from the host catalog, the same

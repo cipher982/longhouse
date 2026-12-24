@@ -16,8 +16,6 @@ on:
         value: ${{ jobs.image.outputs.ref }}
       digest:
         value: ${{ jobs.image.outputs.digest }}
-      identity:
-        value: ${{ jobs.image.outputs.identity }}
 
 permissions:
   actions: read
@@ -80,7 +78,6 @@ jobs:
     outputs:
       ref: ${{ steps.digest.outputs.ref }}
       digest: ${{ steps.digest.outputs.digest }}
-      identity: ${{ steps.digest.outputs.identity }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -108,20 +105,13 @@ jobs:
           digest="$(docker buildx imagetools inspect "$IMAGE_NAME:${{ inputs.sha || github.sha }}" --format '{{.Manifest.Digest}}' 2>/dev/null || true)"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - name: Stage build identity
-        id: identity
         if: steps.existing.outputs.digest == ''
         env:
           # A run started by CI completing has main's head in GITHUB_SHA, and Actions ignores a step's override of it.
           LONGHOUSE_BUILD_COMMIT: ${{ inputs.sha || github.sha }}
           # Hosted tenants report "main" in /api/health build.channel, not "dev".
           LONGHOUSE_BUILD_CHANNEL: main
-        # The deploy jobs read the identity from this label in the image config (scripts/ops/image-build-identity.py)
-        # instead of pulling the whole image to read the file. Base64 keeps the file's exact bytes: it spans several
-        # lines, and the labels input below is split on newlines and parsed as CSV.
-        run: |
-          python3 scripts/build/generate_build_identity.py
-          label="$(base64 -w0 server/zerg/build_identity.json)"
-          echo "label=$label" >> "$GITHUB_OUTPUT"
+        run: python3 scripts/build/generate_build_identity.py
       - name: Resolve exact catalog schema
         id: schema
         if: steps.existing.outputs.digest == ''
@@ -143,7 +133,6 @@ jobs:
             org.longhouse.catalog-schema.version=${{ steps.schema.outputs.schema_version }}
             org.longhouse.catalog-schema.min-reader=${{ steps.schema.outputs.schema_min_reader }}
             org.longhouse.catalog-schema.max-reader=${{ steps.schema.outputs.schema_max_reader }}
-            ai.longhouse.build-identity.base64=${{ steps.identity.outputs.label }}
       - name: Record the immutable digest
         id: digest
         env:
@@ -153,8 +142,5 @@ jobs:
           {
             echo "digest=$DIGEST"
             echo "ref=$IMAGE_NAME@$DIGEST"
-            # The dogfood deploy takes the identity this build staged; for an image built by an earlier release it
-            # is empty and the deploy reads it from the image's label instead.
-            echo "identity=$([[ -s .build/build-identity.json ]] && jq -c . .build/build-identity.json || true)"
           } >> "$GITHUB_OUTPUT"
           echo "Image: $IMAGE_NAME@$DIGEST" >> "$GITHUB_STEP_SUMMARY"

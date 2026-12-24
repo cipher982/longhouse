@@ -14,13 +14,9 @@ lh_hosted_resolve_instance() {
   LH_INSTANCE_URL="https://demo.longhouse.ai"
   LH_INSTANCE_SUBDOMAIN="$1"
   LH_INSTANCE_STATUS="active"
-  LH_INSTANCE_CONTAINER_NAME="longhouse-$1"
+  LH_INSTANCE_SERVER="customers"
   LH_INSTANCE_DATA_PATH="/srv/longhouse/$1"
-  export LH_INSTANCE_ID LH_INSTANCE_URL LH_INSTANCE_SUBDOMAIN LH_INSTANCE_STATUS LH_INSTANCE_CONTAINER_NAME LH_INSTANCE_DATA_PATH
-}
-
-lh_hosted_get_instance() {
-  :
+  export LH_INSTANCE_ID LH_INSTANCE_URL LH_INSTANCE_SUBDOMAIN LH_INSTANCE_STATUS LH_INSTANCE_SERVER LH_INSTANCE_DATA_PATH
 }
 EOF
 chmod +x "$FAKE_HELPER"
@@ -141,7 +137,7 @@ if ! grep -q "host_db_path: /srv/longhouse/demo/longhouse-live.db" "$TEXT_OUTPUT
   exit 1
 fi
 
-if ! grep -q "container_db_path: /data/longhouse-live.db" "$TEXT_OUTPUT"; then
+if ! grep -q "container_db_path: /data/demo/longhouse-live.db" "$TEXT_OUTPUT"; then
   echo "Expected text output to name the container's live catalog path"
   exit 1
 fi
@@ -171,7 +167,7 @@ assert payload["instance"]["subdomain"] == "demo"
 assert payload["instance"]["host_data_path"] == "/srv/longhouse/demo"
 # The JSON names the database the script actually opened, not the archive beside it.
 assert payload["instance"]["host_db_path"] == "/srv/longhouse/demo/longhouse-live.db"
-assert payload["instance"]["container_db_path"] == "/data/longhouse-live.db"
+assert payload["instance"]["container_db_path"] == "/data/demo/longhouse-live.db"
 assert payload["database"]["session"]["id"] == "sess-1"
 assert payload["database"]["runtime_state"]["phase"] == "running"
 assert payload["log_counts"]["agents_ingest"] == 1
@@ -179,17 +175,17 @@ assert payload["logs"] == ["session sess-1 log line"]
 PY
 
 
-# A tenant whose container does not run on the host being read (it moved) is refused, not reported as missing.
+# A tenant whose server does not run on the host being read is refused, not reported as missing.
 REFUSED_OUTPUT="$TMP_DIR/refused.txt"
 if PATH="$TMP_DIR/bin:$PATH" \
   HOSTED_INSTANCE_HELPER="$FAKE_HELPER" \
   HOSTED_SESSION_DEBUG_SSH_TARGET="fake-zerg" \
   FAKE_CONTAINER_RUNNING="false" \
   bash "$ROOT_DIR/ops/hosted-session-debug.sh" --subdomain demo --session sess-1 >"$REFUSED_OUTPUT" 2>&1; then
-  echo "Expected a stopped tenant container to be refused"
+  echo "Expected a stopped server to be refused"
   exit 1
 fi
-if ! grep -q "longhouse-demo is not running on fake-zerg" "$REFUSED_OUTPUT"; then
+if ! grep -q "longhouse-server-customers is not running on fake-zerg" "$REFUSED_OUTPUT"; then
   echo "Expected the refusal to name the container and host"
   cat "$REFUSED_OUTPUT"
   exit 1

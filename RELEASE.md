@@ -4,9 +4,8 @@
 
 | Destination | Trigger | How to check |
 |---|---|---|
-| Hosted web app and API | Release compares the served commit with the target. A change to the image can restart the tenant even if the web bundle is unchanged. | Read the Release summary for matching files. Run `make deploy-status` for live commits. |
-| Existing user tenants | An operator runs Promote User Tenants after qualification. | Check the tenant’s `/api/health` response. |
-| New signups | Advance Signup Default checks eligible images every six hours. | Check the workflow summary. |
+| Hosted web app and API | Release compares the served commit with the target. A change to the image can restart the server even if the web bundle is unchanged. | Read the Release summary for matching files. Run `make deploy-status` for live commits. |
+| Hosted customers, and the image a new signup starts on | Deploy Customers, nightly: their server moves to the newest commit that has run on dogfood for a day and passed its checks. | Read the workflow summary; it says why each newer commit was passed over. |
 | Development machines | With `make dogfood-autorefresh` enabled, the timer reads the served commit and rebuilds when local inputs changed. An agent-only change waits for a later hosted deployment or an explicit refresh. | Run `make dogfood-autorefresh STATUS=1` on the machine. The last handled commit can be newer than the last install. |
 | CLI binaries, runtime daemons and macOS app | Cut Release checks for package changes nightly. It goes live as soon as it is built, signed and verified; the installer and Machine Agents follow it. | Check the release tag and the machine’s `longhouse build-identity`. |
 | iOS | `make phone-deploy` installs a main revision on David's iPhone. For testers, `make testflight INTERNAL_ONLY=1` ships it to the internal TestFlight group. Without `INTERNAL_ONLY=1` it also goes to the public beta. | Run `make testflight-status` for distribution status. |
@@ -176,8 +175,8 @@ commit is still the head of main. Hosted deployments use a pinned digest.
   installs the previous release at once. Machines that already updated stay on
   the bad one, so cut the fix as the next patch (`make release`).
 - **Desktop app:** replace the DMG on the old release, or cut a new release at the previous commit.
-- **Hosted runtime (canary and dogfood)**. The control plane rolls back a failed
-  readiness check. Later CI or QA failures can leave a fast deployment live.
+- **Hosted runtime (canary and dogfood)**. The control plane puts the old image
+  back when any tenant on the server does not serve on the new one. Later CI or QA failures can leave a fast deployment live.
   To roll back manually, run
   `make rollback SHA=<previous full sha>`: it runs Release for that commit with
   `rollback=true`, reusing its image, through the canary and QA gate. Rollback
@@ -185,6 +184,11 @@ commit is still the head of main. Hosted deployments use a pinned digest.
   commit. **Check
   schema first:** `scripts/ops/runtime-schema.py` and the image's
   `org.longhouse.catalog-schema.*` labels say what each image reads. Rolling
-  back across a forward migration can leave a tenant on an image that cannot
+  back across a forward migration can leave the server on an image that cannot
   read its own data; david010 holds irreplaceable history, so do not roll back
   across a schema change without a backup and a decision from the owner.
+- **Hosted customers:** `make deploy-server SERVER=customers IMAGE=<previous image@digest>
+  SHA=<its commit> REASON="..." ARGS=--rollback`, with the production control
+  plane's `CONTROL_PLANE_URL` and `CONTROL_PLANE_ADMIN_TOKEN`. The same schema rule
+  applies. `gh workflow disable deploy-customers.yml` keeps the next night from
+  moving them forward again.

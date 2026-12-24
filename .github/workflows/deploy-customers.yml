@@ -1,0 +1,71 @@
+name: Deploy Customers
+
+# The only path that moves the customers' server, and with it every customer and the image new signups start on.
+# Release never does. Every night it takes the newest commit of main that has run on dogfood for a day and passed its
+# checks; scripts/ops/deploy_customers.py holds the rules. A move restarts the one server, so all customers lose their
+# connection for a few seconds, once a night at most and never during the working day in North America.
+#
+#   gh workflow run deploy-customers.yml                                 print what tonight's run would do
+#   gh workflow run deploy-customers.yml -f sha=<full sha> -f dry_run=false     move to one commit now
+#
+# The control plane undoes a move when any customer does not serve on the new image, and alerts.
+
+run-name: Deploy customers${{ inputs.sha && format(' to {0}', inputs.sha) || '' }}${{ inputs.dry_run && ' (dry run)' || '' }}
+
+on:
+  schedule:
+    - cron: "23 8 * * *"
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Full commit SHA (default: the newest commit that is ready)"
+        required: false
+        type: string
+      dry_run:
+        description: "Print the decision; move nothing"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  actions: read
+  contents: read
+  statuses: read
+
+concurrency:
+  group: deploy-customers
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: "Deploy"
+    if: github.repository == 'cipher982/longhouse'
+    runs-on: ci-deploy
+    timeout-minutes: 60
+    env:
+      CONTROL_PLANE_URL: https://control.longhouse.ai
+      CONTROL_PLANE_ADMIN_TOKEN: ${{ secrets.CONTROL_PLANE_ADMIN_TOKEN }}
+      CI_RECEIPTS_S3_ENDPOINT: ${{ secrets.CI_RECEIPTS_S3_ENDPOINT }}
+      CI_RECEIPTS_S3_BUCKET: ${{ secrets.CI_RECEIPTS_S3_BUCKET }}
+      CI_RECEIPTS_S3_PREFIX: ${{ secrets.CI_RECEIPTS_S3_PREFIX }}
+      CI_RECEIPTS_S3_ACCESS_KEY_ID: ${{ secrets.CI_RECEIPTS_S3_ACCESS_KEY_ID }}
+      CI_RECEIPTS_S3_SECRET_ACCESS_KEY: ${{ secrets.CI_RECEIPTS_S3_SECRET_ACCESS_KEY }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          # Which commits are newer, and what changed between them: history and trees, not blobs.
+          fetch-depth: 0
+          filter: blob:none
+          show-progress: false
+      - uses: ./.github/actions/setup-gh
+      - name: Move to the newest commit that is ready
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ inputs.sha }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          args=()
+          [[ -z "$SHA" ]] || args+=(--sha "$SHA")
+          [[ "$DRY_RUN" != true ]] || args+=(--dry-run)
+          python3 scripts/ops/deploy_customers.py ${args[@]+"${args[@]}"} 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"

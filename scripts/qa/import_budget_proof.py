@@ -163,29 +163,13 @@ def stored_bytes(ssh_target: str | None, tenant: str | None) -> dict[str, float]
     cmd = [
         "ssh",
         ssh_target,
-        f"docker exec longhouse-{tenant} sh -c 'du -sb /data/objects-v2/raw /data/objects-v2/render /data/longhouse-live.db /data/longhouse-live.db-wal'",
+        f"docker exec longhouse-server-canary sh -c 'cd /data/{tenant} && du -sb objects-v2/raw objects-v2/render longhouse-live.db longhouse-live.db-wal'",
     ]
     try:
         out = subprocess.run(cmd, check=True, text=True, capture_output=True, timeout=60).stdout
     except Exception:
         return None
-    found = {Path(path).name: float(size) for size, path in (line.split(None, 1) for line in out.strip().splitlines())}
-    query = (
-        "import sqlite3;c=sqlite3.connect('file:/data/longhouse-live.db?mode=ro',uri=True);"
-        "print(*c.execute('select count(*),coalesce(sum(byte_size),0),coalesce(max(byte_size),0) from media_objects').fetchone())"
-    )
-    try:
-        count, total, largest = subprocess.run(
-            ["ssh", ssh_target, f'docker exec longhouse-{tenant} python3 -c "{query}"'],
-            check=True,
-            text=True,
-            capture_output=True,
-            timeout=60,
-        ).stdout.split()
-        found.update({"media_objects": float(count), "media_bytes": float(total), "media_largest_bytes": float(largest)})
-    except Exception:
-        pass
-    return found or None
+    return {Path(path).name: float(size) for size, path in (line.split(None, 1) for line in out.strip().splitlines())} or None
 
 
 def import_state(base_url: str, token: str, device_id: str) -> dict[str, Any]:

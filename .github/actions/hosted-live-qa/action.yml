@@ -1,12 +1,11 @@
-# ROLE: Hosted Live QA of one runtime image on a test tenant of the canary control plane: the canary tenant itself in
-# Release (the canary job deploys first and a release is one at a time, so nothing else deploys to it meanwhile), or a
-# disposable `rh-*` tenant of its own in the nightly (which runs outside the release group). Deploys the exact image,
-# runs the live QA (with the rail state-propagation gate, e2e/tests/live/state-propagation.spec.ts), the shipper bench (on the image's own engine) and
-# the cohort journey, and decides passed, superseded or failed against the instance's deployment receipts
-# (scripts/qa/hosted-qa-verdict.py). A failed verdict fails the step.
+# ROLE: Hosted Live QA of the commit the canary server runs, on a test tenant there: the standing canary tenant in
+# Release (the canary job has just deployed the commit, and a release is one at a time), or a disposable `rh-*` tenant
+# in the nightly. Runs the live QA (with the rail state-propagation gate, e2e/tests/live/state-propagation.spec.ts), the
+# shipper bench (on the image's own engine) and the cohort journey, and decides passed, superseded or failed against
+# the server's deployments (scripts/qa/hosted-qa-verdict.py). It deploys nothing. A failed verdict fails the step.
 #
 # Callers: .github/workflows/release.yml (job qa, for a range that touches a dogfood-sensitive path, before dogfood) and
-# .github/workflows/provider-nightly.yml (job hosted-live-qa, every night, on the newest published image).
+# .github/workflows/provider-nightly.yml (job hosted-live-qa, every night, on whatever the canary server runs).
 #
 # The caller's job supplies, in this order: the commit under test checked out at the workspace root, this repository's
 # current tooling checked out at `.qa-tools` (sparse, including this action), the job env below (a composite action
@@ -14,17 +13,11 @@
 #   env: CONTROL_PLANE_URL, CONTROL_PLANE_ADMIN_TOKEN, SMOKE_RUNTIME_TOKEN, LONGHOUSE_MACHINE_TOKEN (the QA token),
 #        LONGHOUSE_TEST_PULL_TOKEN, QA_INSTANCE_SUBDOMAIN, QA_ARGS_BASE
 name: Hosted Live QA
-description: Deploy an image to a canary-control-plane test tenant, run the hosted live QA against it and decide a verdict
+description: Run the hosted live QA against a test tenant on the canary server and decide a verdict
 inputs:
   sha:
-    description: "Full SHA of the commit the image was built from (the tests come from it)"
+    description: "Full SHA of the commit the canary server runs (the tests come from it)"
     required: true
-  image_ref:
-    description: "Immutable image reference, repo@sha256:..."
-    required: true
-  source_workflow:
-    description: "Deployment fencing name: the control plane fences a lower run number of the same name"
-    default: Release
 outputs:
   verdict:
     description: passed, superseded or failed
@@ -72,35 +65,6 @@ runs:
       shell: bash
       run: echo "image=$(python3 scripts/qa/test-isolation.py --prepare)" >> "$GITHUB_OUTPUT"
 
-    # Deploy the exact image under test to the QA tenant and hold it for the run: in Release the canary job has just
-    # deployed the same image (this is then a no-op receipt) and nothing else deploys here, one release at a time.
-    - name: Deploy the image under test to the QA instance
-      id: deploy_qa
-      env:
-        INSTANCE_SUBDOMAIN: ${{ env.QA_INSTANCE_SUBDOMAIN }}
-        RUNTIME_SOURCE_SHA: ${{ inputs.sha }}
-        RUNTIME_SOURCE_WORKFLOW: ${{ inputs.source_workflow }}
-        RUNTIME_SOURCE_ORDER: ${{ github.run_number }}
-        RUNTIME_QUALIFICATION_ID: ${{ inputs.source_workflow == 'Release' && 'release' || 'nightly' }}-qa-${{ github.run_id }}-${{ github.run_attempt }}
-        RUNTIME_DEPLOYMENT_IDEMPOTENCY_KEY: release-${{ github.run_id }}-${{ github.run_attempt }}-qa
-        RUNTIME_DEPLOYMENT_REASON: release QA of ${{ inputs.sha }}
-        RUNTIME_DEPLOY_TIMEOUT: "600"
-        REGISTRY_USERNAME: ${{ github.actor }}
-        REGISTRY_PASSWORD: ${{ github.token }}
-        IMAGE_UNDER_TEST: ${{ inputs.image_ref }}
-      shell: bash
-      # One retry: a deploy can fail in prepare on a read timeout while the host agent is busy (2026-12-06,
-      # d-20261206-174535-7691d1), which says nothing about the image. The retry is a new deployment, so it
-      # gets its own idempotency key.
-      run: |
-        set -uo pipefail
-        if .qa-tools/scripts/ops/runtime-deploy.sh "$INSTANCE_SUBDOMAIN" --docker-ref "$IMAGE_UNDER_TEST"; then
-          exit 0
-        fi
-        echo "QA deploy failed; retrying once after 30s..." >&2
-        sleep 30
-        RUNTIME_DEPLOYMENT_IDEMPOTENCY_KEY="${RUNTIME_DEPLOYMENT_IDEMPOTENCY_KEY}-retry" \
-          .qa-tools/scripts/ops/runtime-deploy.sh "$INSTANCE_SUBDOMAIN" --docker-ref "$IMAGE_UNDER_TEST"
     - name: Verify the QA instance serves the commit under test
       id: runtime_before
       env:
@@ -111,14 +75,14 @@ runs:
         # Any deployment overlapping the run after this instant replaced the thing under test.
         started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
         health="$(curl --fail --silent --show-error --max-time 15 --retry 3 --retry-all-errors --retry-delay 3 "$QA_ARGS_BASE/api/health")"
-        printf '%s\n' "$health" | jq '{source_sha,build_identity,build}'
-        actual_sha="$(printf '%s\n' "$health" | jq --exit-status --raw-output '(.source_sha // .build.source_sha // .build.commit) | select(type == "string" and test("^[0-9a-f]{40}$"))')"
+        printf '%s\n' "$health" | jq '{status, build}'
+        actual_sha="$(printf '%s\n' "$health" | jq --exit-status --raw-output '.build.commit | select(type == "string" and test("^[0-9a-f]{40}$"))')"
         [[ "$actual_sha" == "$EXPECTED_SHA" ]] || { echo "The QA instance serves $actual_sha, not $EXPECTED_SHA" >&2; exit 1; }
         echo "runtime_sha=$actual_sha" >> "$GITHUB_OUTPUT"
         echo "started_at=$started_at" >> "$GITHUB_OUTPUT"
 
     # The three steps that touch the instance are continue-on-error: their outcomes are judged together,
-    # against the instance's deployment receipts, by the verdict step.
+    # against the server's deployments, by the verdict step.
     - name: Run hosted live QA
       id: qa_live
       continue-on-error: true
@@ -184,7 +148,7 @@ runs:
         .qa-tools/scripts/qa/run-hosted-target.sh cohort-journey "CONTROL_PLANE_ADMIN_TOKEN SMOKE_RUNTIME_TOKEN" \
           --set "LONGHOUSE_JOURNEY_OUTPUT=/work/artifacts/cohort-journey/cohort-journey.json"
 
-    # Passed, superseded (something else deployed to the instance mid-run: it says nothing about this
+    # Passed, superseded (the server was deployed to mid-run: it says nothing about this
     # commit) or failed. Dogfood proceeds only on `passed`.
     - name: Decide verdict
       id: verdict
@@ -192,14 +156,12 @@ runs:
       env:
         EXPECTED_RUNTIME_SHA: ${{ steps.runtime_before.outputs.runtime_sha }}
         QA_STARTED_AT: ${{ steps.runtime_before.outputs.started_at }}
-        OWN_DEPLOYMENT: ${{ steps.deploy_qa.outputs.deployment_id }}
       shell: bash
       run: |
         python3 .qa-tools/scripts/qa/hosted-qa-verdict.py \
           --expected-sha "$EXPECTED_RUNTIME_SHA" \
           --started-at "$QA_STARTED_AT" \
           --subdomain "$QA_INSTANCE_SUBDOMAIN" \
-          --own-deployment "$OWN_DEPLOYMENT" \
           --step "qa_live=${{ steps.qa_live.outcome }}" \
           --step "hosted_shipper_bench=${{ steps.hosted_shipper_bench.outcome }}" \
           --step "cohort_journey=${{ steps.cohort_journey.outcome }}" \
