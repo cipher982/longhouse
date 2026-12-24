@@ -546,6 +546,10 @@ impl NormalizerPool {
         }
     }
 
+    pub fn max_workers(&self) -> usize {
+        self.config.max_workers
+    }
+
     /// Returns `true` if the pool is not shut down and the configured
     /// `longhouse-normalizer` binary exists and is executable.
     pub fn is_available(&self) -> bool {

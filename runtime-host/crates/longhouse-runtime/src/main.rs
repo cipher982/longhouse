@@ -108,6 +108,19 @@ pub struct AppState {
     pub default_list_days_back: i64,
     pub frontend_config: routes_frontend::FrontendConfig,
     pub storage: routes_storage::StorageConfig,
+    /// How many of the host's transcript parsers this tenant may hold at once.
+    pub parser_share: Arc<tokio::sync::Semaphore>,
+}
+
+impl AppState {
+    /// Parse one envelope in the host-wide pool, within this tenant's share of it.
+    pub async fn normalize_raw_envelope(
+        &self,
+        request: &serde_json::Value,
+    ) -> Result<serde_json::Value, normalizer_pool::NormalizerError> {
+        let _share = self.parser_share.acquire().await;
+        self.host.normalizer.normalize_raw_envelope(request).await
+    }
 }
 
 async fn metrics_handler(

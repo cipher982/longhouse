@@ -10,8 +10,6 @@
 //!   [`TenantContext::shutdown`] outside the manager lock so writer-thread joins never stall
 //!   unrelated tenants.
 
-#![allow(dead_code)]
-
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -119,22 +117,7 @@ impl TenantManager {
             };
 
             match maybe_wait_or_open {
-                Err(notify) => {
-                    // Register before re-checking the slot to eliminate any lost-wakeup race.
-                    let notified = notify.notified();
-                    tokio::pin!(notified);
-                    notified.as_mut().enable();
-                    let still_opening = {
-                        let map = self.tenants.lock();
-                        matches!(
-                            map.get(tenant_id),
-                            Some(TenantSlot::Opening(cur)) if Arc::ptr_eq(cur, &notify)
-                        )
-                    };
-                    if still_opening {
-                        notified.await;
-                    }
-                }
+                Err(notify) => self.wait_for_slot(tenant_id, &notify).await,
                 Ok(notify) => {
                     let guard = OpeningGuard {
                         tenants: Arc::clone(&self.tenants),
@@ -160,34 +143,65 @@ impl TenantManager {
         }
     }
 
-    /// Evict a specific loaded tenant if it currently has zero in-flight operations.
-    ///
-    /// Returns `true` if the tenant was evicted and shut down, or `false` if it was not
-    /// loaded or still had active in-flight work.
-    pub fn evict(&self, tenant_id: &str) -> bool {
-        let removed = {
-            let mut map = self.tenants.lock();
-            let can_evict = matches!(
+    /// Wait until the open or close that owns this slot is over.
+    async fn wait_for_slot(&self, tenant_id: &str, notify: &Arc<Notify>) {
+        // Register before re-checking the slot to eliminate any lost-wakeup race.
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        let still_owned = {
+            let map = self.tenants.lock();
+            matches!(
                 map.get(tenant_id),
-                Some(TenantSlot::Active(tenant)) if tenant.lifecycle().in_flight_count() == 0
-            );
-            if can_evict {
-                match map.remove(tenant_id) {
-                    Some(TenantSlot::Active(tenant)) => Some(tenant),
-                    _ => None,
-                }
-            } else {
-                None
-            }
+                Some(TenantSlot::Opening(cur)) if Arc::ptr_eq(cur, notify)
+            )
         };
-
-        if let Some(tenant) = removed {
-            tenant.shutdown();
-            drop(tenant);
-            true
-        } else {
-            false
+        if still_owned {
+            notified.await;
         }
+    }
+
+    /// Close one tenant now, whatever it is doing: end its streams and requests, then
+    /// release its databases. Returns once it is closed; a concurrent open waits.
+    pub async fn close(&self, tenant_id: &str) {
+        let (guard, tenant) = loop {
+            let opening = {
+                let mut map = self.tenants.lock();
+                match map.remove(tenant_id) {
+                    None => return,
+                    Some(TenantSlot::Active(tenant)) => {
+                        let notify = Arc::new(Notify::new());
+                        map.insert(
+                            tenant_id.to_string(),
+                            TenantSlot::Opening(Arc::clone(&notify)),
+                        );
+                        let guard = OpeningGuard {
+                            tenants: Arc::clone(&self.tenants),
+                            tenant_id: tenant_id.to_string(),
+                            notify,
+                        };
+                        break (guard, tenant);
+                    }
+                    Some(TenantSlot::Opening(notify)) => {
+                        map.insert(
+                            tenant_id.to_string(),
+                            TenantSlot::Opening(Arc::clone(&notify)),
+                        );
+                        notify
+                    }
+                }
+            };
+            self.wait_for_slot(tenant_id, &opening).await;
+        };
+        tenant.begin_drain().await;
+        tenant.shutdown_and_join(Duration::from_secs(5)).await;
+        let _ = tokio::task::spawn_blocking(move || drop(tenant)).await;
+        drop(guard);
+    }
+
+    /// True while the tenant is open, opening or closing.
+    pub fn holds(&self, tenant_id: &str) -> bool {
+        self.tenants.lock().contains_key(tenant_id)
     }
 
     /// Evict every loaded tenant with zero in-flight operations and `idle_duration() >= idle_ttl`.
@@ -260,6 +274,7 @@ impl TenantManager {
     }
 
     /// Number of currently active (opened) tenants.
+    #[cfg(test)]
     pub fn active_count(&self) -> usize {
         self.tenants
             .lock()
@@ -338,6 +353,7 @@ mod tests {
         let db_path = dir.join("live.db");
         let search_db_path = dir.join("search.db");
         TenantConfig {
+            shares_process: false,
             tenant_id: tenant_id.to_string(),
             stored_bytes_ceiling: 0,
             catalog: CatalogConfig::InProcess {
@@ -593,12 +609,16 @@ mod tests {
 
         let root_a = tmp_root.clone();
         let tenant_a = manager
-            .get_or_open("tenant-a", move || Ok(make_tenant_config(&root_a, "tenant-a")))
+            .get_or_open("tenant-a", move || {
+                Ok(make_tenant_config(&root_a, "tenant-a"))
+            })
             .await
             .unwrap();
         let root_b = tmp_root.clone();
         let tenant_b = manager
-            .get_or_open("tenant-b", move || Ok(make_tenant_config(&root_b, "tenant-b")))
+            .get_or_open("tenant-b", move || {
+                Ok(make_tenant_config(&root_b, "tenant-b"))
+            })
             .await
             .unwrap();
         assert_eq!(manager.active_count(), 2);
@@ -638,12 +658,6 @@ mod tests {
 
         tokio::time::sleep(Duration::from_millis(40)).await;
 
-        // Direct evict on A must fail while in-flight guard is held.
-        assert!(
-            !manager.evict("tenant-a"),
-            "evict must refuse tenant with active in-flight work"
-        );
-
         // evict_idle must evict dormant B while keeping busy A alive.
         let evicted = manager.evict_idle(Duration::from_millis(20)).await;
         assert_eq!(evicted, vec!["tenant-b".to_string()]);
@@ -674,10 +688,7 @@ mod tests {
         }
 
         // Host-wide metrics reflect all 4 timeline requests across both tenants.
-        assert_eq!(
-            host.metrics.rust_requests_total.load(Ordering::Relaxed),
-            4
-        );
+        assert_eq!(host.metrics.rust_requests_total.load(Ordering::Relaxed), 4);
 
         // Release in-flight guard on A and drop local Arcs, then evict all idle tenants.
         drop(in_flight_a);

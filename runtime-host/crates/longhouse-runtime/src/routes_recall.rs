@@ -2278,6 +2278,7 @@ mod tests {
         let data_dir = dir.join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
         TenantConfig {
+            shares_process: false,
             tenant_id: tenant_id.to_string(),
             stored_bytes_ceiling: 0,
             catalog: CatalogConfig::InProcess {

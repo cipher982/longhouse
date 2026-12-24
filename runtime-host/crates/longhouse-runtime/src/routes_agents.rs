@@ -577,6 +577,7 @@ mod tests {
         let tenant = TenantContext::open(
             host,
             TenantConfig {
+                shares_process: false,
                 tenant_id: "sec-test".to_string(),
                 stored_bytes_ceiling: 0,
                 catalog: CatalogConfig::InProcess {

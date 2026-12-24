@@ -1,9 +1,16 @@
-//! Hosted routing. Only the operator's startup manifest can bind a hostname
+//! Hosted routing. Only the operator's tenant manifest can bind a hostname
 //! to an identity, a data directory and the credentials for that account.
+//!
+//! The manifest is the whole tenant list and is followed while the server runs:
+//! adding, suspending or removing an account is a rewrite of the file (write a
+//! new file, rename it over the old one). A hostname that has left the list
+//! answers 503 while its databases close and 421 once they are closed, so a 421
+//! means the account's files are no longer in use. A list that cannot be read
+//! changes nothing.
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,6 +21,7 @@ use axum::http::{header, uri::Authority, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
 use futures_util::StreamExt;
+use parking_lot::RwLock;
 use serde::Deserialize;
 use serde_json::json;
 use tower::ServiceExt;
@@ -27,14 +35,17 @@ use crate::{
     build_router, control_dispatch, projectors, routes_session_chat, shutdown_signal, AppState,
 };
 
-#[derive(Deserialize)]
+/// How often the running server looks for a new tenant list.
+const MANIFEST_POLL: Duration = Duration::from_secs(1);
+
+#[derive(Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
     idle_seconds: u64,
     tenants: Vec<Entry>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Entry {
     host: String,
@@ -138,7 +149,7 @@ fn validate_dir(dir: &Path) -> Result<()> {
 }
 
 impl Entry {
-    fn config(self, root: &Path, control: &str, host: &HostContext) -> Result<TenantConfig> {
+    fn config(&self, root: &Path, control: &str, host: &HostContext) -> Result<TenantConfig> {
         let dir = root.join(&self.subdomain);
         validate_dir(&dir)?;
         let origin = format!("https://{}", self.host);
@@ -161,7 +172,7 @@ impl Entry {
             None,
             AuthConfig {
                 auth_disabled: false,
-                jwt_secret: Some(self.jwt_secret),
+                jwt_secret: Some(self.jwt_secret.clone()),
                 default_owner_id: 1,
                 control_plane_auth: true,
             },
@@ -179,6 +190,7 @@ impl Entry {
             *embedding_projector_id = Some(host.embedder.projector_id().to_string());
             *e2e_reset_enabled = false;
         }
+        cfg.shares_process = true;
         cfg.tenant_id = self.instance_id.clone();
         cfg.data_dir = dir;
         cfg.stored_bytes_ceiling = self.stored_bytes_ceiling;
@@ -197,7 +209,7 @@ impl Entry {
             cookie_secure_override: true,
             ..Default::default()
         };
-        cfg.internal_api_secret = Some(self.internal_api_secret);
+        cfg.internal_api_secret = Some(self.internal_api_secret.clone());
         cfg.public_origin_configured = true;
         cfg.projectors.llm_disabled = true;
         cfg.projectors.openrouter_api_key = None;
@@ -205,7 +217,7 @@ impl Entry {
         cfg.utility.ai_titles_enabled = cfg.projectors.ai_titles_enabled;
         cfg.projectors.control_plane_url = Some(control.to_owned());
         cfg.projectors.control_plane_internal_secret = cfg.internal_api_secret.clone();
-        cfg.utility.instance_id = Some(self.instance_id);
+        cfg.utility.instance_id = Some(self.instance_id.clone());
         cfg.utility.single_tenant = true;
         cfg.utility.admin_emails = cfg.auth_runtime.admin_emails.clone();
         cfg.utility.app_public_url = Some(origin.clone());
@@ -213,8 +225,7 @@ impl Entry {
         cfg.utility.public_api_url = Some(origin.clone());
         cfg.utility.control_plane_url = Some(control.to_owned());
         cfg.utility.google_client_id = None;
-        cfg.utility.canary_token = None;
-        cfg.utility.metrics_token = self.metrics_token;
+        cfg.utility.metrics_token = self.metrics_token.clone();
         cfg.utility.funnel_facts_enabled = self.funnel_facts;
         cfg.utility.funnel_usage_enabled = self.funnel_facts && self.funnel_usage;
         cfg.utility.export_root_override = None;
@@ -225,35 +236,74 @@ impl Entry {
         cfg.frontend.control_plane_url = Some(control.to_owned());
         cfg.frontend.google_client_id = None;
         cfg.client_ws_hub.allowed_origins = vec![origin];
-        cfg.client_ws_hub.canary_token = None;
         Ok(cfg)
     }
 }
 
 struct SharedHost {
-    tenants: HashMap<String, Arc<TenantConfig>>,
+    root: PathBuf,
+    control: String,
+    /// The current list, by hostname.
+    tenants: RwLock<HashMap<String, Arc<Entry>>>,
     manager: TenantManager,
     draining: crate::context::TenantCancel,
 }
 
 impl SharedHost {
-    fn new(
-        host: Arc<HostContext>,
-        root: &Path,
-        control: &str,
-        entries: Vec<Entry>,
-    ) -> Result<Self> {
-        let root = root.canonicalize()?;
-        let mut tenants = HashMap::new();
-        for entry in entries {
-            let name = entry.host.clone();
-            tenants.insert(name, Arc::new(entry.config(&root, control, &host)?));
-        }
+    fn new(host: Arc<HostContext>, root: &Path, control: &str, manifest: Manifest) -> Result<Self> {
         Ok(Self {
-            tenants,
+            root: root.canonicalize()?,
+            control: control.to_owned(),
+            tenants: RwLock::new(by_host(manifest)),
             manager: TenantManager::new(host),
             draining: Default::default(),
         })
+    }
+
+    /// Serve a new tenant list. Accounts that left it or changed are closed; a
+    /// changed one reopens with its new entry on its next request.
+    async fn apply(&self, tenants: HashMap<String, Arc<Entry>>) {
+        let old = std::mem::replace(&mut *self.tenants.write(), tenants);
+        let closing: Vec<_> = {
+            let new = self.tenants.read();
+            old.iter()
+                .filter(|(name, entry)| new.get(*name) != Some(*entry))
+                .map(|(_, entry)| entry.instance_id.clone())
+                .collect()
+        };
+        tracing::info!(
+            tenants = self.tenants.read().len(),
+            closing = closing.len(),
+            "tenant list changed"
+        );
+        futures_util::future::join_all(closing.iter().map(|id| self.manager.close(id))).await;
+    }
+
+    /// Follow the manifest file until the server drains.
+    async fn follow(&self, path: &Path) {
+        let mut last_error = String::new();
+        loop {
+            tokio::select! {
+                _ = self.draining.cancelled() => return,
+                _ = tokio::time::sleep(MANIFEST_POLL) => {}
+            }
+            match Manifest::read(path) {
+                Ok(manifest) => {
+                    last_error.clear();
+                    let tenants = by_host(manifest);
+                    if tenants != *self.tenants.read() {
+                        self.apply(tenants).await;
+                    }
+                }
+                Err(error) => {
+                    let error = format!("{error:#}");
+                    if error != last_error {
+                        tracing::error!(%error, "tenant list unreadable; keeping the current one");
+                        last_error = error;
+                    }
+                }
+            }
+        }
     }
 
     fn router(self: &Arc<Self>) -> Router {
@@ -263,16 +313,17 @@ impl SharedHost {
     async fn drain(&self) {
         self.draining.cancel();
         for tenant in self.manager.loaded() {
-            let state = tenant.app_state();
-            state.lifecycle.cancel.cancel();
-            state.admission.begin_drain();
-            state.client_ws_hub.close_all(1012, "host.lifecycle");
-            state
-                .control_registry
-                .broadcast_lifecycle(state.admission.host_lifecycle_frame())
-                .await;
+            tenant.begin_drain().await;
         }
     }
+}
+
+fn by_host(manifest: Manifest) -> HashMap<String, Arc<Entry>> {
+    manifest
+        .tenants
+        .into_iter()
+        .map(|entry| (entry.host.clone(), Arc::new(entry)))
+        .collect()
 }
 
 // Never route on forwarded headers. For HTTP/2 the authority can replace
@@ -331,8 +382,22 @@ async fn dispatch(State(host): State<Arc<SharedHost>>, mut req: Request) -> Resp
     {
         return StatusCode::OK.into_response();
     }
-    let Some(cfg) = host.tenants.get(&name) else {
-        return StatusCode::MISDIRECTED_REQUEST.into_response();
+    let Some(tenant_id) = host
+        .tenants
+        .read()
+        .get(&name)
+        .map(|e| e.instance_id.clone())
+    else {
+        // A tenant id is the first label of its hostname.
+        let closing = name
+            .split_once('.')
+            .is_some_and(|(id, _)| host.manager.holds(id));
+        return if closing {
+            StatusCode::SERVICE_UNAVAILABLE
+        } else {
+            StatusCode::MISDIRECTED_REQUEST
+        }
+        .into_response();
     };
     // Auth and origin checks must see the same canonical hostname, including
     // for HTTP/2 requests carrying only :authority.
@@ -340,12 +405,20 @@ async fn dispatch(State(host): State<Arc<SharedHost>>, mut req: Request) -> Resp
         header::HOST,
         HeaderValue::from_str(&name).expect("validated DNS name"),
     );
-    let config = Arc::clone(cfg);
+    let opening = Arc::clone(&host);
+    let opening_name = name.clone();
     let result = host
         .manager
-        .get_or_open(&cfg.tenant_id, move || {
-            validate_dir(&config.data_dir)?;
-            Ok((*config).clone())
+        .get_or_open(&tenant_id, move || {
+            // Read the list only now that this open owns the tenant's slot: `apply`
+            // swaps the list before it closes slots, so a removed or changed account
+            // can never be opened from its old entry.
+            let entry = opening.tenants.read().get(&opening_name).cloned();
+            entry.context("tenant left the list")?.config(
+                &opening.root,
+                &opening.control,
+                opening.manager.host(),
+            )
         })
         .await;
     let tenant = match result {
@@ -397,16 +470,11 @@ pub async fn serve(addr: SocketAddr, args: &ServeArgs, path: &Path) -> Result<()
         .context("shared hosting requires --data-dir")?;
     let manifest = Manifest::read(path)?;
     let idle = Duration::from_secs(manifest.idle_seconds);
-    // An instance grant cannot authorize the other tenants in a shared process.
-    let mut host_config = crate::context::HostContextConfig::from_env();
-    host_config.embedder = Default::default();
-    let host = Arc::new(HostContext::new(host_config)?);
-    let shared = Arc::new(SharedHost::new(
-        host.clone(),
-        root,
-        control,
-        manifest.tenants,
-    )?);
+    // Semantic search and the realtime canary's token are settings of the server
+    // (LONGHOUSE_EMBEDDINGS_ENABLED=1, LONGHOUSE_CANARY_TOKEN): they hold for every
+    // account in the list.
+    let host = Arc::new(HostContext::from_env()?);
+    let shared = Arc::new(SharedHost::new(host.clone(), root, control, manifest)?);
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let shutdown = shared.clone();
     let eviction = shared.clone();
@@ -420,7 +488,10 @@ pub async fn serve(addr: SocketAddr, args: &ServeArgs, path: &Path) -> Result<()
             }
         }
     });
-    tracing::info!(bind = %addr, tenants = shared.tenants.len(), "shared runtime listening");
+    let following = shared.clone();
+    let manifest_path = path.to_owned();
+    let follow = tokio::spawn(async move { following.follow(&manifest_path).await });
+    tracing::info!(bind = %addr, tenants = shared.tenants.read().len(), "shared runtime listening");
     let result = axum::serve(
         listener,
         shared
@@ -434,6 +505,7 @@ pub async fn serve(addr: SocketAddr, args: &ServeArgs, path: &Path) -> Result<()
     .await;
     shared.draining.cancel();
     task.await?;
+    follow.await?;
     for tenant in shared.manager.loaded() {
         tenant.shutdown_and_join(Duration::from_secs(2)).await;
     }
@@ -449,7 +521,6 @@ mod tests {
     use super::*;
     use axum::body::to_bytes;
     use serde_json::Value;
-    use std::path::PathBuf;
 
     struct Fixture {
         root: PathBuf,
@@ -498,13 +569,7 @@ mod tests {
                 .unwrap();
             let host = Arc::new(HostContext::from_env().unwrap());
             Arc::new(
-                SharedHost::new(
-                    host,
-                    &self.root,
-                    "https://control.example.org",
-                    manifest.tenants,
-                )
-                .unwrap(),
+                SharedHost::new(host, &self.root, "https://control.example.org", manifest).unwrap(),
             )
         }
     }
@@ -680,6 +745,95 @@ mod tests {
         assert_eq!(host.manager.active_count(), 0);
     }
 
+    /// Wait for the following server to answer `status` for this account.
+    async fn becomes(app: &Router, name: &str, status: StatusCode) {
+        for _ in 0..200 {
+            let probe = Request::get("/api/readyz")
+                .header(header::HOST, format!("{name}.example.org"))
+                .body(Body::empty())
+                .unwrap();
+            if app.clone().oneshot(probe).await.unwrap().status() == status {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{name} never answered {status}");
+    }
+
+    #[tokio::test]
+    async fn the_running_server_follows_its_tenant_list() {
+        let fixture = Fixture::new();
+        fs::create_dir(fixture.root.join("carol")).unwrap();
+        let host = fixture.host();
+        let app = host.router();
+        let path = fixture.root.join("manifest.json");
+        let follower = {
+            let (host, path) = (host.clone(), path.clone());
+            tokio::spawn(async move { host.follow(&path).await })
+        };
+
+        // Both accounts have a stream open.
+        let mut streams = Vec::new();
+        for name in ["alpha", "bravo"] {
+            let session = json_response(&app, mint(name, name)).await;
+            let token = session["token"].as_str().unwrap();
+            let stream = app
+                .clone()
+                .oneshot(signed_in(name, token, "/api/timeline/sessions/stream"))
+                .await
+                .unwrap();
+            assert_eq!(stream.status(), StatusCode::OK);
+            streams.push((token.to_owned(), stream.into_body().into_data_stream()));
+        }
+        let (bravo_token, mut bravo) = streams.pop().unwrap();
+        let (_, mut alpha) = streams.pop().unwrap();
+
+        // A list that does not parse changes nothing.
+        fs::write(&path, "{").unwrap();
+        tokio::time::sleep(MANIFEST_POLL * 2).await;
+        becomes(&app, "alpha", StatusCode::OK).await;
+
+        // Alpha leaves while carol joins. Alpha's stream ends and its files are free
+        // before the hostname answers 421.
+        fixture
+            .manifest(vec![Fixture::entry("bravo"), Fixture::entry("carol")])
+            .unwrap();
+        becomes(&app, "alpha", StatusCode::MISDIRECTED_REQUEST).await;
+        assert!(!host.manager.holds("alpha"));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(Ok(_)) = alpha.next().await {}
+        })
+        .await
+        .expect("a removed account's stream must end");
+        longhouse_catalogd::writer_runtime::CatalogFileLock::acquire(
+            &fixture.root.join("alpha/longhouse-live.db"),
+        )
+        .expect("the removed account's database lock must be free");
+        becomes(&app, "carol", StatusCode::OK).await;
+
+        // Bravo never noticed: same open stream, same login.
+        let quiet = tokio::time::timeout(Duration::from_millis(200), async {
+            while let Some(item) = bravo.next().await {
+                item.unwrap();
+            }
+        });
+        assert!(quiet.await.is_err(), "bravo's stream must stay open");
+        json_response(&app, signed_in("bravo", &bravo_token, "/api/auth/status")).await;
+
+        // A changed entry applies without a restart, and the login survives it.
+        let mut bigger = Fixture::entry("bravo");
+        bigger["stored_bytes_ceiling"] = json!(8192);
+        fixture.manifest(vec![bigger]).unwrap();
+        becomes(&app, "carol", StatusCode::MISDIRECTED_REQUEST).await;
+        json_response(&app, signed_in("bravo", &bravo_token, "/api/auth/status")).await;
+        let state = host.manager.loaded()[0].app_state();
+        assert_eq!(state.stored_bytes_ceiling, 8192);
+
+        host.drain().await;
+        follower.await.unwrap();
+        host.manager.shutdown_all();
+    }
+
     #[test]
     fn existing_single_file_and_split_catalogs_keep_their_paths() {
         let fixture = Fixture::new();
@@ -689,7 +843,10 @@ mod tests {
         fs::write(fixture.root.join("bravo/longhouse-live.db"), []).unwrap();
         let host = fixture.host();
         for (name, filename) in [("alpha", "longhouse.db"), ("bravo", "longhouse-live.db")] {
-            let cfg = &host.tenants[&format!("{name}.example.org")];
+            let entry = host.tenants.read()[&format!("{name}.example.org")].clone();
+            let cfg = entry
+                .config(&host.root, &host.control, host.manager.host())
+                .unwrap();
             let CatalogConfig::InProcess { database_path, .. } = &cfg.catalog else {
                 panic!("expected in-process catalog")
             };

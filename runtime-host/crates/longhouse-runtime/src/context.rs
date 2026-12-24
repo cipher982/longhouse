@@ -215,6 +215,8 @@ pub enum SearchConfig {
 
 #[derive(Debug, Clone)]
 pub struct TenantConfig {
+    /// Other tenants use this process too, so this one leaves them a transcript parser.
+    pub shares_process: bool,
     pub stored_bytes_ceiling: u64,
     pub tenant_id: String,
     pub catalog: CatalogConfig,
@@ -332,6 +334,7 @@ impl TenantConfig {
         let frontend = FrontendConfig::from_env_with_auth(&auth);
 
         Ok(Self {
+            shares_process: false,
             tenant_id,
             stored_bytes_ceiling: env_nonempty("LONGHOUSE_TENANT_STORED_BYTES_CEILING")
                 .map(|value| value.parse::<u64>())
@@ -614,7 +617,14 @@ impl TenantContext {
             ..config.frontend
         };
 
+        let parsers = host.normalizer.max_workers();
+        let parser_share = if config.shares_process {
+            parsers.saturating_sub(1).max(1)
+        } else {
+            parsers
+        };
         let state = AppState {
+            parser_share: Arc::new(tokio::sync::Semaphore::new(parser_share)),
             stored_bytes_ceiling: config.stored_bytes_ceiling,
             host,
             catalog,
@@ -679,6 +689,18 @@ impl TenantContext {
     pub async fn shutdown_and_join(&self, timeout: Duration) {
         self.state.lifecycle.shutdown_and_join(timeout).await;
     }
+
+    /// End every stream and refuse new work, telling connected machines to reconnect.
+    pub async fn begin_drain(&self) {
+        let state = &self.state;
+        state.lifecycle.cancel.cancel();
+        state.admission.begin_drain();
+        state.client_ws_hub.close_all(1012, "host.lifecycle");
+        state
+            .control_registry
+            .broadcast_lifecycle(state.admission.host_lifecycle_frame())
+            .await;
+    }
 }
 
 impl Drop for TenantContext {
@@ -709,6 +731,7 @@ mod tests {
         let db_path = dir.join("live.db");
         let search_db_path = dir.join("search.db");
         TenantConfig {
+            shares_process: false,
             tenant_id: tenant_id.to_string(),
             stored_bytes_ceiling: 0,
             catalog: CatalogConfig::InProcess {

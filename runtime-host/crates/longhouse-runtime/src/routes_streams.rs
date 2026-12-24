@@ -3682,6 +3682,7 @@ mod tests {
         std::fs::create_dir_all(&data_dir).unwrap();
         let db_path = dir.join("live.db");
         let cfg = TenantConfig {
+            shares_process: false,
             tenant_id: tenant_id.to_string(),
             stored_bytes_ceiling: 0,
             catalog: CatalogConfig::InProcess {

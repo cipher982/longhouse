@@ -103,7 +103,7 @@ pub struct InProcessSearchHandle {
     state: Mutex<Option<Arc<SearchDaemonState>>>,
     merge_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     writer_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
-    _lock: fs::File,
+    lock: Mutex<Option<fs::File>>,
     req_seq: AtomicU64,
     default_timeout: Duration,
 }
@@ -122,6 +122,7 @@ impl InProcessSearchHandle {
         if let Some(thread) = thread {
             let _ = thread.join();
         }
+        self.lock.lock().take();
     }
 }
 
@@ -250,7 +251,7 @@ impl SearchBackend {
             state: Mutex::new(Some(state)),
             merge_task: Mutex::new(merge_task),
             writer_thread: Mutex::new(Some(writer_thread)),
-            _lock: lock_file,
+            lock: Mutex::new(Some(lock_file)),
             req_seq: AtomicU64::new(1),
             default_timeout: Duration::from_secs(10),
         })))

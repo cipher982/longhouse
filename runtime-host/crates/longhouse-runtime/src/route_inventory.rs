@@ -510,6 +510,7 @@ mod tests {
             .unwrap(),
         );
         let cfg = crate::context::TenantConfig {
+            shares_process: false,
             tenant_id: "route-probe".to_string(),
             stored_bytes_ceiling: 0,
             catalog: crate::context::CatalogConfig::InProcess {

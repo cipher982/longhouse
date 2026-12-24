@@ -1941,8 +1941,7 @@ async fn try_inline_host_normalize(
     state: &AppState,
     parsed: &ParsedEnvelope,
 ) -> Option<(RenderObjectSpec, &'static str, String, bool)> {
-    let normalizer = &state.host.normalizer;
-    if !normalizer.is_available() {
+    if !state.host.normalizer.is_available() {
         return None;
     }
     if parsed.provider == "cursor" {
@@ -2067,7 +2066,7 @@ async fn try_inline_host_normalize(
 
     let answer = match tokio::time::timeout(
         INLINE_NORMALIZER_TIMEOUT,
-        normalizer.normalize_raw_envelope(&norm_req),
+        state.normalize_raw_envelope(&norm_req),
     )
     .await
     {

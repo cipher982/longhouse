@@ -2891,6 +2891,7 @@ mod tests {
             embedder: EmbedderConfig::default(),
         };
         let mut tenant_cfg = TenantConfig {
+            shares_process: false,
             tenant_id: "local".to_string(),
             stored_bytes_ceiling: 0,
             catalog: CatalogConfig::InProcess {
@@ -3021,6 +3022,7 @@ mod tests {
         let tenant = TenantContext::open(
             Arc::clone(&host),
             TenantConfig {
+                shares_process: false,
                 tenant_id: "demo".to_string(),
                 stored_bytes_ceiling: 0,
                 catalog: CatalogConfig::InProcess {

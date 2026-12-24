@@ -57,7 +57,7 @@ impl std::error::Error for CatalogBackendError {}
 pub struct InProcessCatalogHandle {
     ctx: Arc<WriterContext>,
     maintenance_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    _lock: CatalogFileLock,
+    lock: Mutex<Option<CatalogFileLock>>,
     req_seq: AtomicU64,
     default_timeout: Duration,
 }
@@ -68,6 +68,9 @@ impl InProcessCatalogHandle {
             handle.abort();
         }
         self.ctx.writer.shutdown();
+        // The writer thread is gone, so the database can open again even while a
+        // request that is being cancelled still holds this handle.
+        self.lock.lock().take();
     }
 }
 
@@ -179,7 +182,7 @@ impl CatalogBackend {
         Ok(Self::InProcess(Arc::new(InProcessCatalogHandle {
             ctx,
             maintenance_task: Mutex::new(maintenance_task),
-            _lock: lock,
+            lock: Mutex::new(Some(lock)),
             req_seq: AtomicU64::new(1),
             default_timeout: Duration::from_secs(5),
         })))

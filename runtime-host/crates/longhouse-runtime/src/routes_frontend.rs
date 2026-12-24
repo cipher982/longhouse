@@ -2056,6 +2056,7 @@ mod tests {
         let tenant = crate::context::TenantContext::open(
             host,
             crate::context::TenantConfig {
+                shares_process: false,
                 tenant_id: "frontend-test".to_string(),
                 stored_bytes_ceiling: 0,
                 catalog: crate::context::CatalogConfig::InProcess {

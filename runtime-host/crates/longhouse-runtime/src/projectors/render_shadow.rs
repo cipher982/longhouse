@@ -438,7 +438,7 @@ async fn shadow_one_session(state: &AppState, session_id: &str) -> Result<Option
         let started = Instant::now();
         let Some(norm_res) = race_cancel(
             cancel,
-            state.host.normalizer.normalize_raw_envelope(&norm_req),
+            state.normalize_raw_envelope(&norm_req),
         )
         .await
         else {
