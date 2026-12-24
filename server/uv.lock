@@ -338,7 +338,7 @@ wheels = [
 
 [[package]]
 name = "longhouse"
-version = "0.1.114"
+version = "0.1.116"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },
