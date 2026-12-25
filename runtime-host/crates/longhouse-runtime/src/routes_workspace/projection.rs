@@ -8,7 +8,9 @@ use axum::response::Response;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use longhouse_catalog_core::session_views::infer_context_window;
 use longhouse_core::state_contract::{SessionDelegationFacts, SessionStateFacts};
-use longhouse_core::state_projector::{format_utc, parse_dt, project_catalog_session_facts};
+use longhouse_core::state_projector::{
+    format_utc, parse_dt, project_catalog_session_facts, FactHeadDiagnostic,
+};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -33,6 +35,7 @@ pub(super) struct ResolvedSession {
     pub(super) snapshot: Value,
     pub(super) legacy_facts: Value,
     pub(super) session_state: SessionStateFacts,
+    pub(super) fact_sources: Vec<FactHeadDiagnostic>,
     pub(super) last_activity_at: Option<String>,
     pub(super) timeline_anchor_at: Option<String>,
 }
@@ -135,6 +138,7 @@ pub(super) async fn resolve_live_session(
         snapshot,
         legacy_facts,
         session_state: proj.session_state,
+        fact_sources: proj.fact_sources,
         last_activity_at: proj.last_activity_at,
         timeline_anchor_at: proj.timeline_anchor_at,
     })

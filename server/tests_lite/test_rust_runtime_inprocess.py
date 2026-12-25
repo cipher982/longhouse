@@ -300,7 +300,10 @@ def test_longhouse_runtime_single_binary_inprocess(tmp_path: Path):
             assert shadow["activity"] == detail_json["session_state"]["activity"]
             assert shadow["control"] == detail_json["session_state"]["control"]
             assert shadow["mode"] == detail_json["session_state"]["mode"]
-            assert isinstance(shadow["fact_sources"], dict)
+            # The winning head's coordinate: the QA producers bind a Helm launch to it.
+            assert shadow["fact_sources"]["activity"]["family"] == "activity"
+            assert shadow["fact_sources"]["activity"]["subject_key"] == f"run:{rid}"
+            assert diag_json["explain"]["fact_sources"] == shadow["fact_sources"]
 
             # 5. Metrics reports inprocess modes
             m = client.get("/_rust/metrics")

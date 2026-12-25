@@ -233,9 +233,25 @@ pub struct GoldenCorpusRow {
     pub expected_timeline_anchor_at: Option<String>,
 }
 
+/// The head the projector chose for one fact family: which evidence the served
+/// state rests on. Serves the OpenAPI schema `FactHeadDiagnostic`.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct FactHeadDiagnostic {
+    pub family: &'static str,
+    pub subject_key: String,
+    pub source: String,
+    pub source_epoch: String,
+    pub evidence_hash: String,
+    pub observed_at: String,
+    pub valid_until: String,
+    pub updated_commit_seq: Option<i64>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ProjectedCatalogSession {
     pub session_state: SessionStateFacts,
+    /// The winning activity and control heads; a family with no winner is absent.
+    pub fact_sources: Vec<FactHeadDiagnostic>,
     pub timeline_anchor_at: Option<String>,
     pub last_activity_at: Option<String>,
 }
@@ -704,6 +720,22 @@ struct WinningHead<'a> {
     value: Value,
     observed_at: DateTime<Utc>,
     valid_until: DateTime<Utc>,
+}
+
+impl WinningHead<'_> {
+    fn diagnostic(&self, family: &'static str) -> FactHeadDiagnostic {
+        let text = |key: &str| str_field(Some(self.head), key).unwrap_or_default();
+        FactHeadDiagnostic {
+            family,
+            subject_key: text("subject_key"),
+            source: text("source"),
+            source_epoch: text("source_epoch"),
+            evidence_hash: text("evidence_hash"),
+            observed_at: format_utc(self.observed_at),
+            valid_until: format_utc(self.valid_until),
+            updated_commit_seq: i64_field(Some(self.head), "updated_commit_seq"),
+        }
+    }
 }
 
 fn select_effective_head<'a>(
@@ -2274,8 +2306,14 @@ pub fn project_catalog_session_facts(
         presentation,
     };
 
+    let fact_sources = [("activity", &activity_winner), ("control", &control_winner)]
+        .into_iter()
+        .filter_map(|(family, winner)| winner.as_ref().map(|w| w.diagnostic(family)))
+        .collect();
+
     ProjectedCatalogSession {
         session_state,
+        fact_sources,
         timeline_anchor_at,
         last_activity_at: Some(format_utc(last_activity_dt)),
     }
@@ -3702,6 +3740,16 @@ mod tests {
             "2026-12-17T22:19:00Z",
         );
         assert_eq!(errored.session_state.working_set, "open");
+        // The QA producers bind a launch to the control head's exact coordinate.
+        let coordinates: Vec<_> = errored
+            .fact_sources
+            .iter()
+            .map(|head| (head.family, head.subject_key.as_str()))
+            .collect();
+        assert_eq!(
+            coordinates,
+            [("activity", "run:run-omp-1"), ("control", "connection:conn-1:gen-1")]
+        );
         let primary = errored
             .session_state
             .presentation

@@ -1796,23 +1796,11 @@ pub async fn agents_session_state_diagnostics_handler(
     let catalog = resolved.legacy_facts.get("catalog").unwrap_or(&Value::Null);
     let ss = &resolved.session_state;
 
-    let mut fact_sources = Map::new();
-    if let Some(heads) = resolved.snapshot.get("heads").and_then(Value::as_array) {
-        for head in heads {
-            if let Some(family) = str_field(head, "fact_family") {
-                fact_sources.insert(
-                    family.to_string(),
-                    json!({
-                        "fact_family": family,
-                        "source_kind": head.get("source_kind").cloned().unwrap_or(Value::Null),
-                        "producer_id": head.get("producer_id").cloned().unwrap_or(Value::Null),
-                        "observed_at": head.get("observed_at").cloned().unwrap_or(Value::Null),
-                        "commit_seq": head.get("commit_seq").cloned().unwrap_or(Value::Null),
-                    }),
-                );
-            }
-        }
-    }
+    let fact_sources: Map<String, Value> = resolved
+        .fact_sources
+        .iter()
+        .map(|head| (head.family.to_string(), json!(head)))
+        .collect();
 
     let actions = ss
         .control

@@ -134,6 +134,7 @@ pub(crate) fn build_timeline_card_from_catalog_row(
         snapshot: Value::Null,
         legacy_facts: facts,
         session_state: proj.session_state,
+        fact_sources: proj.fact_sources,
         last_activity_at: proj.last_activity_at,
         timeline_anchor_at: proj.timeline_anchor_at,
     };

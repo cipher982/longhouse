@@ -525,6 +525,7 @@ fn session_response_reads_first_user_message_preview_and_search_match() {
             }
         }),
         session_state: ss,
+        fact_sources: vec![],
         last_activity_at: Some("2026-11-14T10:00:00Z".to_string()),
         timeline_anchor_at: Some("2026-11-14T10:00:00Z".to_string()),
     };
@@ -753,6 +754,24 @@ fn object_keys(value: &Value) -> std::collections::BTreeSet<String> {
 }
 
 #[test]
+fn a_fact_source_matches_the_openapi_contract() {
+    let head = longhouse_core::state_projector::FactHeadDiagnostic {
+        family: "control",
+        subject_key: "connection:conn-1:gen-1".to_string(),
+        source: "pi_helm".to_string(),
+        source_epoch: "gen-1".to_string(),
+        evidence_hash: "hash".to_string(),
+        observed_at: "2026-11-14T10:00:00Z".to_string(),
+        valid_until: "2026-11-14T10:01:00Z".to_string(),
+        updated_commit_seq: Some(9),
+    };
+    assert_eq!(
+        object_keys(&json!(head)),
+        openapi_property_keys("FactHeadDiagnostic")
+    );
+}
+
+#[test]
 fn session_capabilities_and_response_match_openapi_contract() {
     let facts = json!({
         "catalog": {
@@ -778,6 +797,7 @@ fn session_capabilities_and_response_match_openapi_contract() {
         snapshot: Value::Null,
         legacy_facts: facts,
         session_state: ss,
+        fact_sources: vec![],
         last_activity_at: Some("2026-11-14T10:00:00Z".to_string()),
         timeline_anchor_at: Some("2026-11-14T10:00:00Z".to_string()),
     };
