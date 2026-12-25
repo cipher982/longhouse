@@ -206,6 +206,15 @@ pub fn str_field<'a>(obj: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
+/// The provider's own id for a session, from the catalog's stored facts. Helm sessions
+/// bind it as a thread alias, which the facts carry under `resume`; the catalog row's
+/// column is empty for them.
+pub fn provider_session_id(facts: &Value) -> Option<&str> {
+    ["catalog", "primary_thread", "resume"]
+        .into_iter()
+        .find_map(|part| str_field(facts.get(part)?, "provider_session_id"))
+}
+
 /// Extract an `i64` field from a JSON object (tolerating numeric or decimal string values).
 pub fn i64_field(obj: &Value, key: &str) -> Option<i64> {
     obj.get(key).and_then(|v| {
@@ -240,6 +249,19 @@ pub fn peer_from_extensions(ext: &Extensions) -> Option<SocketAddr> {
 mod tests {
     use super::*;
     use axum::body::to_bytes;
+
+    #[test]
+    fn a_session_bound_by_alias_still_has_its_provider_id() {
+        let helm = json!({
+            "catalog": {"provider_session_id": null},
+            "primary_thread": {"id": "t"},
+            "resume": {"provider_session_id": "native-1"},
+        });
+        assert_eq!(provider_session_id(&helm), Some("native-1"));
+        let console = json!({"catalog": {"provider_session_id": "native-2"}, "resume": null});
+        assert_eq!(provider_session_id(&console), Some("native-2"));
+        assert_eq!(provider_session_id(&json!({"catalog": {}})), None);
+    }
 
     /// The server never answers 502 or 504. Cloudflare replaces an origin 502 or 504 with
     /// its own HTML page, so a typed JSON body sent with either never reaches the browser,

@@ -1412,7 +1412,7 @@ pub async fn agents_session_archive_bundle_handler(
             "session": {
                 "id": resolved.effective_session_id,
                 "provider": str_field(catalog, "provider").unwrap_or("unknown"),
-                "provider_session_id": str_field(catalog, "provider_session_id"),
+                "provider_session_id": crate::http_util::provider_session_id(&resolved.legacy_facts),
                 "project": str_field(catalog, "project"),
                 "device_id": str_field(catalog, "device_id"),
                 "device_name": str_field(catalog, "device_name"),

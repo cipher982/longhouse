@@ -1339,8 +1339,7 @@ pub(super) fn build_session_response_json(
 
     let sid = &resolved.effective_session_id;
     let provider = str_field(catalog, "provider").unwrap_or("unknown");
-    let provider_session_id = str_field(catalog, "provider_session_id")
-        .or_else(|| str_field(primary_thread, "provider_session_id"));
+    let provider_session_id = crate::http_util::provider_session_id(&resolved.legacy_facts);
     let project = str_field(catalog, "project").or_else(|| str_field(card, "project"));
     let device_id = str_field(catalog, "device_id").or_else(|| str_field(card, "device_id"));
     let environment = str_field(catalog, "environment").or_else(|| str_field(card, "environment"));

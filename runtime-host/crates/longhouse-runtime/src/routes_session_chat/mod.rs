@@ -784,23 +784,8 @@ pub(super) async fn load_owned_session(
     let anchor_title = ptr_str(&legacy_facts, "/catalog/anchor_title").map(String::from);
     let primary_thread_id = ptr_str(&legacy_facts, "/catalog/primary_thread_id").map(String::from);
 
-    let provider_session_id = ptr_str(&legacy_facts, "/catalog/provider_session_id")
-        .or_else(|| ptr_str(&legacy_facts, "/resume/provider_session_id"))
-        .or_else(|| {
-            legacy_facts
-                .get("aliases")
-                .and_then(Value::as_array)
-                .and_then(|arr| {
-                    arr.iter().find_map(|a| {
-                        if str_field(a, "alias_kind") == Some("provider_session_id") {
-                            str_field(a, "alias_value")
-                        } else {
-                            None
-                        }
-                    })
-                })
-        })
-        .map(String::from);
+    let provider_session_id =
+        crate::http_util::provider_session_id(&legacy_facts).map(String::from);
 
     // Determine command family: console_turn if mode == "console" or origin_kind == "console".
     let origin_kind = ptr_str(&legacy_facts, "/catalog/origin_kind");
