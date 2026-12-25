@@ -23,6 +23,10 @@ copy of the corpus. Every phase prints one JSON line:
 Latencies come from one client thread per tenant with a pause between requests,
 so they describe a user, not saturation. Exit status is 1 if any isolation,
 manifest or count check failed.
+
+Run by hand: it needs a disposable Docker host with 30 GB to give the runtime, a
+published image, an engine build and several GB of generated corpus, and its
+latencies only mean something when nothing else is loading that host.
 """
 
 import argparse
