@@ -1545,3 +1545,39 @@ fn paging_reads_the_same(seed: u64) {
         }
     }
 }
+
+/// A forward page whose last row is also the last row read cannot say what
+/// follows it: the input standing after that row opens the next page.
+#[test]
+fn a_forward_page_that_ends_where_its_reads_ended_leaves_what_follows_to_the_next() {
+    let sid = Uuid::from_u128(1);
+    let row = |id: &str, at: i64| {
+        let mut row = json!({"event_id": id, "id": id, "role": "assistant", "content_text": id, "timestamp": at_us(at).to_rfc3339()});
+        row["cursor"] = json!(id);
+        row
+    };
+    let mut page = RenderPageResult::whole(vec![row("a", BASE_US), row("b", BASE_US + 1_000_000)]);
+    page.reads_forward = true;
+    let input = json!({"kind": "input", "timestamp": at_us(BASE_US + 2_000_000).to_rfc3339(), "input": {"client_request_id": "send"}});
+    let items: Vec<Value> = page.loaded.iter().map(|event| json!({"kind": "event", "event": event})).chain([input]).collect();
+    assert_eq!(cut_page_items(items.clone(), &page).len(), 3);
+    page.reaches_newest = false;
+    assert_eq!(cut_page_items(items, &page).len(), 2);
+}
+
+/// Source positions start over in a new source file, so a usage record from
+/// the file before it still belongs to the next turn to end.
+#[test]
+fn usage_before_a_source_restart_belongs_to_the_next_turn_end() {
+    let event = |id: &str, role: &str, at: i64| json!({"event_id": id, "id": id, "role": role, "content_text": id, "timestamp": at_us(BASE_US + at * 1_000_000).to_rfc3339()});
+    let fact = |kind: &str, epoch: &str, position: i64, at: i64, payload: Value| json!({"kind": kind, "source_epoch": epoch, "source_position": position, "at": at_us(BASE_US + at * 1_000_000).to_rfc3339(), "payload": payload});
+    let events = [event("ask", "user", 0), event("reply", "assistant", 1), event("ask again", "user", 10), event("last", "assistant", 11)];
+    let facts = [
+        fact("step.usage", "old", 900, 2, json!({"input_tokens": 5, "output_tokens": 7, "model": "m"})),
+        fact("turn.duration", "new", 20, 3, json!({"duration_ms": 1})),
+        fact("turn.duration", "new", 950, 12, json!({"duration_ms": 1})),
+    ];
+    let ends = project_turn_ends_by_event(&facts, &events, true, Some("claude"));
+    assert_eq!(ends["reply"]["usage"]["calls"], 1);
+    assert!(ends["last"]["usage"].is_null());
+}

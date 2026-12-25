@@ -2181,24 +2181,26 @@ pub(crate) async fn input_origins_for_events(
     if event_ids.is_empty() {
         return Some(HashMap::new());
     }
-    let val = state
-        .catalog
-        .call(
-            "session.input.origins.list.v2",
-            json!({ "session_id": session_id, "event_ids": event_ids }),
-        )
-        .await
-        .ok()?;
     let jwt_secret = state.auth.jwt_secret.as_deref();
-    let receipts: Vec<Value> = val
-        .get("receipts")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .map(|r| project_receipt_summary(r, owner_id, jwt_secret))
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut receipts: Vec<Value> = Vec::new();
+    // The catalog refuses more than 1000 ids in one lookup.
+    for event_ids in event_ids.chunks(1000) {
+        let val = state
+            .catalog
+            .call(
+                "session.input.origins.list.v2",
+                json!({ "session_id": session_id, "event_ids": event_ids }),
+            )
+            .await
+            .ok()?;
+        receipts.extend(
+            val["receipts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|r| project_receipt_summary(r, owner_id, jwt_secret)),
+        );
+    }
     Some(input_origins_by_event(&receipts))
 }
 

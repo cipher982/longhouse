@@ -1326,10 +1326,10 @@ pub fn project_turn_ends_by_event(
     relevant.sort_by_key(|r| (r.0, r.1, r.2));
 
     let mut out: HashMap<String, Value> = HashMap::new();
-    let mut ended_on: HashMap<(DateTime<Utc>, i64), String> = HashMap::new();
-    let ends: Vec<(DateTime<Utc>, i64)> = relevant.iter().map(|r| (r.0, r.2)).collect();
+    let mut ended_on: HashMap<TurnEndAt<'_>, String> = HashMap::new();
+    let ends: Vec<TurnEndAt<'_>> = relevant.iter().map(|r| (r.0, r.2, source_epoch(r.3))).collect();
     for (fact_at, order, fact_pos, fact) in relevant {
-        let before: Vec<_> = ordered_events.iter().filter(|e| e.ts <= fact_at).collect();
+        let before = &ordered_events[..ordered_events.partition_point(|e| e.ts <= fact_at)];
         if before.is_empty() || (before.len() == ordered_events.len() && !page_is_tail) {
             continue;
         }
@@ -1443,7 +1443,7 @@ pub fn project_turn_ends_by_event(
             {
                 obj.insert("pending_background".into(), pb);
             }
-            ended_on.insert((fact_at, fact_pos), anchor.to_string());
+            ended_on.insert((fact_at, fact_pos, source_epoch(fact)), anchor.to_string());
             out.insert(anchor.to_string(), Value::Object(obj));
         } else {
             let duration_ms = payload
@@ -1508,7 +1508,7 @@ pub fn project_turn_ends_by_event(
             {
                 obj.insert("pending_background".into(), pb);
             }
-            ended_on.insert((fact_at, fact_pos), anchor.to_string());
+            ended_on.insert((fact_at, fact_pos, source_epoch(fact)), anchor.to_string());
             out.insert(anchor.to_string(), Value::Object(obj));
         }
     }
@@ -1613,14 +1613,21 @@ fn aggregate_turn_usage(facts: &[&Value], provider: Option<&str>) -> Option<Valu
     Some(Value::Object(obj))
 }
 
+/// When a turn end was recorded, and where in which source file.
+type TurnEndAt<'a> = (DateTime<Utc>, i64, Option<&'a str>);
+
+fn source_epoch(fact: &Value) -> Option<&str> {
+    fact.get("source_epoch").and_then(Value::as_str)
+}
+
 /// Usage belongs to the first turn end recorded after it, and is shown on the
 /// row that end stands on. An end with no row here (its turn wrote nothing, or
 /// stands outside these rows) keeps its usage: it is never the next turn's.
 fn attach_turn_usage(
     out: &mut HashMap<String, Value>,
     facts: &[Value],
-    ends: &[(DateTime<Utc>, i64)],
-    ended_on: &HashMap<(DateTime<Utc>, i64), String>,
+    ends: &[TurnEndAt<'_>],
+    ended_on: &HashMap<TurnEndAt<'_>, String>,
     provider: Option<&str>,
 ) {
     if out.is_empty() {
@@ -1643,10 +1650,12 @@ fn attach_turn_usage(
     usages.sort_by_key(|(at, pos, _)| (*at, *pos));
     let mut buckets: HashMap<String, Vec<&Value>> = HashMap::new();
     for (at, pos, fact) in usages {
-        let after = &ends[ends.partition_point(|(end_at, _)| *end_at < at)..];
+        let after = &ends[ends.partition_point(|(end_at, ..)| *end_at < at)..];
+        // Positions order records written in the same instant, within one file.
+        let epoch = source_epoch(fact);
         let Some(end) = after
             .iter()
-            .find(|(_, end_pos)| *end_pos >= pos)
+            .find(|(_, end_pos, end_epoch)| *end_epoch != epoch || *end_pos >= pos)
             .or_else(|| after.first())
         else {
             continue;
@@ -2505,9 +2514,10 @@ pub fn cut_page_items(mut items: Vec<Value>, page: &RenderPageResult) -> Vec<Val
     } else {
         page.loaded.get(first).and_then(place).unwrap_or(0)
     };
+    let ends_session = last == page.loaded.len() && page.reaches_newest;
     let end = match page.loaded.get(last) {
         // A forward page leaves what stands after its last row to the next.
-        Some(_) if page.reads_forward && last > first => {
+        _ if page.reads_forward && last > first && !ends_session => {
             place(&page.loaded[last - 1]).map_or(items.len(), |at| at + 1)
         }
         Some(next) => place(next).unwrap_or(items.len()),

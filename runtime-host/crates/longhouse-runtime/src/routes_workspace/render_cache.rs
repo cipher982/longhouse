@@ -43,6 +43,7 @@ pub(super) struct LoadedRenderPage {
     pub(super) input_anchors: Vec<Value>,
 }
 
+/// A page of plain rows, with nothing read from the turns around it.
 pub(super) async fn read_storage_v2_events_page(
     state: &AppState,
     session_id: Uuid,
@@ -52,7 +53,7 @@ pub(super) async fn read_storage_v2_events_page(
     limit: usize,
     branch_mode: &str,
 ) -> Result<LoadedRenderPage, Response> {
-    read_storage_v2_events_page_with_inputs(
+    read_page(
         state,
         session_id,
         owner_id,
@@ -61,6 +62,7 @@ pub(super) async fn read_storage_v2_events_page(
         limit,
         branch_mode,
         &[],
+        false,
     )
     .await
 }
@@ -77,6 +79,32 @@ pub(super) async fn read_storage_v2_events_page_with_inputs(
     limit: usize,
     branch_mode: &str,
     input_anchor_requests: &[Value],
+) -> Result<LoadedRenderPage, Response> {
+    read_page(
+        state,
+        session_id,
+        owner_id,
+        cursor_token,
+        anchor,
+        limit,
+        branch_mode,
+        input_anchor_requests,
+        true,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn read_page(
+    state: &AppState,
+    session_id: Uuid,
+    owner_id: i64,
+    cursor_token: Option<&str>,
+    anchor: &str,
+    limit: usize,
+    branch_mode: &str,
+    input_anchor_requests: &[Value],
+    context: bool,
 ) -> Result<LoadedRenderPage, Response> {
     let mut generation_id_param: Option<String> = None;
     let mut after_order_key: Option<String> = None;
@@ -204,21 +232,21 @@ pub(super) async fn read_storage_v2_events_page_with_inputs(
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let mut targets = object_targets(&manifest);
-    let mut decoded_objects = load_page_objects(state, &targets).await?;
+    let mut decoded_objects = load_page_objects(state, &targets, &[]).await?;
     // The rows across the cursor: a call's result, a turn's end or its prompt
     // may stand there, and the page's rows are drawn from them.
     let mut across_unloaded = false;
-    if let Some(cur) = decoded_cursor.as_ref() {
-        for limit in [CONTEXT_OBJECTS, RENDER_MANIFEST_PAGE_LIMIT] {
-            let across = across_cursor(state, session_id, owner_id, cur, anchor, limit).await?;
+    if let Some(cur) = decoded_cursor.as_ref().filter(|_| context) {
+        for objects in [CONTEXT_OBJECTS, RENDER_MANIFEST_PAGE_LIMIT] {
+            let across = across_cursor(state, session_id, owner_id, cur, anchor, objects).await?;
             across_unloaded = across["objects_truncated"].as_bool().unwrap_or(false);
             let more: Vec<_> = object_targets(&across)
                 .into_iter()
                 .filter(|target| !targets.contains(target))
                 .collect();
-            decoded_objects.extend(load_page_objects(state, &more).await?);
+            decoded_objects.extend(load_page_objects(state, &more, &decoded_objects).await?);
             targets.extend(more);
-            if !across_unloaded || holds_context(&decoded_objects, cur, anchor) {
+            if !across_unloaded || holds_context(&decoded_objects, cur, anchor, limit) {
                 break;
             }
         }
@@ -244,7 +272,7 @@ pub(super) async fn read_storage_v2_events_page_with_inputs(
             } else {
                 across_unloaded
             },
-            context: true,
+            context,
         },
         catalog_total,
         abandoned_events.max(0) as usize,
@@ -276,18 +304,22 @@ fn object_targets(manifest: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
+/// One budget covers everything a request holds, `held` included.
 async fn load_page_objects(
     state: &AppState,
     targets: &[(String, String)],
+    held: &[Arc<DecodedRenderObject>],
 ) -> Result<Vec<Arc<DecodedRenderObject>>, Response> {
     const MAX_AGGREGATE_RENDER_EVENTS: usize = 250_000;
     const MAX_AGGREGATE_RENDER_BYTES: usize = 64 * 1024 * 1024;
+    let events: usize = held.iter().map(|object| object.spec.records.len()).sum();
+    let bytes: usize = held.iter().map(|object| render_object_text_bytes(object)).sum();
     load_cached_render_objects(
         &state.render_object_cache,
         resolve_objects_root(state),
         targets.to_vec(),
-        Some(MAX_AGGREGATE_RENDER_EVENTS),
-        Some(MAX_AGGREGATE_RENDER_BYTES),
+        Some(MAX_AGGREGATE_RENDER_EVENTS.saturating_sub(events)),
+        Some(MAX_AGGREGATE_RENDER_BYTES.saturating_sub(bytes)),
         "aggregate render payload exceeds request memory budget",
     )
     .await
@@ -340,12 +372,17 @@ async fn across_cursor(
 }
 
 /// The turns around the cursor are loaded: the prompts across it that
-/// `project_render_events_page` reads its context up to.
+/// `project_render_events_page` reads its context up to, and the result of
+/// every call among the page's own `limit` rows, however late it came.
 fn holds_context(
     objects: &[Arc<DecodedRenderObject>],
     cursor: &RenderDetailCursor,
     anchor: &str,
+    limit: usize,
 ) -> bool {
+    if anchor == "tail" && awaits_result(objects, cursor, limit) {
+        return false;
+    }
     let older = anchor == "start";
     let mut across: Vec<_> = objects
         .iter()
@@ -368,6 +405,32 @@ fn holds_context(
         worked |= matches!(rec.role.as_str(), "assistant" | "tool");
         prompts += usize::from(opens_turn(rec));
         worked && prompts >= CONTEXT_PROMPTS && opens_turn(rec)
+    })
+}
+
+/// One of the `limit` rows before the cursor is a call whose result is not
+/// among these objects.
+fn awaits_result(
+    objects: &[Arc<DecodedRenderObject>],
+    cursor: &RenderDetailCursor,
+    limit: usize,
+) -> bool {
+    let records = || objects.iter().flat_map(|object| &object.spec.records);
+    let answered: HashSet<&str> = records()
+        .filter(|rec| rec.role == "tool")
+        .filter_map(|rec| rec.tool_call_id.as_deref())
+        .collect();
+    let mut page: Vec<_> = records()
+        .filter(|rec| rec.order_time_us <= cursor.order_time_us)
+        .collect();
+    page.sort_by_key(|rec| std::cmp::Reverse(rec.order_time_us));
+    // The cursor's own row is among them, and is not on the page.
+    page.into_iter().take(limit + 1).any(|rec| {
+        rec.role == "assistant"
+            && rec
+                .tool_call_id
+                .as_deref()
+                .is_some_and(|id| !answered.contains(id))
     })
 }
 
@@ -819,4 +882,71 @@ pub(crate) async fn load_cached_render_objects(
     )
     .await
     .map_err(|e| ObjectReadError::CorruptPayload(format!("render worker panicked: {e}")))?
+}
+
+#[cfg(test)]
+mod context_tests {
+    use super::*;
+    use crate::transcript_render::{RenderObjectSpec, RenderRecord};
+
+    fn object(records: &[(i64, &str, Option<&str>)]) -> Arc<DecodedRenderObject> {
+        let records = records
+            .iter()
+            .map(|(at, role, call)| {
+                serde_json::from_value::<RenderRecord>(json!({
+                    "event_id": format!("e{at}"), "order_time_us": at, "source_position": at,
+                    "event_subordinal": 0, "role": role, "content_text": "text", "tool_call_id": call,
+                }))
+                .unwrap()
+            })
+            .collect();
+        Arc::new(DecodedRenderObject {
+            spec: RenderObjectSpec {
+                format_version: 2,
+                session_id: Uuid::nil(),
+                render_generation: Uuid::nil(),
+                parser_revision: String::new(),
+                ordering_revision: String::new(),
+                machine_id: String::new(),
+                provider: "claude".to_string(),
+                opaque_source_id: String::new(),
+                source_epoch: Uuid::nil(),
+                source_envelope_id: String::new(),
+                records,
+            },
+            object_hash: String::new(),
+            payload_hash: String::new(),
+        })
+    }
+
+    /// Two prompts after the page say its turn is loaded, but not that a call
+    /// in it has its result yet: served without it, a finished call reads as
+    /// running.
+    #[test]
+    fn a_page_waits_for_the_late_result_of_its_own_call() {
+        let cursor = RenderDetailCursor {
+            session_id: Uuid::nil(),
+            render_generation: Uuid::nil(),
+            order_time_us: 30,
+            machine_id: String::new(),
+            provider: "claude".to_string(),
+            opaque_source_id: String::new(),
+            source_epoch: Uuid::nil(),
+            source_position: 30,
+            event_subordinal: 0,
+            event_tag: None,
+        };
+        let mut objects = vec![object(&[
+            (10, "user", None),
+            (20, "assistant", Some("call")),
+            (25, "assistant", None),
+            (30, "assistant", None),
+            (40, "user", None),
+            (50, "user", None),
+        ])];
+        assert!(!holds_context(&objects, &cursor, "tail", 2));
+        assert!(holds_context(&objects, &cursor, "tail", 1), "the call is not on this page");
+        objects.push(object(&[(900, "tool", Some("call"))]));
+        assert!(holds_context(&objects, &cursor, "tail", 2));
+    }
 }

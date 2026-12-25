@@ -757,13 +757,25 @@ async fn session_events_impl(
     };
 
     let filtered = filter_events(
-        loaded.page.clone().into_events(),
+        loaded.page.events().to_vec(),
         query.roles.as_deref(),
         query.tool_name.as_deref(),
         query.query.as_deref(),
     );
+    // A page cut to `limit` matches goes on from the last one it returned.
     let truncated = filtered.len() > limit;
-    let events: Vec<Value> = filtered.into_iter().take(limit).collect();
+    let mut events = filtered;
+    let mut next_cursor = loaded.page.next_cursor.clone();
+    if truncated {
+        let last = if anchor == "tail" {
+            events.drain(..events.len() - limit);
+            events.first()
+        } else {
+            events.truncate(limit);
+            events.last()
+        };
+        next_cursor = last.and_then(|event| event["cursor"].as_str()).map(str::to_owned);
+    }
     let has_more = loaded.page.has_more || truncated;
     let total = if has_filter {
         events.len()
@@ -779,7 +791,7 @@ async fn session_events_impl(
             "branch_mode": branch_mode,
             "abandoned_events": loaded.abandoned_events,
             "generation_id": loaded.generation_id,
-            "next_cursor": loaded.page.next_cursor,
+            "next_cursor": next_cursor,
             "has_more": has_more,
         })),
     )
@@ -1046,7 +1058,7 @@ pub async fn agents_session_tail_handler(
         Err(resp) => return resp,
     };
 
-    let filtered = filter_events(loaded.page.clone().into_events(), query.roles.as_deref(), None, None);
+    let filtered = filter_events(loaded.page.events().to_vec(), query.roles.as_deref(), None, None);
     let start = filtered.len().saturating_sub(limit);
     let mut events = Vec::with_capacity(filtered.len() - start);
     for mut ev in filtered.into_iter().skip(start) {
