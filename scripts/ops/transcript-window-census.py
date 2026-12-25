@@ -114,7 +114,9 @@ def read_all_ways(host: Host, session: str, most: int) -> tuple[list[str], list[
     if saved:
         at, event = saved[len(saved) // 2]
         _, window, _ = host.ask(session, [], "reach a row", limit=50, reach=event)
-        if truth[at] not in window or window != truth[-len(window) :]:
+        # Reaching a row near the top opens a little past the rows compared here.
+        both = min(len(window), len(truth))
+        if truth[at] not in window or window[-both:] != truth[-both:]:
             wrong.append("reached")
 
     if whole["start"]:

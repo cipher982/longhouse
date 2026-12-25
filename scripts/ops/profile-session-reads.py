@@ -11,7 +11,7 @@ Read-only. Authenticates with this machine's device token
 
 Two phases:
 - sequential: N reads of each endpoint per session, one at a time;
-- burst: what an open tab fires on one update (workspace, projection,
+- burst: what an open tab fires on one update (workspace, transcript,
   subagents, session list), two tabs' worth at once, every second, against the
   first session (pick one with an active turn).
 
@@ -36,11 +36,12 @@ import urllib.request
 USER_AGENT = "longhouse-profile-session-reads/1"
 
 
-def _get(url: str, token: str | None) -> dict:
-    headers = {"User-Agent": USER_AGENT}
+def _get(url: str, token: str | None, ask: dict | None = None) -> dict:
+    headers = {"User-Agent": USER_AGENT, "Content-Type": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    request = urllib.request.Request(url, headers=headers)
+    body = None if ask is None else json.dumps(ask).encode()
+    request = urllib.request.Request(url, data=body, headers=headers)
     started = time.perf_counter()
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
@@ -80,10 +81,14 @@ def _endpoints(session_id: str) -> dict[str, str]:
     return {
         "workspace": f"/sessions/{session_id}/workspace?limit=200&detail=lite",
         "workspace_header": f"/sessions/{session_id}/workspace?limit=200&detail=lite&include_projection=false",
-        "projection": f"/sessions/{session_id}/projection?limit=200&detail=lite",
+        "transcript": f"/sessions/{session_id}/transcript",
         "subagents": f"/sessions/{session_id}/subagents",
         "session_list": "/sessions?limit=50",
     }
+
+
+# The read a page opens with; the other endpoints are plain GETs.
+ASKS = {"transcript": {"limit": 200}}
 
 
 def _summary(results: list[dict]) -> dict:
@@ -136,15 +141,15 @@ def profile(
     for index, session_id in enumerate(sessions):
         for name, path in _endpoints(session_id).items():
             result["sequential"][f"s{index}/{name}"] = _summary(
-                [_get(api + path, token) for _ in range(n)]
+                [_get(api + path, token, ASKS.get(name)) for _ in range(n)]
             )
     endpoints = _endpoints(sessions[0])
-    wave = ["workspace", "projection", "subagents", "session_list"]
+    wave = ["workspace", "transcript", "subagents", "session_list"]
     burst: dict[str, list[dict]] = {name: [] for name in wave}
     with cf.ThreadPoolExecutor(max_workers=len(wave) * 2) as pool:
         for _ in range(waves):
             futures = {
-                pool.submit(_get, api + endpoints[name], token): name
+                pool.submit(_get, api + endpoints[name], token, ASKS.get(name)): name
                 for name in wave * 2
             }
             for future in cf.as_completed(futures):
