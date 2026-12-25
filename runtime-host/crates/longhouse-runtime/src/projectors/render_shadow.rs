@@ -358,31 +358,30 @@ async fn shadow_one_session(state: &AppState, session_id: &str) -> Result<Option
                 }
             })
             .collect();
-        if pending.is_empty() {
-            continue;
+        // An envelope shipped before the capture witness existed can never be
+        // rebuilt, so it gets a settled answer here and not an error to retry.
+        let (pending, unwitnessed): (Vec<&Value>, Vec<&Value>) =
+            pending.into_iter().partition(|r| {
+                let start = r.get("range_start").and_then(Value::as_i64).unwrap_or(-1);
+                capture_by_epoch_pos.contains_key(&(epoch.clone(), start))
+            });
+        for r in unwitnessed {
+            let eid = r.get("envelope_id").and_then(Value::as_str).unwrap_or("");
+            let outcome = if render_by_envelope.contains_key(eid) {
+                "no_witness"
+            } else {
+                "raw_only"
+            };
+            results.push(shadow_result_row(
+                session_id,
+                r,
+                outcome,
+                None,
+                &current_rev,
+                None,
+            ));
         }
-
-        let has_any_witness = rows.iter().any(|r| {
-            let start = r.get("range_start").and_then(Value::as_i64).unwrap_or(-1);
-            capture_by_epoch_pos.contains_key(&(epoch.clone(), start))
-        });
-        if !has_any_witness {
-            for r in pending {
-                let eid = r.get("envelope_id").and_then(Value::as_str).unwrap_or("");
-                let outcome = if render_by_envelope.contains_key(eid) {
-                    "no_witness"
-                } else {
-                    "raw_only"
-                };
-                results.push(shadow_result_row(
-                    session_id,
-                    r,
-                    outcome,
-                    None,
-                    &current_rev,
-                    None,
-                ));
-            }
+        if pending.is_empty() {
             continue;
         }
 
@@ -438,7 +437,7 @@ async fn shadow_one_session(state: &AppState, session_id: &str) -> Result<Option
         let started = Instant::now();
         let Some(norm_res) = race_cancel(
             cancel,
-            state.normalize_raw_envelope(&norm_req),
+            state.host.normalizer.normalize_in_background(&norm_req),
         )
         .await
         else {

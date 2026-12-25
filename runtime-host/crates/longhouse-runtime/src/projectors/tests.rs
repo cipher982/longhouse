@@ -1080,6 +1080,24 @@ async fn the_render_shadow_takes_a_session_ingest_asks_for_ahead_of_its_sweep() 
     fixture.tenant.shutdown();
 }
 
+/// One source can hold envelopes from before and after the capture witness.
+/// The old ones can never be rebuilt: calling that an error had the shadow
+/// parse the whole session again every half hour.
+#[tokio::test]
+async fn an_envelope_without_a_witness_is_settled_beside_one_that_has_it() {
+    let label = "render-shadow-mixed-witness";
+    let (dir, _, _) = shadow_a_raw_only_envelope(label, |served| served).await;
+    let db = rusqlite::Connection::open(dir.path.join(label).join("live.db")).unwrap();
+    let outcomes: Vec<String> = db
+        .prepare("SELECT outcome FROM render_shadow_envelopes ORDER BY range_start")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(outcomes, ["no_witness", "host_rendered"]);
+}
+
 /// An envelope ingest could not render inline (its media was not readable yet)
 /// lands raw-only, and the render shadow renders it later. That render joins
 /// the generation the timeline serves, so the envelope's events show up; it

@@ -7,7 +7,9 @@
 //!   Workers are spawned on demand on the first request, so dormant hosts and
 //!   tenants pay zero child processes and zero memory.
 //! - **Bounded concurrency:** in-flight requests are bounded by a
-//!   [`tokio::sync::Semaphore`] (`max_workers`).
+//!   [`tokio::sync::Semaphore`] (`max_workers`). Background rebuilds, which can
+//!   hold a worker for minutes, never take the last one, so a live message does
+//!   not wait behind them.
 //! - **Exact wire protocol:** speaks the newline-delimited JSON protocol of
 //!   `engine/src/normalize/rebuild.rs:serve_normalize_worker`:
 //!   - Request: one compact JSON object per line on `stdin`.
@@ -503,6 +505,7 @@ impl Drop for ActivePidGuard {
 pub struct NormalizerPool {
     config: NormalizerPoolConfig,
     semaphore: Arc<Semaphore>,
+    background: Semaphore,
     idle_workers: Mutex<Vec<WorkerProcess>>,
     active_pids: Arc<Mutex<HashSet<u32>>>,
     shutting_down: AtomicBool,
@@ -538,6 +541,7 @@ impl NormalizerPool {
         Self {
             config,
             semaphore: Arc::new(Semaphore::new(permits)),
+            background: Semaphore::new(permits.saturating_sub(1).max(1)),
             idle_workers: Mutex::new(Vec::new()),
             active_pids: Arc::new(Mutex::new(HashSet::new())),
             shutting_down: AtomicBool::new(false),
@@ -692,6 +696,12 @@ impl NormalizerPool {
     pub async fn normalize_raw_envelope(&self, request: &Value) -> Result<Value, NormalizerError> {
         validate_epoch_request(request)?;
         self.request(request).await
+    }
+
+    /// [`Self::normalize_raw_envelope`] for work nobody is waiting on.
+    pub async fn normalize_in_background(&self, request: &Value) -> Result<Value, NormalizerError> {
+        let _background = self.background.acquire().await;
+        self.normalize_raw_envelope(request).await
     }
 
     /// Terminate and reap all idle workers, close the pool semaphore so waiters
@@ -869,6 +879,52 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn background_rebuilds_leave_a_worker_for_live_messages() {
+        let tmp = TempDir::new("background");
+        let spool = tmp.path.join("epoch-1.spool");
+        fs::write(&spool, b"{}\n").unwrap();
+        // Rebuilds never answer; a live request answers at once.
+        let script = write_executable_script(
+            &tmp.path,
+            "mock-normalizer.sh",
+            r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *rebuild*) ;;
+    *) printf '{"id":null,"done":true,"revision":"rev"}\n' ;;
+  esac
+done
+"#,
+        );
+        let pool = Arc::new(NormalizerPool::new(NormalizerPoolConfig {
+            binary_path: Some(script),
+            max_workers: 2,
+            request_timeout: Duration::from_secs(30),
+            max_response_bytes: 1024 * 1024,
+        }));
+        let rebuilds: Vec<_> = (0..2)
+            .map(|n| {
+                let pool = Arc::clone(&pool);
+                let request = sample_epoch_request(&format!("rebuild-{n}"), &spool);
+                tokio::spawn(async move { pool.normalize_in_background(&request).await })
+            })
+            .collect();
+        while pool.spawn_count() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        let live = sample_epoch_request("live", &spool);
+        tokio::time::timeout(Duration::from_secs(10), pool.normalize_raw_envelope(&live))
+            .await
+            .expect("a live message waited behind background rebuilds")
+            .expect("live request should succeed");
+        for rebuild in rebuilds {
+            rebuild.abort();
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn protocol_roundtrip_and_worker_reuse() {
         let tmp = TempDir::new("roundtrip");
         let spawn_log = tmp.path.join("spawns.log");
@@ -906,7 +962,10 @@ done
         });
 
         // 1. Revision probe (`{}`) returns single closing line with `done: true` + `revision`.
-        let probe = pool.request(&json!({})).await.expect("probe should succeed");
+        let probe = pool
+            .request(&json!({}))
+            .await
+            .expect("probe should succeed");
         assert_eq!(probe["done"], true);
         assert_eq!(probe["revision"], "engine-parser-v9+cursor-v1");
         assert!(probe["error"].as_str().unwrap().contains("bad request"));
@@ -937,7 +996,11 @@ done
             observed_pids.push(pid);
         }
 
-        assert_eq!(pool.spawn_count(), 1, "sequential requests must reuse worker");
+        assert_eq!(
+            pool.spawn_count(),
+            1,
+            "sequential requests must reuse worker"
+        );
         assert_eq!(observed_pids[0], observed_pids[1]);
         assert_eq!(observed_pids[1], observed_pids[2]);
 
@@ -1084,7 +1147,10 @@ done
             .normalize_raw_envelope(&sample_epoch_request("crash-immediate", &spool))
             .await
             .unwrap_err();
-        assert!(matches!(err, NormalizerError::WorkerFailed(_)), "got {err:?}");
+        assert!(
+            matches!(err, NormalizerError::WorkerFailed(_)),
+            "got {err:?}"
+        );
         assert_eq!(pool.idle_worker_count(), 0);
 
         // Respawn worker 2 -> succeeds.
@@ -1100,7 +1166,10 @@ done
             .normalize_raw_envelope(&sample_epoch_request("crash-mid-stream", &spool))
             .await
             .unwrap_err();
-        assert!(matches!(err, NormalizerError::WorkerFailed(_)), "got {err:?}");
+        assert!(
+            matches!(err, NormalizerError::WorkerFailed(_)),
+            "got {err:?}"
+        );
         assert_eq!(pool.idle_worker_count(), 0);
 
         // Respawn worker 3 -> malformed JSON -> Protocol error, worker discarded.
@@ -1190,11 +1259,7 @@ done
             fs::set_permissions(&non_exec, perms).unwrap();
         }
 
-        for candidate in [
-            None,
-            Some(tmp.path.join("missing-binary")),
-            Some(non_exec),
-        ] {
+        for candidate in [None, Some(tmp.path.join("missing-binary")), Some(non_exec)] {
             let pool = NormalizerPool::new(NormalizerPoolConfig {
                 binary_path: candidate,
                 max_workers: 2,
@@ -1320,7 +1385,10 @@ done
             pool.normalize_raw_envelope(&sample_epoch_request("block", &spool)),
         )
         .await;
-        assert!(outer.is_err(), "outer timeout should cancel the request future");
+        assert!(
+            outer.is_err(),
+            "outer timeout should cancel the request future"
+        );
 
         let blocked_pid: u32 = fs::read_to_string(&hung_pid_file)
             .unwrap()
