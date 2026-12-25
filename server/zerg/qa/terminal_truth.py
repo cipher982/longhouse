@@ -470,7 +470,8 @@ def main(argv: list[str] | None = None) -> int:
         print(render_expectations(kind_results))
         if args.out:
             args.out.write_text(json.dumps(kind_results, indent=2) + "\n")
-        code = 1 if any(r["outcome"] == "fail" for r in kind_results) else 0
+        # A good live-kinds cell is "measured", not "pass". As above, a run that measured nothing is a failure.
+        code = 1 if any(r["outcome"] == "fail" for r in kind_results) or all(r["outcome"] != "measured" for r in kind_results) else 0
         if args.expect_kinds and any(e is not None and not e["ok"] for e in map(kinds_expectation, kind_results)):
             code = 1
         print(f"\nterminal truth {args.scenario}: {'PASS' if code == 0 else 'FAIL'} (exit {code})")

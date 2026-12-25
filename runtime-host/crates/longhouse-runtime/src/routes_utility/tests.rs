@@ -1852,7 +1852,7 @@ async fn logging_out_everywhere_ends_the_control_plane_sign_ins_first() {
             assert_eq!(st, StatusCode::NO_CONTENT);
         } else {
             // Nothing changed, so this browser keeps its cookie and can try again.
-            assert_eq!(st, StatusCode::BAD_GATEWAY);
+            assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
             assert_eq!(
                 serde_json::from_slice::<Value>(&body).unwrap()["detail"]["code"],
                 "control_plane_unreachable"

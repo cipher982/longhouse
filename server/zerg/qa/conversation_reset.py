@@ -8,12 +8,17 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
 from collections.abc import Mapping
 from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+from zerg.provider_contract.longhouse_paths import get_machine_state_path
+from zerg.provider_contract.longhouse_paths import get_machine_token_path
 from zerg.provider_contract.longhouse_paths import resolve_longhouse_home
+from zerg.qa.live_kit import RuntimeHostError
+from zerg.qa.live_kit import runtime_host_json
 
 RESET_SCHEMA_VERSION = 1
 RESET_SCENARIO = "conversation_reset"
@@ -146,7 +151,11 @@ def tail_sequence(payload: Mapping[str, Any], marker_a: str, reset_command: str,
             if index > marker_a_index
             and (
                 reset_command in rendered[index]
-                or (isinstance(row, Mapping) and row.get("role") == "system" and row.get("content") == "Conversation reset")
+                or (
+                    isinstance(row, Mapping)
+                    and row.get("role") == "system"
+                    and "Conversation reset" in (row.get("content"), row.get("content_text"))
+                )
             )
         ),
         -1,
@@ -164,6 +173,41 @@ def tail_sequence(payload: Mapping[str, Any], marker_a: str, reset_command: str,
             "marker_b": marker_b_index,
         },
     }
+
+
+def _enrolled_runtime_host() -> tuple[str, str]:
+    """The Runtime Host this machine is signed in to, and its device token."""
+
+    try:
+        url = str(json.loads(get_machine_state_path().read_text(encoding="utf-8")).get("runtime_url") or "").strip()
+        token = get_machine_token_path().read_text(encoding="utf-8").strip()
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"this machine is not signed in to a Runtime Host: {exc}") from exc
+    if not url or not token:
+        raise RuntimeError("this machine is not signed in to a Runtime Host")
+    return url, token
+
+
+def observe_longhouse_tail(session_id: str, marker_a: str, marker_b: str, *, timeout: float) -> dict[str, Any]:
+    """The served session once it shows both markers, or the last answer before the deadline."""
+
+    api_url, token = _enrolled_runtime_host()
+    deadline = time.monotonic() + timeout
+    last: dict[str, Any] = {}
+    while time.monotonic() < deadline:
+        try:
+            last = runtime_host_json(api_url, token, f"sessions/{session_id}/tail?limit=100&roles=user,assistant,system")
+        except RuntimeHostError as exc:
+            # Only "not served yet" is worth waiting for; a refused token or route never gets better.
+            if exc.status != 404 and exc.status < 500:
+                raise
+        except OSError:
+            pass
+        raw = json.dumps(last, ensure_ascii=False)
+        if marker_a in raw and marker_b in raw:
+            break
+        time.sleep(1.0)
+    return last
 
 
 def execution_summary(observation: Mapping[str, Any] | None, *, observation_path: Path, terminal_path: Path) -> dict[str, Any]:

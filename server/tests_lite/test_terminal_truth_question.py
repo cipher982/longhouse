@@ -134,3 +134,15 @@ def test_a_run_of_only_not_measured_cells_fails(monkeypatch, tmp_path) -> None:
         terminal_truth, "run_question_suite", lambda *a, **k: [{"cell": "codex/helm", "scenario": "question", "outcome": "not_measured"}]
     )
     assert terminal_truth.main(["run", "--scenario", "question", "--engine", str(engine), "--cell", "codex/helm"]) == 1
+
+
+@pytest.mark.parametrize(("outcomes", "code"), [(["not_measured"], 1), (["measured", "not_measured"], 0), (["measured", "fail"], 1)])
+def test_a_live_kinds_run_that_measured_nothing_fails(monkeypatch, tmp_path, outcomes, code) -> None:
+    from zerg.qa import terminal_truth
+
+    engine = tmp_path / "engine"
+    engine.write_text("")
+    monkeypatch.setattr(terminal_truth, "run_kinds_suite", lambda *a, **k: [{"outcome": outcome} for outcome in outcomes])
+    monkeypatch.setattr(terminal_truth, "render_kinds", lambda results: "")
+    monkeypatch.setattr(terminal_truth, "render_expectations", lambda results: "")
+    assert terminal_truth.main(["run", "--scenario", "thinking", "--engine", str(engine), "--cell", "pi/helm"]) == code

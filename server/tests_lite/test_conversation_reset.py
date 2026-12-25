@@ -7,6 +7,9 @@ import socket
 import sqlite3
 import subprocess
 import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler
+from http.server import HTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,6 +28,7 @@ from zerg.qa.conversation_reset import generated_fake_observation
 from zerg.qa.conversation_reset import longhouse_provider_aliases
 from zerg.qa.conversation_reset import longhouse_source_binding
 from zerg.qa.conversation_reset import observation_exit_code
+from zerg.qa.conversation_reset import observe_longhouse_tail
 from zerg.qa.conversation_reset import produce_live_reset_artifact
 from zerg.qa.conversation_reset import reset_artifact_env
 from zerg.qa.conversation_reset import tail_sequence
@@ -199,6 +203,38 @@ def test_tail_sequence_recognizes_projected_reset_boundary() -> None:
 
     assert result["event_indices"] == {"marker_a": 0, "reset": 1, "marker_b": 2}
     assert result["tail_marker_order"][1] == "reset"
+
+
+def test_the_archive_check_reads_the_served_session_from_the_enrolled_host(tmp_path: Path, monkeypatch) -> None:
+    asked: list[tuple[str, str | None]] = []
+
+    class Host(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            asked.append((self.path, self.headers.get("X-Agents-Token")))
+            served = len(asked) > 1  # the first read is before the session is projected
+            body = json.dumps({"events": [{"content": "MARK_A"}, {"content": "MARK_B"}]} if served else {"detail": "not found"}).encode()
+            self.send_response(200 if served else 404)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args: object) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Host)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    machine = tmp_path / "machine"
+    machine.mkdir()
+    (machine / "state.json").write_text(json.dumps({"runtime_url": f"http://127.0.0.1:{server.server_port}"}))
+    (machine / "device-token").write_text("device-token\n")
+    monkeypatch.setenv("LONGHOUSE_HOME", str(tmp_path))
+    try:
+        payload = observe_longhouse_tail("s1", "MARK_A", "MARK_B", timeout=10)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert [row["content"] for row in payload["events"]] == ["MARK_A", "MARK_B"]
+    assert asked == [("/api/agents/sessions/s1/tail?limit=100&roles=user,assistant,system", "device-token")] * 2
 
 
 def test_execution_summary_distinguishes_completed_canary_from_semantic_failure(tmp_path: Path) -> None:

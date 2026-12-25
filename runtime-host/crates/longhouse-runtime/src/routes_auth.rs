@@ -1943,7 +1943,7 @@ async fn end_control_plane_sessions(state: &AppState) -> Result<(), Response> {
     let tenant = hosted_instance_id(cfg)?;
     let unreachable = || {
         json_err(
-            StatusCode::BAD_GATEWAY,
+            StatusCode::SERVICE_UNAVAILABLE,
             json!({
                 "code": "control_plane_unreachable",
                 "message": "Could not reach the Longhouse sign-in service. Nothing was signed out.",

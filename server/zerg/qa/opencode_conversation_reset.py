@@ -17,7 +17,6 @@ from uuid import uuid4
 
 from zerg.qa.claude_conversation_reset import _read_json
 from zerg.qa.claude_conversation_reset import _sha256
-from zerg.qa.claude_conversation_reset import _tail
 from zerg.qa.claude_conversation_reset import _wait
 from zerg.qa.conversation_reset import classify_identity_transition
 from zerg.qa.conversation_reset import execution_summary
@@ -25,6 +24,7 @@ from zerg.qa.conversation_reset import longhouse_provider_aliases
 from zerg.qa.conversation_reset import longhouse_source_binding
 from zerg.qa.conversation_reset import marker_digest
 from zerg.qa.conversation_reset import observation_exit_code
+from zerg.qa.conversation_reset import observe_longhouse_tail
 from zerg.qa.conversation_reset import tail_sequence
 from zerg.qa.provider_sqlite import open_readonly
 from zerg.qa.pty_session import ProviderPtySession
@@ -67,20 +67,6 @@ def _session_snapshot(db: Path, session_id: str) -> tuple[str, str]:
     raw = "\n".join(f"message\t{row[0]}\t{row[1]}" for row in message_rows)
     raw += "\n" + "\n".join(f"part\t{row[0]}\t{row[1]}" for row in part_rows)
     return raw, __import__("hashlib").sha256(raw.encode()).hexdigest()
-
-
-def _observe_longhouse_tail(session_id: str, marker_a: str, marker_b: str, *, timeout: float) -> dict[str, Any]:
-    deadline = time.monotonic() + timeout
-    last: dict[str, Any] = {}
-    while time.monotonic() < deadline:
-        payload = _tail(session_id)
-        if payload:
-            last = payload
-            raw = json.dumps(payload, ensure_ascii=False)
-            if marker_a in raw and marker_b in raw:
-                break
-        time.sleep(1.0)
-    return last
 
 
 def run(args: argparse.Namespace) -> dict[str, Any]:
@@ -211,7 +197,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             timeout=args.timeout,
             message="Longhouse did not retain both OpenCode provider aliases",
         )
-        tail_payload = _observe_longhouse_tail(
+        tail_payload = observe_longhouse_tail(
             longhouse_session_id,
             marker_a,
             marker_b,

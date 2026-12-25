@@ -1480,7 +1480,7 @@ mod tests {
                 send(route.method.clone(), uri, mint("mac-a").await, body),
             )
             .await
-            .unwrap_or((StatusCode::GATEWAY_TIMEOUT, json!("no answer")));
+            .unwrap_or((StatusCode::REQUEST_TIMEOUT, json!("no answer")));
             let refused = matches!(
                 reply["detail"]["code"].as_str(),
                 Some("device_token_wrong_machine" | "device_token_not_allowed")

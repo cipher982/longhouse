@@ -241,6 +241,54 @@ mod tests {
     use super::*;
     use axum::body::to_bytes;
 
+    /// The server never answers 502 or 504. Cloudflare replaces an origin 502 or 504 with
+    /// its own HTML page, so a typed JSON body sent with either never reaches the browser,
+    /// the CLI or the phone. A definite failure answers 424 and an unknown outcome or an
+    /// unavailable upstream answers 503; both pass the edge with their body intact.
+    #[test]
+    fn the_server_never_answers_a_status_the_edge_replaces() {
+        // Split so this file does not match itself.
+        let banned = [
+            concat!("BAD_", "GATEWAY"),
+            concat!("GATEWAY_", "TIMEOUT"),
+            concat!("from_u16(", "502)"),
+            concat!("from_u16(", "504)"),
+        ];
+        let mut dirs = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
+        let mut read = 0;
+        let mut found = Vec::new();
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    read += 1;
+                    for (index, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate()
+                    {
+                        if banned.iter().any(|name| line.contains(name)) {
+                            found.push(format!(
+                                "{}:{}: {}",
+                                path.display(),
+                                index + 1,
+                                line.trim()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            read > 20,
+            "only {read} source files were read, so this proved nothing"
+        );
+        assert!(
+            found.is_empty(),
+            "answer 424 or 503 instead:\n{}",
+            found.join("\n")
+        );
+    }
+
     #[tokio::test]
     async fn api_error_shapes_match_contract() {
         let resp = ApiError::not_found("missing").into_response();

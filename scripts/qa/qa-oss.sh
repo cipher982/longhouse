@@ -27,7 +27,7 @@ Options:
   --workdir <path>   Use the prepared isolated workspace (default: repository root)
   --quick            Skip unit tests + core E2E (UI check only)
   --no-e2e           Skip core E2E suite
-  --no-unit          Skip unit/onboarding tests
+  --no-unit          Skip unit tests
   --no-ui            Skip Playwright onboarding UI check
   --port <port>      Fixed port for local server (default: random free port)
 USAGE
@@ -140,10 +140,9 @@ else
 fi
 
 if [[ "$RUN_UNIT" -eq 1 ]]; then
-  echo "🧪 Running unit + onboarding-sqlite tests..."
+  echo "🧪 Running unit tests..."
   (cd "$WORKDIR" && make test)
-  (cd "$WORKDIR" && make test-frontend-unit)
-  (cd "$WORKDIR" && make onboarding-sqlite)
+  (cd "$WORKDIR" && make test-frontend)
 fi
 
 if [[ -z "$PORT" ]]; then

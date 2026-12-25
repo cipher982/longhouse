@@ -2304,13 +2304,13 @@ pub async fn timeline_refresh_machine_models_handler(
         }
         Err("command_timeout") => {
             return json_err(
-                StatusCode::GATEWAY_TIMEOUT,
+                StatusCode::SERVICE_UNAVAILABLE,
                 format!("Timed out refreshing models on {device_id}"),
             );
         }
         Err(reason) => {
             return json_err(
-                StatusCode::BAD_GATEWAY,
+                StatusCode::FAILED_DEPENDENCY,
                 format!("Model refresh failed on {device_id}: {reason}"),
             );
         }
@@ -2322,7 +2322,7 @@ pub async fn timeline_refresh_machine_models_handler(
             .and_then(|e| e.get("message"))
             .and_then(Value::as_str)
             .unwrap_or("Machine Agent does not support live model refresh yet (update engine)");
-        return json_err(StatusCode::BAD_GATEWAY, msg);
+        return json_err(StatusCode::FAILED_DEPENDENCY, msg);
     }
 
     let result = reply.get("result").cloned().unwrap_or(Value::Null);
@@ -2413,13 +2413,13 @@ pub async fn timeline_probe_machine_model_handler(
         }
         Err("command_timeout") => {
             return json_err(
-                StatusCode::GATEWAY_TIMEOUT,
+                StatusCode::SERVICE_UNAVAILABLE,
                 format!("Model test timed out on {device_id}"),
             );
         }
         Err(reason) => {
             return json_err(
-                StatusCode::BAD_GATEWAY,
+                StatusCode::FAILED_DEPENDENCY,
                 format!("Model test failed on {device_id}: {reason}"),
             );
         }
@@ -2431,7 +2431,7 @@ pub async fn timeline_probe_machine_model_handler(
             .and_then(|e| e.get("message"))
             .and_then(Value::as_str)
             .unwrap_or("Machine Agent does not support model testing yet");
-        return json_err(StatusCode::BAD_GATEWAY, msg);
+        return json_err(StatusCode::FAILED_DEPENDENCY, msg);
     }
 
     let mut result = reply.get("result").cloned().unwrap_or(Value::Null);

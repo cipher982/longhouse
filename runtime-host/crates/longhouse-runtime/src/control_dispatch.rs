@@ -3115,7 +3115,7 @@ pub async fn preview_session_file_handler(
                         format!("Couldn't open this file on {machine_name}."),
                     ),
                     "invalid_command" => (
-                        StatusCode::BAD_GATEWAY,
+                        StatusCode::FAILED_DEPENDENCY,
                         "transfer_failed",
                         format!("The source machine rejected the preview request on {machine_name}."),
                     ),

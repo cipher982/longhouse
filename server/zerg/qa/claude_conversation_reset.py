@@ -21,10 +21,10 @@ from zerg.qa.conversation_reset import longhouse_provider_aliases
 from zerg.qa.conversation_reset import longhouse_source_binding
 from zerg.qa.conversation_reset import marker_digest
 from zerg.qa.conversation_reset import observation_exit_code
+from zerg.qa.conversation_reset import observe_longhouse_tail
 from zerg.qa.conversation_reset import tail_sequence
 from zerg.qa.managed_claude_live import strip_terminal_controls
 from zerg.qa.pty_session import ProviderPtySession
-from zerg.qa.runtime_host import find_longhouse_server_binary
 
 _SESSION_ID = re.compile(r"Session ID:\s*([0-9a-fA-F-]{36})")
 
@@ -82,50 +82,6 @@ def _assistant_marker_path(marker: str, *, started_at: float) -> Path | None:
         except (OSError, json.JSONDecodeError):
             continue
     return None
-
-
-def _tail(session_id: str) -> dict[str, Any] | None:
-    try:
-        server_bin = str(find_longhouse_server_binary())
-    except RuntimeError:
-        return None
-    result = subprocess.run(
-        [
-            server_bin,
-            "tail",
-            session_id,
-            "--limit",
-            "100",
-            "--roles",
-            "user,assistant,system",
-            "--json",
-        ],
-        text=True,
-        capture_output=True,
-        timeout=30,
-        check=False,
-    )
-    if result.returncode != 0:
-        return None
-    try:
-        payload = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        return None
-    return payload if isinstance(payload, dict) else None
-
-
-def _observe_longhouse_tail(session_id: str, marker_a: str, marker_b: str, *, timeout: float) -> dict[str, Any]:
-    deadline = time.monotonic() + timeout
-    last: dict[str, Any] = {}
-    while time.monotonic() < deadline:
-        payload = _tail(session_id)
-        if payload:
-            last = payload
-            raw = json.dumps(payload, ensure_ascii=False)
-            if marker_a in raw and marker_b in raw:
-                break
-        time.sleep(1.0)
-    return last
 
 
 def run(args: argparse.Namespace) -> dict[str, Any]:
@@ -268,7 +224,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             timeout=args.timeout,
             message="Longhouse did not retain both Claude provider aliases",
         )
-        tail_payload = _observe_longhouse_tail(
+        tail_payload = observe_longhouse_tail(
             longhouse_session_id,
             marker_a,
             marker_b,

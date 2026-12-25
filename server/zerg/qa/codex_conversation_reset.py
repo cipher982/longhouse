@@ -17,7 +17,6 @@ from uuid import uuid4
 
 from zerg.qa.claude_conversation_reset import _read_json
 from zerg.qa.claude_conversation_reset import _sha256
-from zerg.qa.claude_conversation_reset import _tail
 from zerg.qa.claude_conversation_reset import _wait
 from zerg.qa.codex_auth import login_with_api_key
 from zerg.qa.conversation_reset import classify_identity_transition
@@ -26,6 +25,7 @@ from zerg.qa.conversation_reset import longhouse_provider_aliases
 from zerg.qa.conversation_reset import longhouse_source_binding
 from zerg.qa.conversation_reset import marker_digest
 from zerg.qa.conversation_reset import observation_exit_code
+from zerg.qa.conversation_reset import observe_longhouse_tail
 from zerg.qa.conversation_reset import tail_sequence
 from zerg.qa.pty_session import ProviderPtySession
 from zerg.qa.pty_session import wait_for_terminal_quiescence
@@ -67,20 +67,6 @@ def _thread_id(path: Path) -> str:
         if candidate:
             return str(candidate)
     return path.stem.rsplit("-", 1)[-1]
-
-
-def _observe_longhouse_tail(session_id: str, marker_a: str, marker_b: str, *, timeout: float) -> dict[str, Any]:
-    deadline = time.monotonic() + timeout
-    last: dict[str, Any] = {}
-    while time.monotonic() < deadline:
-        payload = _tail(session_id)
-        if payload:
-            last = payload
-            raw = json.dumps(payload, ensure_ascii=False)
-            if marker_a in raw and marker_b in raw:
-                break
-        time.sleep(1.0)
-    return last
 
 
 def run(args: argparse.Namespace) -> dict[str, Any]:
@@ -189,12 +175,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         before_provider_id = _thread_id(before_path)
         source_paths_before = {str(path) for path in _rollout_paths(codex_home) if path.stat().st_mtime >= started_at}
         session.submit_line("/clear")
-        _wait(
-            lambda: str((_read_json(state_path) or {}).get("thread_id") or "") not in {"", before_provider_id},
-            timeout=min(args.timeout, 15.0),
-            message="Codex did not return to a ready prompt after /clear",
-        )
-        eager_deadline = time.monotonic() + 3.0
+        # A thread that has not changed by the deadline is allocated lazily, on the next prompt. That is an answer, not a failure.
+        eager_deadline = time.monotonic() + min(args.timeout, 15.0)
         allocation = "lazy"
         while time.monotonic() < eager_deadline:
             current_state = _read_json(state_path) or {}
@@ -229,7 +211,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             timeout=args.timeout,
             message="Longhouse did not retain both Codex provider aliases",
         )
-        tail_payload = _observe_longhouse_tail(longhouse_session_id, marker_a, marker_b, timeout=args.archive_timeout)
+        tail_payload = observe_longhouse_tail(longhouse_session_id, marker_a, marker_b, timeout=args.archive_timeout)
         sequence = tail_sequence(tail_payload, marker_a, "/clear", marker_b)
         provider_alias = str(final_state.get("thread_id") or "").strip()
         observation = {
