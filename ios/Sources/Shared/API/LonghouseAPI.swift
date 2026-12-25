@@ -164,7 +164,7 @@ struct LonghouseAPI: Sendable {
         return components.url!
     }
     /// The route chrome can be served without building a transcript
-    /// projection. Keep this request separate from `mobile-tail` so a large
+    /// projection. Keep this request separate from the transcript so a large
     /// session never holds the navigation transition hostage.
     static func sessionDetailURL(baseURL: URL, id: String) -> URL {
         baseURL.appendingPathComponent("/api/timeline/sessions/\(id)")
@@ -176,43 +176,14 @@ struct LonghouseAPI: Sendable {
             .appending(queryItems: [URLQueryItem(name: "limit", value: "500")])
     }
 
-    static func sessionMobileTailURL(
-        baseURL: URL,
-        id: String,
-        limit: Int = 50,
-        offset: Int = 0,
-        branchMode: String = "head",
-        snapshotEventId: String? = nil,
-        cursor: String? = nil,
-        anchor: String? = nil
-    ) -> URL {
-        var components = URLComponents(
-            url: baseURL.appendingPathComponent("/api/timeline/sessions/\(id)/mobile-tail"),
-            resolvingAgainstBaseURL: false
-        )!
-        var items = [
-            URLQueryItem(name: "limit", value: String(limit)),
-            URLQueryItem(name: "offset", value: String(offset)),
-            URLQueryItem(name: "branch_mode", value: branchMode),
-            // Tool bodies arrive as their collapsed previews; an expanded row
-            // fetches the whole body from /event-bodies. A server without lite
-            // ignores this and sends full pages, which decode unchanged.
-            URLQueryItem(name: "detail", value: "lite"),
-            // Longhouse's own inputs come as rows where the server placed
-            // them (`kind: "input"`); the app draws each send there.
-            URLQueryItem(name: "inputs", value: "rows"),
-        ]
-        if let snapshotEventId {
-            items.append(URLQueryItem(name: "snapshot_event_id", value: snapshotEventId))
-        }
-        if let cursor {
-            items.append(URLQueryItem(name: "cursor", value: cursor))
-        }
-        if let anchor {
-            items.append(URLQueryItem(name: "anchor", value: anchor))
-        }
-        components.queryItems = items
-        return components.url!
+    static func sessionTranscriptURL(baseURL: URL, id: String) -> URL {
+        baseURL.appendingPathComponent("/api/timeline/sessions/\(id)/transcript")
+    }
+
+    static func encodeTranscriptAsk(_ ask: TranscriptAsk) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        return try encoder.encode(ask)
     }
 
     /// Wire payloads decode as generated OpenAPI DTOs and are mapped into the
@@ -225,10 +196,10 @@ struct LonghouseAPI: Sendable {
             .sessionWorkspaceResponse
     }
 
-    static func decodeSessionMobileTail(_ data: Data) throws -> SessionMobileTailResponse {
+    static func decodeSessionTranscript(_ data: Data) throws -> TranscriptAnswer {
         try JSONDecoder.snakeCase
-            .decode(APISessionMobileTailResponse.self, from: LiteTranscript.hydrateMobileTail(data))
-            .sessionMobileTailResponse
+            .decode(APISessionTranscriptResponse.self, from: LiteTranscript.hydrateAnswer(data))
+            .transcriptAnswer()
     }
 
     static func sessionEventBodiesURL(baseURL: URL, id: String, cursors: [String]) -> URL {
@@ -246,7 +217,7 @@ struct LonghouseAPI: Sendable {
             .sessionEventBodiesResponse
     }
 
-    /// Full tool bodies for rows a lite page sent as previews. The server
+    /// Full tool bodies for rows an answer sent as previews. The server
     /// takes at most 20 cursors per request.
     func sessionEventBodies(id: String, cursors: [String]) async throws -> SessionEventBodiesResponse {
         var request = URLRequest(
@@ -261,21 +232,6 @@ struct LonghouseAPI: Sendable {
         return try Self.decodeSessionEventBodies(data)
     }
 
-    /// Events after `afterCursor` plus the session header and revision, in one
-    /// request. Returns nil when the server did not read a delta (an older
-    /// server ignores `anchor` and answers with the latest window).
-    func sessionMobileTailDelta(id: String, afterCursor: String, limit: Int) async throws -> SessionMobileTailResponse? {
-        let tail = try await mobileTail(
-            id: id,
-            limit: limit,
-            offset: 0,
-            branchMode: "head",
-            snapshotEventId: nil,
-            cursor: afterCursor,
-            anchor: "start"
-        )
-        return tail.pageAnchor == "start" ? tail : nil
-    }
     static func decodeSessionDetail(_ data: Data) throws -> SessionDetail {
         var detail = try JSONDecoder.snakeCase
             .decode(APISessionResponse.self, from: data)
@@ -458,76 +414,30 @@ struct LonghouseAPI: Sendable {
         )
     }
 
-    func sessionMobileTail(
-        id: String,
-        limit: Int = 50,
-        offset: Int = 0,
-        branchMode: String = "head",
-        snapshotEventId: String? = nil,
-        cursor: String? = nil
-    ) async throws -> SessionMobileTailResponse {
-        try await mobileTail(
-            id: id,
-            limit: limit,
-            offset: offset,
-            branchMode: branchMode,
-            snapshotEventId: snapshotEventId,
-            cursor: cursor,
-            anchor: nil
-        )
-    }
-
-    // On a fresh lite tail the server chooses how far to read through
-    // collapsed tools, up to this ceiling. Deltas still ask for 50.
-    func sessionOpeningTail(id: String, speculative: Bool) async throws -> SessionMobileTailResponse {
-        try await mobileTail(
-            id: id, limit: 200, offset: 0, branchMode: "head",
-            snapshotEventId: nil, cursor: nil, anchor: nil, speculative: speculative
-        )
-    }
-
-    private func mobileTail(
-        id: String,
-        limit: Int,
-        offset: Int,
-        branchMode: String,
-        snapshotEventId: String?,
-        cursor: String?,
-        anchor: String?,
-        speculative: Bool = false
-    ) async throws -> SessionMobileTailResponse {
+    func sessionTranscript(id: String, ask: TranscriptAsk, speculative: Bool) async throws -> TranscriptAnswer {
         var request = URLRequest(
-            url: Self.sessionMobileTailURL(
-                baseURL: baseURL,
-                id: id,
-                limit: limit,
-                offset: offset,
-                branchMode: branchMode,
-                snapshotEventId: snapshotEventId,
-                cursor: cursor,
-                anchor: anchor
-            ),
+            url: Self.sessionTranscriptURL(baseURL: baseURL, id: id),
             cachePolicy: .reloadIgnoringLocalCacheData
         )
+        request.httpMethod = "POST"
+        request.httpBody = try Self.encodeTranscriptAsk(ask)
         if speculative {
             request.allowsConstrainedNetworkAccess = false
         }
+        request.addValue("application/json", forHTTPHeaderField: "Content-Type")
         request.addValue("application/json", forHTTPHeaderField: "Accept")
-        request.addValue("no-cache", forHTTPHeaderField: "Cache-Control")
 
         let requestStartedAt = Date()
-        Self.logger.debug("mobile-tail request started session=\(id, privacy: .public) limit=\(limit, privacy: .public) offset=\(offset, privacy: .public)")
+        let held = ask.have.utf8.count / TranscriptAsk.hashLength
+        Self.logger.debug("transcript request started session=\(id, privacy: .public) held=\(held, privacy: .public) extend=\(ask.extend ?? 0, privacy: .public)")
         let (data, httpResponse) = try await data(for: request)
         let responseMs = Int(Date().timeIntervalSince(requestStartedAt) * 1000)
         let contentEncoding = httpResponse.value(forHTTPHeaderField: "content-encoding") ?? "none"
         let wireContentLength = httpResponse.value(forHTTPHeaderField: "content-length") ?? "unknown"
         let serverTiming = httpResponse.value(forHTTPHeaderField: "server-timing") ?? "none"
-        // Keep the hot path at debug level; surface only slow or failed tail calls at info.
-        if httpResponse.statusCode != 200 || responseMs >= 1_000 {
-            Self.logger.info("mobile-tail response received session=\(id, privacy: .public) status=\(httpResponse.statusCode, privacy: .public) decoded_bytes=\(data.count, privacy: .public) wire_content_length=\(wireContentLength, privacy: .public) encoding=\(contentEncoding, privacy: .public) elapsed_ms=\(responseMs, privacy: .public) server_timing=\(serverTiming, privacy: .public)")
-        } else {
-            Self.logger.debug("mobile-tail response received session=\(id, privacy: .public) status=\(httpResponse.statusCode, privacy: .public) decoded_bytes=\(data.count, privacy: .public) wire_content_length=\(wireContentLength, privacy: .public) encoding=\(contentEncoding, privacy: .public) elapsed_ms=\(responseMs, privacy: .public) server_timing=\(serverTiming, privacy: .public)")
-        }
+        // Keep the hot path at debug level; surface only slow or failed reads at info.
+        let level: OSLogType = httpResponse.statusCode != 200 || responseMs >= 1_000 ? .info : .debug
+        Self.logger.log(level: level, "transcript response received session=\(id, privacy: .public) status=\(httpResponse.statusCode, privacy: .public) held=\(held, privacy: .public) decoded_bytes=\(data.count, privacy: .public) wire_content_length=\(wireContentLength, privacy: .public) encoding=\(contentEncoding, privacy: .public) elapsed_ms=\(responseMs, privacy: .public) server_timing=\(serverTiming, privacy: .public)")
         guard httpResponse.statusCode == 200 else {
             if let structured = Self.parseStructuredError(statusCode: httpResponse.statusCode, data: data) {
                 throw structured
@@ -535,14 +445,11 @@ struct LonghouseAPI: Sendable {
             throw LonghouseAPIError.from(statusCode: httpResponse.statusCode)
         }
         let decodeStartedAt = Date()
-        let decoded = try Self.decodeSessionMobileTail(data)
+        let decoded = try Self.decodeSessionTranscript(data)
         let decodeMs = Int(Date().timeIntervalSince(decodeStartedAt) * 1000)
         // Decode normally runs well below this; info-level entries should mean "look here".
-        if decodeMs >= 100 {
-            Self.logger.info("mobile-tail decode finished session=\(id, privacy: .public) events=\(decoded.events.count, privacy: .public) total=\(decoded.projection.total, privacy: .public) elapsed_ms=\(decodeMs, privacy: .public)")
-        } else {
-            Self.logger.debug("mobile-tail decode finished session=\(id, privacy: .public) events=\(decoded.events.count, privacy: .public) total=\(decoded.projection.total, privacy: .public) elapsed_ms=\(decodeMs, privacy: .public)")
-        }
+        let decodeLevel: OSLogType = decodeMs >= 100 ? .info : .debug
+        Self.logger.log(level: decodeLevel, "transcript decode finished session=\(id, privacy: .public) parts=\(decoded.rows.count, privacy: .public) total=\(decoded.total, privacy: .public) elapsed_ms=\(decodeMs, privacy: .public)")
         return decoded
     }
 

@@ -264,7 +264,7 @@ def write_report(out_dir: Path, devices: dict[str, SimDevice], records: list[dic
         "- These are simulator UI-test timings, useful for regression and hang detection, not a substitute for physical-device Instruments traces.",
         "- `*_launch_to_timeline` measures launch until the first timeline row is hittable.",
         "- `*_tap_to_transcript_paint` measures row tap until the WebKit transcript probe reports a rendered transcript with rows and bytes.",
-        "- `delayed_tail_*` injects artificial mobile-tail latency before the transcript payload resolves.",
+        "- `delayed_tail_*` delays the transcript answer.",
         "",
         "## CI Gate Shape",
         "",

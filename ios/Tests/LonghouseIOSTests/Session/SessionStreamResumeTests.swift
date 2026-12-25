@@ -34,16 +34,7 @@ struct SessionStreamResumeTests {
         store.save(
             serverURL: serverURL,
             sessionId: "session-1",
-            snapshot: TranscriptSnapshot(
-                detail: workspace.session,
-                events: workspace.events,
-                loadedProjectionItemCount: workspace.events.count,
-                totalProjectionItemCount: workspace.projection.total,
-                tailSnapshotEventId: "30",
-                lastPubsubSeq: 777,
-                streamEpoch: "epoch-1",
-                workspaceRevisionFingerprint: "sha256:cached"
-            )
+            snapshot: TranscriptSnapshot(workspace, lastPubsubSeq: 777, streamEpoch: "epoch-1")
         )
         store.waitForPendingWrites()
 
@@ -52,8 +43,8 @@ struct SessionStreamResumeTests {
         appState.serverURL = serverURL
         let model = SessionViewModel(
             apiFactory: { _ in api },
-            streamFactory: { _, _, sinceSeq, fingerprint in
-                recorder.make(sinceSeq: sinceSeq, knownWorkspaceFingerprint: fingerprint)
+            streamFactory: { _, _, sinceSeq in
+                recorder.make(sinceSeq: sinceSeq)
             },
             enableRealtime: true,
             snapshotStore: store
@@ -64,7 +55,6 @@ struct SessionStreamResumeTests {
         try? await Task.sleep(nanoseconds: 50_000_000)
 
         #expect(recorder.lastSinceSeq == 777)
-        #expect(recorder.lastKnownWorkspaceFingerprint == "sha256:cached")
         model.stop()
     }
 
@@ -77,8 +67,8 @@ struct SessionStreamResumeTests {
         appState.serverURL = serverURL
         let model = SessionViewModel(
             apiFactory: { _ in api },
-            streamFactory: { _, _, cursor, fingerprint in
-                recorder.make(sinceSeq: cursor, knownWorkspaceFingerprint: fingerprint)
+            streamFactory: { _, _, cursor in
+                recorder.make(sinceSeq: cursor)
             },
             enableRealtime: true,
             snapshotStore: Self.isolatedSnapshotStore()
@@ -123,8 +113,8 @@ struct SessionStreamResumeTests {
         appState.serverURL = serverURL
         let model = SessionViewModel(
             apiFactory: { _ in api },
-            streamFactory: { _, _, cursor, fingerprint in
-                recorder.make(sinceSeq: cursor, knownWorkspaceFingerprint: fingerprint)
+            streamFactory: { _, _, cursor in
+                recorder.make(sinceSeq: cursor)
             },
             enableRealtime: true,
             snapshotStore: Self.isolatedSnapshotStore()
@@ -155,8 +145,8 @@ struct SessionStreamResumeTests {
         appState.isAuthenticated = true
         let model = SessionViewModel(
             apiFactory: { _ in api },
-            streamFactory: { _, _, sinceSeq, fingerprint in
-                recorder.make(sinceSeq: sinceSeq, knownWorkspaceFingerprint: fingerprint)
+            streamFactory: { _, _, sinceSeq in
+                recorder.make(sinceSeq: sinceSeq)
             },
             enableRealtime: true,
             snapshotStore: Self.isolatedSnapshotStore()
@@ -190,16 +180,7 @@ struct SessionStreamResumeTests {
         store.save(
             serverURL: serverURL,
             sessionId: "session-1",
-            snapshot: TranscriptSnapshot(
-                detail: workspace.session,
-                events: workspace.events,
-                loadedProjectionItemCount: workspace.events.count,
-                totalProjectionItemCount: workspace.projection.total,
-                tailSnapshotEventId: "30",
-                lastPubsubSeq: 777,
-                streamEpoch: "epoch-1",
-                workspaceRevisionFingerprint: "sha256:cached-gap"
-            )
+            snapshot: TranscriptSnapshot(workspace, lastPubsubSeq: 777, streamEpoch: "epoch-1")
         )
         store.waitForPendingWrites()
 
@@ -208,8 +189,8 @@ struct SessionStreamResumeTests {
         appState.serverURL = serverURL
         let model = SessionViewModel(
             apiFactory: { _ in api },
-            streamFactory: { _, _, sinceSeq, fingerprint in
-                recorder.make(sinceSeq: sinceSeq, knownWorkspaceFingerprint: fingerprint)
+            streamFactory: { _, _, sinceSeq in
+                recorder.make(sinceSeq: sinceSeq)
             },
             enableRealtime: true,
             snapshotStore: store
@@ -217,7 +198,6 @@ struct SessionStreamResumeTests {
 
         await model.start(sessionId: "session-1", appState: appState)
         #expect(recorder.lastSinceSeq == 777)
-        #expect(recorder.lastKnownWorkspaceFingerprint == "sha256:cached-gap")
 
         // The stream attaches on its own task; a gap yielded before its
         // continuation exists is dropped, and one still queued when the pause
@@ -234,7 +214,6 @@ struct SessionStreamResumeTests {
         model.pauseRealtime()
         await model.start(sessionId: "session-1", appState: appState)
         #expect(recorder.lastSinceSeq == nil, "replay gap should clear stale persisted cursor")
-        #expect(recorder.lastKnownWorkspaceFingerprint == nil, "tail refresh should replace a stale cached fingerprint")
 
         model.stop()
     }
@@ -249,12 +228,12 @@ struct SessionStreamResumeTests {
         appState.serverURL = serverURL
         let model = SessionViewModel(
             apiFactory: { _ in api },
-            streamFactory: { _, _, sinceSeq, fingerprint in
-                recorder.make(sinceSeq: sinceSeq, knownWorkspaceFingerprint: fingerprint)
+            streamFactory: { _, _, sinceSeq in
+                recorder.make(sinceSeq: sinceSeq)
             },
             enableRealtime: true,
             snapshotStore: Self.isolatedSnapshotStore(),
-            realtimeRefreshRetryDelaysNanoseconds: [20_000_000]
+            askRetryBase: .milliseconds(20)
         )
 
         await model.start(sessionId: "session-1", appState: appState)
@@ -272,6 +251,49 @@ struct SessionStreamResumeTests {
         model.stop()
     }
 
+    /// A turn's last reply is reported, but reads land behind it for a while,
+    /// and nothing else will change.
+    @Test
+    func anAnswerFromBeforeAReportedRevisionIsAskedForAgain() async throws {
+        let before = try TestWorkspaceFactory.make(eventId: 10, content: "Before")
+        let after = try TestWorkspaceFactory.make(eventId: 11, content: "The turn's last reply")
+        let api = FakeStreamResumeClient(workspaces: [before])
+        let recorder = StreamFactoryRecorder()
+        let appState = AppState()
+        appState.serverURL = serverURL
+        let model = SessionViewModel(
+            apiFactory: { _ in api },
+            streamFactory: { _, _, sinceSeq in
+                recorder.make(sinceSeq: sinceSeq)
+            },
+            enableRealtime: true,
+            snapshotStore: Self.isolatedSnapshotStore(),
+            askMinGap: .zero,
+            askRetryBase: .milliseconds(10)
+        )
+
+        await model.start(sessionId: "session-1", appState: appState)
+        await waitForStartCount(recorder, atLeast: 1)
+        recorder.emitConnected()
+        await waitForTailRequests(api, atLeast: 2)
+        await waitForTailHandleRelease(model)
+
+        let asked = await api.tailRequestCount()
+        await api.serve([before, before, after])
+        recorder.emitChanged(latestEventId: 11, pubsubSeq: 778, changeKind: "ingest", revision: 11)
+        await waitForItemIds(model, ["event:11"])
+        #expect(model.items.map(\.id) == ["event:11"])
+        #expect(await api.tailRequestCount() == asked + 3)
+
+        // A revision no read ever reaches is let go of.
+        recorder.emitChanged(latestEventId: 11, pubsubSeq: 779, changeKind: "ingest", revision: 99)
+        await waitForTailRequests(api, atLeast: asked + 3 + 1 + TranscriptAskLane.behindTries)
+        try? await Task.sleep(for: .seconds(1))
+        #expect(await api.tailRequestCount() == asked + 3 + 1 + TranscriptAskLane.behindTries)
+        #expect(model.refreshErrorMessage == nil)
+        model.stop()
+    }
+
     @Test
     func pausingDuringRealtimeTailDoesNotPublishRetryOrRestartWork() async throws {
         let before = try TestWorkspaceFactory.make(eventId: 10, content: "Before stream wake")
@@ -283,12 +305,12 @@ struct SessionStreamResumeTests {
         appState.serverURL = serverURL
         let model = SessionViewModel(
             apiFactory: { _ in api },
-            streamFactory: { _, _, sinceSeq, fingerprint in
-                recorder.make(sinceSeq: sinceSeq, knownWorkspaceFingerprint: fingerprint)
+            streamFactory: { _, _, sinceSeq in
+                recorder.make(sinceSeq: sinceSeq)
             },
             enableRealtime: true,
             snapshotStore: Self.isolatedSnapshotStore(),
-            realtimeRefreshRetryDelaysNanoseconds: [20_000_000]
+            askRetryBase: .milliseconds(20)
         )
 
         await model.start(sessionId: "session-1", appState: appState)
@@ -320,8 +342,8 @@ struct SessionStreamResumeTests {
         appState.serverURL = serverURL
         let model = SessionViewModel(
             apiFactory: { _ in api },
-            streamFactory: { _, _, sinceSeq, fingerprint in
-                recorder.make(sinceSeq: sinceSeq, knownWorkspaceFingerprint: fingerprint)
+            streamFactory: { _, _, sinceSeq in
+                recorder.make(sinceSeq: sinceSeq)
             },
             enableRealtime: true,
             snapshotStore: Self.isolatedSnapshotStore()
@@ -347,8 +369,8 @@ struct SessionStreamResumeTests {
         appState.serverURL = serverURL
         let model = SessionViewModel(
             apiFactory: { _ in api },
-            streamFactory: { _, _, sinceSeq, fingerprint in
-                recorder.make(sinceSeq: sinceSeq, knownWorkspaceFingerprint: fingerprint)
+            streamFactory: { _, _, sinceSeq in
+                recorder.make(sinceSeq: sinceSeq)
             },
             enableRealtime: true,
             snapshotStore: Self.isolatedSnapshotStore()
@@ -389,7 +411,7 @@ struct SessionStreamResumeTests {
         // further requests, it only re-arms.
         await waitForTailHandleRelease(model)
         #expect(
-            !model.hasTailRefreshInFlightForTesting,
+            !model.hasPendingAsk,
             "a finished tail refresh left its handle set"
         )
 
@@ -405,51 +427,45 @@ struct SessionStreamResumeTests {
     }
 
     @Test
-    func initialSnapshotCoveredByTheJoinedTailDoesNotRefetch() async throws {
-        // Opening a session starts the stream beside the first tail fetch, so
-        // the stream's initial snapshot frame (no pubsub wake behind it) joins
-        // that fetch. Once the fetch has shown the snapshot's latest event, a
-        // follow-up would only re-read identical content: a second round trip
-        // and render on every open.
-        let workspace = try TestWorkspaceFactory.make(eventId: 10, content: "Open", revisionLatestEventId: 10)
-        let api = FakeStreamResumeClient(workspaces: [workspace])
-        await api.delayTailResponses(nanoseconds: 300_000_000)
+    func attachingAsksOnceAndTheFirstFrameRepeatsIt() async throws {
+        // Something may have changed between the opening ask and the attach,
+        // and no later frame says so. The stream's first frame (no pubsub wake
+        // behind it) is about that same moment, so it asks nothing more.
+        let before = try TestWorkspaceFactory.make(eventId: 10, content: "Before")
+        let after = try TestWorkspaceFactory.make(eventId: 11, content: "After")
+        let api = FakeStreamResumeClient(workspaces: [before, after])
         let recorder = StreamFactoryRecorder()
         let model = Self.realtimeModel(api: api, recorder: recorder)
 
-        let opening = Task { await model.start(sessionId: "session-1", appState: self.appState()) }
+        await model.start(sessionId: "session-1", appState: appState())
+        #expect(model.items.map(\.id) == ["event:10"])
         await waitForStreamStart(recorder)
         recorder.emitConnected()
-        recorder.emitChanged(latestEventId: 10, pubsubSeq: nil)
-        await opening.value
-        await waitForItemIds(model, ["event:10"])
+        recorder.emitChanged(latestEventId: 11, pubsubSeq: nil)
+        await waitForItemIds(model, ["event:11"])
         await waitForTailHandleRelease(model)
         try? await Task.sleep(nanoseconds: 600_000_000)
 
-        #expect(await api.tailRequestCount() == 1, "a covered snapshot must not force a second tail read")
+        #expect(model.items.map(\.id) == ["event:11"])
+        #expect(await api.tailRequestCount() == 2)
         model.stop()
     }
 
     @Test
-    func initialSnapshotNewerThanTheJoinedTailStillFollowsUp() async throws {
-        // The guard stays for the race it exists for: the snapshot saw an event
-        // the in-flight fetch did not, so one more read is required.
-        let before = try TestWorkspaceFactory.make(eventId: 10, content: "Before", revisionLatestEventId: 10)
-        let after = try TestWorkspaceFactory.make(eventId: 11, content: "After", revisionLatestEventId: 11)
+    func changesOfTheSessionsFactsAskToo() async throws {
+        // A receipt or turn change moves an input row without a new event.
+        let before = try TestWorkspaceFactory.make(eventId: 10, content: "Before")
+        let after = try TestWorkspaceFactory.make(eventId: 11, content: "After")
         let api = FakeStreamResumeClient(workspaces: [before, after])
-        await api.delayTailResponses(nanoseconds: 300_000_000)
         let recorder = StreamFactoryRecorder()
         let model = Self.realtimeModel(api: api, recorder: recorder)
 
-        let opening = Task { await model.start(sessionId: "session-1", appState: self.appState()) }
+        await model.start(sessionId: "session-1", appState: appState())
         await waitForStreamStart(recorder)
-        recorder.emitConnected()
-        recorder.emitChanged(latestEventId: 11, pubsubSeq: nil)
-        await opening.value
+        recorder.emitChanged(latestEventId: 0, pubsubSeq: 5, changeKind: "runtime")
         await waitForItemIds(model, ["event:11"])
 
         #expect(model.items.map(\.id) == ["event:11"])
-        #expect(await api.tailRequestCount() == 2)
         model.stop()
     }
 
@@ -462,8 +478,8 @@ struct SessionStreamResumeTests {
     private static func realtimeModel(api: FakeStreamResumeClient, recorder: StreamFactoryRecorder) -> SessionViewModel {
         SessionViewModel(
             apiFactory: { _ in api },
-            streamFactory: { _, _, sinceSeq, fingerprint in
-                recorder.make(sinceSeq: sinceSeq, knownWorkspaceFingerprint: fingerprint)
+            streamFactory: { _, _, sinceSeq in
+                recorder.make(sinceSeq: sinceSeq)
             },
             enableRealtime: true,
             snapshotStore: isolatedSnapshotStore()
@@ -488,8 +504,8 @@ struct SessionStreamResumeTests {
         appState.serverURL = serverURL
         let model = SessionViewModel(
             apiFactory: { _ in api },
-            streamFactory: { _, _, sinceSeq, fingerprint in
-                recorder.make(sinceSeq: sinceSeq, knownWorkspaceFingerprint: fingerprint)
+            streamFactory: { _, _, sinceSeq in
+                recorder.make(sinceSeq: sinceSeq)
             },
             enableRealtime: true,
             snapshotStore: Self.isolatedSnapshotStore()
@@ -513,7 +529,7 @@ struct SessionStreamResumeTests {
     }
 
     @Test
-    func durablePreviewTriggersOneTailReconciliation() async throws {
+    func anIngestThatCarriesAPreviewAsksOnce() async throws {
         let before = try TestWorkspaceFactory.make(eventId: 10, content: "Before durable preview")
         let after = try TestWorkspaceFactory.make(eventId: 11, content: "Durable answer")
         let api = FakeStreamResumeClient(workspaces: [before, after])
@@ -522,8 +538,8 @@ struct SessionStreamResumeTests {
         appState.serverURL = serverURL
         let model = SessionViewModel(
             apiFactory: { _ in api },
-            streamFactory: { _, _, sinceSeq, fingerprint in
-                recorder.make(sinceSeq: sinceSeq, knownWorkspaceFingerprint: fingerprint)
+            streamFactory: { _, _, sinceSeq in
+                recorder.make(sinceSeq: sinceSeq)
             },
             enableRealtime: true,
             snapshotStore: Self.isolatedSnapshotStore()
@@ -533,7 +549,7 @@ struct SessionStreamResumeTests {
         await waitForStartCount(recorder, atLeast: 1)
         recorder.emitConnected()
         let baseline = await api.tailRequestCount()
-        recorder.emitPreview(text: "Durable answer", pubsubSeq: 101, provisional: false)
+        recorder.emitPreview(text: "Durable answer", pubsubSeq: 101, changeKind: "ingest")
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(1))
         while await api.tailRequestCount() == baseline, clock.now < deadline {
@@ -685,7 +701,7 @@ struct SessionStreamResumeTests {
     private func waitForTailHandleRelease(_ model: SessionViewModel) async {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: waitBudget)
-        while clock.now < deadline, model.hasTailRefreshInFlightForTesting {
+        while clock.now < deadline, model.hasPendingAsk {
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
     }
@@ -728,7 +744,6 @@ struct SessionStreamResumeTests {
 private final class StreamFactoryRecorder: Sendable {
     private struct State {
         var lastSinceSeq: Int?
-        var lastKnownWorkspaceFingerprint: String?
         var startCount = 0
         var nextToken = 0
         var activeProducers = Set<Int>()
@@ -742,14 +757,12 @@ private final class StreamFactoryRecorder: Sendable {
     private let state = OSAllocatedUnfairLock(initialState: State())
 
     var lastSinceSeq: Int? { state.withLock { $0.lastSinceSeq } }
-    var lastKnownWorkspaceFingerprint: String? { state.withLock { $0.lastKnownWorkspaceFingerprint } }
     var startCount: Int { state.withLock { $0.startCount } }
     var activeProducerCount: Int { state.withLock { $0.activeProducers.count } }
 
-    func make(sinceSeq: Int?, knownWorkspaceFingerprint: String?) -> SessionWorkspaceStreamSource {
+    func make(sinceSeq: Int?) -> SessionWorkspaceStreamSource {
         let token = state.withLock { state -> Int in
             state.lastSinceSeq = sinceSeq
-            state.lastKnownWorkspaceFingerprint = knownWorkspaceFingerprint
             state.nextToken += 1
             return state.nextToken
         }
@@ -806,25 +819,29 @@ private final class StreamFactoryRecorder: Sendable {
         )))
     }
 
-    func emitChanged(latestEventId: Int, pubsubSeq: Int?) {
+    func emitChanged(latestEventId: Int, pubsubSeq: Int?, changeKind: String? = nil, revision: Int? = nil) {
         let c = state.withLock { $0.continuation }
         c?.yield(.changed(SessionWorkspaceStream.WorkspaceChanged(
             session_id: "session-1",
             latest_event_id: latestEventId,
+            change_kind: changeKind,
             thread_session_count: 1,
             latest_event_emitted_at_ms: nil,
             server_fanout_at_ms: nil,
             server_now_ms: nil,
             pubsub_seq: pubsubSeq,
+            transcript_revision: revision,
             transcript_preview: nil
         )))
     }
 
-    func emitPreview(text: String, pubsubSeq: Int, provisional: Bool = true) {
+    func emitPreview(text: String, pubsubSeq: Int, changeKind: String = "transcript_preview") {
+        let provisional = changeKind == "transcript_preview"
         let c = state.withLock { $0.continuation }
         c?.yield(.changed(SessionWorkspaceStream.WorkspaceChanged(
             session_id: "session-1",
             latest_event_id: pubsubSeq,
+            change_kind: changeKind,
             thread_session_count: 1,
             latest_event_emitted_at_ms: nil,
             server_fanout_at_ms: Int64(Date().timeIntervalSince1970 * 1000),
@@ -863,6 +880,8 @@ private actor FakeStreamResumeClient: SessionWorkspaceClient {
     }
 
     func tailRequestCount() -> Int { tailRequests }
+
+    func serve(_ next: [SessionWorkspaceResponse]) { workspaces = next }
 
     func subagentReadCount() -> Int { subagentReads }
 
@@ -905,14 +924,7 @@ private actor FakeStreamResumeClient: SessionWorkspaceClient {
         workspaces[0]
     }
 
-    func sessionMobileTail(
-        id: String,
-        limit: Int,
-        offset: Int,
-        branchMode: String,
-        snapshotEventId: String?,
-        cursor: String?
-    ) async throws -> SessionMobileTailResponse {
+    func sessionTranscript(id: String, ask: TranscriptAsk, speculative: Bool) async throws -> TranscriptAnswer {
         tailRequests += 1
         if tailFailuresRemaining > 0 {
             tailFailuresRemaining -= 1
@@ -925,12 +937,9 @@ private actor FakeStreamResumeClient: SessionWorkspaceClient {
             await withCheckedContinuation { heldTailResponses.append($0) }
         }
         let workspace = nextWorkspace()
-        return SessionMobileTailResponse(
-            session: workspace.session,
-            projection: workspace.projection,
-            snapshotEventId: workspace.events.compactMap(\.legacyNumericId).max().map(String.init),
-            workspaceRevision: workspace.workspaceRevision
-        )
+        // The transcript stands at its newest event.
+        let revision = workspace.projection.items.last?.event.flatMap { Int($0.id) } ?? 0
+        return .serving(workspace, to: ask, revision: revision)
     }
 
     private func nextWorkspace() -> SessionWorkspaceResponse {

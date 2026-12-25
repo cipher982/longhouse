@@ -82,6 +82,14 @@ struct TranscriptSnapshotStoreTests {
         )
     }
 
+    private func makeItem(_ event: SessionEvent) -> SessionProjectionItem {
+        SessionProjectionItem(
+            kind: "event", sessionId: "session-1", timestamp: event.timestamp, event: event,
+            continuedFromSessionId: nil, continuationKind: nil, originLabel: nil,
+            parentOriginLabel: nil, parentContinuationKind: nil, branchedFromEventId: nil
+        )
+    }
+
     private func makeActionItem(timestamp: String = "2026-05-02T19:59:59Z") -> SessionProjectionItem {
         SessionProjectionItem(
             kind: "action",
@@ -111,45 +119,54 @@ struct TranscriptSnapshotStoreTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = makeStore(directory: dir)
         let events = [makeEvent(id: 10, content: "Hello"), makeEvent(id: 11, content: "World")]
-        let projectionItems = [makeActionItem()] + events.map { event in
-            SessionProjectionItem(
-                kind: "event",
-                sessionId: "session-1",
-                timestamp: event.timestamp,
-                event: event,
-                continuedFromSessionId: nil,
-                continuationKind: nil,
-                originLabel: nil,
-                parentOriginLabel: nil,
-                parentContinuationKind: nil,
-                branchedFromEventId: nil
-            )
-        }
+        let window = TranscriptWindow.holding([makeActionItem()] + events.map(makeItem))
 
         store.save(
             serverURL: "https://example.longhouse.ai",
             sessionId: "session-1",
             snapshot: TranscriptSnapshot(
                 detail: makeDetail(),
-                events: events,
-                projectionItems: projectionItems,
-                loadedProjectionItemCount: 3,
-                totalProjectionItemCount: 3,
-                tailSnapshotEventId: "11",
+                window: window,
                 lastPubsubSeq: 42,
-                workspaceRevisionFingerprint: "sha256:cached"
+                streamEpoch: "epoch-1"
             )
         )
         store.waitForPendingWrites()
 
         let loaded = store.load(serverURL: "https://example.longhouse.ai", sessionId: "session-1")
         #expect(loaded?.tier == .disk)
-        #expect(loaded?.snapshot.events.map(\.id) == ["10", "11"])
-        #expect(loaded?.snapshot.projectionItems?.map(\.id) == ["action:interrupt-1", "event:10", "event:11"])
+        #expect(loaded?.snapshot.window.events.map(\.id) == ["10", "11"])
+        #expect(loaded?.snapshot.window.items.map(\.id) == ["action:interrupt-1", "event:10", "event:11"])
         #expect(loaded?.snapshot.detail.id == "session-1")
-        #expect(loaded?.snapshot.tailSnapshotEventId == "11")
+        // The next ask is the one the saved window would have made.
+        #expect(loaded?.snapshot.window.ask() == window.ask())
         #expect(loaded?.snapshot.lastPubsubSeq == 42)
-        #expect(loaded?.snapshot.workspaceRevisionFingerprint == "sha256:cached")
+        #expect(loaded?.snapshot.streamEpoch == "epoch-1")
+    }
+
+    /// Equal hashes say the server would send the same row, not that this
+    /// build reads the same thing from it. After an update the saved rows
+    /// still paint, and the first answer sends every row again.
+    @Test
+    func anotherBuildsRowsPaintButAreAllReadAgain() throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let window = TranscriptWindow.holding([makeItem(makeEvent(id: 1, content: "hi"))])
+        let before = TranscriptSnapshotStore(directory: dir, memoryMaxBytes: 0, appBuild: "one")
+        before.save(
+            serverURL: "https://example.longhouse.ai",
+            sessionId: "session-1",
+            snapshot: TranscriptSnapshot(detail: makeDetail(), window: window)
+        )
+        before.waitForPendingWrites()
+
+        let same = before.load(serverURL: "https://example.longhouse.ai", sessionId: "session-1")
+        #expect(same?.snapshot.window.ask().have == window.ask().have)
+        let after = TranscriptSnapshotStore(directory: dir, memoryMaxBytes: 0, appBuild: "two")
+            .load(serverURL: "https://example.longhouse.ai", sessionId: "session-1")
+        #expect(after?.snapshot.window.items.map(\.id) == ["event:1"])
+        #expect(after?.snapshot.window.ask().have == "")
+        #expect(after?.snapshot.window.ask().start == window.start)
     }
 
     @Test
@@ -163,10 +180,7 @@ struct TranscriptSnapshotStoreTests {
             sessionId: "session-1",
             snapshot: TranscriptSnapshot(
                 detail: makeDetail(),
-                events: [makeEvent(id: 1, content: "hi")],
-                loadedProjectionItemCount: 1,
-                totalProjectionItemCount: 1,
-                tailSnapshotEventId: "1"
+                window: .holding([makeEvent(id: 1, content: "hi")].map(makeItem))
             )
         )
         store.waitForPendingWrites()
@@ -186,10 +200,7 @@ struct TranscriptSnapshotStoreTests {
             sessionId: "session-1",
             snapshot: TranscriptSnapshot(
                 detail: makeDetail(),
-                events: [makeEvent(id: 1, content: "hi")],
-                loadedProjectionItemCount: 1,
-                totalProjectionItemCount: 1,
-                tailSnapshotEventId: "1",
+                window: .holding([makeEvent(id: 1, content: "hi")].map(makeItem)),
                 savedAt: Date(timeIntervalSince1970: 1_000_000)
             )
         )
@@ -215,10 +226,7 @@ struct TranscriptSnapshotStoreTests {
             sessionId: "session-1",
             snapshot: TranscriptSnapshot(
                 detail: makeDetail(),
-                events: [makeEvent(id: 1, content: "a")],
-                loadedProjectionItemCount: 1,
-                totalProjectionItemCount: 1,
-                tailSnapshotEventId: "1"
+                window: .holding([makeEvent(id: 1, content: "a")].map(makeItem))
             )
         )
         store.save(
@@ -226,10 +234,7 @@ struct TranscriptSnapshotStoreTests {
             sessionId: "session-1",
             snapshot: TranscriptSnapshot(
                 detail: makeDetail(),
-                events: [makeEvent(id: 2, content: "b")],
-                loadedProjectionItemCount: 1,
-                totalProjectionItemCount: 1,
-                tailSnapshotEventId: "2"
+                window: .holding([makeEvent(id: 2, content: "b")].map(makeItem))
             )
         )
         store.waitForPendingWrites()
@@ -252,10 +257,7 @@ struct TranscriptSnapshotStoreTests {
             sessionId: "session-1",
             snapshot: TranscriptSnapshot(
                 detail: makeDetail(),
-                events: [makeEvent(id: 1, content: "hi")],
-                loadedProjectionItemCount: 1,
-                totalProjectionItemCount: 1,
-                tailSnapshotEventId: "1"
+                window: .holding([makeEvent(id: 1, content: "hi")].map(makeItem))
             )
         )
         store.waitForPendingWrites()
@@ -281,10 +283,7 @@ struct TranscriptSnapshotStoreTests {
             sessionId: "session-1",
             snapshot: TranscriptSnapshot(
                 detail: makeDetail(),
-                events: [makeEvent(id: 1, content: "warm")],
-                loadedProjectionItemCount: 1,
-                totalProjectionItemCount: 1,
-                tailSnapshotEventId: "1"
+                window: .holding([makeEvent(id: 1, content: "warm")].map(makeItem))
             )
         )
         store.waitForPendingWrites()
@@ -297,7 +296,7 @@ struct TranscriptSnapshotStoreTests {
 
         let loaded = store.load(serverURL: "https://example.longhouse.ai", sessionId: "session-1")
         #expect(loaded?.tier == .memory)
-        #expect(loaded?.snapshot.events.map(\.id) == ["1"])
+        #expect(loaded?.snapshot.window.events.map(\.id) == ["1"])
     }
     @Test
     func diskHitPromotesToMemoryForOfflineReopen() throws {
@@ -309,10 +308,7 @@ struct TranscriptSnapshotStoreTests {
             sessionId: "session-1",
             snapshot: TranscriptSnapshot(
                 detail: makeDetail(),
-                events: [makeEvent(id: 1, content: "disk")],
-                loadedProjectionItemCount: 1,
-                totalProjectionItemCount: 1,
-                tailSnapshotEventId: "1"
+                window: .holding([makeEvent(id: 1, content: "disk")].map(makeItem))
             )
         )
         writer.waitForPendingWrites()
@@ -327,7 +323,7 @@ struct TranscriptSnapshotStoreTests {
 
         let warm = reader.load(serverURL: "https://example.longhouse.ai", sessionId: "session-1")
         #expect(warm?.tier == .memory)
-        #expect(warm?.snapshot.events.map(\.id) == ["1"])
+        #expect(warm?.snapshot.window.events.map(\.id) == ["1"])
     }
 
 
@@ -343,10 +339,7 @@ struct TranscriptSnapshotStoreTests {
                 sessionId: "session-\(index)",
                 snapshot: TranscriptSnapshot(
                     detail: makeDetail(id: "session-\(index)"),
-                    events: [makeEvent(id: index, content: "msg-\(index)")],
-                    loadedProjectionItemCount: 1,
-                    totalProjectionItemCount: 1,
-                    tailSnapshotEventId: String(index)
+                    window: .holding([makeEvent(id: index, content: "msg-\(index)")].map(makeItem))
                 )
             )
             store.waitForPendingWrites()

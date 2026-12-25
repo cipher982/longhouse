@@ -484,57 +484,6 @@ struct SessionInputReconciliationTests {
     }
 
     @Test
-    func anInputMayMoveWhileItsDeliveryOrTurnRuns() {
-        #expect(inputRow(served("a", at: "2026-12-16T04:00:00Z", turnState: "active")).inputMayMove)
-        #expect(!inputRow(served("b", at: "2026-12-16T04:00:00Z", turnState: "completed")).inputMayMove)
-        let delivering = SessionInputReceipt(
-            clientRequestId: "c", intent: "auto", status: "delivering", createdAt: "2026-12-16T04:00:00Z", eventId: nil
-        )
-        #expect(inputRow(delivering, placement: "tail").inputMayMove)
-        // A wake moves to where its turn starts, and no further once it has.
-        #expect(inputRow(served("w", at: "2026-12-16T04:00:00Z", origin: "wake", turnState: "active")).inputMayMove)
-        #expect(!inputRow(served(
-            "w2", at: "2026-12-16T04:00:00Z", origin: "wake", turnState: "active", turnStartedAt: "2026-12-16T04:00:05Z"
-        )).inputMayMove)
-        #expect(!eventItem(userEvent("e", text: "x", at: "2026-12-16T04:00:00Z")).inputMayMove)
-    }
-
-    /// A delta replaces the held rows after its anchor. A held input that may
-    /// still move and that the delta neither carries nor echoes moved out of
-    /// its span, so the phone reads the whole tail instead.
-    @Test
-    func aDeltaThatDropsAMovingInputItDoesNotCarryIsRefused() {
-        let e1 = eventItem(userEvent("e1", text: "a", at: "2026-12-16T04:00:00Z"))
-        let e2 = eventItem(assistantEvent("e2", at: "2026-12-16T04:01:00Z"))
-        let e3 = eventItem(assistantEvent("e3", at: "2026-12-16T04:02:00Z"))
-        let queued = inputRow(served("q", at: "2026-12-16T04:00:30Z", turnState: "queued"), placement: "tail")
-        let settled = inputRow(served("s", at: "2026-12-16T04:00:40Z"))
-        let held = [e1, e2, settled, queued]
-        #expect(InputRowItems.deltaDropsMovingInput(held: held, anchorAt: 1, delta: [e3]))
-        #expect(!InputRowItems.deltaDropsMovingInput(held: held, anchorAt: 1, delta: [e3, queued]))
-        let echo = eventItem(userEvent(
-            id: "echo", origin: SessionInputOrigin(authoredVia: .longhouse, sessionInputId: nil, clientRequestId: "q")
-        ))
-        #expect(!InputRowItems.deltaDropsMovingInput(held: held, anchorAt: 1, delta: [e3, echo]))
-        #expect(!InputRowItems.deltaDropsMovingInput(held: [e1, e2, settled], anchorAt: 1, delta: [e3]))
-        #expect(InputRowItems.transcriptRowCount(held) == 2)
-    }
-
-    @Test
-    func aDeltaAnchorsAboveAnInputThatMayStillMove() throws {
-        let rows = (0..<30).map { eventItem(assistantEvent("e\($0)", at: String(format: "2026-12-16T04:00:%02dZ", $0))) }
-        var settledAt5 = rows
-        settledAt5.insert(inputRow(served("done", at: "2026-12-16T04:00:05Z")), at: 5)
-        let plain = try #require(SessionViewModel.deltaAnchorIndex(in: settledAt5))
-        #expect(plain > 5)
-        var movingAt5 = rows
-        movingAt5.insert(inputRow(served("run", at: "2026-12-16T04:00:05Z", turnState: "active")), at: 5)
-        let anchored = try #require(SessionViewModel.deltaAnchorIndex(in: movingAt5))
-        #expect(anchored < 5)
-        #expect(movingAt5[anchored].event?.cursor == "e\(anchored)")
-    }
-
-    @Test
     func ownSendsStandAtTheirServedRowOrWaitAtTheTail() {
         let mine = [input("anchored", phase: .working, turnId: "t1"), input("tail", phase: .queued), input("unread")]
         let rows = [
@@ -579,24 +528,6 @@ struct SessionInputReconciliationTests {
         #expect(UnrecordedInputs.servedInputs(rows: [row], receipts: [stale, linked], excluding: []).isEmpty)
     }
 
-    /// Two copies of one input meet when pages join (an older or prefetched
-    /// page, a delta): the one read later wins, wherever it stands.
-    @Test
-    func settlingKeepsTheCopyReadLater() {
-        let a = eventItem(userEvent("a", text: "a", at: "2026-12-16T04:00:00Z"))
-        let b = eventItem(assistantEvent("b", at: "2026-12-16T04:01:00Z"))
-        var older = inputRow(served("m", at: "2026-12-16T04:00:30Z", turnState: "completed"))
-        older.readSeq = 9
-        var stale = inputRow(served("m", at: "2026-12-16T04:00:30Z", turnState: "queued"), placement: "tail")
-        stale.readSeq = 7
-        let settled = InputRowItems.settle([a, older, b, stale])
-        #expect(settled.map(\.id) == ["event:a", "input:m", "event:b"])
-        #expect(settled[1].input?.turnState == "completed")
-        // A copy read earlier never displaces a later one, even further down.
-        stale.readSeq = 11
-        #expect(InputRowItems.settle([a, older, b, stale]).map(\.id) == ["event:a", "event:b", "input:m"])
-    }
-
     /// The real-reply proof of 2026-12-09: another client started an OMP
     /// Console turn. OMP writes a new session's transcript only when its first
     /// turn ends, so while the reply streamed the prompt was only an input row
@@ -613,31 +544,6 @@ struct SessionInputReconciliationTests {
         let overlay = WebTranscriptView.overlayRows(projectionItems: [], submittedInputs: running)
         #expect(overlay.map(\.phase) == ["working"])
         #expect(overlay.map(\.inputId) == ["web-send"])
-    }
-
-    /// Pages join by appending. Held input rows stay true to the server's
-    /// placement: an input whose transcript row is now loaded is gone, one
-    /// held twice stands where the later copy puts it, and one waiting at the
-    /// tail stays after every row.
-    @Test
-    func settlingHeldPagesKeepsEachInputOnceWhereTheServerPutIt() {
-        let echoOrigin = SessionInputOrigin(authoredVia: .longhouse, sessionInputId: nil, clientRequestId: "echoed")
-        let echo = userEvent(id: "echo", origin: echoOrigin)
-        let older = eventItem(userEvent("a", text: "a", at: "2026-12-16T04:00:00Z"))
-        let newer = eventItem(assistantEvent("b", at: "2026-12-16T04:01:00Z"))
-        let moved = served("moved", at: "2026-12-16T04:00:30Z", turnState: "active")
-        let items = [
-            older,
-            inputRow(moved, placement: "tail"),
-            inputRow(served("echoed", at: "2026-12-16T04:00:10Z")),
-            inputRow(served("waiting", at: "2026-12-16T04:00:20Z", turnState: "queued"), placement: "tail"),
-            newer,
-            inputRow(moved),
-            eventItem(echo),
-        ]
-        let settled = InputRowItems.settle(items)
-        #expect(settled.map(\.id) == ["event:a", "event:b", "input:moved", "event:echo", "input:waiting"])
-        #expect(InputRowItems.settle([older, newer]).map(\.id) == ["event:a", "event:b"])
     }
 
     @Test

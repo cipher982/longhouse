@@ -324,7 +324,7 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
     }
 
     // The served receipt (`QueuedInputSummary`), the same on session detail,
-    // workspace, mobile-tail and `/inputs`. Keys are camelCase because session
+    // transcript answers and `/inputs`. Keys are camelCase because session
     // JSON is decoded with `convertFromSnakeCase`.
     private enum CodingKeys: String, CodingKey {
         case clientRequestId, intent, status, createdAt, text, origin

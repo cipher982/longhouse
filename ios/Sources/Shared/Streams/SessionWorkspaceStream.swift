@@ -43,13 +43,11 @@ actor SessionWorkspaceStream {
         /// Process/runtime epoch. Pubsub sequence numbers are only
         /// comparable inside this stream epoch.
         var stream_epoch: String? = nil
+        /// Where the transcript is as this stream opens.
+        var transcript_revision: Int? = nil
         /// Admission is serving evidence only when it is explicitly open.
         var runtime_epoch: String? = nil
         var admission: HostAdmission? = nil
-        /// With `inputs=rows`: the fingerprint of the receipts the input rows
-        /// come from now. One unlike the held rows' means a change was missed
-        /// while the stream was down.
-        var inputs_sig: String? = nil
     }
 
     struct WorkspaceChanged: Decodable, Sendable {
@@ -118,53 +116,14 @@ actor SessionWorkspaceStream {
         /// A wake the server replayed from its buffer on reconnect: its fanout
         /// stamp is how long this client was away, not a live change.
         var replayed: Bool? = nil
-        let transcript_preview: TranscriptPreview?
-        /// "follows" when the server is pushing an inline `state_delta` frame
-        /// right after this wake, so the client can skip an HTTP detail refetch.
-        var state_delta: String? = nil
-        var projection_delta: String? = nil
+        /// Where the transcript is after this wake; absent on preview frames.
         var transcript_revision: Int? = nil
-        /// The wake held a receipt, turn or runtime change, which can move an
-        /// input row whatever kind the frame names.
-        var inputs_moved: Bool? = nil
-        /// `unchanged`: the receipts behind the input rows did not change.
-        var input_rows: String? = nil
-
-        /// The input rows this client holds may have moved: read them again.
-        var movesInputRows: Bool { inputs_moved == true && input_rows != "unchanged" }
-    }
-
-    struct ProjectionDelta: Sendable {
-        let sessionId: String
-        let sequence: Int
-        let revision: Int
-        let anchor: String
-        let projection: SessionProjectionResponse
-        /// The burst held a receipt, turn or runtime change: an input held
-        /// above the anchor that may still move cannot take this push.
-        var inputsMoved = false
-
-        static func decode(_ data: Data) throws -> Self {
-            guard let frame = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let id = frame["session_id"] as? String,
-                  let sequence = frame["pubsub_seq"] as? Int,
-                  let delta = frame["delta"] as? [String: Any],
-                  let revision = delta["transcript_revision"] as? Int,
-                  let anchor = delta["anchor_cursor"] as? String, !anchor.isEmpty,
-                  delta["detail"] as? String == "lite"
-            else { throw LonghouseAPIError.requestFailed }
-            let hydrated = try JSONSerialization.data(withJSONObject: LiteTranscript.hydrateProjection(delta))
-            let projection = try JSONDecoder.snakeCase.decode(APISessionProjectionResponse.self, from: hydrated)
-            return Self(sessionId: id, sequence: sequence, revision: revision,
-                        anchor: anchor, projection: projection.sessionProjectionResponse,
-                        inputsMoved: frame["inputs_moved"] as? Bool ?? false)
-        }
+        let transcript_preview: TranscriptPreview?
     }
 
     struct StateDeltaFrame: Decodable, Sendable {
         struct StatePayload: Decodable, Sendable {
             let session: APISessionResponse
-            let transcriptRevision: Int?
         }
 
         let sessionId: String
@@ -186,7 +145,6 @@ actor SessionWorkspaceStream {
         case connected(Connected)
         case changed(WorkspaceChanged)
         case stateDelta(StateDeltaFrame)
-        case projectionDelta(ProjectionDelta)
         case replayGap(ReplayGap)
         case hostLifecycle(HostLifecycle)
         case heartbeat
@@ -210,8 +168,6 @@ actor SessionWorkspaceStream {
 
     private let baseURL: URL
     private let sessionId: String
-    private let skipInitial: Bool
-    private let knownWorkspaceFingerprint: String?
     private let staleTimeoutSeconds: TimeInterval
     private var lastEventAt: Date = Date()
     /// Per-connection transport counters, reported on stall and close so the
@@ -232,15 +188,11 @@ actor SessionWorkspaceStream {
     init(
         baseURL: URL,
         sessionId: String,
-        skipInitial: Bool = true,
         sinceSeq: Int? = nil,
-        knownWorkspaceFingerprint: String? = nil,
         staleTimeoutSeconds: TimeInterval = 45
     ) {
         self.baseURL = baseURL
         self.sessionId = sessionId
-        self.skipInitial = skipInitial
-        self.knownWorkspaceFingerprint = knownWorkspaceFingerprint
         self.staleTimeoutSeconds = staleTimeoutSeconds
         if let sinceSeq, sinceSeq > 0 {
             self.lastEventId = sinceSeq
@@ -250,32 +202,17 @@ actor SessionWorkspaceStream {
     static func streamURL(
         baseURL: URL,
         sessionId: String,
-        skipInitial: Bool = true,
-        knownWorkspaceFingerprint: String? = nil,
-        streamEpoch: String? = nil,
-        includeState: Bool = true
+        streamEpoch: String? = nil
     ) -> URL {
         var components = URLComponents(
             url: baseURL.appendingPathComponent("/api/timeline/sessions/\(sessionId)/workspace/stream"),
             resolvingAgainstBaseURL: false
         )!
-        var queryItems: [URLQueryItem] = []
-        if skipInitial {
-            queryItems.append(URLQueryItem(name: "skip_initial", value: "true"))
-        }
-        if includeState {
-            queryItems.append(URLQueryItem(name: "include_state", value: "true"))
-            queryItems.append(URLQueryItem(name: "projection_delta", value: "true"))
-            // Pushed rows carry the input rows too, and a wake says when one moved.
-            queryItems.append(URLQueryItem(name: "inputs", value: "rows"))
-        }
-        if let knownWorkspaceFingerprint, !knownWorkspaceFingerprint.isEmpty {
-            queryItems.append(URLQueryItem(name: "known_workspace_fingerprint", value: knownWorkspaceFingerprint))
-        }
+        var queryItems = [URLQueryItem(name: "include_state", value: "true")]
         if let streamEpoch, !streamEpoch.isEmpty {
             queryItems.append(URLQueryItem(name: "stream_epoch", value: streamEpoch))
         }
-        components.queryItems = queryItems.isEmpty ? nil : queryItems
+        components.queryItems = queryItems
         return components.url!
     }
 
@@ -366,8 +303,6 @@ actor SessionWorkspaceStream {
         let url = Self.streamURL(
             baseURL: baseURL,
             sessionId: sessionId,
-            skipInitial: skipInitial,
-            knownWorkspaceFingerprint: knownWorkspaceFingerprint,
             streamEpoch: requestedStreamEpoch
         )
         var req = URLRequest(url: url)
@@ -388,7 +323,7 @@ actor SessionWorkspaceStream {
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
 
-        logger.debug("workspace stream request started session=\(self.sessionId, privacy: .public) since_seq=\(self.lastEventId, privacy: .public) skip_initial=\(self.skipInitial, privacy: .public)")
+        logger.debug("workspace stream request started session=\(self.sessionId, privacy: .public) since_seq=\(self.lastEventId, privacy: .public)")
         let transport = StreamTransportMetrics()
         let openedAt = Date()
         drainLineCount = 0
@@ -535,12 +470,6 @@ actor SessionWorkspaceStream {
                     "workspace stream decode failed session=\(self.sessionId, privacy: .public) error=\(error.localizedDescription, privacy: .public) payload=\(payload, privacy: .private(mask: .hash))"
                 )
                 emit(.decodeFailed(detail: "event=workspace_changed bytes=\(payload.utf8.count) error=\(error)"))
-            }
-        case "projection_delta":
-            do {
-                emit(.projectionDelta(try ProjectionDelta.decode(data)))
-            } catch {
-                emit(.decodeFailed(detail: "event=projection_delta bytes=\(payload.utf8.count) error=\(error)"))
             }
         case "state_delta":
             do {

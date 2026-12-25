@@ -8,20 +8,13 @@ import Testing
 /// domain `SessionDetail` straight off the wire silently lost those facts and
 /// made every managed Helm session render as a read-only import.
 struct SessionWireContractTests {
-    private func loadFixtureData(_ name: String) throws -> Data {
-        let fixtureURL = RepoRoot.url()
-            .appendingPathComponent("tests/fixtures/session-detail")
-            .appendingPathComponent(name)
-        return try Data(contentsOf: fixtureURL)
-    }
-
-    private func loadManagedHelmTail() throws -> SessionMobileTailResponse {
-        try LonghouseAPI.decodeSessionMobileTail(loadFixtureData("managed-helm-mobile-tail.json"))
+    private func managedHelmSession() throws -> SessionDetail {
+        try #require(TranscriptWire.answer(fixture: "managed-helm-mobile-tail.json").session)
     }
 
     @Test
-    func managedHelmMobileTailKeepsControlFacts() throws {
-        let detail = try loadManagedHelmTail().session
+    func managedHelmAnswerKeepsControlFacts() throws {
+        let detail = try managedHelmSession()
 
         #expect(detail.stateFacts.mode == "helm")
         #expect(detail.stateFacts.controlOwnership == "owned")
@@ -32,8 +25,8 @@ struct SessionWireContractTests {
     }
 
     @Test
-    func managedHelmMobileTailIsSteerableNotReadOnly() throws {
-        let detail = try loadManagedHelmTail().session
+    func managedHelmAnswerIsSteerableNotReadOnly() throws {
+        let detail = try managedHelmSession()
 
         #expect(detail.canSendLive)
         #expect(!detail.isReadOnly)
@@ -42,26 +35,29 @@ struct SessionWireContractTests {
         #expect(detail.runtimeCapabilityLabel == "Live control")
     }
 
-    /// Storage-v2 event ids are strings; the legacy path sends integers. Both
-    /// have to survive the wire without failing the whole tail decode.
     @Test
-    func mobileTailAcceptsStringEventIdentifiers() throws {
-        let tail = try loadManagedHelmTail()
-
-        #expect(tail.snapshotEventId == "01J9ZQ8N2K7F3W")
-        #expect(tail.workspaceRevision?.latestEventId == "01J9ZQ8N2K7F3W")
+    func aTranscriptAnswerKeepsWhatTheNextAskSends() throws {
+        let window = try TranscriptWire.window(fixture: "managed-helm-mobile-tail.json")
+        let ask = window.ask()
+        #expect(ask.start == "start-cursor")
+        #expect(ask.have.utf8.count == window.rows.count * TranscriptAsk.hashLength)
+        #expect(window.hasOlder)
+        #expect(window.transcriptRevision == 7)
     }
 
+    /// The server refuses a body with fields it does not know.
     @Test
-    func mobileTailKeepsTheOlderPageCursor() throws {
-        // Storage-v2 pages by cursor. The adapter used to drop it, so every
-        // "older page" request went out cursor-less and fetched the latest
-        // window again; history never loaded on the phone.
-        let tail = try loadManagedHelmTail()
-
-        #expect(tail.projection.nextCursor == "TEhDMgEB-fixture-older-page")
-        #expect(tail.projection.generationId == "fixture-generation")
-        #expect(tail.projection.hasMore == true)
+    func anAskSendsOnlyTheFieldsTheServerKnows() throws {
+        var ask = TranscriptAsk(start: "c1", have: "aaaaaaaabbbbbbbb")
+        ask.extend = 200
+        let sent = try #require(JSONSerialization.jsonObject(with: LonghouseAPI.encodeTranscriptAsk(ask)) as? [String: Any])
+        #expect(Set(sent.keys) == ["start", "extend", "have", "branch_mode", "session"])
+        #expect(sent["branch_mode"] as? String == "head")
+        let opening = try #require(
+            JSONSerialization.jsonObject(with: LonghouseAPI.encodeTranscriptAsk(TranscriptWindow().ask())) as? [String: Any]
+        )
+        // Neither `start` nor `limit`: the server sizes the opening.
+        #expect(Set(opening.keys) == ["have", "branch_mode", "session"])
     }
 
     @Test

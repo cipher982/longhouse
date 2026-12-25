@@ -3,10 +3,9 @@ import Testing
 
 @testable import Longhouse
 
-/// How the phone keeps a paged transcript current: rows the reader loaded stay
-/// through a flood, a failed read and a host rebuild; tool calls held above the
-/// latest window finish; an older page brings newer copies of rows it shares.
-/// These mirror the web fixes in 3b62bba0e against a server held in memory.
+/// The transcript on the phone is the server's, whatever the network does: one
+/// window of rows, replaced by each answer. These run the real view model
+/// against a session held in memory.
 @MainActor
 @Suite(.serialized)
 struct TranscriptPagingTests {
@@ -16,12 +15,14 @@ struct TranscriptPagingTests {
         return state
     }()
 
-    private func makeModel(_ server: PagedTranscriptServer, cache: TranscriptSnapshotStore? = nil) -> SessionViewModel {
+    private func makeModel(_ server: TranscriptServer, cache: TranscriptSnapshotStore? = nil) -> SessionViewModel {
         SessionViewModel(
             apiFactory: { _ in server },
             enableRealtime: false,
             snapshotStore: cache ?? SessionViewModelTests.isolatedSnapshotStore(),
-            pendingInputStore: SessionViewModelTests.isolatedPendingInputStore()
+            pendingInputStore: SessionViewModelTests.isolatedPendingInputStore(),
+            askMinGap: .zero,
+            askRetryBase: .milliseconds(5)
         )
     }
 
@@ -33,316 +34,379 @@ struct TranscriptPagingTests {
         model.items.first { $0.id == "event:evt-\(row)" }?.event?.toolCallState
     }
 
-    /// Opens on the latest 50 rows of 400, then scrolls up one page: 151...400.
-    private func openReaderHoldingOlderPages(_ server: PagedTranscriptServer, cache: TranscriptSnapshotStore? = nil) async -> SessionViewModel {
+    private func paint(_ model: SessionViewModel) {
+        model.recordTranscriptFrameRendered(WebTranscriptRenderReceipt(
+            contentRevision: model.transcriptRevision,
+            transcriptReadThrough: model.transcriptReadThrough,
+            payloadFingerprint: "frame",
+            latestItemId: model.items.last?.id
+        ))
+    }
+
+    /// Opens on the latest 50 rows of 400, then scrolls up: 151...400.
+    private func openReaderHoldingOlderRows(_ server: TranscriptServer, cache: TranscriptSnapshotStore? = nil) async -> SessionViewModel {
         let model = makeModel(server, cache: cache)
         await model.start(sessionId: "session-1", appState: appState)
+        #expect(model.items.map(\.id) == ids(351...400))
         await model.loadOlder(sessionId: "session-1", appState: appState)
         #expect(model.items.map(\.id) == ids(151...400))
         return model
     }
 
+    // MARK: Opening
+
     @Test
     func predictedOpenShowsRowsWhileTheNetworkIsHeld() async throws {
-        let server = try PagedTranscriptServer(rows: 400)
+        let server = try TranscriptServer(rows: 400)
         let cache = SessionViewModelTests.isolatedSnapshotStore()
         await cache.prefetch(serverURL: appState.serverURL, sessionId: "session-1", api: server)
-        #expect(await server.latestReads == 1)
-        await server.holdNextLatestRead()
+        #expect(await server.asks.count == 1)
+        await server.hold()
         let model = makeModel(server, cache: cache)
-        let opened = Task { await model.start(sessionId: "session-1", appState: appState) }
-        await waitFor("the latest read is held") { await server.heldLatestReads > 0 }
-        await waitFor("predicted rows are visible") { model.items.count == 50 }
+        await model.start(sessionId: "session-1", appState: appState)
         #expect(model.items.map(\.id) == ids(351...400))
-        await server.releaseLatestReads()
-        await opened.value
+        await waitFor("the ask is held") { await server.heldAnswers > 0 }
+        // It names every predicted row.
+        #expect(await server.asks.last?.have.count == 50 * TranscriptAsk.hashLength)
+        await server.release()
+        await waitFor("the answer lands") { model.transcriptRowsReconciled }
+        #expect(model.items.map(\.id) == ids(351...400))
     }
 
     @Test
     func clearingTheCacheWhilePredictingDiscardsTheResult() async throws {
-        let server = try PagedTranscriptServer(rows: 400)
+        let server = try TranscriptServer(rows: 400)
         let cache = SessionViewModelTests.isolatedSnapshotStore()
-        await server.holdNextLatestRead()
+        await server.hold()
         let predicting = Task {
             await cache.prefetch(serverURL: appState.serverURL, sessionId: "session-1", api: server)
         }
-        await waitFor("prediction started") { await server.heldLatestReads > 0 }
+        await waitFor("prediction started") { await server.heldAnswers > 0 }
         cache.clearAll()
-        await server.releaseLatestReads()
+        await server.release()
         await predicting.value
         #expect(cache.load(serverURL: appState.serverURL, sessionId: "session-1") == nil)
     }
 
     @Test
-    func pushedRowsJoinHeldPagesOnlyAtAKnownCursor() async throws {
-        let server = try PagedTranscriptServer(rows: 400)
-        let model = await openReaderHoldingOlderPages(server)
-        let anchor = try #require(model.items[230].event?.cursor)
+    func reopeningKeepsTheRowsTheReaderOpenedAndAsksForWhatChanged() async throws {
+        let server = try TranscriptServer(rows: 400, runningCallAt: 200)
+        let cache = SessionViewModelTests.isolatedSnapshotStore()
+        let first = await openReaderHoldingOlderRows(server, cache: cache)
+        first.stop()
+
+        await server.finishCall(at: 200)
         await server.append(1)
-        let response = try await server.sessionMobileTailDelta(id: "session-1", afterCursor: anchor, limit: 20)
-        let projection = try #require(response?.projection)
-        func push(_ cursor: String) async -> Bool {
-            let delta = SessionWorkspaceStream.ProjectionDelta(
-                sessionId: "session-1", sequence: 3, revision: 7, anchor: cursor, projection: projection
-            )
-            return await model.applyPushedProjection(delta, api: server, sessionId: "session-1")
-        }
-        #expect(await push("absent") == false)
+        await server.hold()
+        let model = makeModel(server, cache: cache)
+        await model.start(sessionId: "session-1", appState: appState)
         #expect(model.items.map(\.id) == ids(151...400))
-        #expect(await push(anchor))
+        #expect(state(of: 200, in: model) == .running)
+        await waitFor("the ask is held") { await server.heldAnswers > 0 }
+        await server.release()
+        await waitFor("the answer lands") { model.transcriptRowsReconciled }
         #expect(model.items.map(\.id) == ids(151...401))
-        #expect(await server.latestReads == 1)
+        #expect(state(of: 200, in: model) == .completed)
+        #expect(await server.rowsSent.last == 2)
     }
 
-    /// A push replaces only what follows its anchor. When its burst moved
-    /// inputs, an input held above the anchor that may still move would keep
-    /// its old state, so the phone reads instead of taking the push.
-    @Test
-    func aPushThatMovedInputsIsNotTakenPastAHeldInputThatMayMove() async throws {
-        let server = try PagedTranscriptServer(rows: 400)
-        let model = await openReaderHoldingOlderPages(server)
-        let anchor = try #require(model.items[230].event?.cursor)
-        await server.append(1)
-        let response = try await server.sessionMobileTailDelta(id: "session-1", afterCursor: anchor, limit: 20)
-        let projection = try #require(response?.projection)
-        let running = SessionInputReceipt(
-            clientRequestId: "web-1", intent: "auto", status: "delivering",
-            createdAt: "2026-12-16T04:00:00Z", eventId: nil, text: "ship it", origin: "user", turnState: "active"
-        )
-        model.lastWorkspaceProjectionItems.insert(
-            SessionProjectionItem(
-                kind: "input", sessionId: "session-1", timestamp: "2026-12-16T04:00:00Z", event: nil,
-                continuedFromSessionId: nil, continuationKind: nil, originLabel: nil,
-                parentOriginLabel: nil, parentContinuationKind: nil, branchedFromEventId: nil,
-                input: running, placement: "anchored"
-            ),
-            at: 200
-        )
-        func push(inputsMoved: Bool) async -> Bool {
-            var delta = SessionWorkspaceStream.ProjectionDelta(
-                sessionId: "session-1", sequence: 3, revision: 7, anchor: anchor, projection: projection
-            )
-            delta.inputsMoved = inputsMoved
-            return await model.applyPushedProjection(delta, api: server, sessionId: "session-1")
-        }
-        #expect(await push(inputsMoved: true) == false)
-        #expect(await push(inputsMoved: false))
-        #expect(model.lastWorkspaceProjectionItems.contains { $0.id == "input:web-1" })
-        #expect(await server.latestReads == 1)
-    }
+    // MARK: Scrolling up
 
     @Test
-    func shortViewportBeforeTheTailArrivesDoesNotStallCursorPaging() async throws {
-        let server = try PagedTranscriptServer(rows: 400, reportTotal: false)
-        await server.holdNextLatestRead()
+    func shortViewportBeforeTheAnswerArrivesDoesNotStallTheFill() async throws {
+        let server = try TranscriptServer(rows: 400)
+        await server.hold()
         let model = makeModel(server)
         let opened = Task { await model.start(sessionId: "session-1", appState: appState) }
-        await waitFor("the latest read is held") { await server.heldLatestReads > 0 }
-        // WebKit can paint a receipt before the first network page.
-        model.recordTranscriptFrameRendered(WebTranscriptRenderReceipt(
-            contentRevision: model.transcriptRevision,
-            transcriptReadThrough: model.transcriptReadThrough,
-            payloadFingerprint: "receipt",
-            latestItemId: nil
-        ))
+        await waitFor("the ask is held") { await server.heldAnswers > 0 }
+        // WebKit can paint a receipt before the first answer.
+        paint(model)
         await model.fillHistoryForShortViewport(sessionId: "session-1", appState: appState)
-        await server.releaseLatestReads()
+        await server.release()
         await opened.value
         #expect(model.items.map(\.id) == ids(351...400))
-        #expect(model.loadedProjectionItemCount == 50)
         await model.fillHistoryForShortViewport(sessionId: "session-1", appState: appState)
         #expect(model.items.map(\.id) == ids(151...400))
-        #expect(model.loadedProjectionItemCount == 250)
-        await server.append(1)
-        await model.reload(sessionId: "session-1", appState: appState)
-        #expect(model.items.map(\.id) == ids(151...401))
         await model.fillHistoryForShortViewport(sessionId: "session-1", appState: appState)
-        #expect(model.items.map(\.id) == ids(1...401))
-        #expect(!model.hasOlderHistory)
+        #expect(model.items.map(\.id) == ids(1...400))
+        #expect(!model.window.hasOlder)
     }
 
-    // MARK: A1, a flood bigger than one round of reads
-
-    /// 1,500 rows arrive while the reader holds 151...400: more than the five
-    /// reads one round makes. The old bridge read back from the newest window,
-    /// never met the held rows, and kept only the newest 50.
+    /// The document can be shorter than its viewport before its first frame,
+    /// and for good. One ask per measurement, none after one that added nothing.
     @Test
-    func aFloodBiggerThanOneRoundKeepsEveryHeldRowAndFillsTheGap() async throws {
-        let server = try PagedTranscriptServer(rows: 400)
-        let model = await openReaderHoldingOlderPages(server)
+    func aShortViewportFillWaitsForTheFrameAndStopsWhenNothingIsAdded() async throws {
+        let server = try TranscriptServer(rows: 400)
+        let model = makeModel(server)
+        await model.start(sessionId: "session-1", appState: appState)
+        await model.fillHistoryForShortViewport(sessionId: "session-1", appState: appState)
+        #expect(await server.asks.count == 1)
+        paint(model)
+        await waitFor("the deferred fill") { model.items.count == 250 }
+
+        await server.refuseToOpenFartherBack()
+        await model.fillHistoryForShortViewport(sessionId: "session-1", appState: appState)
+        let asked = await server.asks.count
+        await model.fillHistoryForShortViewport(sessionId: "session-1", appState: appState)
+        #expect(await server.asks.count == asked)
+        #expect(model.items.map(\.id) == ids(151...400))
+    }
+
+    /// Tool rows fold into a few short lines, so a page of them hardly moves
+    /// a reader scrolling up.
+    @Test
+    func aWindowOfToolRowsOpensFartherBack() {
+        let calls = TranscriptWindow.holding((1...50).map { TranscriptServer.call($0, state: .completed) })
+        let messages = TranscriptWindow.holding((1...50).map { TranscriptServer.message($0) })
+        #expect(messages.extendRows == 200)
+        #expect(calls.extendRows > messages.extendRows)
+    }
+
+    @Test
+    func rowsWantedWhileAnAskRunsAddUpInTheNextOne() async throws {
+        let server = try TranscriptServer(rows: 400)
+        let model = makeModel(server)
+        await model.start(sessionId: "session-1", appState: appState)
+        await server.hold()
+        model.queueAsk(api: server, sessionId: "session-1", wants: TranscriptWants())
+        await waitFor("an ask runs") { await server.heldAnswers == 1 }
+        model.queueAsk(api: server, sessionId: "session-1", wants: TranscriptWants(extend: 100))
+        let last = model.queueAsk(api: server, sessionId: "session-1", wants: TranscriptWants(extend: 50))
+        #expect(await server.asks.count == 2)
+        await server.release()
+        try await last.value
+        #expect(await server.asks.count == 3)
+        #expect(await server.asks.last?.extend == 150)
+        #expect(model.items.map(\.id) == ids(201...400))
+    }
+
+    // MARK: Staying current
+
+    /// The phone slept while an agent wrote more rows than an opening holds.
+    @Test
+    func aFloodKeepsEveryHeldRowAndLeavesNoGap() async throws {
+        let server = try TranscriptServer(rows: 400)
+        let model = await openReaderHoldingOlderRows(server)
 
         await server.append(1_500)
         await model.reload(sessionId: "session-1", appState: appState)
-
         #expect(model.items.map(\.id) == ids(151...1_900))
         #expect(model.refreshErrorMessage == nil)
-        // Older paging goes on from the top of what is held.
         await model.loadOlder(sessionId: "session-1", appState: appState)
         #expect(model.items.map(\.id) == ids(1...1_900))
     }
 
-    /// A read that fails while joining leaves the held rows alone; the next
-    /// refresh joins them.
+    /// A session left open for days follows the newest rows and stays
+    /// bounded; one the reader scrolled up in keeps what they opened.
     @Test
-    func aFailedJoinReadKeepsTheHeldRows() async throws {
-        let server = try PagedTranscriptServer(rows: 400)
-        let model = await openReaderHoldingOlderPages(server)
-
-        await server.append(300)
-        await server.setPagedReadsFail(true)
+    func aFollowedSessionStaysBounded() async throws {
+        let server = try TranscriptServer(rows: 40)
+        let model = makeModel(server)
+        await model.start(sessionId: "session-1", appState: appState)
+        await server.append(560)
         await model.reload(sessionId: "session-1", appState: appState)
-        #expect(model.items.map(\.id) == ids(151...400))
-
-        await server.setPagedReadsFail(false)
+        #expect(model.items.count == 600)
+        #expect(await server.asks.last?.start == "event:evt-1")
+        #expect(await server.asks.last?.limit == 600)
+        await server.append(200)
         await model.reload(sessionId: "session-1", appState: appState)
-        #expect(model.items.map(\.id) == ids(151...700))
+        #expect(model.items.map(\.id) == ids(201...800))
+
+        await model.loadOlder(sessionId: "session-1", appState: appState)
+        #expect(await server.asks.last?.limit == nil)
+        await server.append(400)
+        await model.reload(sessionId: "session-1", appState: appState)
+        #expect(await server.asks.last?.limit == nil)
+        #expect(model.items.map(\.id) == ids(1...1_200))
     }
 
-    /// A host rebuild re-renders every row as another generation, and every
-    /// row keeps its id. The reader keeps every row where it was: the latest
-    /// window comes back as the new render, the rows above are not read again,
-    /// and paging up and new rows go on from the cursors held before it.
     @Test
-    func aRebuildKeepsEveryHeldRowInPlace() async throws {
-        let server = try PagedTranscriptServer(rows: 400)
-        let model = await openReaderHoldingOlderPages(server)
+    func aFailedAskKeepsTheRowsAndIsRetried() async throws {
+        let server = try TranscriptServer(rows: 400)
+        let model = await openReaderHoldingOlderRows(server)
+
+        await server.append(300)
+        await server.fail(next: 3)
+        await model.reload(sessionId: "session-1", appState: appState)
+        #expect(model.items.map(\.id) == ids(151...400))
+        #expect(model.refreshErrorMessage != nil)
+        await waitFor("the retry lands") { model.items.map(\.id) == ids(151...700) }
+        #expect(model.refreshErrorMessage == nil)
+    }
+
+    /// Scrolling up into a failure is not forgotten: the retry opens the rows.
+    @Test
+    func aFailedScrollUpIsCarriedByTheRetry() async throws {
+        let server = try TranscriptServer(rows: 400)
+        let model = makeModel(server)
+        await model.start(sessionId: "session-1", appState: appState)
+        await server.fail(next: 2)
+        await model.loadOlder(sessionId: "session-1", appState: appState)
+        #expect(model.items.map(\.id) == ids(351...400))
+        await waitFor("the retry lands") { model.items.map(\.id) == ids(151...400) }
+    }
+
+    @Test
+    func retriesBackOffToFifteenSeconds() {
+        let delays = (0..<6).map { TranscriptAskLane.retryDelay(afterFailures: $0) }
+        #expect(delays == [.seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(15), .seconds(15)])
+    }
+
+    /// A host rebuild re-renders every row and keeps its id.
+    @Test
+    func aRebuildKeepsEveryRowInPlace() async throws {
+        let server = try TranscriptServer(rows: 400)
+        let model = await openReaderHoldingOlderRows(server)
 
         await server.rebuild()
         await server.append(30)
         await model.reload(sessionId: "session-1", appState: appState)
-
         #expect(model.items.map(\.id) == ids(151...430))
+        #expect(model.items.first?.event?.contentText == "rebuilt 151")
         #expect(model.items.last?.event?.contentText == "message 430")
-        #expect(model.items.first { $0.id == "event:evt-400" }?.event?.contentText == "rebuilt 400")
-        #expect(model.refreshErrorMessage == nil)
-        // A cursor held from before the rebuild still pages up.
         await model.loadOlder(sessionId: "session-1", appState: appState)
         #expect(model.items.map(\.id) == ids(1...430))
     }
 
-    /// A rebuild that moved every row (Cursor's store render renumbers its
-    /// positions): the host refuses every held cursor, so the latest window
-    /// is read back by id until the oldest held row, and every row comes back
-    /// with a cursor that reads (200-row pages: 451, 251, then 51 onwards).
-    @Test
-    func aRebuildThatMovedEveryRowIsJoinedById() async throws {
-        let server = try PagedTranscriptServer(rows: 400)
-        let model = await openReaderHoldingOlderPages(server)
-
-        await server.rebuild(moved: true)
-        await server.append(300)
-        await model.reload(sessionId: "session-1", appState: appState)
-
-        #expect(model.items.map(\.id) == ids(51...700))
-        #expect(model.refreshErrorMessage == nil)
-        await model.loadOlder(sessionId: "session-1", appState: appState)
-        #expect(model.items.map(\.id) == ids(1...700))
-    }
-
-    /// Review of de1f5b4ea, finding 7: a read back from the latest window
-    /// that fails (here after a rebuild that moved every row) must leave the
-    /// held rows alone. It was swallowed, and the reader was left with the
-    /// latest window alone.
-    @Test
-    func aFailedReadBackKeepsTheHeldRows() async throws {
-        let server = try PagedTranscriptServer(rows: 400)
-        let model = await openReaderHoldingOlderPages(server)
-
-        await server.rebuild(moved: true)
-        await server.append(300)
-        await server.setOlderReadsFail(true)
-        await model.reload(sessionId: "session-1", appState: appState)
-        #expect(model.items.map(\.id) == ids(151...400))
-
-        await server.setOlderReadsFail(false)
-        await model.reload(sessionId: "session-1", appState: appState)
-        #expect(model.items.map(\.id) == ids(51...700))
-    }
-
-    /// Finding 8: a rebuild moved the rows, and the latest window still met
-    /// the held rows, so nothing read back past them; the older-page cursor
-    /// held from before the rebuild is refused (409 stale_generation). Paging
-    /// up finds that row by id and goes on from where it stands now. It was
-    /// dropped as an ordinary failure, and paging up stopped for good.
-    @Test
-    func pagingUpPastRowsARebuildMovedGoesOnFromWhereTheyStandNow() async throws {
-        let server = try PagedTranscriptServer(rows: 400)
-        let model = await openReaderHoldingOlderPages(server)
-
-        await server.rebuild(moved: true)
-        await server.append(10)
-        await model.reload(sessionId: "session-1", appState: appState)
-        #expect(model.items.map(\.id) == ids(151...410))
-
-        await model.loadOlder(sessionId: "session-1", appState: appState)
-        #expect(model.items.map(\.id) == ids(1...410))
-    }
-
-    // MARK: A3, a call that left the window while running
-
     /// The call at row 200 was running when the reader loaded it, 200 rows
-    /// above the latest window. It finishes; a full read must show that.
+    /// above the newest. A spinner there ends when the call does.
     @Test
-    func aRunningCallAboveTheWindowFinishesOnAFullRead() async throws {
-        let server = try PagedTranscriptServer(rows: 400, runningCallAt: 200)
-        let model = await openReaderHoldingOlderPages(server)
+    func aRunningCallFarAboveTheNewestRowsFinishes() async throws {
+        let server = try TranscriptServer(rows: 400, runningCallAt: 200)
+        let model = await openReaderHoldingOlderRows(server)
         #expect(state(of: 200, in: model) == .running)
 
         await server.finishCall(at: 200)
-        await server.append(10)
-        model.lastFullTailReadAt = nil
         await model.reload(sessionId: "session-1", appState: appState)
-
         #expect(state(of: 200, in: model) == .completed)
-        #expect(model.items.map(\.id) == ids(151...410))
-    }
-
-    /// Between full reads only new rows are read. One that names the call's id
-    /// (its result) reads the call again.
-    @Test
-    func aNewRowNamingARunningCallAboveTheWindowReadsItAgain() async throws {
-        let server = try PagedTranscriptServer(rows: 400, runningCallAt: 200)
-        let model = await openReaderHoldingOlderPages(server)
-        let fullReads = await server.latestReads
-
-        await server.finishCall(at: 200)
-        await server.appendResult(forCallAt: 200)
-        await model.reload(sessionId: "session-1", appState: appState)
-
-        #expect(await server.latestReads == fullReads)
-        #expect(state(of: 200, in: model) == .completed)
-        #expect(model.items.map(\.id) == ids(151...401))
-    }
-
-    // MARK: Load older
-
-    /// The phone reopens on rows it cached, so older paging restarts just above
-    /// the newest window and the next page is rows already held. The server's
-    /// copy is newer (the call finished since) and must win in place.
-    @Test
-    func anOlderPageReplacesAHeldRowWithItsNewerCopyInPlace() async throws {
-        let server = try PagedTranscriptServer(rows: 400, runningCallAt: 200)
-        let cache = SessionViewModelTests.isolatedSnapshotStore()
-        let first = await openReaderHoldingOlderPages(server, cache: cache)
-        first.stop()
-
-        await server.holdNextLatestRead()
-        let model = makeModel(server, cache: cache)
-        let opened = Task { await model.start(sessionId: "session-1", appState: appState) }
-        await waitFor("the cached rows paint") { model.items.map(\.id) == ids(151...400) }
-        await waitFor("the latest read is held") { await server.heldLatestReads > 0 }
-        await server.releaseLatestReads()
-        await opened.value
-        await waitFor("the latest read lands") {
-            model.transcriptRowsReconciled && !model.hasTailRefreshInFlightForTesting
-        }
         #expect(model.items.map(\.id) == ids(151...400))
+        #expect(await server.rowsSent.last == 1)
+    }
 
-        await server.finishCall(at: 200)
-        await model.loadOlder(sessionId: "session-1", appState: appState)
+    /// A queued message waits after every row, stands where its turn starts,
+    /// and gives way to its transcript row. The phone moves none of them.
+    @Test
+    func aSentMessageStandsWhereTheServerPutsIt() async throws {
+        let server = try TranscriptServer(rows: 20)
+        let model = makeModel(server)
+        await server.placeInput("web-1", after: 20, placement: "tail", turnState: "queued")
+        await model.start(sessionId: "session-1", appState: appState)
+        #expect(model.items.map(\.id) == ids(1...20) + ["input:web-1"])
 
+        await server.append(2)
+        await server.placeInput("web-1", after: 21, placement: "anchored", turnState: "active")
+        await model.reload(sessionId: "session-1", appState: appState)
+        #expect(model.items.map(\.id) == ids(1...21) + ["input:web-1"] + ids(22...22))
+        #expect(model.items.first(where: \.isInputRow)?.input?.turnState == "active")
+
+        await server.removeInput("web-1")
+        await model.reload(sessionId: "session-1", appState: appState)
+        #expect(model.items.map(\.id) == ids(1...22))
+    }
+
+    /// An answer that changes nothing must not render the transcript again.
+    @Test
+    func anUnchangedAnswerDoesNotRenderAgain() async throws {
+        let server = try TranscriptServer(rows: 400)
+        let model = makeModel(server)
+        await model.start(sessionId: "session-1", appState: appState)
+        let revision = model.transcriptRevision
+        await model.reload(sessionId: "session-1", appState: appState)
+        #expect(model.transcriptRevision == revision)
+        #expect(await server.rowsSent.last == 0)
+    }
+
+    /// The answer names rows by their place in the window it was asked from.
+    @Test
+    func anAnswerForAReplacedWindowIsDiscardedAndAskedAgain() async throws {
+        let server = try TranscriptServer(rows: 400)
+        let model = makeModel(server)
+        await model.start(sessionId: "session-1", appState: appState)
+        let detail = try #require(model.detail)
+        await server.hold()
+        let asked = Task { await model.reload(sessionId: "session-1", appState: appState) }
+        await waitFor("the ask is held") { await server.heldAnswers > 0 }
+        let other = TranscriptWindow.holding((1...10).map { TranscriptServer.message($0) })
+        model.applySnapshot(.init(snapshot: TranscriptSnapshot(detail: detail, window: other), tier: .disk))
+        await server.release()
+        await asked.value
         #expect(model.items.map(\.id) == ids(1...400))
-        #expect(state(of: 200, in: model) == .completed)
+        #expect(await server.asks.last?.start == "event:evt-1")
+    }
+
+    // MARK: Convergence
+
+    /// Whatever the session does and whatever the network does to the asks,
+    /// what the reader holds is at every moment one state the server was in,
+    /// never a mix of two, and ends as the server's rows.
+    @Test(arguments: 0..<60)
+    func theWindowAlwaysEndsAsTheServersRows(seed: Int) async throws {
+        var random = SeededRandom(state: UInt64(seed) &* 0x9E37_79B9 &+ 1)
+        let server = try TranscriptServer(rows: Int.random(in: 0...300, using: &random))
+        let model = makeModel(server)
+        await model.start(sessionId: "session-1", appState: appState)
+        var saved: [TranscriptSnapshot] = []
+
+        for _ in 0..<40 {
+            switch Int.random(in: 0..<18, using: &random) {
+            case 0, 1, 2: await server.append(Int.random(in: 1...90, using: &random))
+            case 3, 4: await server.editARow(at: Double.random(in: 0..<1, using: &random))
+            case 5: await server.rewind(Int.random(in: 1...30, using: &random))
+            case 6: await server.rebuild()
+            case 7:
+                await server.placeInput(
+                    "input-\(Int.random(in: 0..<4, using: &random))",
+                    after: Int.random(in: 0...400, using: &random),
+                    placement: Bool.random(using: &random) ? "tail" : "anchored",
+                    turnState: Bool.random(using: &random) ? "queued" : "active"
+                )
+            case 8: await server.removeInput("input-\(Int.random(in: 0..<4, using: &random))")
+            case 9: await server.fail(next: Int.random(in: 1...3, using: &random))
+            case 10: await server.hold()
+            case 11: await server.release()
+            case 12, 13:
+                model.queueAsk(api: server, sessionId: "session-1", wants: TranscriptWants(
+                    extend: Bool.random(using: &random) ? Int.random(in: 1...200, using: &random) : 0
+                ))
+            case 14:
+                if let detail = model.detail {
+                    saved.append(TranscriptSnapshot(detail: detail, window: model.window))
+                }
+            case 15:
+                model.pauseRealtime()
+                await model.start(sessionId: "session-1", appState: appState)
+            default:
+                guard let copy = saved.randomElement(using: &random) else { continue }
+                // Often while an answer for the window it replaces is on its way.
+                let late = Bool.random(using: &random)
+                if late {
+                    await server.hold()
+                    model.queueAsk(api: server, sessionId: "session-1", wants: TranscriptWants())
+                    for _ in 0..<20 where await server.heldAnswers == 0 { await Task.yield() }
+                }
+                model.applySnapshot(.init(snapshot: copy, tier: .disk))
+                if late {
+                    await server.release()
+                    for _ in 0..<50 where model.hasPendingAsk { await Task.yield() }
+                }
+            }
+            for _ in 0..<Int.random(in: 0...6, using: &random) { await Task.yield() }
+            let held = model.window.rows.map(\.hash)
+            let reads = await server.reads
+            #expect(held.isEmpty || reads.contains { $0.suffix(held.count).elementsEqual(held) }, "seed \(seed)")
+        }
+
+        await server.fail(next: 0)
+        await server.release()
+        try await model.askTranscript(api: server, sessionId: "session-1")
+
+        let served = await server.transcript.items
+        let held = model.window.rows
+        #expect(held.map(\.hash) == served.suffix(held.count).map(FixtureTranscript.hash))
+        #expect(model.items.map(FixtureTranscript.hash) == held.map(\.hash))
+        #expect(model.window.hasOlder == served.dropLast(held.count).contains { !$0.isInputRow })
+        #expect(served.isEmpty || !held.isEmpty)
+        model.stop()
     }
 
     private func waitFor(
@@ -350,130 +414,136 @@ struct TranscriptPagingTests {
         sourceLocation: SourceLocation = #_sourceLocation,
         _ condition: () async -> Bool
     ) async {
-        for _ in 0..<250 {
+        for _ in 0..<500 {
             if await condition() { return }
-            try? await Task.sleep(nanoseconds: 20_000_000)
+            try? await Task.sleep(nanoseconds: 10_000_000)
         }
         Issue.record("Timed out waiting for \(label)", sourceLocation: sourceLocation)
     }
 }
 
-/// A session's rows on a server: the latest window, a page before a cursor
-/// (anchor tail), rows after a cursor (anchor start). Cursors carry the render
-/// generation. As on the host, a cursor from an older generation reads on
-/// where its row kept its place, and a rebuild that moved the rows refuses
-/// it (409).
-private actor PagedTranscriptServer: SessionWorkspaceClient {
-    private var rows: [SessionProjectionItem]
-    private var generation = "gen-1"
-    /// Generations older than this one name no place any more.
-    private var movedBefore = 0
-    private var revision = 1
-    private var pagedReadsFail = false
-    /// Only reads of rows before a cursor fail (a read back, or an older page).
-    private var olderReadsFail = false
-    private var holdLatest = false
-    private var heldContinuations: [CheckedContinuation<Void, Never>] = []
-    private let base: SessionWorkspaceResponse
-    private let reportTotal: Bool
-    private(set) var latestReads = 0
+private struct SeededRandom: RandomNumberGenerator {
+    var state: UInt64
 
-    var heldLatestReads: Int { heldContinuations.count }
-
-    init(rows count: Int, runningCallAt runningCall: Int? = nil, reportTotal: Bool = true) throws {
-        self.reportTotal = reportTotal
-        base = try TestWorkspaceFactory.make(eventId: 1, content: "seed")
-        rows = (1...count).map { index in
-            index == runningCall
-                ? Self.call(index, state: .running, generation: "gen-1")
-                : Self.message(index, generation: "gen-1")
-        }
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
     }
+}
+
+/// A session's transcript on a server whose answers can be held (they arrive
+/// late, as read when asked) or lost.
+private actor TranscriptServer: SessionWorkspaceClient {
+    private(set) var transcript: FixtureTranscript
+    private(set) var asks: [TranscriptAsk] = []
+    /// How many rows each answer carried in full.
+    private(set) var rowsSent: [Int] = []
+    /// The whole transcript as each ask read it, by hash.
+    private(set) var reads: [[String]] = []
+    private var nextRow: Int
+    private var failures = 0
+    private var refusesExtend = false
+    private var holds = false
+    private var held: [CheckedContinuation<Void, Never>] = []
+    private let base: SessionWorkspaceResponse
+
+    var heldAnswers: Int { held.count }
+
+    init(rows count: Int, runningCallAt runningCall: Int? = nil) throws {
+        base = try TestWorkspaceFactory.make(eventId: 1, content: "seed")
+        nextRow = count + 1
+        transcript = FixtureTranscript(items: (0..<count).map { offset in
+            offset + 1 == runningCall ? Self.call(offset + 1, state: .running) : Self.message(offset + 1)
+        })
+    }
+
+    // MARK: The session
 
     func append(_ count: Int) {
-        let start = rows.count + 1
-        rows += (start..<(start + count)).map { Self.message($0, generation: generation) }
-        revision += 1
+        let rows = (nextRow..<(nextRow + count)).map { Self.message($0) }
+        nextRow += count
+        // A message waiting at the tail stays after every row.
+        let at = transcript.items.lastIndex { $0.placement != "tail" }.map { $0 + 1 } ?? 0
+        transcript.items.insert(contentsOf: rows, at: at)
     }
 
-    func finishCall(at index: Int) {
-        rows[index - 1] = Self.call(index, state: .completed, generation: generation)
-        revision += 1
+    func finishCall(at row: Int) {
+        guard let at = transcript.items.firstIndex(where: { $0.id == "event:evt-\(row)" }) else { return }
+        transcript.items[at] = Self.call(row, state: .completed)
     }
 
-    /// A new row that carries the call's id, as its result does.
-    func appendResult(forCallAt index: Int) {
-        let row = rows.count + 1
-        rows.append(Self.item(Self.event(
-            row, generation: generation, role: "tool", content: nil,
-            toolCallId: "call-\(index)", state: .completed
-        )))
-        revision += 1
+    func editARow(at fraction: Double) {
+        let at = Int(fraction * Double(transcript.items.count))
+        guard transcript.items.indices.contains(at), let row = Self.row(transcript.items[at]) else { return }
+        transcript.items[at] = Self.message(row, text: "edited \(asks.count) \(nextRow)")
     }
 
-    /// The host re-renders the session as a new generation.
-    func rebuild(moved: Bool = false) {
-        generation = "gen-2"
-        if moved { movedBefore = 2 }
-        rows = rows.map { row in
-            let index = Int(row.event!.id.dropFirst("evt-".count))!
-            return Self.item(Self.event(
-                index, generation: generation, role: row.event!.role,
-                content: "rebuilt \(index)", toolCallId: row.event!.toolCallId,
-                state: row.event!.toolCallState
-            ))
+    func rewind(_ count: Int) {
+        transcript.items.removeLast(min(count, transcript.items.count))
+    }
+
+    func rebuild() {
+        transcript.items = transcript.items.map { item in
+            Self.row(item).map { Self.message($0, text: "rebuilt \($0)") } ?? item
         }
-        revision += 1
     }
 
-    func setPagedReadsFail(_ fail: Bool) { pagedReadsFail = fail }
+    func placeInput(_ id: String, after row: Int, placement: String, turnState: String) {
+        removeInput(id)
+        let input = SessionProjectionItem(
+            kind: "input", sessionId: "session-1", timestamp: "2026-05-02T10:00:00Z", event: nil,
+            continuedFromSessionId: nil, continuationKind: nil, originLabel: nil,
+            parentOriginLabel: nil, parentContinuationKind: nil, branchedFromEventId: nil,
+            input: SessionInputReceipt(
+                clientRequestId: id, intent: "auto", status: "delivered", createdAt: "2026-05-02T10:00:00Z",
+                eventId: nil, text: "ship it", origin: "user", turnState: turnState
+            ),
+            placement: placement
+        )
+        let anchor = transcript.items.firstIndex { $0.id == "event:evt-\(row)" }
+        let at = placement == "tail" ? transcript.items.count : anchor.map { $0 + 1 } ?? 0
+        transcript.items.insert(input, at: at)
+    }
 
-    func setOlderReadsFail(_ fail: Bool) { olderReadsFail = fail }
+    func removeInput(_ id: String) {
+        transcript.items.removeAll { $0.id == "input:\(id)" }
+    }
 
-    func holdNextLatestRead() { holdLatest = true }
+    // MARK: The network
 
-    func releaseLatestReads() {
-        holdLatest = false
-        let waiting = heldContinuations
-        heldContinuations.removeAll()
+    func fail(next count: Int) { failures = count }
+
+    func refuseToOpenFartherBack() { refusesExtend = true }
+
+    func hold() { holds = true }
+
+    func release() {
+        holds = false
+        let waiting = held
+        held.removeAll()
         waiting.forEach { $0.resume() }
     }
 
-    func sessionWorkspace(id: String, limit: Int, branchMode: String) async throws -> SessionWorkspaceResponse {
-        base
+    func sessionTranscript(id: String, ask: TranscriptAsk, speculative: Bool) async throws -> TranscriptAnswer {
+        asks.append(ask)
+        reads.append(transcript.items.map(FixtureTranscript.hash))
+        var read = ask
+        if refusesExtend { read.extend = nil }
+        let answer = transcript.answer(read, session: base.session)
+        let lost = failures > 0
+        if lost { failures -= 1 }
+        if holds { await withCheckedContinuation { held.append($0) } }
+        if lost { throw URLError(.networkConnectionLost) }
+        rowsSent.append(answer.rows.count { if case .row = $0 { true } else { false } })
+        return answer
     }
 
-    func sessionMobileTail(
-        id: String,
-        limit: Int,
-        offset: Int,
-        branchMode: String,
-        snapshotEventId: String?,
-        cursor: String?
-    ) async throws -> SessionMobileTailResponse {
-        guard let cursor else {
-            latestReads += 1
-            if holdLatest {
-                await withCheckedContinuation { heldContinuations.append($0) }
-            }
-            let start = max(0, rows.count - limit)
-            return response(start..<rows.count, hasMore: start > 0, nextCursor: start > 0 ? rows[start].event?.cursor : nil)
-        }
-        if pagedReadsFail || olderReadsFail { throw URLError(.networkConnectionLost) }
-        let end = try position(of: cursor)
-        let start = max(0, end - limit)
-        return response(start..<end, hasMore: start > 0, nextCursor: start > 0 ? rows[start].event?.cursor : nil)
-    }
+    func sessionDetail(id: String) async throws -> SessionDetail { base.session }
 
-    func sessionMobileTailDelta(id: String, afterCursor: String, limit: Int) async throws -> SessionMobileTailResponse? {
-        if pagedReadsFail { throw URLError(.networkConnectionLost) }
-        let start = try position(of: afterCursor) + 1
-        let end = min(rows.count, start + limit)
-        let hasMore = end < rows.count
-        var page = response(start..<end, hasMore: hasMore, nextCursor: hasMore ? rows[end - 1].event?.cursor : nil)
-        page.pageAnchor = "start"
-        return page
-    }
+    func sessionWorkspace(id: String, limit: Int, branchMode: String) async throws -> SessionWorkspaceResponse { base }
 
     func sendInput(id: String, text: String, intent: String, clientRequestId: String) async throws -> SessionInputResponse {
         SessionInputResponse(outcome: .sent, inputId: 1, clientRequestId: clientRequestId, intent: .auto, queued: [])
@@ -491,70 +561,28 @@ private actor PagedTranscriptServer: SessionWorkspaceClient {
 
     func postRenderBeacon(_ payload: RenderBeaconReporter.Payload) async {}
 
-    /// Where a cursor's row stands now. One from an older generation reads on
-    /// from the same row unless the rebuild moved the rows (409).
-    private func position(of cursor: String) throws -> Int {
-        if let at = rows.firstIndex(where: { $0.event?.cursor == cursor }) { return at }
-        let parts = cursor.split(separator: ":")
-        guard parts.count == 2, let index = Int(parts[1]), index >= 1, index <= rows.count else {
-            throw LonghouseAPIError.requestFailed
-        }
-        let cursorGeneration = Int(parts[0].dropFirst("gen-".count)) ?? 0
-        if cursorGeneration < movedBefore { throw LonghouseAPIError.conflict }
-        return index - 1
+    // MARK: Rows
+
+    private static func row(_ item: SessionProjectionItem) -> Int? {
+        item.event.flatMap { Int($0.id.dropFirst("evt-".count)) }
     }
 
-    private func response(_ range: Range<Int>, hasMore: Bool, nextCursor: String?) -> SessionMobileTailResponse {
-        SessionMobileTailResponse(
-            session: base.session,
-            projection: SessionProjectionResponse(
-                rootSessionId: "session-1",
-                focusSessionId: "session-1",
-                headSessionId: "session-1",
-                pathSessionIds: ["session-1"],
-                items: Array(rows[range]),
-                total: reportTotal ? rows.count : 0,
-                pageOffset: reportTotal ? range.lowerBound : 0,
-                branchMode: "head",
-                abandonedEvents: 0,
-                generationId: generation,
-                nextCursor: nextCursor,
-                hasMore: hasMore
-            ),
-            snapshotEventId: nil,
-            workspaceRevision: SessionWorkspaceRevision(
-                latestEventId: nil,
-                latestSessionUpdatedAt: nil,
-                latestRuntimeSignalAt: nil,
-                runtimeVersionSum: nil,
-                pauseRequestCount: nil,
-                pauseRequestFingerprint: nil,
-                managedControlCount: nil,
-                managedControlFingerprint: nil,
-                livePreviewUpdatedAt: nil,
-                threadSessionCount: nil,
-                fingerprint: "rev-\(revision)"
-            )
-        )
+    static func message(_ index: Int, text: String? = nil) -> SessionProjectionItem {
+        item(index, role: index.isMultiple(of: 2) ? "user" : "assistant", content: text ?? "message \(index)")
     }
 
-    private static func message(_ index: Int, generation: String) -> SessionProjectionItem {
-        item(event(index, generation: generation, role: index.isMultiple(of: 2) ? "user" : "assistant", content: "message \(index)"))
+    static func call(_ index: Int, state: ToolCallState) -> SessionProjectionItem {
+        item(index, role: "tool", content: nil, toolCallId: "call-\(index)", state: state)
     }
 
-    private static func call(_ index: Int, state: ToolCallState, generation: String) -> SessionProjectionItem {
-        item(event(index, generation: generation, role: "tool", content: nil, toolCallId: "call-\(index)", state: state))
-    }
-
-    private static func event(
+    private static func item(
         _ index: Int,
-        generation: String,
         role: String,
         content: String?,
         toolCallId: String? = nil,
         state: ToolCallState? = nil
-    ) -> SessionEvent {
-        SessionEvent(
+    ) -> SessionProjectionItem {
+        let event = SessionEvent(
             id: "evt-\(index)",
             role: role,
             contentText: content,
@@ -568,12 +596,9 @@ private actor PagedTranscriptServer: SessionWorkspaceClient {
             isHeadBranch: true,
             inputOrigin: nil,
             eventOrigin: "durable",
-            cursor: "\(generation):\(index)"
+            cursor: "c\(index)"
         )
-    }
-
-    private static func item(_ event: SessionEvent) -> SessionProjectionItem {
-        SessionProjectionItem(
+        return SessionProjectionItem(
             kind: "event", sessionId: "session-1", timestamp: event.timestamp, event: event,
             continuedFromSessionId: nil, continuationKind: nil, originLabel: nil,
             parentOriginLabel: nil, parentContinuationKind: nil, branchedFromEventId: nil

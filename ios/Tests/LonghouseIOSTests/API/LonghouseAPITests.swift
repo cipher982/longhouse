@@ -138,33 +138,6 @@ struct LonghouseAPITests {
         #expect(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.isEmpty ?? true)
     }
 
-    @Test
-    func sessionMobileTailURLIncludesTailPagingFields() throws {
-        let baseURL = try #require(URL(string: "https://demo.longhouse.ai"))
-
-        let url = LonghouseAPI.sessionMobileTailURL(
-            baseURL: baseURL,
-            id: "session-1",
-            limit: 50,
-            offset: 100,
-            branchMode: "head",
-            snapshotEventId: "42",
-            cursor: "generation-qualified-cursor"
-        )
-        let components = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
-
-        #expect(components.path == "/api/timeline/sessions/session-1/mobile-tail")
-        #expect(components.queryItems == [
-            URLQueryItem(name: "limit", value: "50"),
-            URLQueryItem(name: "offset", value: "100"),
-            URLQueryItem(name: "branch_mode", value: "head"),
-            URLQueryItem(name: "detail", value: "lite"),
-            URLQueryItem(name: "inputs", value: "rows"),
-            URLQueryItem(name: "snapshot_event_id", value: "42"),
-            URLQueryItem(name: "cursor", value: "generation-qualified-cursor"),
-        ])
-    }
-
     // The server picks the window (14 days, or a demo corpus's whole
     // history); a hardcoded 14 hid a demo corpus's aged sessions.
     @Test
@@ -182,7 +155,7 @@ struct LonghouseAPITests {
     }
 
     @Test
-    func sessionWorkspaceStreamURLSkipsInitialSnapshotByDefault() throws {
+    func sessionWorkspaceStreamURLAsksForStateFrames() throws {
         let baseURL = try #require(URL(string: "https://demo.longhouse.ai"))
 
         let url = SessionWorkspaceStream.streamURL(baseURL: baseURL, sessionId: "session-1")
@@ -190,31 +163,7 @@ struct LonghouseAPITests {
 
         #expect(components.path == "/api/timeline/sessions/session-1/workspace/stream")
         #expect(components.queryItems == [
-            URLQueryItem(name: "skip_initial", value: "true"),
             URLQueryItem(name: "include_state", value: "true"),
-            URLQueryItem(name: "projection_delta", value: "true"),
-            URLQueryItem(name: "inputs", value: "rows"),
-        ])
-    }
-
-    @Test
-    func sessionWorkspaceStreamURLIncludesKnownWorkspaceFingerprint() throws {
-        let baseURL = try #require(URL(string: "https://demo.longhouse.ai"))
-
-        let url = SessionWorkspaceStream.streamURL(
-            baseURL: baseURL,
-            sessionId: "session-1",
-            knownWorkspaceFingerprint: "sha256:cached"
-        )
-        let components = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
-
-        #expect(components.path == "/api/timeline/sessions/session-1/workspace/stream")
-        #expect(components.queryItems == [
-            URLQueryItem(name: "skip_initial", value: "true"),
-            URLQueryItem(name: "include_state", value: "true"),
-            URLQueryItem(name: "projection_delta", value: "true"),
-            URLQueryItem(name: "inputs", value: "rows"),
-            URLQueryItem(name: "known_workspace_fingerprint", value: "sha256:cached"),
         ])
     }
 

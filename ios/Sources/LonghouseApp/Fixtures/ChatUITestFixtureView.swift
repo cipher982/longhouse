@@ -62,7 +62,7 @@ struct ChatUITestFixtureView: View {
         ReadingMemoryStore.shared.forget(sessionId: sessionID)
         return SessionViewModel(
             apiFactory: { _ in client },
-            streamFactory: { _, _, _, _ in client.streamSource() },
+            streamFactory: { _, _, _ in client.streamSource() },
             enableRealtime: fixture.usesRealtimeStream,
             snapshotStore: fixture.usesRealtimeStream ? isolatedSnapshotStore() : nil,
             pendingInputStore: isolatedPendingInputStore()
@@ -109,7 +109,7 @@ struct ChatUITestFixtureView: View {
                         fallbackSubtitle: "cinder",
                         viewModel: SessionViewModel(
                             apiFactory: { _ in client },
-                            streamFactory: { _, _, _, _ in client.streamSource() },
+                            streamFactory: { _, _, _ in client.streamSource() },
                             enableRealtime: false,
                             pendingInputStore: Self.isolatedPendingInputStore()
                         )

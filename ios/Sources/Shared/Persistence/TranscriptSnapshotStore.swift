@@ -11,7 +11,7 @@ import Foundation
 /// screen with a lone warning triangle.
 ///
 /// This is a *derived* cache. The Runtime Host is authoritative; any snapshot
-/// can be discarded and rebuilt from `/api/.../mobile-tail`.
+/// can be discarded and read again with one transcript ask.
 ///
 /// Memory reads are synchronous and bounded; cold disk reads and JSON decoding
 /// use `loadAsync` so relaunch hydration does not block the route's main actor.
@@ -20,7 +20,7 @@ import Foundation
 struct TranscriptSnapshotStore: Sendable {
     /// Bump when the on-disk shape changes; mismatched files are ignored and
     /// pruned so a stale schema can never crash decode or render.
-    static let schemaVersion = 3
+    static let schemaVersion = 4
 
     /// A restored snapshot and which tier served it, so the session-open
     /// waterfall can still tell a warm reopen from a cold relaunch.
@@ -37,6 +37,8 @@ struct TranscriptSnapshotStore: Sendable {
     /// On-disk envelope: the identity the file is keyed by, plus the snapshot.
     private struct StoredSnapshot: Codable, Sendable {
         var schemaVersion: Int
+        /// The build that decoded these rows.
+        var appBuild: String
         var serverURL: String
         var sessionId: String
         var transcript: TranscriptSnapshot
@@ -48,6 +50,7 @@ struct TranscriptSnapshotStore: Sendable {
     private let ttl: TimeInterval
     private let maxFiles: Int
     private let maxBytesPerFile: Int
+    private let appBuild: String
     private let memory: MemoryTier
     private let io: DispatchQueue
 
@@ -67,22 +70,23 @@ struct TranscriptSnapshotStore: Sendable {
     ///     which is how a test forces the cold-relaunch path.
     ///   - memoryTTL: how long a snapshot stays warm. Shorter than `ttl`: RAM
     ///     is for the reopen you just navigated away from.
+    ///   - appBuild: identifies this build of the app. Another build's rows
+    ///     still paint, but without their hashes: this build may decode more of
+    ///     a row than that one did, so the server has to send every row again.
     ///
     /// Caps, from the 2026-10-06 measurement of nine real sessions (1,306
-    /// events): a lite
-    /// page is ~1.3 KB of JSON per event against ~3.3 KB full, and a snapshot
-    /// stores each event twice (`events` and `projectionItems`), so ~2.6 KB
-    /// per lite event on disk. 8 MB per file keeps ~3,000 events (60 pages
-    /// of 50) where 6 MB of full events kept ~920. 30 files x 8 MB = 240 MB,
-    /// the same disk ceiling as the previous 40 x 6 MB.
+    /// events): a row is ~1.3 KB of JSON, so 8 MB per file keeps ~6,000 rows.
+    /// 30 files x 8 MB = 240 MB on disk at most.
     init(
         directory: URL? = nil,
         ttl: TimeInterval = 14 * 24 * 60 * 60,
         maxFiles: Int = 30,
         maxBytesPerFile: Int = 8 * 1024 * 1024,
         memoryMaxBytes: Int = 12 * 1024 * 1024,
-        memoryTTL: TimeInterval = 60 * 60
+        memoryTTL: TimeInterval = 60 * 60,
+        appBuild: String = (try? BuildIdentityLoader.loadFromMainBundle().get().builtAt) ?? ""
     ) {
+        self.appBuild = appBuild
         self.ttl = ttl
         self.maxFiles = maxFiles
         self.maxBytesPerFile = maxBytesPerFile
@@ -133,17 +137,13 @@ struct TranscriptSnapshotStore: Sendable {
         guard await loadAsync(serverURL: serverURL, sessionId: sessionId) == nil,
               !Task.isCancelled else { return }
         let started = Date()
-        guard let page = try? await api.sessionOpeningTail(id: sessionId, speculative: true),
-              !Task.isCancelled, page.session.id == sessionId, !page.projection.items.isEmpty
+        guard let answer = try? await api.sessionTranscript(id: sessionId, ask: TranscriptWindow().ask(), speculative: true),
+              !Task.isCancelled, let session = answer.session, session.id == sessionId,
+              let window = try? TranscriptWindow().applying(answer), !window.rows.isEmpty
         else { return }
         let snapshot = TranscriptSnapshot(
-            detail: page.session.withoutTranscriptPreview,
-            events: page.events,
-            projectionItems: page.projection.items,
-            loadedProjectionItemCount: page.projection.items.count,
-            totalProjectionItemCount: page.projection.total,
-            tailSnapshotEventId: page.snapshotEventId,
-            tailNextCursor: page.projection.nextCursor,
+            detail: session.withoutTranscriptPreview,
+            window: window,
             savedAt: started
         )
         memory.storeIfNewer(
@@ -172,7 +172,7 @@ struct TranscriptSnapshotStore: Sendable {
         let generation = memory.invalidationGeneration()
         let url = fileURL(serverURL: serverURL, sessionId: sessionId)
         guard let data = try? Data(contentsOf: url) else { return nil }
-        guard let stored = try? Self.decoder.decode(StoredSnapshot.self, from: data) else {
+        guard var stored = try? Self.decoder.decode(StoredSnapshot.self, from: data) else {
             // Corrupt or old-schema file: drop it so it never trips us again.
             try? FileManager.default.removeItem(at: url)
             return nil
@@ -184,6 +184,9 @@ struct TranscriptSnapshotStore: Sendable {
         guard now.timeIntervalSince(stored.transcript.savedAt) <= ttl else {
             try? FileManager.default.removeItem(at: url)
             return nil
+        }
+        if stored.appBuild != appBuild {
+            stored.transcript.window = stored.transcript.window.withoutHashes()
         }
         guard memory.invalidationGeneration() == generation else {
             // Sign-out/server-switch invalidated this read while it was
@@ -225,6 +228,7 @@ struct TranscriptSnapshotStore: Sendable {
         ) else { return }
         let stored = StoredSnapshot(
             schemaVersion: Self.schemaVersion,
+            appBuild: appBuild,
             serverURL: TranscriptSnapshot.normalizedServerURL(serverURL),
             sessionId: sessionId,
             transcript: snapshot

@@ -23,14 +23,12 @@ struct SessionWorkspaceStreamSource: Sendable {
     static func live(
         baseURL: URL,
         sessionId: String,
-        sinceSeq: Int? = nil,
-        knownWorkspaceFingerprint: String? = nil
+        sinceSeq: Int? = nil
     ) -> SessionWorkspaceStreamSource {
         let stream = SessionWorkspaceStream(
             baseURL: baseURL,
             sessionId: sessionId,
-            sinceSeq: sinceSeq,
-            knownWorkspaceFingerprint: knownWorkspaceFingerprint
+            sinceSeq: sinceSeq
         )
         return SessionWorkspaceStreamSource(
             start: { await stream.start() },

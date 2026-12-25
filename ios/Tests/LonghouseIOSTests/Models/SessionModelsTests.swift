@@ -799,7 +799,6 @@ struct SessionModelsTests {
         )
         #expect(frame.sessionId == "session-1")
         #expect(frame.pubsubSeq == 42)
-        #expect(frame.state.transcriptRevision == 7)
         #expect(frame.state.session.sessionDetail.id == frame.state.session.id)
     }
 

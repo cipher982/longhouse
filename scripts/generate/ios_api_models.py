@@ -18,7 +18,7 @@ ROOT_SCHEMAS = [
     "SessionResponse",
     "SessionThreadResponse",
     "SessionWorkspaceResponse",
-    "SessionMobileTailResponse",
+    "SessionTranscriptResponse",
     "SessionProjectionResponse",
     "SessionProjectionItemResponse",
     "EventResponse",

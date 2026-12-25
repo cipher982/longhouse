@@ -61,7 +61,7 @@ extension SessionViewModel {
         await reportRenderBeacon(
             api: api,
             sessionId: sessionId,
-            events: lastWorkspaceEvents,
+            events: window.events,
             webkitDiagnostics: diagnostics
         )
     }
@@ -175,17 +175,14 @@ extension SessionViewModel {
 
     private func finishFirstTranscriptFrame() {
         guard
+            historyFillPendingFirstFrame,
             let sessionId = activeSessionId,
             let serverURL = activeServerURL,
             let api = apiFactory(serverURL)
         else { return }
-        if historyFillPendingFirstFrame {
-            historyFillPendingFirstFrame = false
-            Task { [weak self] in
-                await self?.fillHistoryForShortViewport(api: api, sessionId: sessionId)
-            }
-        } else {
-            scheduleOlderPrefetch(api: api, sessionId: sessionId)
+        historyFillPendingFirstFrame = false
+        Task { [weak self] in
+            await self?.fillHistoryForShortViewport(api: api, sessionId: sessionId)
         }
     }
 
@@ -246,7 +243,7 @@ extension SessionViewModel {
     func transcriptFrameDidBecomeReady(sessionId: String, appState: AppState) {
         guard isTranscriptFrameReady,
               let api = apiFactory(appState.serverURL) else { return }
-        if receivedTail { readJourney?.finish(.ok) }
+        if hasAnswer { readJourney?.finish(.ok) }
         loadSubagents(api: api, sessionId: sessionId)
     }
 

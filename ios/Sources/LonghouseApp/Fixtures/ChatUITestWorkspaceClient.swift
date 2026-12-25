@@ -243,54 +243,29 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
         )
     }
 
-    func sessionOpeningTail(id: String, speculative: Bool) async throws -> SessionMobileTailResponse {
-        try await sessionMobileTail(
-            id: id, limit: fixtureName == Self.pagingFloodName ? 200 : 50, offset: 0,
-            branchMode: "head", snapshotEventId: nil, cursor: nil
-        )
-    }
-
-    func sessionMobileTail(
-        id: String,
-        limit: Int,
-        offset: Int,
-        branchMode: String,
-        snapshotEventId: String?,
-        cursor: String?
-    ) async throws -> SessionMobileTailResponse {
+    func sessionTranscript(id: String, ask: TranscriptAsk, speculative: Bool) async throws -> TranscriptAnswer {
         if let delayMs = UITestHooks.mobileTailDelayMs, delayMs > 0 {
             try? await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000)
         }
-        if fixtureName == Self.pagingFloodName {
-            var end = events.count
-            if let cursor {
-                guard let at = events.firstIndex(where: { $0.cursor == cursor }) else {
-                    throw LonghouseAPIError.requestFailed
-                }
-                end = at
-            }
-            return pagingResponse(id: id, range: max(0, end - limit)..<end, afterCursor: false)
-        }
-        if fixtureName == "subagent-roster", id != sessionID {
-            let event = Self.makeEvent(
+        let served = fixtureName == "subagent-roster" && id != sessionID
+            ? [Self.makeEvent(
                 id: 1, role: "assistant", content: "Worker session \(id)", timestamp: Self.fixedTimestamp(offset: 0)
-            )
-            return Self.makeMobileTail(
-                sessionID: id, events: [event], total: 1, pageOffset: 0, snapshotEventId: "1",
-                title: Self.titleForSession(fixtureName: fixtureName, sessionID: id)
-            )
-        }
-        let page = fixtureName == "benchmark-core"
-            ? (events: events, pageOffset: 0)
-            : Self.tailPage(events: events, limit: limit, offset: offset)
-        return Self.makeMobileTail(
+            )]
+            : events
+        let detail = Self.makeDetail(
             sessionID: id,
-            events: page.events,
-            total: events.count,
-            pageOffset: page.pageOffset,
-            snapshotEventId: events.compactMap(\.legacyNumericId).max().map(String.init),
+            events: served,
             title: Self.titleForSession(fixtureName: fixtureName, sessionID: id)
         )
+        let transcript = FixtureTranscript(
+            items: Self.withInputRows(
+                served.map { Self.projectionItem($0, sessionID: id) },
+                receipts: detail.inputReceipts ?? [],
+                sessionID: id
+            ),
+            openingRows: fixtureName == "benchmark-core" ? .max : fixtureName == Self.pagingFloodName ? 200 : 50
+        )
+        return transcript.answer(ask, session: detail)
     }
 
     func sendInput(id: String, text: String, intent: String, clientRequestId: String) async throws -> SessionInputResponse {
@@ -629,39 +604,6 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
         ).withFixtureCallText()
     }
 
-    /// Cursor paging as the host serves it: the rows before a cursor (or the
-    /// latest window), or the rows after one (a delta).
-    private func pagingResponse(id: String, range: Range<Int>, afterCursor: Bool) -> SessionMobileTailResponse {
-        let page = Array(events[range])
-        let hasMore = afterCursor ? range.upperBound < events.count : range.lowerBound > 0
-        let tail = Self.makeMobileTail(
-            sessionID: id,
-            events: page,
-            total: events.count,
-            pageOffset: range.lowerBound,
-            snapshotEventId: events.compactMap(\.legacyNumericId).max().map(String.init),
-            title: Self.titleForSession(fixtureName: fixtureName, sessionID: id)
-        )
-        var projection = tail.projection
-        projection.generationId = "fixture-generation"
-        projection.hasMore = hasMore
-        projection.nextCursor = hasMore ? (afterCursor ? page.last?.cursor : page.first?.cursor) : nil
-        return SessionMobileTailResponse(
-            session: tail.session,
-            projection: projection,
-            snapshotEventId: tail.snapshotEventId,
-            pageAnchor: afterCursor ? "start" : nil
-        )
-    }
-
-    func sessionMobileTailDelta(id: String, afterCursor: String, limit: Int) async throws -> SessionMobileTailResponse? {
-        guard fixtureName == Self.pagingFloodName else { return nil }
-        guard let at = events.firstIndex(where: { $0.cursor == afterCursor }) else {
-            throw LonghouseAPIError.requestFailed
-        }
-        return pagingResponse(id: id, range: (at + 1)..<min(events.count, at + 1 + limit), afterCursor: true)
-    }
-
     private func emitWorkspaceChanged() {
         let latestID = events.last?.legacyNumericId ?? 0
         realtimeContinuation?.yield(.changed(SessionWorkspaceStream.WorkspaceChanged(
@@ -682,20 +624,7 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
         title: String = "Chat UI Fixture"
     ) -> SessionWorkspaceResponse {
         let detail = makeDetail(sessionID: sessionID, events: events, title: title)
-        let projectionItems = events.map { event in
-            SessionProjectionItem(
-                kind: "event",
-                sessionId: sessionID,
-                timestamp: event.timestamp,
-                event: event,
-                continuedFromSessionId: nil,
-                continuationKind: nil,
-                originLabel: nil,
-                parentOriginLabel: nil,
-                parentContinuationKind: nil,
-                branchedFromEventId: nil
-            )
-        }
+        let projectionItems = events.map { projectionItem($0, sessionID: sessionID) }
         return SessionWorkspaceResponse(
             session: detail,
             thread: SessionThreadResponse(
@@ -717,47 +646,22 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
         )
     }
 
-    private static func makeMobileTail(
-        sessionID: String,
-        events: [SessionEvent],
-        total: Int,
-        pageOffset: Int,
-        snapshotEventId: String?,
-        title: String = "Chat UI Fixture"
-    ) -> SessionMobileTailResponse {
-        let detail = makeDetail(sessionID: sessionID, events: events, title: title)
-        let projectionItems = withInputRows(events.map { event in
-            SessionProjectionItem(
-                kind: "event",
-                sessionId: sessionID,
-                timestamp: event.timestamp,
-                event: event,
-                continuedFromSessionId: nil,
-                continuationKind: nil,
-                originLabel: nil,
-                parentOriginLabel: nil,
-                parentContinuationKind: nil,
-                branchedFromEventId: nil
-            )
-        }, receipts: detail.inputReceipts ?? [], sessionID: sessionID)
-        return SessionMobileTailResponse(
-            session: detail,
-            projection: SessionProjectionResponse(
-                rootSessionId: sessionID,
-                focusSessionId: sessionID,
-                headSessionId: sessionID,
-                pathSessionIds: [sessionID],
-                items: projectionItems,
-                total: total,
-                pageOffset: pageOffset,
-                branchMode: "head",
-                abandonedEvents: 0
-            ),
-            snapshotEventId: snapshotEventId
+    private static func projectionItem(_ event: SessionEvent, sessionID: String) -> SessionProjectionItem {
+        SessionProjectionItem(
+            kind: "event",
+            sessionId: sessionID,
+            timestamp: event.timestamp,
+            event: event,
+            continuedFromSessionId: nil,
+            continuationKind: nil,
+            originLabel: nil,
+            parentOriginLabel: nil,
+            parentContinuationKind: nil,
+            branchedFromEventId: nil
         )
     }
 
-    /// Receipts served as input rows (`inputs=rows`), placed the way the
+    /// Receipts served as input rows, placed the way the
     /// server places a settled one: after the newest row saved by the time it
     /// was accepted, and after inputs accepted earlier at the same place.
     /// It models settled receipts only (the background-completion fixture);
@@ -787,16 +691,6 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
             )
         }
         return out
-    }
-
-    private static func tailPage(events: [SessionEvent], limit: Int, offset: Int) -> (events: [SessionEvent], pageOffset: Int) {
-        let total = events.count
-        let pageOffset = max(0, total - limit - offset)
-        let end = max(0, total - offset)
-        guard pageOffset < end else {
-            return ([], pageOffset)
-        }
-        return (Array(events[pageOffset..<end]), pageOffset)
     }
 
     /// Session header title for a given fixture. Marketing captures want a

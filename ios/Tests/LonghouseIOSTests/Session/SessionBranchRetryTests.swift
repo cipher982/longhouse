@@ -82,14 +82,7 @@ private actor RecordingBranchClient: SessionWorkspaceClient {
         throw URLError(.cannotConnectToHost)
     }
 
-    func sessionMobileTail(
-        id: String,
-        limit: Int,
-        offset: Int,
-        branchMode: String,
-        snapshotEventId: String?,
-        cursor: String?
-    ) async throws -> SessionMobileTailResponse {
+    func sessionTranscript(id: String, ask: TranscriptAsk, speculative: Bool) async throws -> TranscriptAnswer {
         throw URLError(.cannotConnectToHost)
     }
 

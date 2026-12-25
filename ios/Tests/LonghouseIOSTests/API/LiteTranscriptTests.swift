@@ -2,55 +2,28 @@ import Foundation
 import Testing
 @testable import Longhouse
 
-/// A lite mobile-tail page (`detail=lite`) decodes to the same transcript as
-/// the full page it was cut from, except for the bodies it sent as previews.
-/// Both fixtures are server output: `test_transcript_lite.py` pins the lite
-/// one to `lite_projection(full)`.
+/// The rows of a transcript answer, sent lite, decode to the same transcript
+/// as the full rows they were cut from, except for the bodies sent as
+/// previews. Both fixtures are server output.
 struct LiteTranscriptTests {
-    private func fixture(_ name: String) throws -> Data {
-        try Data(contentsOf: RepoRoot.url()
-            .appendingPathComponent("tests/fixtures/session-detail")
-            .appendingPathComponent(name))
-    }
-
-    private func decodePair() throws -> (full: SessionMobileTailResponse, lite: SessionMobileTailResponse) {
+    private func decodePair() throws -> (full: TranscriptWindow, lite: TranscriptWindow) {
         (
-            try LonghouseAPI.decodeSessionMobileTail(fixture("lite-mobile-tail.full.json")),
-            try LonghouseAPI.decodeSessionMobileTail(fixture("lite-mobile-tail.json"))
+            try TranscriptWire.window(fixture: "lite-mobile-tail.full.json"),
+            try TranscriptWire.window(fixture: "lite-mobile-tail.json")
         )
-    }
-
-    @Test
-    func pushedProjectionHydratesTheSameRowsAsMobileTail() throws {
-        let wire = try fixture("lite-mobile-tail.json")
-        let body = try #require(try JSONSerialization.jsonObject(with: wire) as? [String: Any])
-        var delta = try #require(body["projection"] as? [String: Any])
-        delta["anchor_cursor"] = "before"
-        delta["transcript_revision"] = 7
-        let data = try JSONSerialization.data(withJSONObject: [
-            "session_id": "one", "pubsub_seq": 9, "delta": delta
-        ])
-        let frame = try SessionWorkspaceStream.ProjectionDelta.decode(data)
-        let response = try LonghouseAPI.decodeSessionMobileTail(wire)
-        #expect(frame.sequence == 9)
-        #expect(frame.revision == 7)
-        #expect(frame.projection.items.map(\.id) == response.projection.items.map(\.id))
-        #expect(frame.projection.items.compactMap(\.event?.cursor) == response.events.compactMap(\.cursor))
-        #expect(frame.projection.items.compactMap(\.event?.toolName) == response.events.compactMap(\.toolName))
     }
 
     @Test
     func liteDecodesToTheFullTranscriptShape() throws {
         let (full, lite) = try decodePair()
 
-        #expect(lite.projection.items.map(\.id) == full.projection.items.map(\.id))
-        #expect(lite.projection.items.map(\.sessionId) == full.projection.items.map(\.sessionId))
+        #expect(lite.items.map(\.id) == full.items.map(\.id))
+        #expect(lite.items.map(\.sessionId) == full.items.map(\.sessionId))
         #expect(lite.events.map(\.cursor) == full.events.map(\.cursor))
         #expect(lite.events.map(\.timestamp) == full.events.map(\.timestamp))
         #expect(lite.events.map(\.contentText) == full.events.map(\.contentText))
         #expect(lite.events.map(\.toolName) == full.events.map(\.toolName))
         #expect(lite.events.map(\.toolCallId) == full.events.map(\.toolCallId))
-        #expect(lite.pageAnchor == "tail")
     }
 
     @Test
@@ -92,26 +65,8 @@ struct LiteTranscriptTests {
     }
 
     @Test
-    func aFullPageFromAnOlderServerDecodesUnchanged() throws {
-        let data = try fixture("lite-mobile-tail.full.json")
-        #expect(try LiteTranscript.hydrateMobileTail(data) == data)
-    }
-
-    @Test
-    func mobileTailAsksForLitePagesAndSaysWhenItWantsADelta() throws {
+    func eventBodiesAreAskedForByCursor() throws {
         let baseURL = try #require(URL(string: "https://demo.longhouse.ai"))
-        let url = LonghouseAPI.sessionMobileTailURL(
-            baseURL: baseURL,
-            id: "session-1",
-            limit: 50,
-            cursor: "cursor-9",
-            anchor: "start"
-        )
-        let items = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
-        #expect(items.contains(URLQueryItem(name: "detail", value: "lite")))
-        #expect(items.contains(URLQueryItem(name: "anchor", value: "start")))
-        #expect(items.contains(URLQueryItem(name: "cursor", value: "cursor-9")))
-
         let bodies = LonghouseAPI.sessionEventBodiesURL(baseURL: baseURL, id: "session-1", cursors: ["a", "b"])
         #expect(bodies.path == "/api/timeline/sessions/session-1/event-bodies")
         #expect(URLComponents(url: bodies, resolvingAgainstBaseURL: false)?.queryItems == [
@@ -138,15 +93,10 @@ struct LiteTranscriptTests {
 /// and the bodies loaded so far. The document (shared TypeScript model) decides
 /// each row's body state; web/.../presentTranscript.test.ts pins that.
 struct LiteTranscriptPayloadTests {
-    private func liteTail() throws -> SessionMobileTailResponse {
-        try LonghouseAPI.decodeSessionMobileTail(Data(contentsOf: RepoRoot.url()
-            .appendingPathComponent("tests/fixtures/session-detail/lite-mobile-tail.json")))
-    }
-
     private func payload(_ liteBodies: LiteBodyState) throws -> [String: Any] {
         let data = WebTranscriptView.payloadData(
             serverURL: "https://example.test",
-            projectionItems: try liteTail().projection.items,
+            projectionItems: try TranscriptWire.window(fixture: "lite-mobile-tail.json").items,
             subagents: [],
             submittedInputs: [],
             errorMessage: nil,
@@ -241,51 +191,4 @@ struct LiteTranscriptPayloadTests {
         #expect(input.keys.contains("file_path"))
     }
 
-    @Test
-    func deltaAnchorsSkipRunningToolsAndProvisionalRows() {
-        func item(_ index: Int, state: ToolCallState? = nil, origin: String = "durable", cursor: Bool = true) -> SessionProjectionItem {
-            let event = SessionEvent(
-                id: "e\(index)",
-                role: "assistant",
-                contentText: "row \(index)",
-                toolName: state == nil ? nil : "Bash",
-                toolInputJSON: nil,
-                toolOutputText: nil,
-                toolCallId: state == nil ? nil : "call-\(index)",
-                toolCallState: state,
-                timestamp: "2026-10-06T12:00:\(String(format: "%02d", index % 60))Z",
-                inActiveContext: true,
-                isHeadBranch: true,
-                inputOrigin: nil,
-                eventOrigin: origin,
-                cursor: cursor ? "c\(index)" : nil
-            )
-            return SessionProjectionItem(
-                kind: "event", sessionId: "s", timestamp: event.timestamp, event: event,
-                continuedFromSessionId: nil, continuationKind: nil, originLabel: nil,
-                parentOriginLabel: nil, parentContinuationKind: nil, branchedFromEventId: nil
-            )
-        }
-        let rows = (0..<40).map { item($0) }
-        // 20 rows behind the newest.
-        #expect(SessionViewModel.deltaAnchorIndex(in: rows) == 19)
-        // Before the oldest tool call still running.
-        var running = rows
-        running[12] = item(12, state: .running)
-        #expect(SessionViewModel.deltaAnchorIndex(in: running) == 11)
-        // A call left running above the tail window does not hold it back.
-        var stale = (0..<120).map { item($0) }
-        stale[12] = item(12, state: .running)
-        #expect(SessionViewModel.deltaAnchorIndex(in: stale) == 99)
-        // Never a provisional row or one without a cursor.
-        var provisional = rows
-        provisional[19] = item(19, origin: "live_provisional")
-        provisional[18] = item(18, cursor: false)
-        #expect(SessionViewModel.deltaAnchorIndex(in: provisional) == 17)
-        // Nothing to anchor on: read the latest window.
-        #expect(SessionViewModel.deltaAnchorIndex(in: []) == nil)
-        var runningFirst = rows
-        runningFirst[0] = item(0, state: .running)
-        #expect(SessionViewModel.deltaAnchorIndex(in: runningFirst) == nil)
-    }
 }

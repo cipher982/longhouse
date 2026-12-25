@@ -13,7 +13,7 @@ extension SessionViewModel {
         defer { setStoppingConsoleWork(false) }
         do {
             try await api.interruptConsoleTurn(id: sessionId)
-            try? await refreshTail(api: api, sessionId: sessionId, allowFailure: true)
+            try? await askTranscript(api: api, sessionId: sessionId)
         } catch let LonghouseAPIError.structured(_, _, message) {
             stopErrorMessage = message.isEmpty ? "Could not stop background work." : message
         } catch {
@@ -297,15 +297,15 @@ extension SessionViewModel {
                 content: content,
                 message: message
             )
-            try? await refreshTail(api: api, sessionId: sessionId, allowFailure: true)
+            try? await askTranscript(api: api, sessionId: sessionId)
             return true
         } catch let LonghouseAPIError.structured(_, _, message) {
             pauseResponseErrorMessage = message.isEmpty ? "Failed to send answer." : message
-            try? await refreshTail(api: api, sessionId: sessionId, allowFailure: true)
+            try? await askTranscript(api: api, sessionId: sessionId)
             return false
         } catch {
             pauseResponseErrorMessage = "Answer failed: \(error.localizedDescription)"
-            try? await refreshTail(api: api, sessionId: sessionId, allowFailure: true)
+            try? await askTranscript(api: api, sessionId: sessionId)
             return false
         }
     }

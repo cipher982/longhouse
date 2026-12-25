@@ -67,13 +67,8 @@ struct SessionViewModelTests {
         #expect(model.isInitialLoading == false)
         #expect(model.detail?.id == "session-1")
         #expect(model.items.map(\.id) == ["event:10"])
-        let firstRequest = await api.workspaceRequest(at: 0)
-        #expect(firstRequest?.id == "session-1")
-        #expect(firstRequest?.limit == 50)
-        #expect(firstRequest?.branchMode == "head")
-        let firstTailRequest = await api.tailRequest(at: 0)
-        #expect(firstTailRequest?.offset == 0)
-        #expect(firstTailRequest?.snapshotEventId == nil)
+        // Neither `start` nor `limit`: the server sizes the opening.
+        #expect(await api.asks() == [TranscriptAsk()])
     }
 
     private func conversationItems(_ range: ClosedRange<Int>) -> [SessionProjectionItem] {
@@ -103,93 +98,6 @@ struct SessionViewModelTests {
         }
     }
 
-    private func tail(
-        from base: SessionWorkspaceResponse,
-        items: [SessionProjectionItem],
-        total: Int,
-        generationId: String = "gen-1",
-        pageAnchor: String? = nil
-    ) -> SessionMobileTailResponse {
-        SessionMobileTailResponse(
-            session: base.session,
-            projection: SessionProjectionResponse(
-                rootSessionId: "session-1",
-                focusSessionId: "session-1",
-                headSessionId: "session-1",
-                pathSessionIds: ["session-1"],
-                items: items,
-                total: total,
-                pageOffset: 0,
-                branchMode: "head",
-                abandonedEvents: 0,
-                generationId: generationId,
-                nextCursor: nil,
-                hasMore: false
-            ),
-            snapshotEventId: items.last?.event?.id,
-            pageAnchor: pageAnchor
-        )
-    }
-
-    private func workspacePage(
-        from base: SessionWorkspaceResponse,
-        items: [SessionProjectionItem],
-        total: Int,
-        pageOffset: Int,
-        nextCursor: String?
-    ) -> SessionWorkspaceResponse {
-        let projection = SessionProjectionResponse(
-            rootSessionId: "session-1",
-            focusSessionId: "session-1",
-            headSessionId: "session-1",
-            pathSessionIds: ["session-1"],
-            items: items,
-            total: total,
-            pageOffset: pageOffset,
-            branchMode: "head",
-            abandonedEvents: 0,
-            generationId: "gen-1",
-            nextCursor: nextCursor,
-            hasMore: nextCursor != nil
-        )
-        return SessionWorkspaceResponse(
-            session: base.session,
-            thread: base.thread,
-            projection: projection,
-            workspaceRevision: base.workspaceRevision
-        )
-    }
-
-
-    @Test
-    func aWakeReadsOnlyNewEventsAndKeepsTheHeldRows() async throws {
-        let base = try makeWorkspace(eventId: 10, content: "seed")
-        let held = tail(from: base, items: conversationItems(1...30), total: 30)
-        let workspace = SessionWorkspaceResponse(
-            session: base.session,
-            thread: base.thread,
-            projection: held.projection,
-            workspaceRevision: base.workspaceRevision
-        )
-        let api = FakeSessionWorkspaceClient(workspaces: [workspace])
-        let appState = AppState()
-        appState.serverURL = "https://example.longhouse.ai"
-        let model = SessionViewModel(apiFactory: { _ in api }, enableRealtime: false, pendingInputStore: Self.isolatedPendingInputStore())
-        await model.start(sessionId: "session-1", appState: appState)
-        #expect(model.items.count == 30)
-
-        // Twenty rows back from the newest is evt-10; the delta re-reads 11...30 and adds 31.
-        await api.enqueueDelta(tail(from: base, items: conversationItems(11...31), total: 31, pageAnchor: "start"))
-        let fullReadsBefore = await api.tailRequestCount()
-        await model.reload(sessionId: "session-1", appState: appState)
-
-        #expect(await api.deltaCursors() == ["cursor-10"])
-        #expect(await api.tailRequestCount() == fullReadsBefore)
-        #expect(model.items.count == 31)
-        #expect(model.items.first?.id == "event:evt-1")
-        #expect(model.items.last?.id == "event:evt-31")
-    }
-
     @Test
     func aFailedBodyReadIsNotRetriedByTheReRenderThatReportsIt() async throws {
         let base = try makeWorkspace(eventId: 10, content: "seed")
@@ -207,7 +115,11 @@ struct SessionViewModelTests {
         let workspace = SessionWorkspaceResponse(
             session: base.session,
             thread: base.thread,
-            projection: tail(from: base, items: items, total: 3).projection,
+            projection: SessionProjectionResponse(
+                rootSessionId: "session-1", focusSessionId: "session-1", headSessionId: "session-1",
+                pathSessionIds: ["session-1"], items: items, total: 3, pageOffset: 0, branchMode: "head",
+                abandonedEvents: 0
+            ),
             workspaceRevision: base.workspaceRevision
         )
         let api = FakeSessionWorkspaceClient(workspaces: [workspace])
@@ -224,35 +136,6 @@ struct SessionViewModelTests {
         // The re-render that shows the failure reopens the row; that must not loop.
         await model.loadToolBodies(cursors: ["cursor-cut"], sessionId: "session-1", appState: appState)
         #expect(await api.bodyRequests().count == 1)
-    }
-
-    /// A rebuild keeps every row's id, and the host reads on from the held
-    /// anchor only where its row kept its place: the delta continues the rows.
-    @Test
-    func aDeltaFromARebuiltGenerationContinuesTheHeldRows() async throws {
-        let base = try makeWorkspace(eventId: 10, content: "seed")
-        let held = tail(from: base, items: conversationItems(1...30), total: 30)
-        let workspace = SessionWorkspaceResponse(
-            session: base.session,
-            thread: base.thread,
-            projection: held.projection,
-            workspaceRevision: base.workspaceRevision
-        )
-        let api = FakeSessionWorkspaceClient(workspaces: [workspace])
-        let appState = AppState()
-        appState.serverURL = "https://example.longhouse.ai"
-        let model = SessionViewModel(apiFactory: { _ in api }, enableRealtime: false, pendingInputStore: Self.isolatedPendingInputStore())
-        await model.start(sessionId: "session-1", appState: appState)
-
-        await api.enqueueDelta(
-            tail(from: base, items: conversationItems(11...31), total: 31, generationId: "gen-2", pageAnchor: "start")
-        )
-        let fullReadsBefore = await api.tailRequestCount()
-        await model.reload(sessionId: "session-1", appState: appState)
-
-        #expect(await api.deltaCursors() == ["cursor-10"])
-        #expect(await api.tailRequestCount() == fullReadsBefore)
-        #expect(model.items.count == 31)
     }
 
     @Test
@@ -299,7 +182,7 @@ struct SessionViewModelTests {
         let api = FakeSessionWorkspaceClient(
             workspaces: [workspace],
         )
-        await api.pauseNextTailResponse(offset: 0)
+        await api.pauseNextTailResponse()
 
         let appState = AppState()
         appState.serverURL = "https://example.longhouse.ai"
@@ -326,14 +209,14 @@ struct SessionViewModelTests {
     func coldStartAttachesRealtimeOnlyOnceBeforeTailJoinCompletes() async throws {
         let workspace = try makeWorkspace(eventId: 10, content: "Load the workspace")
         let api = FakeSessionWorkspaceClient(workspaces: [workspace])
-        await api.pauseNextTailResponse(offset: 0)
+        await api.pauseNextTailResponse()
         let streamStarts = StreamStartCounter()
 
         let appState = AppState()
         appState.serverURL = "https://example.longhouse.ai"
         let model = SessionViewModel(
             apiFactory: { _ in api },
-            streamFactory: { _, _, _, _ in
+            streamFactory: { _, _, _ in
                 SessionWorkspaceStreamSource(
                     start: {
                         await streamStarts.record()
@@ -445,7 +328,7 @@ struct SessionViewModelTests {
             primaryDetails: [oldPrimary.session, newPrimary.session]
         )
         await api.pauseNextDetailResponse()
-        await api.pauseNextTailResponse(offset: 0)
+        await api.pauseNextTailResponse()
 
         let appState = AppState()
         appState.serverURL = "https://example.longhouse.ai"
@@ -457,7 +340,7 @@ struct SessionViewModelTests {
         model.pauseRealtime()
 
         await api.pauseNextDetailResponse()
-        await api.pauseNextTailResponse(offset: 0)
+        await api.pauseNextTailResponse()
         let replacementStart = Task { await model.start(sessionId: "session-1", appState: appState) }
         await waitForDetailRequestCount(api, atLeast: 2)
         await waitForTailRequestCount(api, atLeast: 2)
@@ -487,13 +370,13 @@ struct SessionViewModelTests {
     func cancelledColdTailDoesNotPublishLoadingFailureOrReattachRealtime() async throws {
         let workspace = try makeWorkspace(eventId: 10, content: "Load the workspace")
         let api = FakeSessionWorkspaceClient(workspaces: [workspace])
-        await api.pauseNextTailResponse(offset: 0)
+        await api.pauseNextTailResponse()
 
         let appState = AppState()
         appState.serverURL = "https://example.longhouse.ai"
         let model = SessionViewModel(
             apiFactory: { _ in api },
-            streamFactory: { _, _, _, _ in Self.neverConnectingStreamSource() },
+            streamFactory: { _, _, _ in Self.neverConnectingStreamSource() },
             enableRealtime: true,
             snapshotStore: Self.isolatedSnapshotStore(),
             pendingInputStore: Self.isolatedPendingInputStore()
@@ -570,159 +453,6 @@ struct SessionViewModelTests {
     }
 
 
-    /// The phone slept through more events than one window holds: the read
-    /// pages back to the rows on screen, so a reader keeps their history.
-    @Test
-    func loadOlderPrependsPreviousTailPage() async throws {
-        let tail = try makeWorkspace(eventId: 51, content: "Recent tail", total: 100, pageOffset: 50)
-        let older = try makeWorkspace(eventId: 1, content: "Older page", total: 100, pageOffset: 0)
-        let api = FakeSessionWorkspaceClient(workspaces: [tail, older])
-        let appState = AppState()
-        appState.serverURL = "https://example.longhouse.ai"
-        let model = SessionViewModel(apiFactory: { _ in api }, enableRealtime: false, pendingInputStore: Self.isolatedPendingInputStore())
-
-        await model.start(sessionId: "session-1", appState: appState)
-        await model.loadOlder(sessionId: "session-1", appState: appState)
-
-        #expect(model.items.map(\.id) == ["event:1", "event:51"])
-        let olderRequest = await api.tailRequest(at: 1)
-        #expect(olderRequest?.offset == 50)
-        #expect(olderRequest?.snapshotEventId == "51")
-    }
-
-    @Test
-    func unchangedTailRefreshKeepsOlderPrefetch() async throws {
-        let tail = try makeWorkspace(eventId: 51, content: "Recent tail", total: 100, pageOffset: 50)
-        let older = try makeWorkspace(eventId: 1, content: "Older page", total: 100, pageOffset: 0)
-        let sameTail = try makeWorkspace(eventId: 51, content: "Recent tail", total: 100, pageOffset: 50)
-        let api = FakeSessionWorkspaceClient(workspaces: [tail, older, sameTail])
-        let appState = AppState()
-        appState.serverURL = "https://example.longhouse.ai"
-        let model = SessionViewModel(
-            apiFactory: { _ in api },
-            streamFactory: { _, _, _, _ in Self.neverConnectingStreamSource() },
-            enableRealtime: true,
-            snapshotStore: Self.isolatedSnapshotStore(),
-            pendingInputStore: Self.isolatedPendingInputStore()
-        )
-
-        await model.start(sessionId: "session-1", appState: appState)
-        recordCurrentTranscriptFrame(model)
-        await waitForTailRequestCount(api, atLeast: 2)
-        await model.reload(sessionId: "session-1", appState: appState)
-        try? await Task.sleep(nanoseconds: 50_000_000)
-
-        let offsets = await api.tailRequestOffsets()
-        #expect(offsets == [0, 50, 0])
-        model.stop()
-    }
-
-    @Test
-    func memoryWarningDropsSpeculativePrefetchWithoutClearingTranscriptCache() async throws {
-        let tail = try makeWorkspace(eventId: 51, content: "Recent tail", total: 100, pageOffset: 50)
-        let prefetchedOlder = try makeWorkspace(eventId: 1, content: "Prefetched older page", total: 100, pageOffset: 0)
-        let fetchedAfterWarning = try makeWorkspace(eventId: 2, content: "Fetched after warning", total: 100, pageOffset: 0)
-        let otherSession = try makeWorkspace(eventId: 80, content: "Other cached session")
-        let cacheDirectory = Self.tempCacheDirectory()
-        defer { try? FileManager.default.removeItem(at: cacheDirectory) }
-        let cache = TranscriptSnapshotStore(directory: cacheDirectory)
-        cache.save(
-            serverURL: "https://example.longhouse.ai",
-            sessionId: "other-session",
-            snapshot: TranscriptSnapshot(
-                detail: otherSession.session,
-                events: otherSession.events,
-                loadedProjectionItemCount: otherSession.events.count,
-                totalProjectionItemCount: otherSession.projection.total,
-                tailSnapshotEventId: otherSession.events.compactMap(\.legacyNumericId).max().map(String.init)
-            )
-        )
-        let api = FakeSessionWorkspaceClient(workspaces: [tail, prefetchedOlder, fetchedAfterWarning])
-        await api.pauseNextTailResponse(offset: 50)
-        let appState = AppState()
-        appState.serverURL = "https://example.longhouse.ai"
-        let model = SessionViewModel(
-            apiFactory: { _ in api },
-            streamFactory: { _, _, _, _ in Self.neverConnectingStreamSource() },
-            enableRealtime: true,
-            snapshotStore: cache,
-            pendingInputStore: Self.isolatedPendingInputStore()
-        )
-
-        await model.start(sessionId: "session-1", appState: appState)
-        recordCurrentTranscriptFrame(model)
-        await waitForTailRequestCount(api, atLeast: 2)
-        model.handleMemoryWarning()
-        await api.resumePausedTailResponses()
-        await waitForTailResponseCount(api, atLeast: 2)
-
-        #expect(cache.load(serverURL: "https://example.longhouse.ai", sessionId: "session-1") != nil)
-        #expect(cache.load(serverURL: "https://example.longhouse.ai", sessionId: "other-session") != nil)
-
-        await model.loadOlder(sessionId: "session-1", appState: appState)
-
-        let offsets = await api.tailRequestOffsets()
-        #expect(offsets.count == 3)
-        #expect(offsets.contains(0))
-        #expect(offsets.filter { $0 == 50 }.count == 2)
-        #expect(await api.tailRequest(at: 2)?.offset == 50)
-        #expect(await api.tailRequest(at: 2)?.snapshotEventId == "51")
-        #expect(model.items.map { $0.id } == ["event:2", "event:51"])
-        model.stop()
-    }
-
-    @Test
-    func refreshTailPreservesLoadedOlderPage() async throws {
-        let base = try makeWorkspace(eventId: 100, content: "Recent tail", total: 100, pageOffset: 50)
-        let olderItems = conversationItems(1...50)
-        let heldTailItems = conversationItems(51...100)
-        let refreshedTailItems = conversationItems(52...101)
-        let api = FakeSessionWorkspaceClient(workspaces: [
-            workspacePage(from: base, items: heldTailItems, total: 100, pageOffset: 50, nextCursor: "older-50"),
-            workspacePage(from: base, items: olderItems, total: 100, pageOffset: 0, nextCursor: nil),
-            workspacePage(from: base, items: refreshedTailItems, total: 101, pageOffset: 51, nextCursor: "older-51")
-        ])
-        let appState = AppState()
-        appState.serverURL = "https://example.longhouse.ai"
-        let model = SessionViewModel(apiFactory: { _ in api }, enableRealtime: false, pendingInputStore: Self.isolatedPendingInputStore())
-
-        await model.start(sessionId: "session-1", appState: appState)
-        await model.loadOlder(sessionId: "session-1", appState: appState)
-        await model.reload(sessionId: "session-1", appState: appState)
-
-        let expectedIds = conversationItems(1...101).map(\.id)
-        #expect(model.items.map(\.id) == expectedIds)
-        let refreshRequest = await api.tailRequest(at: 2)
-        #expect(refreshRequest?.offset == 0)
-        #expect(refreshRequest?.snapshotEventId == nil)
-    }
-
-    /// A full tail refresh joins the rows already held, so older paging goes on
-    /// from the top of them. Resetting the cursor to just before the tail made
-    /// paging re-read everything loaded (the phone sat at 181 of 526 events).
-    @Test
-    func olderPagingContinuesFromHeldHistoryAfterFullTailRefresh() async throws {
-        let base = try makeWorkspace(eventId: 150, content: "Recent tail", total: 150, pageOffset: 100)
-        let api = FakeSessionWorkspaceClient(workspaces: [
-            workspacePage(from: base, items: conversationItems(101...150), total: 150, pageOffset: 100, nextCursor: "c100"),
-            workspacePage(from: base, items: conversationItems(51...100), total: 150, pageOffset: 50, nextCursor: "c50"),
-            workspacePage(from: base, items: conversationItems(102...151), total: 151, pageOffset: 101, nextCursor: "c101"),
-            workspacePage(from: base, items: conversationItems(1...50), total: 151, pageOffset: 0, nextCursor: nil)
-        ])
-        let appState = AppState()
-        appState.serverURL = "https://example.longhouse.ai"
-        let model = SessionViewModel(apiFactory: { _ in api }, enableRealtime: false, pendingInputStore: Self.isolatedPendingInputStore())
-
-        await model.start(sessionId: "session-1", appState: appState)
-        await model.loadOlder(sessionId: "session-1", appState: appState)
-        await model.reload(sessionId: "session-1", appState: appState)
-        await model.loadOlder(sessionId: "session-1", appState: appState)
-
-        #expect(await api.tailRequest(at: 3)?.cursor == "c50")
-        let expectedIds = conversationItems(1...151).map(\.id)
-        #expect(model.items.map(\.id) == expectedIds)
-    }
-
     @Test
     func startRestoresCachedTailThenRefreshesInBackground() async throws {
         let cached = try makeWorkspace(eventId: 20, content: "Cached tail")
@@ -733,13 +463,7 @@ struct SessionViewModelTests {
         cache.save(
             serverURL: "https://example.longhouse.ai",
             sessionId: "session-1",
-            snapshot: TranscriptSnapshot(
-                detail: cached.session,
-                events: cached.events,
-                loadedProjectionItemCount: cached.events.count,
-                totalProjectionItemCount: cached.projection.total,
-                tailSnapshotEventId: cached.events.compactMap(\.legacyNumericId).max().map(String.init)
-            )
+            snapshot: TranscriptSnapshot(cached)
         )
         let api = FakeSessionWorkspaceClient(workspaces: [fresh])
         let appState = AppState()
@@ -756,6 +480,36 @@ struct SessionViewModelTests {
         #expect(await api.workspaceRequestCount() == 1)
     }
 
+    /// Saved rows are not proof the reader has seen a result: the unread
+    /// boundary moves only with rows the server just answered with.
+    @Test
+    func savedRowsDoNotMoveTheUnreadBoundary() async throws {
+        let resultAt = "2026-05-02T20:00:00Z"
+        let workspace = try makeWorkspace(eventId: 20, content: "The result", lastResultAt: resultAt)
+        let cacheDirectory = Self.tempCacheDirectory()
+        defer { try? FileManager.default.removeItem(at: cacheDirectory) }
+        let cache = TranscriptSnapshotStore(directory: cacheDirectory)
+        cache.save(serverURL: "https://example.longhouse.ai", sessionId: "session-1", snapshot: TranscriptSnapshot(workspace))
+        let api = FakeSessionWorkspaceClient(workspaces: [workspace])
+        await api.pauseNextTailResponse()
+        let appState = AppState()
+        appState.serverURL = "https://example.longhouse.ai"
+        let model = SessionViewModel(apiFactory: { _ in api }, enableRealtime: false, snapshotStore: cache, pendingInputStore: Self.isolatedPendingInputStore())
+
+        await model.start(sessionId: "session-1", appState: appState)
+        recordCurrentTranscriptFrame(model)
+        #expect(model.items.map(\.id) == ["event:20"])
+        #expect(model.isTranscriptFrameReady)
+        #expect(model.renderedTranscriptReadThrough == nil)
+
+        await waitForCount("paused ask", atLeast: 1) { await api.pausedTailResponseCount() }
+        await api.resumePausedTailResponses()
+        await waitForCondition("the server's answer") { model.transcriptReadThrough == resultAt }
+        recordCurrentTranscriptFrame(model)
+        #expect(model.renderedTranscriptReadThrough == resultAt)
+        model.stop()
+    }
+
     @Test
     func startRestoresCachedProjectionActionBeforeRefresh() async throws {
         let cached = try makeWorkspace(eventId: 20, content: "Message after interrupt")
@@ -767,17 +521,10 @@ struct SessionViewModelTests {
         cache.save(
             serverURL: "https://example.longhouse.ai",
             sessionId: "session-1",
-            snapshot: TranscriptSnapshot(
-                detail: cached.session,
-                events: cached.events,
-                projectionItems: projectionItems,
-                loadedProjectionItemCount: projectionItems.count,
-                totalProjectionItemCount: projectionItems.count,
-                tailSnapshotEventId: cached.events.compactMap(\.legacyNumericId).max().map(String.init)
-            )
+            snapshot: TranscriptSnapshot(detail: cached.session, window: .holding(projectionItems))
         )
         let api = FakeSessionWorkspaceClient(workspaces: [fresh])
-        await api.pauseNextTailResponse(offset: 0)
+        await api.pauseNextTailResponse()
         let appState = AppState()
         appState.serverURL = "https://example.longhouse.ai"
         let model = SessionViewModel(apiFactory: { _ in api }, enableRealtime: false, snapshotStore: cache, pendingInputStore: Self.isolatedPendingInputStore())
@@ -867,16 +614,10 @@ struct SessionViewModelTests {
         cache.save(
             serverURL: "https://example.longhouse.ai",
             sessionId: "session-1",
-            snapshot: TranscriptSnapshot(
-                detail: cached.session,
-                events: cached.events,
-                loadedProjectionItemCount: cached.events.count,
-                totalProjectionItemCount: cached.projection.total,
-                tailSnapshotEventId: cached.events.compactMap(\.legacyNumericId).max().map(String.init)
-            )
+            snapshot: TranscriptSnapshot(cached)
         )
         let api = FakeSessionWorkspaceClient(workspaces: [fresh])
-        await api.pauseNextTailResponse(offset: 0)
+        await api.pauseNextTailResponse()
         let appState = AppState()
         appState.serverURL = "https://example.longhouse.ai"
         let model = SessionViewModel(apiFactory: { _ in api }, enableRealtime: false, snapshotStore: cache, pendingInputStore: Self.isolatedPendingInputStore())
@@ -907,51 +648,6 @@ struct SessionViewModelTests {
     }
 
     @Test
-    func cachePreservesLoadedOlderPagesAcrossViewModels() async throws {
-        let base = try makeWorkspace(eventId: 100, content: "Recent tail", total: 100, pageOffset: 50)
-        let olderItems = conversationItems(1...50)
-        let heldTailItems = conversationItems(51...100)
-        let freshTailItems = conversationItems(52...101)
-        let cacheDirectory = Self.tempCacheDirectory()
-        defer { try? FileManager.default.removeItem(at: cacheDirectory) }
-        let cache = TranscriptSnapshotStore(directory: cacheDirectory)
-        let appState = AppState()
-        appState.serverURL = "https://example.longhouse.ai"
-
-        let firstAPI = FakeSessionWorkspaceClient(workspaces: [
-            workspacePage(from: base, items: heldTailItems, total: 100, pageOffset: 50, nextCursor: "older-50"),
-            workspacePage(from: base, items: olderItems, total: 100, pageOffset: 0, nextCursor: nil)
-        ])
-        let firstModel = SessionViewModel(apiFactory: { _ in firstAPI }, enableRealtime: false, snapshotStore: cache, pendingInputStore: Self.isolatedPendingInputStore())
-        await firstModel.start(sessionId: "session-1", appState: appState)
-        await firstModel.loadOlder(sessionId: "session-1", appState: appState)
-
-        let secondAPI = FakeSessionWorkspaceClient(workspaces: [
-            workspacePage(from: base, items: freshTailItems, total: 101, pageOffset: 51, nextCursor: "older-51")
-        ])
-        await secondAPI.pauseNextTailResponse(offset: 0)
-        let secondModel = SessionViewModel(apiFactory: { _ in secondAPI }, enableRealtime: false, snapshotStore: cache, pendingInputStore: Self.isolatedPendingInputStore())
-        await secondModel.start(sessionId: "session-1", appState: appState)
-        let cachedItemIds = conversationItems(1...100).map(\.id)
-        await waitForCondition("cached history frame", sourceLocation: #_sourceLocation) {
-            secondModel.items.map(\.id) == cachedItemIds
-        }
-        recordCurrentTranscriptFrame(secondModel)
-        // The cached frame paints without waiting on the network, so the tail
-        // request may not have reached its pause yet; resuming earlier would
-        // release nothing and leave it paused.
-        await waitForCount("tail paused behind the cached frame", atLeast: 1) {
-            await secondAPI.pausedTailResponseCount()
-        }
-        await secondAPI.resumePausedTailResponses()
-        let refreshedItemIds = conversationItems(1...101).map(\.id)
-        await waitForCondition("preserved cached history reconcile", sourceLocation: #_sourceLocation) {
-            secondModel.items.map(\.id) == refreshedItemIds
-        }
-        #expect(await secondAPI.workspaceRequestCount() == 1)
-    }
-
-    @Test
     func coldTailFailureKeepsComposerGateClosedUntilRetrySucceeds() async throws {
         let workspace = try makeWorkspace(eventId: 10, content: "Cold-load transcript")
         let api = FakeSessionWorkspaceClient(workspaces: [workspace])
@@ -971,7 +667,7 @@ struct SessionViewModelTests {
         #expect(model.errorMessage != nil)
 
         await api.allowFutureWorkspaceLoads()
-        await api.pauseNextTailResponse(offset: 0)
+        await api.pauseNextTailResponse()
         let failedTailCount = await api.tailRequestCount()
         let retry = Task {
             await model.reload(sessionId: "session-1", appState: appState)
@@ -2779,38 +2475,6 @@ struct SessionViewModelTests {
     }
 
     @Test
-    func shortViewportFillLoadsOnePageAndStopsWhenAPageAddsNothing() async throws {
-        // WebKit reports the document shorter than its viewport; the owner
-        // asks for history. One page per ask; a page that adds nothing stalls
-        // the fill at that loaded count instead of re-asking every render.
-        let tail = try makeWorkspace(eventId: 51, content: "Recent tail", total: 100, pageOffset: 50)
-        let older = try makeWorkspace(eventId: 1, content: "Older page", total: 100, pageOffset: 0)
-        let sameOlder = try makeWorkspace(eventId: 1, content: "Older page", total: 100, pageOffset: 0)
-        let api = FakeSessionWorkspaceClient(workspaces: [tail, older, sameOlder, sameOlder])
-        let appState = AppState()
-        appState.serverURL = "https://example.longhouse.ai"
-        let model = SessionViewModel(apiFactory: { _ in api }, enableRealtime: false, pendingInputStore: Self.isolatedPendingInputStore())
-
-        await model.start(sessionId: "session-1", appState: appState)
-        #expect(model.isTranscriptFrameReady == false)
-        await model.fillHistoryForShortViewport(sessionId: "session-1", appState: appState)
-        #expect(model.items.map(\.id) == ["event:51"])
-
-        recordCurrentTranscriptFrame(model)
-        #expect(model.isTranscriptFrameReady == true)
-        await waitForTailRequestCount(api, atLeast: 2)
-        #expect(model.items.map(\.id) == ["event:1", "event:51"])
-        let afterFirstFill = await api.tailRequestCount()
-
-        // The next page is a duplicate: nothing added, so the fill stalls.
-        await model.fillHistoryForShortViewport(sessionId: "session-1", appState: appState)
-        #expect(await api.tailRequestCount() == afterFirstFill + 1)
-        await model.fillHistoryForShortViewport(sessionId: "session-1", appState: appState)
-        #expect(await api.tailRequestCount() == afterFirstFill + 1)
-        #expect(model.items.map(\.id) == ["event:1", "event:51"])
-    }
-
-    @Test
     func failedTranscriptFrameStopsRestoringAndSurfacesRetryableError() async throws {
         let workspace = try makeWorkspace(eventId: 1, content: "Visible content")
         let api = FakeSessionWorkspaceClient(workspaces: [workspace])
@@ -3081,9 +2745,9 @@ struct SessionViewModelTests {
         await model.start(sessionId: "session-1", appState: appState)
         let sent = await model.sendResult(text: "continue", sessionId: "session-1", appState: appState)
         await waitForWorkspaceRequestCount(api, atLeast: 2)
-        // Reload joins an in-flight refresh; wait for the send's refresh to finish.
+        // Wait for the ask the send made.
         await waitForCondition("post-send tail refresh completion") {
-            !model.hasTailRefreshInFlightForTesting
+            !model.hasPendingAsk
         }
 
         #expect(sent.isSuccessfulHandoff)
@@ -3229,7 +2893,7 @@ struct SessionViewModelTests {
     }
 
     @Test
-    func overlappingTailRefreshesShareOneRequest() async throws {
+    func asksMadeWhileOneRunsShareTheNextOne() async throws {
         let workspace = try makeWorkspace(eventId: 10, content: "Current tail")
         let api = FakeSessionWorkspaceClient(workspaces: [workspace])
         let appState = AppState()
@@ -3238,18 +2902,19 @@ struct SessionViewModelTests {
 
         await model.start(sessionId: "session-1", appState: appState)
         let baseline = await api.tailRequestCount()
-        await api.pauseNextTailResponse(offset: 0)
+        await api.pauseNextTailResponse()
 
-        let first = Task { await model.reload(sessionId: "session-1", appState: appState) }
+        let running = Task { await model.reload(sessionId: "session-1", appState: appState) }
         await waitForWorkspaceRequestCount(api, atLeast: baseline + 1)
-        let second = Task { await model.reload(sessionId: "session-1", appState: appState) }
+        // The running one may have read the session before these were wanted.
+        let waiting = (0..<3).map { _ in Task { await model.reload(sessionId: "session-1", appState: appState) } }
         try? await Task.sleep(nanoseconds: 50_000_000)
+        #expect(await api.tailRequestCount() == baseline + 1)
 
-        #expect(await api.tailRequestCount() == baseline + 1)
         await api.resumePausedTailResponses()
-        await first.value
-        await second.value
-        #expect(await api.tailRequestCount() == baseline + 1)
+        await running.value
+        for task in waiting { await task.value }
+        #expect(await api.tailRequestCount() == baseline + 2)
     }
 
     @Test
@@ -3734,13 +3399,11 @@ private actor FakeSessionWorkspaceClient: SessionWorkspaceClient {
     private var pausedDetailContinuations: [CheckedContinuation<Void, Never>] = []
     private var pausedDetailResponseErrors: [Error?] = []
     private var detailRequests: [String] = []
-    private var workspaceRequests: [(id: String, limit: Int, branchMode: String)] = []
-    private var tailRequests: [(id: String, limit: Int, offset: Int, branchMode: String, snapshotEventId: String?, cursor: String?)] = []
+    private var workspaceRequests: [String] = []
+    private var askedFor: [TranscriptAsk] = []
     private var tailResponses = 0
-    private var deltaResponses: [SessionMobileTailResponse?] = []
     private var eventBodyRequests: [[String]] = []
-    private var deltaRequestCursors: [String] = []
-    private var pausedTailResponseCounts: [Int: Int] = [:]
+    private var tailResponsesToPause = 0
     private var pausedTailContinuations: [CheckedContinuation<Void, Never>] = []
     private var sentInputs: [String] = []
     private var sentClientRequestIds: [String] = []
@@ -3832,55 +3495,29 @@ private actor FakeSessionWorkspaceClient: SessionWorkspaceClient {
     }
 
     func sessionWorkspace(id: String, limit: Int, branchMode: String) async throws -> SessionWorkspaceResponse {
-        workspaceRequests.append((id: id, limit: limit, branchMode: branchMode))
+        workspaceRequests.append(id)
         return try nextWorkspace()
     }
 
-    func sessionMobileTail(
-        id: String,
-        limit: Int,
-        offset: Int,
-        branchMode: String,
-        snapshotEventId: String?,
-        cursor: String?
-    ) async throws -> SessionMobileTailResponse {
-        workspaceRequests.append((id: id, limit: limit, branchMode: branchMode))
-        tailRequests.append((id: id, limit: limit, offset: offset, branchMode: branchMode, snapshotEventId: snapshotEventId, cursor: cursor))
-        if let pausedCount = pausedTailResponseCounts[offset], pausedCount > 0 {
-            if pausedCount == 1 {
-                pausedTailResponseCounts[offset] = nil
-            } else {
-                pausedTailResponseCounts[offset] = pausedCount - 1
-            }
+    func sessionTranscript(id: String, ask: TranscriptAsk, speculative: Bool) async throws -> TranscriptAnswer {
+        workspaceRequests.append(id)
+        askedFor.append(ask)
+        if tailResponsesToPause > 0 {
+            tailResponsesToPause -= 1
             await withCheckedContinuation { continuation in
                 pausedTailContinuations.append(continuation)
             }
         }
         let workspace = try nextWorkspace()
         tailResponses += 1
-        return SessionMobileTailResponse(
-            session: workspace.session,
-            projection: workspace.projection,
-            snapshotEventId: workspace.events.compactMap(\.legacyNumericId).max().map(String.init)
-        )
+        return .serving(workspace, to: ask)
     }
-
-    func enqueueDelta(_ response: SessionMobileTailResponse?) {
-        deltaResponses.append(response)
-    }
-
-    func deltaCursors() -> [String] { deltaRequestCursors }
 
     func bodyRequests() -> [[String]] { eventBodyRequests }
 
     func sessionEventBodies(id: String, cursors: [String]) async throws -> SessionEventBodiesResponse {
         eventBodyRequests.append(cursors)
         throw URLError(.cannotConnectToHost)
-    }
-
-    func sessionMobileTailDelta(id: String, afterCursor: String, limit: Int) async throws -> SessionMobileTailResponse? {
-        deltaRequestCursors.append(afterCursor)
-        return deltaResponses.isEmpty ? nil : deltaResponses.removeFirst()
     }
 
     private func nextWorkspace() throws -> SessionWorkspaceResponse {
@@ -4067,8 +3704,8 @@ private actor FakeSessionWorkspaceClient: SessionWorkspaceClient {
         detailFailures
     }
 
-    func pauseNextTailResponse(offset: Int) {
-        pausedTailResponseCounts[offset, default: 0] += 1
+    func pauseNextTailResponse() {
+        tailResponsesToPause += 1
     }
 
     func pausedTailResponseCount() -> Int {
@@ -4094,22 +3731,10 @@ private actor FakeSessionWorkspaceClient: SessionWorkspaceClient {
         workspaceRequests.count
     }
 
-    func workspaceRequest(at index: Int) -> (id: String, limit: Int, branchMode: String)? {
-        guard workspaceRequests.indices.contains(index) else { return nil }
-        return workspaceRequests[index]
-    }
-
-    func tailRequest(at index: Int) -> (id: String, limit: Int, offset: Int, branchMode: String, snapshotEventId: String?, cursor: String?)? {
-        guard tailRequests.indices.contains(index) else { return nil }
-        return tailRequests[index]
-    }
+    func asks() -> [TranscriptAsk] { askedFor }
 
     func tailRequestCount() -> Int {
-        tailRequests.count
-    }
-
-    func tailRequestOffsets() -> [Int] {
-        tailRequests.map(\.offset)
+        askedFor.count
     }
 
     func tailResponseCount() -> Int {

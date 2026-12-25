@@ -40,23 +40,11 @@ final class SessionViewModel: ObservableObject {
     /// `WebTranscriptView` tells "the parent changed" from "the transcript
     /// changed". Keep it on every stored property the payload reads.
     private(set) var transcriptRevision: UInt64 = 0
-    /// Only inputs consumed by the projection invalidate an in-flight tail
-    /// build. Worker metadata and renderer errors affect WebKit payloads, but
-    /// cannot make a detached timeline build stale.
-    private(set) var timelineBuildRevision: UInt64 = 0
-    /// Version of the durable projection inputs, independent of `items`.
-    /// Detached builders must not publish rows from before a tail/history
-    /// commit that happened while they were suspended.
-    private(set) var transcriptInputRevision: UInt64 = 0
-
-    /// The served projection (with the live preview folded in) the transcript
-    /// document presents. Grouping into rows happens in the document, in the
+    /// What the transcript document presents: the window's rows, with the live
+    /// preview after them. Grouping into rows happens in the document, in the
     /// shared TypeScript model, not here.
     @Published var items: [SessionProjectionItem] = [] {
-        didSet {
-            transcriptRevision &+= 1
-            timelineBuildRevision &+= 1
-        }
+        didSet { transcriptRevision &+= 1 }
     }
     /// Workers this session spawned, attached to the tool rows that spawned them.
     @Published var subagents: [SessionSubagent] = [] {
@@ -81,7 +69,6 @@ final class SessionViewModel: ObservableObject {
         )
         if roster.transcriptChildren != next.transcriptChildren {
             transcriptRevision &+= 1
-            pendingRealtimePreviewBuild?.subagents = next.transcriptChildren
         }
         roster = next
     }
@@ -105,7 +92,7 @@ final class SessionViewModel: ObservableObject {
         }
     }
 
-    /// Full tool bodies loaded for rows a lite page sent as previews.
+    /// Full tool bodies loaded for rows the server sent as previews.
     @Published private(set) var liteBodies = LiteBodyState() { didSet { transcriptRevision &+= 1 } }
     /// Blocking load error: only set when there is genuinely nothing to show
     /// (no cache, never loaded). Drives the full-screen error overlay.
@@ -181,12 +168,7 @@ final class SessionViewModel: ObservableObject {
     private var sendsInFlight: Set<String> = []
 
     var pollTask: Task<Void, Never>?
-    var prefetchTask: Task<Void, Never>?
-    var realtimeRefreshRetryTask: Task<Void, Never>?
     private var primaryDetailTask: Task<Void, Never>?
-    var stateDeltaFallbackTask: Task<Void, Never>?
-    var pendingProjection: (sequence: Int, revision: Int, delta: SessionWorkspaceStream.ProjectionDelta?)?
-    var projectionFallbackTask: Task<Void, Never>?
     /// A native-chrome wake that arrives while the primary request is in
     /// flight gets one coalesced follow-up instead of being lost.
     private var primaryDetailRefreshPending = false
@@ -196,10 +178,7 @@ final class SessionViewModel: ObservableObject {
     private var subagentsRequestToken = 0
     var routeLoadGeneration = 0
     var realtimePaused = false
-    var tailRefreshTask: Task<Void, Error>?
-    var activeTailRefreshToken: Int?
-    var nextTailRefreshToken = 0
-    var realtimeRefreshFailureCount = 0
+    var askLane = TranscriptAskLane()
     var stream: SessionWorkspaceStreamSource?
     var streamTask: Task<Void, Never>?
     var streamConnected: Bool = false
@@ -210,11 +189,8 @@ final class SessionViewModel: ObservableObject {
     /// Guards against an auth-refresh→reconnect→401 loop: we attempt at most
     /// one refresh per stream session, reset once a connection succeeds.
     var hasRealtimeStreamTaskForTesting: Bool { streamTask != nil }
-    /// True while a durable tail refresh is in flight. The realtime wake loop
-    /// reads this as "a refresh is still running" and re-arms on it, so a
-    /// refresh that has finished must never leave this true: the loop would
-    /// join a completed task, never suspend, and pin the main actor forever.
-    var hasTailRefreshInFlightForTesting: Bool { tailRefreshTask != nil }
+    /// True while an ask runs or waits to run.
+    var hasPendingAsk: Bool { askLane.running != nil || askLane.waiting != nil }
     var pendingRealtimeTelemetry: PendingRealtimeTelemetry?
     var activeSessionId: String?
     var activeServerURL: String?
@@ -222,87 +198,41 @@ final class SessionViewModel: ObservableObject {
     /// rotation or tenant switch must not reuse the previous route's
     /// submitted rows or receipt reconciliation.
     private var activeAuthGeneration: String?
-    var lastWorkspaceEvents: [SessionEvent] = []
+    /// The transcript rows this screen holds, as the server last answered.
+    var window = TranscriptWindow()
+    /// Counts the times the window became another one without an answer (a
+    /// route change, a disk copy). An answer to an ask from before is not for
+    /// this window.
+    var windowReplacements = 0
     /// Row ids of the last WebKit render, so a beacon times only rows a render added.
     var beaconRenderedEventIds: Set<String> = []
-    var lastWorkspaceProjectionItems: [SessionProjectionItem] = []
-    /// The head session of the last full tail read: a delta continues the held
-    /// pages only from the same one. Render generations do not matter: rows
-    /// keep their ids through a rebuild.
-    var heldTailHeadSessionId: String?
-    var lastFullTailReadAt: Date?
-    var loadedProjectionItemCount = 0
-    var totalProjectionItemCount = 0
-    var tailHasMore: Bool?
-    /// Older transcript rows exist that this view has not loaded.
-    var hasOlderHistory: Bool {
-        if let tailHasMore {
-            return tailHasMore && tailNextCursor != nil
-        }
-        return loadedProjectionItemCount < totalProjectionItemCount
-    }
-    var tailSnapshotEventId: String?
-    var tailNextCursor: String?
-    var prefetchedOlderTail: SessionMobileTailResponse?
-    /// The cursor the stored older page was fetched with. Prefetch identity is
-    /// the cursor, not an offset: offsets are ignored by storage-v2 paging.
-    var prefetchedOlderCursor: String?
-    var prefetchedOlderSnapshotEventId: String?
-    var prefetchInFlightCursor: String?
-    var prefetchInFlightSnapshotEventId: String?
-    var prefetchInFlightToken: Int?
-    var nextPrefetchToken = 0
-    var isLoadingOlder = false
-    var realtimeRefreshTask: Task<Void, Never>?
-    var realtimeRefreshRequestToken = 0
-    var realtimeRefreshPending = false
-    /// Wakes gathered for the next pass of the realtime loop. Only the
-    /// stream's initial snapshot frame carries a watermark here; any other
-    /// wake demands the conservative follow-up.
-    var realtimeWakeSnapshotEventId: Int?
-    var realtimeWakeNeedsFollowUp = false
-    /// The newest durable event any tail response has shown, whether or not
-    /// it was applied: what a joined refresh actually observed.
-    var tailObservedEventId: Int?
-    var historyFillStalledAtLoadedCount: Int?
+    /// Older rows are on their way.
+    var isLoadingOlder: Bool { askLane.runningWants.extend + askLane.wants.extend > 0 }
+    var historyFillStalledAtRowCount: Int?
     /// WebKit can measure a short document in the same callback that reports
     /// its first frame. Remember that request until MainActor records the frame.
     var historyFillPendingFirstFrame = false
     var readJourney: ClientJourney?
-    var receivedTail = false
+    /// The server has answered this route's first ask.
+    var hasAnswer = false
     var openWaterfall: SessionOpenWaterfall?
-    /// Preview updates can arrive faster than the projection can be assembled
-    /// native rows. Keep one detached build in flight and replace only its
-    /// pending input; cancellation of a wrapper cannot interrupt a detached
-    /// synchronous build.
-    struct RealtimePreviewBuildRequest {
-        let buildInput: [SessionProjectionItem]
-        var subagents: [SessionSubagent]
-        let preview: SessionTranscriptPreview?
-        let transcriptReadThrough: String?
-        var buildRevision: UInt64
-        let sourceRevision: UInt64
-        let routeGeneration: Int
-        let sessionId: String
-    }
-    var realtimePreviewBuildTask: Task<Void, Never>?
-    var pendingRealtimePreviewBuild: RealtimePreviewBuildRequest?
+    /// Publishes the newest live preview; one waits at most.
+    var previewPublishTask: Task<Void, Never>?
     var pendingTranscriptReadThrough: String?
     /// Receipts from a previous session must never make a replacement route
     /// look ready, even if its retry nonce happens to match.
     var transcriptRevisionFloor: UInt64 = 0
-    /// Cache rows are an instant paint, not proof that the current network
-    /// projection has been reconciled. The first accepted tail must publish
-    /// even when the server fingerprint and preview happen to match the cache.
+    /// False while the rows on screen are a disk copy no answer has confirmed.
     var transcriptRowsReconciled = false
-    var transcriptRowsPublishedPreview: SessionTranscriptPreview?
-    var detailWasLoadedFromTail = false
+    /// The live preview `items` was last published with.
+    var publishedPreview: SessionTranscriptPreview?
+    var detailWasLoadedFromAnswer = false
     var detailWasLoadedFromPrimary = false
-    /// True once the fresh tail's rows are published, not just its facts, and
+    /// True once an answer's rows are published, not just its facts, and
     /// never from disk cache alone: opening places the reader by those rows.
     var hasFreshSessionFacts: Bool { detail != nil && transcriptRowsReconciled }
     let apiFactory: (String) -> SessionWorkspaceClient?
-    let streamFactory: (URL, String, Int?, String?) -> SessionWorkspaceStreamSource
+    let streamFactory: (URL, String, Int?) -> SessionWorkspaceStreamSource
     let enableRealtime: Bool
     /// Warm reopen and cold relaunch both come from here; the store owns which
     /// tier answers.
@@ -310,16 +240,9 @@ final class SessionViewModel: ObservableObject {
     /// Unresolved payloads and receipt-only summaries survive process death;
     /// the summary is removed only when its exact transcript echo is linked.
     let pendingInputStore: PendingInputStore
-    let realtimeRefreshRetryDelaysNanoseconds: [UInt64]
+    let askMinGap: Duration
+    let askRetryBase: Duration
     var lastPubsubSeq: Int?
-    var lastWorkspaceRevisionFingerprint: String?
-    /// The receipts fingerprint the held input rows were read at (`inputs_sig`).
-    var heldInputsSig: String?
-    let initialTailLimit = 50
-    /// The server's largest page. Lite pages carry tool bodies as previews, and
-    /// a tool-heavy session stacks hundreds of events into a few rows, so
-    /// larger pages mean fewer walls on the way back through history.
-    let olderPageLimit = 200
     /// The server deduplicates a branch on its request id, so the id has to
     /// survive a retry of the same text: after a dropped response the first
     /// attempt may have succeeded, and a fresh id would start a second branch.
@@ -332,30 +255,26 @@ final class SessionViewModel: ObservableObject {
 
     init(
         apiFactory: @escaping (String) -> SessionWorkspaceClient? = { LonghouseAPI(host: $0) },
-        streamFactory: @escaping (URL, String, Int?, String?) -> SessionWorkspaceStreamSource = { baseURL, sessionId, sinceSeq, fingerprint in
+        streamFactory: @escaping (URL, String, Int?) -> SessionWorkspaceStreamSource = { baseURL, sessionId, sinceSeq in
             SessionWorkspaceStreamSource.live(
                 baseURL: baseURL,
                 sessionId: sessionId,
-                sinceSeq: sinceSeq,
-                knownWorkspaceFingerprint: fingerprint
+                sinceSeq: sinceSeq
             )
         },
         enableRealtime: Bool = true,
         snapshotStore: TranscriptSnapshotStore? = nil,
         pendingInputStore: PendingInputStore = .shared,
-        realtimeRefreshRetryDelaysNanoseconds: [UInt64] = [
-            1_000_000_000,
-            2_000_000_000,
-            5_000_000_000,
-            10_000_000_000,
-        ]
+        askMinGap: Duration = TranscriptAskLane.minGap,
+        askRetryBase: Duration = TranscriptAskLane.retryBase
     ) {
         self.apiFactory = apiFactory
         self.streamFactory = streamFactory
         self.enableRealtime = enableRealtime
         self.snapshotStore = snapshotStore ?? (enableRealtime ? .shared : nil)
         self.pendingInputStore = pendingInputStore
-        self.realtimeRefreshRetryDelaysNanoseconds = realtimeRefreshRetryDelaysNanoseconds
+        self.askMinGap = askMinGap
+        self.askRetryBase = askRetryBase
     }
 
     func start(sessionId: String, appState: AppState) async {
@@ -370,10 +289,10 @@ final class SessionViewModel: ObservableObject {
         realtimePaused = false
         let startGeneration = routeLoadGeneration
         if !sessionChanged,
-           tailRefreshTask != nil || primaryDetailTask != nil {
+           hasPendingAsk || primaryDetailTask != nil {
             // Scene activation can race the route task. The first opener
-            // already owns cache/tail work; joining it here would read disk
-            // again and wait on a second reload before the UI can settle.
+            // already owns the disk read and the ask; joining it here would
+            // read disk again and ask twice before the UI can settle.
             if enableRealtime, hasLoadedTranscript {
                 if streamTask == nil {
                     startStream(sessionId: sessionId, appState: appState)
@@ -384,13 +303,10 @@ final class SessionViewModel: ObservableObject {
             }
             return
         }
-        var restoredFromCache = false
-        var shouldRefreshCachedTail = false
-        var initialTailTask: Task<Void, Never>?
         if sessionChanged {
             readJourney?.finish(.cancel)
             readJourney = ClientJourney(.read, host: appState.serverURL)
-            receivedTail = false
+            hasAnswer = false
             openWaterfall = SessionOpenWaterfall(sessionId: sessionId)
             if let api = apiFactory(appState.serverURL) {
                 ClientDiagnosticsReporter.shared.sink = { payload in await api.postClientDiagnostics(payload) }
@@ -412,7 +328,7 @@ final class SessionViewModel: ObservableObject {
             isStoppingConsoleWork = false
             stopErrorMessage = nil
             detail = nil
-            detailWasLoadedFromTail = false
+            detailWasLoadedFromAnswer = false
             detailWasLoadedFromPrimary = false
 
             items = []
@@ -421,7 +337,7 @@ final class SessionViewModel: ObservableObject {
             childReferences = []
             liteBodies = LiteBodyState()
             liteBodyGeneration &+= 1
-            transcriptRowsPublishedPreview = nil
+            publishedPreview = nil
             submittedInputs = []
             let pendingAuthGeneration = SharedAuthStore.authGeneration(for: normalizedServerURL)
             let restoredPendingInputs = pendingInputStore.load(
@@ -440,139 +356,30 @@ final class SessionViewModel: ObservableObject {
                     )
                 }
             }
-            loadedProjectionItemCount = 0
-            totalProjectionItemCount = 0
-            historyFillStalledAtLoadedCount = nil
-            transcriptInputRevision &+= 1
+            historyFillStalledAtRowCount = nil
             historyFillPendingFirstFrame = false
             transcriptDiagnostics = nil
             pendingRealtimeTelemetry = nil
-            lastWorkspaceEvents = []
             beaconRenderedEventIds = []
-            lastWorkspaceProjectionItems = []
-            heldTailHeadSessionId = nil
-            lastFullTailReadAt = nil
-            realtimeRefreshTask?.cancel()
-            realtimeRefreshTask = nil
-            realtimeRefreshPending = false
-            realtimePreviewBuildTask?.cancel()
-            pendingRealtimePreviewBuild = nil
-            tailSnapshotEventId = nil
-            tailNextCursor = nil
-            tailHasMore = nil
-            prefetchedOlderTail = nil
-            prefetchedOlderCursor = nil
-            prefetchedOlderSnapshotEventId = nil
-            prefetchInFlightCursor = nil
-            prefetchInFlightSnapshotEventId = nil
-            prefetchInFlightToken = nil
-            prefetchTask?.cancel()
-            prefetchTask = nil
-            realtimeRefreshRetryTask?.cancel()
-            realtimeRefreshRetryTask = nil
-            tailRefreshTask?.cancel()
-            tailRefreshTask = nil
-            activeTailRefreshToken = nil
+            window = TranscriptWindow()
+            windowReplacements += 1
+            askLane.cancel()
+            previewPublishTask?.cancel()
+            previewPublishTask = nil
             cancelPrimaryDetailLoad()
             subagentsTask?.cancel()
             subagentsTask = nil
             lastPubsubSeq = nil
-            lastWorkspaceRevisionFingerprint = nil
-            heldInputsSig = nil
             streamEpoch = nil
-            realtimeWakeSnapshotEventId = nil
-            realtimeWakeNeedsFollowUp = false
-            tailObservedEventId = nil
             transcriptRevisionFloor = transcriptRevision
             refreshErrorMessage = nil
             pauseResponseErrorMessage = nil
-            // Start compact metadata and transcript networking together before
-            // touching durable cache I/O. Cache hydration may still win first,
-            // but a cold disk read can never delay the tail request.
+            // The compact detail never waits for a disk read or the transcript.
             if let api = apiFactory(appState.serverURL) {
                 loadPrimaryDetail(api: api, sessionId: sessionId)
-                initialTailTask = Task { [weak self] in
-                    await self?.reload(
-                        sessionId: sessionId,
-                        appState: appState,
-                        refreshSecondary: false
-                    )
-                }
-            }
-            // Realtime is a third, independent lane. It starts immediately
-            // after the small cache read so a persisted resume cursor is
-            // available when the stream is constructed. The primary detail
-            // and tail requests are already running and never wait for this
-            // local metadata hydration.
-            // Warm path: the in-process tier survives backgrounding while the
-            // process lives. Cold path: the durable on-disk tier survives app
-            // eviction, so a relaunch into a session renders the last-seen
-            // transcript instead of a blank screen with a lone warning icon.
-            if let snapshotStore {
-                let restored = await snapshotStore.loadAsync(
-                    serverURL: appState.serverURL,
-                    sessionId: sessionId
-                )
-                guard activeSessionId == sessionId,
-                      routeLoadGeneration == startGeneration,
-                      !Task.isCancelled,
-                      !realtimePaused
-                else { return }
-                if let restored {
-                    let ageMs = Int(Date().timeIntervalSince(restored.snapshot.savedAt) * 1000)
-                    openWaterfall?.mark(
-                        "cache_hit",
-                        "tier=\(restored.tier.rawValue) events=\(restored.snapshot.events.count) age_ms=\(ageMs)"
-                    )
-                    if !hasLoadedTranscript {
-                        if await applySnapshot(
-                            restored,
-                            sessionId: sessionId,
-                            generation: startGeneration
-                        ) {
-                            // A snapshot is an instant paint, not the source
-                            // of truth. The already-started tail will
-                            // reconcile it.
-                            restoredFromCache = true
-                            shouldRefreshCachedTail = true
-                        }
-                    } else {
-                        // The tail may win the transcript race before disk
-                        // hydration finishes. It does not carry the persisted
-                        // stream resume cursor, so retain only resume metadata
-                        // that the fresh tail has not already replaced.
-                        adoptResumeMetadata(from: restored.snapshot)
-                        openWaterfall?.mark("cache_discarded", "reason=tail_won")
-                    }
-                } else {
-                    openWaterfall?.mark("cache_miss")
-                }
-            } else {
-                openWaterfall?.mark("cache_miss")
-            }
-            if enableRealtime {
-                startStream(sessionId: sessionId, appState: appState)
-                startVisiblePolling(sessionId: sessionId, appState: appState)
             }
         } else {
-            if enableRealtime {
-                // Re-entry into an unresolved route must attach before the
-                // cache/tail join too; the transcript lane is not a gate for
-                // live status or control affordances.
-                if streamTask == nil {
-                    startStream(sessionId: sessionId, appState: appState)
-                }
-                if pollTask == nil {
-                    startVisiblePolling(sessionId: sessionId, appState: appState)
-                }
-            }
             activeServerURL = normalizedServerURL
-            if let api = apiFactory(appState.serverURL),
-               detail == nil,
-               primaryDetailTask == nil {
-                // Keep compact chrome independent from a cold cache read.
-                loadPrimaryDetail(api: api, sessionId: sessionId)
-            }
             if isTranscriptFrameReady,
                hasLoadedTranscript,
                let api = apiFactory(appState.serverURL) {
@@ -580,39 +387,33 @@ final class SessionViewModel: ObservableObject {
                 // wakes and ordinary polls do not need to refetch workers.
                 loadSubagents(api: api, sessionId: sessionId)
             }
-            // A scene transition can interrupt the first disk hydration while
-            // leaving the same route mounted. Retry that cache lookup on
-            // re-entry; otherwise an offline resume falls through to a blank
-            // network-only load despite a valid saved transcript.
-            if !hasLoadedTranscript,
-               items.isEmpty,
-               let snapshotStore {
-                let restored = await snapshotStore.loadAsync(
-                    serverURL: appState.serverURL,
-                    sessionId: sessionId
-                )
-                guard activeSessionId == sessionId,
-                      routeLoadGeneration == startGeneration,
-                      !Task.isCancelled,
-                      !realtimePaused
-                else { return }
-                if let restored {
-                    openWaterfall?.mark(
-                        "cache_hit",
-                        "tier=\(restored.tier.rawValue) events=\(restored.snapshot.events.count)"
-                    )
-                    if await applySnapshot(
-                        restored,
-                        sessionId: sessionId,
-                        generation: startGeneration
-                    ) {
-                        restoredFromCache = true
-                        shouldRefreshCachedTail = true
-                    }
-                } else {
-                    openWaterfall?.mark("cache_miss")
-                }
+        }
+        // Saved rows paint before the first ask, which then names them, so an
+        // unchanged session costs one small answer. The in-process tier serves
+        // a reopen, the disk tier a relaunch. A scene transition can interrupt
+        // the first read while the same route stays mounted, so re-entry with
+        // nothing on screen tries again: otherwise an offline resume shows a
+        // blank screen despite a valid saved transcript.
+        if !hasLoadedTranscript, items.isEmpty {
+            let restored = await snapshotStore?.loadAsync(serverURL: appState.serverURL, sessionId: sessionId)
+            guard activeSessionId == sessionId,
+                  routeLoadGeneration == startGeneration,
+                  !Task.isCancelled,
+                  !realtimePaused
+            else { return }
+            if let restored, !hasLoadedTranscript {
+                let ageMs = Int(Date().timeIntervalSince(restored.snapshot.savedAt) * 1000)
+                openWaterfall?.mark("cache_hit", "tier=\(restored.tier.rawValue) age_ms=\(ageMs)")
+                applySnapshot(restored)
+            } else {
+                openWaterfall?.mark("cache_miss")
             }
+        }
+        // The stream starts after the disk read, for its saved resume cursor,
+        // and never waits for the transcript.
+        if enableRealtime {
+            if streamTask == nil { startStream(sessionId: sessionId, appState: appState) }
+            if pollTask == nil { startVisiblePolling(sessionId: sessionId, appState: appState) }
         }
         if let api = apiFactory(appState.serverURL),
            detail == nil,
@@ -621,53 +422,21 @@ final class SessionViewModel: ObservableObject {
             // route metadata; keep the primary lane independently recoverable.
             loadPrimaryDetail(api: api, sessionId: sessionId)
         }
-        let hasContentOnScreen = restoredFromCache || hasLoadedTranscript || !items.isEmpty
-
-        if hasContentOnScreen {
-            // We already have something to show (hydrated from cache/disk, or
-            // preserved across a pause). Reconcile in the background so a
-            // failed refresh degrades to a banner instead of erasing the
-            // transcript. This is the path that fixes the lock/unlock blank.
-            if let api = apiFactory(appState.serverURL) {
-                if (shouldRefreshCachedTail || !sessionChanged),
-                   initialTailTask == nil {
-                    Task { [weak self] in
-                        await self?.refreshInBackground(
-                            api: api,
-                            sessionId: sessionId,
-                            generation: startGeneration
-                        )
-                    }
-                }
-            }
+        if hasLoadedTranscript || !items.isEmpty {
+            // Something is on screen (from disk, or kept across a pause), so
+            // the ask runs in the background: a failure degrades to a banner
+            // instead of erasing the transcript.
             isInitialLoading = false
-        } else {
-            // Cold loads await the already-started tail task. Cached opens
-            // intentionally return after cache paint while that task runs.
-            if let initialTailTask {
-                await initialTailTask.value
-            } else {
-                await reload(sessionId: sessionId, appState: appState, refreshSecondary: false)
+            guard let api = apiFactory(appState.serverURL) else { return }
+            Task { [weak self] in
+                await self?.refreshInBackground(api: api, sessionId: sessionId, generation: startGeneration)
             }
-        }
-        guard activeSessionId == sessionId,
-              routeLoadGeneration == startGeneration,
-              !Task.isCancelled,
-              !realtimePaused
-        else { return }
-        guard enableRealtime else { return }
-        // Cache resume metadata has now been applied, if available. The
-        // primary and tail requests already ran independently while it was
-        // being read; this is only a malformed-URL/re-entry safety net.
-        if streamTask == nil {
-            startStream(sessionId: sessionId, appState: appState)
-        }
-        if pollTask == nil {
-            startVisiblePolling(sessionId: sessionId, appState: appState)
+        } else {
+            await reload(sessionId: sessionId, appState: appState, refreshSecondary: false)
         }
     }
 
-    /// Tear down realtime work (SSE + polling + prefetch) WITHOUT discarding
+    /// Tear down realtime work (SSE, polling, asks) WITHOUT discarding
     /// the session identity or the rendered transcript. Use this for scene
     /// background/inactive: SSE over URLSession is foreground-only, so we must
     /// drop the connection, but the next `.active` should resume the same
@@ -677,7 +446,6 @@ final class SessionViewModel: ObservableObject {
         openWaterfall?.mark("pause")
         routeLoadGeneration &+= 1
         realtimePaused = true
-        cancelProjectionWait()
         // A wake received before the background is rendered only after it:
         // timing it would time the background.
         pendingRealtimeTelemetry = nil
@@ -689,25 +457,11 @@ final class SessionViewModel: ObservableObject {
         subagentsRequestToken &+= 1
         subagentsRefreshPending = false
         cancelPrimaryDetailLoad()
-        tailRefreshTask?.cancel()
-        tailRefreshTask = nil
-        activeTailRefreshToken = nil
+        askLane.cancel()
+        previewPublishTask?.cancel()
+        previewPublishTask = nil
         pollTask?.cancel()
         pollTask = nil
-        prefetchTask?.cancel()
-        prefetchTask = nil
-        realtimeRefreshTask?.cancel()
-        realtimeRefreshRequestToken &+= 1
-        realtimeRefreshTask = nil
-        realtimeRefreshPending = false
-        realtimePreviewBuildTask?.cancel()
-        pendingRealtimePreviewBuild = nil
-        realtimeRefreshRetryTask?.cancel()
-        realtimeRefreshRetryTask = nil
-        realtimeRefreshFailureCount = 0
-        prefetchInFlightCursor = nil
-        prefetchInFlightSnapshotEventId = nil
-        prefetchInFlightToken = nil
         streamTask?.cancel()
         streamTask = nil
         realtimeConnection = .disconnected
@@ -719,20 +473,8 @@ final class SessionViewModel: ObservableObject {
     }
 
     func handleMemoryWarning() {
-        let hasPrefetch = prefetchedOlderTail != nil
-        openWaterfall?.mark(
-            "memory_warning",
-            "events=\(lastWorkspaceEvents.count) items=\(items.count) has_prefetch=\(hasPrefetch)"
-        )
+        openWaterfall?.mark("memory_warning", "rows=\(window.rows.count) items=\(items.count)")
         WebTranscriptWebViewPool.discardWarmSpare()
-        prefetchTask?.cancel()
-        prefetchTask = nil
-        prefetchedOlderTail = nil
-        prefetchedOlderCursor = nil
-        prefetchedOlderSnapshotEventId = nil
-        prefetchInFlightCursor = nil
-        prefetchInFlightSnapshotEventId = nil
-        prefetchInFlightToken = nil
     }
 
     /// Full teardown for genuine nav-away or session switch: stops realtime AND
@@ -742,9 +484,7 @@ final class SessionViewModel: ObservableObject {
         openWaterfall = nil
         primaryDetailTask?.cancel()
         primaryDetailTask = nil
-        stateDeltaFallbackTask?.cancel()
-        stateDeltaFallbackTask = nil
-        detailWasLoadedFromTail = false
+        detailWasLoadedFromAnswer = false
         ClientDiagnosticsReporter.shared.flush()
         pauseRealtime()
         activeSessionId = nil
@@ -779,11 +519,11 @@ final class SessionViewModel: ObservableObject {
 
         openWaterfall?.mark("reload_start")
         do {
-            try await refreshTail(api: api, sessionId: sessionId)
+            try await askTranscript(api: api, sessionId: sessionId)
             guard isCurrentRoute(sessionId: sessionId, generation: requestGeneration) else { return }
             if refreshSecondary, isTranscriptFrameReady || items.isEmpty {
                 // Explicit pull-to-refresh/re-entry is an intentional worker
-                // refresh. The initial tail is intentionally data-only; the
+                // refresh. The opening ask is intentionally data-only; the
                 // first-frame hook owns the opening worker request.
                 loadSubagents(api: api, sessionId: sessionId)
             }
@@ -816,7 +556,7 @@ final class SessionViewModel: ObservableObject {
 
     /// Fetch the compact session detail independently from the transcript
     /// projection. The detail route is the primary tier for navigation chrome;
-    /// a tail response that wins the race remains authoritative and prevents a
+    /// a transcript answer that wins the race stays authoritative and prevents a
     /// late detail response from replacing newer state.
     func isCurrentRoute(sessionId: String, generation: Int) -> Bool {
         activeSessionId == sessionId
@@ -830,8 +570,6 @@ final class SessionViewModel: ObservableObject {
         primaryDetailRefreshPending = false
         primaryDetailTask?.cancel()
         primaryDetailTask = nil
-        stateDeltaFallbackTask?.cancel()
-        stateDeltaFallbackTask = nil
     }
 
     func applyPrimaryDetail(_ loaded: SessionDetail) {
@@ -839,10 +577,10 @@ final class SessionViewModel: ObservableObject {
             openWaterfall?.mark("detail_discarded", "reason=older_primary")
             return
         }
-        if detailWasLoadedFromTail, let existing = detail {
-            // The compact lane serves no input receipts (only the
-            // workspace tail does); its empty list must not erase
-            // the queue line the tail last read.
+        if detailWasLoadedFromAnswer, let existing = detail {
+            // The compact lane serves no input receipts (only a
+            // transcript answer does); its empty list must not erase
+            // the queue line the last answer drew.
             var compact = loaded
             compact.inputReceipts = nil
             detail = compact.fillingStreamPlaceholders(from: existing)
@@ -850,22 +588,6 @@ final class SessionViewModel: ObservableObject {
             detail = loaded
         }
         detailWasLoadedFromPrimary = true
-    }
-
-    func scheduleStateDeltaFallback(api: SessionWorkspaceClient, sessionId: String) {
-        stateDeltaFallbackTask?.cancel()
-        stateDeltaFallbackTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                guard let self,
-                      self.activeSessionId == sessionId,
-                      !self.realtimePaused
-                else { return }
-                self.stateDeltaFallbackTask = nil
-                self.loadPrimaryDetail(api: api, sessionId: sessionId)
-            }
-        }
     }
 
     func loadPrimaryDetail(api: SessionWorkspaceClient, sessionId: String) {
@@ -1091,10 +813,6 @@ final class SessionViewModel: ObservableObject {
     func setBenchmarkSource(revision: Int?, operation: String?) {
         benchmarkSourceRevision = revision
         benchmarkSourceOperation = operation
-    }
-
-    func advanceTranscriptInputRevision() {
-        transcriptInputRevision &+= 1
     }
 
     func setLiteBodies(_ next: LiteBodyState) {

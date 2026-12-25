@@ -6,71 +6,15 @@ import Foundation
 /// exactly one path for applying it.
 struct TranscriptSnapshot: Codable, Sendable {
     var detail: SessionDetail
-    var events: [SessionEvent]
-    var projectionItems: [SessionProjectionItem]?
-    var loadedProjectionItemCount: Int
-    var totalProjectionItemCount: Int
-    var tailSnapshotEventId: String?
-    /// Result watermark belonging to the transcript rows in this snapshot.
-    /// Do not derive it from newer navigation metadata on restore.
-    var transcriptReadThrough: String?
-    /// Storage-v2 cursor for the page older than this tail. Without it a
-    /// restored session's first older-page fetch goes out cursor-less and
-    /// gets the latest window again. Optional so older caches still decode.
-    var tailNextCursor: String?
+    /// The window itself, hashes included, so the next ask names what is held.
+    var window: TranscriptWindow
     /// Last realtime pubsub seq rendered, so a reopen can seed the SSE
     /// reconnect cursor instead of replaying cold.
     var lastPubsubSeq: Int?
     /// Epoch paired with `lastPubsubSeq`; sequence values cannot cross a
     /// Runtime Host process restart.
     var streamEpoch: String?
-    /// Durable viewport revision this snapshot rendered. Optional so snapshots
-    /// written before the handshake rollout still decode.
-    var workspaceRevisionFingerprint: String?
-    var savedAt: Date
-
-    private enum CodingKeys: String, CodingKey {
-        case detail
-        case events
-        case projectionItems
-        case loadedProjectionItemCount
-        case totalProjectionItemCount
-        case tailSnapshotEventId
-        case transcriptReadThrough
-        case tailNextCursor
-        case lastPubsubSeq
-        case streamEpoch
-        case workspaceRevisionFingerprint
-        case savedAt
-    }
-
-    init(
-        detail: SessionDetail,
-        events: [SessionEvent],
-        projectionItems: [SessionProjectionItem]? = nil,
-        loadedProjectionItemCount: Int,
-        totalProjectionItemCount: Int,
-        tailSnapshotEventId: String?,
-        transcriptReadThrough: String? = nil,
-        tailNextCursor: String? = nil,
-        lastPubsubSeq: Int? = nil,
-        streamEpoch: String? = nil,
-        workspaceRevisionFingerprint: String? = nil,
-        savedAt: Date = Date()
-    ) {
-        self.detail = detail
-        self.events = events
-        self.projectionItems = projectionItems
-        self.loadedProjectionItemCount = loadedProjectionItemCount
-        self.totalProjectionItemCount = totalProjectionItemCount
-        self.tailSnapshotEventId = tailSnapshotEventId
-        self.transcriptReadThrough = transcriptReadThrough
-        self.tailNextCursor = tailNextCursor
-        self.lastPubsubSeq = lastPubsubSeq
-        self.streamEpoch = streamEpoch
-        self.workspaceRevisionFingerprint = workspaceRevisionFingerprint
-        self.savedAt = savedAt
-    }
+    var savedAt = Date()
 }
 
 extension TranscriptSnapshot {
@@ -92,11 +36,9 @@ extension TranscriptSnapshot {
     /// because it never encodes: Swift's native strings are UTF-8 backed, so
     /// `utf8.count` reads a stored length rather than walking the text.
     var estimatedBytes: Int {
-        let eventBytes = events.reduce(0) { $0 + Self.estimatedBytes(of: $1) }
-        let projectionBytes = (projectionItems ?? []).reduce(0) { partial, item in
-            partial + 128 + (item.event.map(Self.estimatedBytes(of:)) ?? 0)
+        window.rows.reduce(1024) { partial, row in
+            partial + 128 + (row.item.event.map(Self.estimatedBytes(of:)) ?? 0)
         }
-        return max(1024, 1024 + eventBytes + projectionBytes)
     }
 
     private static func estimatedBytes(of event: SessionEvent) -> Int {

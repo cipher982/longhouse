@@ -16,23 +16,16 @@ struct SessionConfigUpdateResponse: Decodable, Sendable, Equatable {
 protocol SessionWorkspaceClient: Sendable {
     /// Lightweight session chrome/state. This is intentionally separate from
     /// the transcript projection so the route can paint its title and controls
-    /// while the larger tail is still arriving.
+    /// while the transcript is still arriving.
     func sessionDetail(id: String) async throws -> SessionDetail
     func sessionWorkspace(id: String, limit: Int, branchMode: String) async throws -> SessionWorkspaceResponse
     /// Workers this session spawned. Hidden from the timeline by design — a
     /// subagent is a turn artifact, not a session — so this is the route that
     /// keeps them reachable from the work they belong to.
     func sessionSubagents(id: String) async throws -> SessionSubagentsResponse
-    func sessionOpeningTail(id: String, speculative: Bool) async throws -> SessionMobileTailResponse
-
-    func sessionMobileTail(
-        id: String,
-        limit: Int,
-        offset: Int,
-        branchMode: String,
-        snapshotEventId: String?,
-        cursor: String?
-    ) async throws -> SessionMobileTailResponse
+    /// The one read of a session's transcript. A `speculative` read is a guess
+    /// at what will be opened next, and does not run on a constrained network.
+    func sessionTranscript(id: String, ask: TranscriptAsk, speculative: Bool) async throws -> TranscriptAnswer
     func sendInput(id: String, text: String, intent: String, clientRequestId: String) async throws -> SessionInputResponse
     func sendInput(
         id: String,
@@ -141,10 +134,7 @@ protocol SessionWorkspaceClient: Sendable {
     ) async throws -> SessionContinuation
     func postRenderBeacon(_ payload: RenderBeaconReporter.Payload) async
     func postClientDiagnostics(_ payload: ClientDiagnosticsPayload) async
-    /// Events after a cursor the client holds, with the session header. Nil
-    /// when the server answered with something other than a delta.
-    func sessionMobileTailDelta(id: String, afterCursor: String, limit: Int) async throws -> SessionMobileTailResponse?
-    /// Full tool bodies for rows a lite page sent as previews (at most 20).
+    /// Full tool bodies for rows an answer sent as previews (at most 20).
     func sessionEventBodies(id: String, cursors: [String]) async throws -> SessionEventBodiesResponse
 }
 
@@ -372,18 +362,6 @@ extension SessionWorkspaceClient {
 }
 
 extension SessionWorkspaceClient {
-    func sessionOpeningTail(id: String, speculative: Bool) async throws -> SessionMobileTailResponse {
-        try await sessionMobileTail(
-            id: id, limit: 50, offset: 0, branchMode: "head", snapshotEventId: nil, cursor: nil
-        )
-    }
-
-    /// Doubles that model no delta reads answer with none, so the caller reads
-    /// the latest window as it always has.
-    func sessionMobileTailDelta(id: String, afterCursor: String, limit: Int) async throws -> SessionMobileTailResponse? {
-        nil
-    }
-
     func sessionEventBodies(id: String, cursors: [String]) async throws -> SessionEventBodiesResponse {
         throw LonghouseAPIError.requestFailed
     }

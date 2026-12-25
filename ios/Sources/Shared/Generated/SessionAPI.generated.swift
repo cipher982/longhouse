@@ -927,12 +927,27 @@ struct APISessionWorkspaceResponse: Codable, Hashable, Sendable {
     let workspaceRevision: APISessionWorkspaceRevisionResponse
 }
 
-struct APISessionMobileTailResponse: Codable, Hashable, Sendable {
-    let pageAnchor: String?
-    let projection: APISessionProjectionResponse
-    let session: APISessionResponse
-    let snapshotEventId: JSONValue?
-    let workspaceRevision: APISessionWorkspaceRevisionResponse
+struct APISessionTranscriptRow: Codable, Hashable, Sendable {
+    let hash: String?
+    let item: APISessionProjectionItemResponse?
+    let keep: [Int]?
+}
+
+struct APISessionTranscriptResponse: Codable, Hashable, Sendable {
+    let abandonedEvents: Int?
+    let branchMode: String
+    let controlOnly: Bool?
+    let generationId: String?
+    let hasOlder: Bool
+    let rootSessionId: String
+    let rows: [APISessionTranscriptRow]
+    let session: APISessionResponse?
+    let sessionId: String
+    let start: String?
+    let toolPresentations: [String: JSONValue]
+    let total: Int
+    let transcriptRevision: Int
+    let workspaceRevision: APISessionWorkspaceRevisionResponse?
 }
 
 struct APISessionInputResponse: Codable, Hashable, Sendable {

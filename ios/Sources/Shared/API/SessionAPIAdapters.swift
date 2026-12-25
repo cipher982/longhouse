@@ -662,24 +662,11 @@ extension APISessionProjectionResponse {
             focusSessionId: focusSessionId,
             headSessionId: headSessionId,
             pathSessionIds: pathSessionIds,
-            items: items.map { wire in
-                // Each input row remembers the read that served it.
-                var item = wire.sessionProjectionItem
-                if item.isInputRow { item.readSeq = inputsSeq }
-                return item
-            },
+            items: items.map(\.sessionProjectionItem),
             total: total,
             pageOffset: pageOffset ?? 0,
             branchMode: branchMode ?? "head",
-            abandonedEvents: abandonedEvents ?? 0,
-            // Storage-v2 pages by cursor, not offset. Dropping these here left
-            // every "older page" request cursor-less, so the phone fetched the
-            // latest window again and history never loaded.
-            generationId: generationId,
-            nextCursor: nextCursor,
-            hasMore: hasMore,
-            inputsSeq: inputsSeq,
-            inputsSig: inputsSig
+            abandonedEvents: abandonedEvents ?? 0
         )
     }
 }
@@ -723,14 +710,20 @@ extension APISessionWorkspaceResponse {
     }
 }
 
-extension APISessionMobileTailResponse {
-    var sessionMobileTailResponse: SessionMobileTailResponse {
-        SessionMobileTailResponse(
-            session: session.sessionDetail,
-            projection: projection.sessionProjectionResponse,
-            snapshotEventId: snapshotEventId?.optionalEventIdentifier,
-            workspaceRevision: workspaceRevision.sessionWorkspaceRevision,
-            pageAnchor: pageAnchor
+extension APISessionTranscriptResponse {
+    func transcriptAnswer() throws -> TranscriptAnswer {
+        TranscriptAnswer(
+            rows: try rows.map { row in
+                if let keep = row.keep, keep.count == 2 { return .keep(from: keep[0], count: keep[1]) }
+                guard let hash = row.hash, let item = row.item else { throw TranscriptAnswerMismatch() }
+                return .row(TranscriptRow(hash: hash, item: item.sessionProjectionItem))
+            },
+            start: start,
+            hasOlder: hasOlder,
+            total: total,
+            transcriptRevision: transcriptRevision,
+            branchMode: branchMode,
+            session: session?.sessionDetail
         )
     }
 }

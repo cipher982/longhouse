@@ -240,7 +240,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 return
             self.stream()
             return
-        match = re.fullmatch(r"/api/timeline/sessions/([^/]+)(?:/(workspace|mobile-tail|subagents))?", path)
+        match = re.fullmatch(r"/api/timeline/sessions/([^/]+)(?:/(workspace|subagents))?", path)
         if match:
             if not self.require_auth():
                 return
@@ -253,9 +253,6 @@ class FixtureHandler(BaseHTTPRequestHandler):
             elif suffix == "workspace":
                 self.proof.record_workspace_read()
                 self.send_json(200, workspace(self.proof.session_id, self.proof.receipt(), self.proof.digest))
-            elif suffix == "mobile-tail":
-                self.proof.record_workspace_read()
-                self.send_json(200, mobile_tail(self.proof.session_id, self.proof.receipt(), self.proof.digest))
             else:
                 self.proof.record_workspace_read()
                 self.send_json(200, session_detail(self.proof.session_id, self.proof.receipt()))
@@ -290,6 +287,17 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.proof.turn_state = "completed"
             self.proof.persist()
             self.send_json(200, {"receipt_enabled": True})
+            return
+        match = re.fullmatch(r"/api/timeline/sessions/([^/]+)/transcript", path)
+        if match:
+            ask = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0") or "0")) or b"{}")
+            if not self.require_auth():
+                return
+            if match.group(1) != self.proof.session_id:
+                self.send_json(404, {"detail": "unknown session"})
+                return
+            self.proof.record_workspace_read()
+            self.send_json(200, transcript(self.proof.session_id, self.proof.receipt(), self.proof.digest, ask))
             return
         match = re.fullmatch(r"/api/sessions/([^/]+)/inputs-multipart", path)
         if match:
@@ -727,14 +735,31 @@ def workspace(session_id: str, receipt: dict[str, Any] | None, digest: str) -> d
     }
 
 
-def mobile_tail(session_id: str, receipt: dict[str, Any] | None, digest: str) -> dict[str, Any]:
-    value = workspace(session_id, receipt, digest)
-    return {
-        "session": value["session"],
-        "projection": value["projection"],
-        "snapshot_event_id": 1,
-        "workspace_revision": value["workspace_revision"],
+def transcript(
+    session_id: str, receipt: dict[str, Any] | None, digest: str, ask: dict[str, Any]
+) -> dict[str, Any]:
+    item = event_item(session_id, digest)
+    row_hash = hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()[:8]
+    # One row that never changes: the client holds it, or it does not.
+    held = ask.get("have") == row_hash
+    answer: dict[str, Any] = {
+        "session_id": session_id,
+        "root_session_id": session_id,
+        "branch_mode": "head",
+        "rows": [{"keep": [0, 1]} if held else {"hash": row_hash, "item": item}],
+        "tool_presentations": {},
+        "start": "proof-start",
+        "has_older": False,
+        "total": 1,
+        "abandoned_events": 0,
+        "generation_id": "proof-generation",
+        "transcript_revision": 1,
     }
+    if ask.get("session"):
+        value = workspace(session_id, receipt, digest)
+        answer["session"] = value["session"]
+        answer["workspace_revision"] = value["workspace_revision"]
+    return answer
 
 
 def session_detail(session_id: str, receipt: dict[str, Any] | None) -> dict[str, Any]:

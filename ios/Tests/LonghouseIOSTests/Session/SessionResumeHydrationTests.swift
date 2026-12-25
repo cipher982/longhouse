@@ -23,13 +23,7 @@ struct SessionResumeHydrationTests {
         store.save(
             serverURL: serverURL,
             sessionId: sessionId,
-            snapshot: TranscriptSnapshot(
-                detail: workspace.session,
-                events: workspace.events,
-                loadedProjectionItemCount: workspace.events.count,
-                totalProjectionItemCount: workspace.projection.total,
-                tailSnapshotEventId: workspace.events.compactMap(\.legacyNumericId).max().map(String.init)
-            )
+            snapshot: TranscriptSnapshot(workspace)
         )
         store.waitForPendingWrites()
     }
@@ -193,21 +187,10 @@ private actor FakeResumeClient: SessionWorkspaceClient {
         return current()
     }
 
-    func sessionMobileTail(
-        id: String,
-        limit: Int,
-        offset: Int,
-        branchMode: String,
-        snapshotEventId: String?,
-        cursor: String?
-    ) async throws -> SessionMobileTailResponse {
+    func sessionTranscript(id: String, ask: TranscriptAsk, speculative: Bool) async throws -> TranscriptAnswer {
         if shouldFailTails { throw URLError(.cannotConnectToHost) }
         let workspace = current()
-        return SessionMobileTailResponse(
-            session: workspace.session,
-            projection: workspace.projection,
-            snapshotEventId: workspace.events.compactMap(\.legacyNumericId).max().map(String.init)
-        )
+        return .serving(workspace, to: ask)
     }
 
     private func current() -> SessionWorkspaceResponse {
@@ -262,14 +245,7 @@ private actor BlockingResumeClient: SessionWorkspaceClient {
         workspace
     }
 
-    func sessionMobileTail(
-        id: String,
-        limit: Int,
-        offset: Int,
-        branchMode: String,
-        snapshotEventId: String?,
-        cursor: String?
-    ) async throws -> SessionMobileTailResponse {
+    func sessionTranscript(id: String, ask: TranscriptAsk, speculative: Bool) async throws -> TranscriptAnswer {
         tailRequested = true
         let pending = waiters
         waiters.removeAll()
@@ -279,11 +255,7 @@ private actor BlockingResumeClient: SessionWorkspaceClient {
                 releaseContinuation = continuation
             }
         }
-        return SessionMobileTailResponse(
-            session: workspace.session,
-            projection: workspace.projection,
-            snapshotEventId: workspace.events.compactMap(\.legacyNumericId).max().map(String.init)
-        )
+        return .serving(workspace, to: ask)
     }
 
     func sendInput(id: String, text: String, intent: String, clientRequestId: String) async throws -> SessionInputResponse {

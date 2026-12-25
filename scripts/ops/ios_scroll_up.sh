@@ -2,7 +2,7 @@
 # Measure scroll-up waits on a simulator: a read-only UI test opens the top
 # sessions of a simlab Runtime Host and flicks back through their history,
 # and the app logs how long each flick sat at the top of what was loaded
-# (`history_wall`) plus each older page it applied. Prints a summary.
+# (`history_wall`) plus each time it opened the transcript farther back. Prints a summary.
 #
 #   scripts/ops/ios_scroll_up.sh [label]
 #
@@ -49,7 +49,7 @@ xcrun simctl bootstatus "$DEVICE" -b >/dev/null
 # Every run starts from a cold app: a transcript cache left by an earlier run
 # would answer the history this run is meant to time.
 xcrun simctl uninstall "$DEVICE" ai.longhouse.ios >/dev/null 2>&1 || true
-# Keep the app's debug lines (every mobile-tail request's size and time).
+# Keep the app's debug lines (every transcript read's size and time).
 xcrun simctl spawn "$DEVICE" log config --subsystem ai.longhouse.ios --mode level:debug,persist:debug >/dev/null 2>&1 || true
 
 mkdir -p "$OUT_DIR"
@@ -93,20 +93,20 @@ app_log, test_log = sys.argv[1], sys.argv[2]
 text = open(app_log, errors="replace").read()
 released = [int(m) for m in re.findall(r"history_wall outcome=released wait_ms=(\d+)", text)]
 left = [int(m) for m in re.findall(r"history_wall outcome=left wait_ms=(\d+)", text)]
-older = re.findall(r"stage=older_applied .*?page_items=(\d+) added=(\S+)", text)
-bytes_ = [int(m) for m in re.findall(r"mobile-tail response received .*?decoded_bytes=(\d+)", text)]
-elapsed = [int(m) for m in re.findall(r"mobile-tail response received .*?elapsed_ms=(\d+)", text)]
+older = re.findall(r"stage=older_applied .*?added=(\d+)", text)
+bytes_ = [int(m) for m in re.findall(r"transcript response received .*?decoded_bytes=(\d+)", text)]
+elapsed = [int(m) for m in re.findall(r"transcript response received .*?elapsed_ms=(\d+)", text)]
 def pct(values, q):
     if not values: return "-"
     values = sorted(values)
     return values[min(len(values) - 1, int(round(q * (len(values) - 1))))]
 print(f"history walls released: {len(released)}  p50={pct(released, .5)}ms p95={pct(released, .95)}ms max={max(released) if released else '-'}ms total={sum(released)}ms")
 print(f"history walls left (gave up or session start): {len(left)}  p50={pct(left, .5)}ms")
-print(f"older pages applied: {len(older)}")
+print(f"older rows opened: {len(older)} times, {sum(int(n) for n in older)} rows")
 if bytes_:
-    print(f"mobile-tail responses: {len(bytes_)}  median={int(statistics.median(bytes_))}B  total={sum(bytes_)}B")
+    print(f"transcript answers: {len(bytes_)}  median={int(statistics.median(bytes_))}B  total={sum(bytes_)}B")
 if elapsed:
-    print(f"mobile-tail request time: p50={pct(elapsed, .5)}ms p95={pct(elapsed, .95)}ms")
+    print(f"transcript read time: p50={pct(elapsed, .5)}ms p95={pct(elapsed, .95)}ms")
 metric = re.search(r"IOS_LIVE_SCROLL_UP_METRIC.*", open(test_log, errors="replace").read())
 print(metric.group(0) if metric else "no IOS_LIVE_SCROLL_UP_METRIC line (test failed?)")
 PY

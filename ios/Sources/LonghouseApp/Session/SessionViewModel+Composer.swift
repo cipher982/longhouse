@@ -584,7 +584,7 @@ extension SessionViewModel {
             }
             Task { [weak self] in
                 guard let self else { return }
-                try? await self.refreshTail(api: api, sessionId: sessionId, allowFailure: true)
+                try? await self.askTranscript(api: api, sessionId: sessionId)
             }
             observeHostServingEvidence(sessionId: sessionId)
             journey?.finish(response.disposition == .accepted ? .ok : .failed)
@@ -708,7 +708,7 @@ extension SessionViewModel {
                         appState: appState,
                         authGeneration: authGeneration
                     )
-                    try? await self.refreshTail(api: api, sessionId: sessionId, allowFailure: true)
+                    try? await self.askTranscript(api: api, sessionId: sessionId)
                 }
                 return .unknown
             }
@@ -724,7 +724,7 @@ extension SessionViewModel {
             errorMessage = "Could not send: \(failureMessage)"
             Task { [weak self] in
                 guard let self else { return }
-                try? await self.refreshTail(api: api, sessionId: sessionId, allowFailure: true)
+                try? await self.askTranscript(api: api, sessionId: sessionId)
             }
             return .rejected
         }
@@ -955,7 +955,7 @@ extension SessionViewModel {
         if UnrecordedInputs.linkedEventShown(
             eventId: eventId,
             at: linkedAt,
-            loaded: LoadedTranscript(events: lastWorkspaceEvents)
+            loaded: LoadedTranscript(events: window.events)
         ) {
             pendingInputStore.remove(intent)
             submittedInputs.removeAll { $0.clientRequestId == intent.clientRequestId }
