@@ -2,7 +2,9 @@
 
 use crate::transcript::content::strip_noise;
 use crate::RESUME_SEED_TOKEN;
+use regex::Regex;
 use serde_json::{json, Value};
+use std::sync::LazyLock;
 
 const MAX_TITLE_CHARS: usize = 64;
 
@@ -56,25 +58,46 @@ pub fn resolve_timeline_title(
     )
 }
 
-/// Mirrors `zerg.provider_contract.session_title.sanitize_title` (simplified pure-Rust regex-free
-/// sanitizer for fenced code, markdown links/images, URLs, tags, and word/char caps).
+/// What is stripped before a title is read from text, in this order: fenced blocks and images go
+/// first so their contents never leak into the headline. The engine cleans provider titles by the
+/// same rules (`sanitize_title_text` in `engine/src/state/session_title.rs`).
+static NOISE: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
+    [
+        (r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", " "),
+        (r"(?s)```.*?```", " "),
+        // An unterminated fence: a first message is often cut mid-paste.
+        (r"`{3,}[a-zA-Z0-9_-]*", " "),
+        (r"!\[[^\]]*\]\([^)]*\)", " "),
+        (r"(?i)\[image[^\]]*\]", " "),
+        // A link keeps its label.
+        (r"\[([^\]]+)\]\([^)]*\)", "$1"),
+        (r"https?://\S+|www\.\S+", " "),
+        // A backticked command or path is noise, not a headline.
+        (r"`[^`]*`", " "),
+        (r"</?[a-zA-Z][^>]*>", " "),
+        // Special tokens a model emitted as plain text: DeepSeek's `<｜DSML｜tool_calls>` and
+        // the `<|im_start|>` kind. Both have been served as session titles.
+        (r"<｜[^<>]*>", " "),
+        (r"<\|[^<>]*\|>", " "),
+        (r#""""|'''"#, " "),
+        (r#"(?m)^[ \t]*["']{2,}"#, " "),
+    ]
+    .into_iter()
+    .map(|(pattern, with)| (Regex::new(pattern).expect("title noise pattern"), with))
+    .collect()
+});
+
+/// A short title from arbitrary text, or `None` when nothing readable is left. A bare path is kept
+/// (it is valid model input); display callers use [`sanitize_timeline_title`], which rejects it.
 pub fn sanitize_title(text: Option<&str>, max_words: usize) -> Option<String> {
     let raw = title_content(text?);
     if raw.is_empty() {
         return None;
     }
-    let cleaned: String = raw
-        .chars()
-        .map(|c| {
-            if c == '\n' || c == '\r' {
-                '\n'
-            } else if c.is_control() {
-                ' '
-            } else {
-                c
-            }
-        })
-        .collect();
+    let mut cleaned = raw.to_string();
+    for (pattern, with) in NOISE.iter() {
+        cleaned = pattern.replace_all(&cleaned, *with).into_owned();
+    }
     let mut line = String::new();
     let mut path_line: Option<String> = None;
     for raw_line in cleaned.lines() {
@@ -106,7 +129,8 @@ pub fn sanitize_title(text: Option<&str>, max_words: usize) -> Option<String> {
     }
     let mut out = if words.len() > max_words {
         let joined = words[..max_words].join(" ");
-        let trimmed = joined.trim_end_matches(|c: char| matches!(c, ',' | '.' | ';' | ':' | '—' | '-'));
+        let trimmed =
+            joined.trim_end_matches(|c: char| matches!(c, ',' | '.' | ';' | ':' | '—' | '-'));
         format!("{trimmed}…")
     } else {
         words.join(" ")
@@ -122,7 +146,7 @@ pub fn sanitize_title(text: Option<&str>, max_words: usize) -> Option<String> {
     }
 }
 
-/// Mirrors `zerg.provider_contract.session_title.sanitize_timeline_title`.
+/// [`sanitize_title`] for display: a bare filesystem path is not a headline.
 pub fn sanitize_timeline_title(text: Option<&str>, max_words: usize) -> Option<String> {
     let title = sanitize_title(text, max_words)?;
     if is_path_like_title(&title) {
@@ -270,6 +294,65 @@ mod tests {
     }
 
     #[test]
+    fn titles_drop_pasted_noise_and_keep_the_request() {
+        let path = "/Users/dev/notes/2026-10-04-image-tool-plan";
+        let after_path = format!("{path}\n\nreview this and pick it up");
+        for (text, title) in [
+            ("", None),
+            ("   \n  ", None),
+            ("\"\"\"", None),
+            ("[Image #1]", None),
+            ("```\ncode\n```", None),
+            ("`rm -rf /`", None),
+            ("<｜DSML｜tool_calls>", None),
+            ("<|im_start|>", None),
+            ("\"\"\"\n\nplease fix the bug", Some("please fix the bug")),
+            ("\"\"Sam Lee [4:53 PM]", Some("Sam Lee [4:53 PM]")),
+            (
+                "[Image #1] look at this screenshot",
+                Some("look at this screenshot"),
+            ),
+            (
+                "```python\nprint(1)\n```\nexplain this code",
+                Some("explain this code"),
+            ),
+            ("```python\nplease fix", Some("please fix")),
+            ("check https://example.com/a/b now", Some("check now")),
+            (
+                "see [the docs](https://x.com) please",
+                Some("see the docs please"),
+            ),
+            ("run `make test` then check", Some("run then check")),
+            ("## My Heading", Some("My Heading")),
+            (
+                ">\n\nactually fix the thing",
+                Some("actually fix the thing"),
+            ),
+            ("fix    the\t\tbug", Some("fix the bug")),
+            ("\u{0}\u{7} fix the bug", Some("fix the bug")),
+            ("<thinking> do the thing </thinking>", Some("do the thing")),
+            (
+                "<｜DSML｜tool_calls> fix the retry loop",
+                Some("fix the retry loop"),
+            ),
+            (
+                "<|tool_calls|> fix the retry loop",
+                Some("fix the retry loop"),
+            ),
+            (
+                "one two three four five six seven eight nine",
+                Some("one two three four five six seven eight…"),
+            ),
+            (after_path.as_str(), Some("review this and pick it up")),
+            (path, Some(path)),
+        ] {
+            assert_eq!(sanitize_title(Some(text), 8).as_deref(), title, "{text:?}");
+        }
+        assert_eq!(sanitize_title(None, 8), None);
+        assert_eq!(sanitize_timeline_title(Some(path), 8), None);
+    }
+
+    #[test]
     fn filters_resume_seed_and_blank_previews() {
         let rows = vec![
             TitleCandidateRow {
@@ -309,13 +392,28 @@ mod tests {
 
         assert!(is_title_anchor_replaceable(None, None));
         assert!(is_title_anchor_replaceable(Some(""), None));
-        assert!(is_title_anchor_replaceable(Some("Native"), Some("provider")));
+        assert!(is_title_anchor_replaceable(
+            Some("Native"),
+            Some("provider")
+        ));
         assert!(is_title_anchor_replaceable(Some("<|im_end|>"), Some("ai")));
-        assert!(!is_title_anchor_replaceable(Some("Real AI Title"), Some("ai")));
+        assert!(!is_title_anchor_replaceable(
+            Some("Real AI Title"),
+            Some("ai")
+        ));
 
-        assert_eq!(compute_title_retry_delay_secs("no_meaningful_user_text", 1), None);
-        assert_eq!(compute_title_retry_delay_secs("empty_model_response", 2), Some(4));
-        assert_eq!(compute_title_retry_delay_secs("empty_model_response", 5), Some(300));
+        assert_eq!(
+            compute_title_retry_delay_secs("no_meaningful_user_text", 1),
+            None
+        );
+        assert_eq!(
+            compute_title_retry_delay_secs("empty_model_response", 2),
+            Some(4)
+        );
+        assert_eq!(
+            compute_title_retry_delay_secs("empty_model_response", 5),
+            Some(300)
+        );
         assert_eq!(compute_title_retry_delay_secs("bad_json", 4), Some(16));
         assert_eq!(compute_title_retry_delay_secs("bad_json", 5), Some(30));
     }

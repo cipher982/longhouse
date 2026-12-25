@@ -1150,6 +1150,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "flate2",
+ "regex",
  "serde",
  "serde_json",
  "sha2",
