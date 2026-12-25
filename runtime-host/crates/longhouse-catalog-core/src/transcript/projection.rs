@@ -117,6 +117,8 @@ pub struct PageCut<'a> {
     /// Objects not loaded may hold rows up to this place, so rows at or before
     /// it are not served from here.
     pub incomplete_to: Option<&'a OrderKey>,
+    /// Answer with no rows when more objects must be loaded first.
+    pub probe: bool,
 }
 
 /// Rows kept before the row a window was asked to reach.
@@ -210,6 +212,7 @@ pub fn project_render_events_page<T: std::borrow::Borrow<DecodedRenderObject>>(
         from,
         reach: reach_row,
         incomplete_to,
+        probe,
     } = cut;
     let primary = first_order_key.and_then(primary_source);
     let cursor_key = cursor.map(RenderDetailCursor::order_key);
@@ -421,6 +424,9 @@ pub fn project_render_events_page<T: std::borrow::Borrow<DecodedRenderObject>>(
         (start, end)
     };
     let wants_older = wants_older && older_unloaded;
+    if probe && wants_older {
+        return RenderPageResult { wants_older, ..Default::default() };
+    }
     let reaches_oldest = context_start == 0 && !older_unloaded;
     let reaches_newest = context_end == ordered.len() && !newer_unloaded;
     let loaded: Vec<Value> = ordered

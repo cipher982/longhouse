@@ -3081,6 +3081,45 @@ fn speed_rate_uses_every_measured_minute_across_a_restart_free_week() {
     }
 }
 
+/// Rows written in the same instant fill more objects than one read lists.
+/// The last one's full body is still found.
+#[tokio::test]
+async fn a_body_is_found_among_many_rows_of_one_instant() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let tmp = TempDir::new("one-instant");
+    let host = Arc::new(HostContext::from_env().unwrap());
+    let tenant = open_test_tenant(host, &tmp.path, "tenant-one-instant");
+    let state = tenant.app_state();
+    let id = Uuid::new_v4();
+    let (epoch, generation) = (Uuid::new_v4(), Uuid::new_v4());
+    create_console_prompt(&state, id, "claude", "ask", Utc::now() - chrono::Duration::seconds(5), None).await;
+    let mut end = 0;
+    for n in 0..80 {
+        let (event, text) = (format!("ev-{n}"), format!("row {n}"));
+        end = commit_transcript_rows(&state, id, epoch, generation, end, 0, &[(&event, "assistant", &text)]).await;
+    }
+    let app = crate::build_router(state.clone(), false);
+    let get = |uri: String| {
+        let app = app.clone();
+        async move {
+            let response = app.oneshot(Request::get(uri).body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(response.status(), 200);
+            let body = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024).await.unwrap();
+            serde_json::from_slice::<Value>(&body).unwrap()
+        }
+    };
+    let page = get(format!("/api/timeline/sessions/{id}/projection?anchor=tail&limit=100")).await;
+    for item in page["items"].as_array().unwrap() {
+        let cursor = item["event"]["cursor"].as_str().unwrap();
+        let bodies = get(format!("/api/timeline/sessions/{id}/event-bodies?cursor={cursor}")).await;
+        assert_eq!(bodies["events"][0]["content_text"], item["event"]["content_text"], "{bodies}");
+    }
+    state.lifecycle.cancel.cancel();
+}
+
 /// A live session is many small objects, more than one manifest read lists.
 /// Its newest rows, a window opened from its first one, and a full body from
 /// its end are all still there.

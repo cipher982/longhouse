@@ -51,8 +51,8 @@ const OPENING_BYTES: usize = 192 * 1024;
 const MAX_ROWS_PER_READ: usize = 2000;
 /// Characters of one row's hash in `have` (48 bits).
 const HASH_CHARS: usize = 8;
-/// About 40,000 held rows.
-const MAX_BODY_BYTES: usize = 512 * 1024;
+/// Hashes of about 250,000 held rows, many times the longest session.
+const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]

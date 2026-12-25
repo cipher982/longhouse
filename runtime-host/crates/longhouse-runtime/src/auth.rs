@@ -43,12 +43,18 @@ pub async fn same_origin_writes(
     next.run(req).await
 }
 
+/// `POST /api/{timeline,agents}/sessions/{id}/transcript` is a read: its body
+/// names the rows its caller holds.
+fn reads_transcript(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    matches!(parts[..], ["", "api", "timeline" | "agents", "sessions", _, "transcript"])
+}
+
 /// A `probe` session may read but never change anything. The `lhp_` prefix carries the kind, so
 /// this check needs no catalog lookup on every request.
 pub async fn probe_read_only(req: Request, next: Next) -> Response {
-    // The transcript read names the rows its caller holds, which takes a body.
     let mutating = !matches!(*req.method(), Method::GET | Method::HEAD)
-        && !(req.uri().path().starts_with("/api/") && req.uri().path().ends_with("/transcript"));
+        && !(req.method() == Method::POST && reads_transcript(req.uri().path()));
     if mutating
         && presented_credential(req.headers()).is_some_and(|t| t.starts_with(PROBE_TOKEN_PREFIX))
     {

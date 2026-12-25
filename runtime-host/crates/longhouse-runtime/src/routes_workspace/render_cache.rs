@@ -347,23 +347,39 @@ pub(super) async fn read_transcript_window(
                 "transcript was rebuilt during the read; read again",
             ));
         }
-        let next = (step["objects_truncated"] == true)
-            .then(|| step["objects"].as_array()?.last()?["object_cursor"].as_str())
+        let mut targets = object_targets(&step);
+        let places: Vec<Option<String>> = step["objects"]
+            .as_array()
+            .into_iter()
             .flatten()
-            .map(str::to_owned);
-        let targets = object_targets(&step);
+            .map(|object| object["object_cursor"].as_str().map(str::to_owned))
+            .collect();
+        let mut truncated = step["objects_truncated"] == true;
         let found = first.get_or_insert(step);
+        // A step past the memory budget is cut until it fits, so the window
+        // still reaches as far back as the budget allows.
         let mut full = false;
-        if found["found"] == true {
+        while found["found"] == true && !targets.is_empty() {
             match load_page_objects_within_budget(state, &targets, &objects).await {
-                Ok(more) => objects.extend(more),
-                Err(ObjectReadError::SizeExceeded(_)) if !objects.is_empty() => full = true,
+                Ok(more) => {
+                    objects.extend(more);
+                    break;
+                }
+                Err(ObjectReadError::SizeExceeded(_)) if targets.len() > 1 || !objects.is_empty() => {
+                    targets.truncate(targets.len() / 2);
+                    (full, truncated) = (true, true);
+                }
                 Err(e) => return Err(object_unreadable(e)),
             }
         }
-        // Everything newer than the last object listed is loaded. When the
-        // budget refused this step, that is still the one listed before it.
-        let edge = if full { object_cursor.as_deref() } else { next.as_deref() }.and_then(object_cursor_key);
+        // Everything newer than the last object loaded is loaded.
+        let next = if targets.is_empty() {
+            object_cursor.clone()
+        } else {
+            places[targets.len() - 1].clone()
+        }
+        .filter(|_| truncated);
+        let edge = next.as_deref().and_then(object_cursor_key);
         let generation = found["current_generation_id"].as_str().map(str::to_owned);
         let abandoned = i64_field(found, "abandoned_events").unwrap_or(0).max(0);
         let page = project_render_events_page(
@@ -379,6 +395,7 @@ pub(super) async fn read_transcript_window(
                 from: window.from.as_ref(),
                 reach: window.reach.as_deref(),
                 incomplete_to: edge.as_ref(),
+                probe: !full,
                 ..Default::default()
             },
             found["generation"]["event_count"].as_u64().unwrap_or(0) as usize,
@@ -615,44 +632,61 @@ pub(super) async fn read_storage_v2_event_bodies(
     let mut targets: Vec<(String, String)> = Vec::new();
     let mut decoded_objects: Vec<Arc<DecodedRenderObject>> = Vec::new();
     for cur in oldest_first {
-        let loaded = decoded_objects.iter().any(|object| {
+        let is_row = |object: &Arc<DecodedRenderObject>| {
             object.spec.source_epoch == cur.source_epoch
                 && object.spec.records.iter().any(|rec| {
                     (rec.source_position, rec.event_subordinal)
                         == (cur.source_position, cur.event_subordinal)
                 })
-        });
-        if loaded {
-            continue;
-        }
-        let manifest = state
-            .catalog
-            .call(
-                "storage.session.render_manifest.v2",
-                json!({
-                    "session_id": session_id.to_string(),
-                    "owner_id": owner_id.to_string(),
-                    "generation_id": Value::Null,
-                    "anchor": "start",
-                    "after_order_key": json!([cur.order_time_us, "", "", "", "", 0, 0]).to_string(),
-                    "before_order_key": Value::Null,
-                    "paths_only": true,
-                    "limit": CONTEXT_OBJECTS,
-                }),
-            )
-            .await
-            .map_err(|err| {
-                json_err(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    format!("catalogd render manifest read failed: {err}"),
+        };
+        // Objects ending at or after the row, in order. The first few hold it
+        // unless many overlap.
+        let key = cur.order_key();
+        let from = json!([key.0, key.1, key.2, key.3, key.4, key.5, key.6 - 1]).to_string();
+        let mut object_cursor: Option<String> = None;
+        while !decoded_objects.iter().any(is_row) {
+            let manifest = state
+                .catalog
+                .call(
+                    "storage.session.render_manifest.v2",
+                    json!({
+                        "session_id": session_id.to_string(),
+                        "owner_id": owner_id.to_string(),
+                        "generation_id": Value::Null,
+                        "anchor": "start",
+                        "after_order_key": from,
+                        "before_order_key": Value::Null,
+                        "object_cursor": object_cursor,
+                        "paths_only": true,
+                        "limit": CONTEXT_OBJECTS,
+                    }),
                 )
-            })?;
-        let more: Vec<_> = object_targets(&manifest)
-            .into_iter()
-            .filter(|target| !targets.contains(target))
-            .collect();
-        decoded_objects.extend(load_page_objects(state, &more, &decoded_objects).await?);
-        targets.extend(more);
+                .await
+                .map_err(|err| {
+                    json_err(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        format!("catalogd render manifest read failed: {err}"),
+                    )
+                })?;
+            let more: Vec<_> = object_targets(&manifest)
+                .into_iter()
+                .filter(|target| !targets.contains(target))
+                .collect();
+            decoded_objects.extend(load_page_objects(state, &more, &decoded_objects).await?);
+            targets.extend(more);
+            object_cursor = (manifest["objects_truncated"] == true)
+                .then(|| manifest["objects"].as_array()?.last()?["object_cursor"].as_str())
+                .flatten()
+                .map(str::to_owned);
+            // Objects are listed by where they start: past the row, none holds it.
+            let past = object_cursor
+                .as_deref()
+                .and_then(object_cursor_key)
+                .is_none_or(|starts| starts > key);
+            if past {
+                break;
+            }
+        }
     }
 
     // What Codex recorded while each script ran, so a loaded body keeps the
@@ -725,10 +759,7 @@ pub(super) async fn read_storage_v2_event_bodies(
         let key = (cur.source_epoch, cur.source_position, cur.event_subordinal);
         let matched = by_key.get(&key).and_then(|candidates| {
             if let Some(tag) = cur.event_tag {
-                candidates
-                    .iter()
-                    .find(|(eid, _)| render_event_tag(eid) == tag)
-                    .or_else(|| candidates.first())
+                candidates.iter().find(|(eid, _)| render_event_tag(eid) == tag)
             } else {
                 candidates.first()
             }
