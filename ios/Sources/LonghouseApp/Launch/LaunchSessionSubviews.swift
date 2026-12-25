@@ -393,15 +393,15 @@ struct WorkspaceSelectionView: View {
                 .listRowBackground(Ember.card)
             }
             Section("Other") {
-                TextField("Absolute path", text: $manualPath)
+                TextField("Path, such as ~/git/project", text: $manualPath)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled(true)
                 Button("Use this path") {
                     onSelect(normalizedManualPath)
                     dismiss()
                 }
-                .foregroundStyle(normalizedManualPath.starts(with: "/") ? Ember.gold : Ember.textMuted)
-                .disabled(!normalizedManualPath.starts(with: "/"))
+                .foregroundStyle(isLaunchFolder(normalizedManualPath) ? Ember.gold : Ember.textMuted)
+                .disabled(!isLaunchFolder(normalizedManualPath))
             }
             .listRowBackground(Ember.card)
         }

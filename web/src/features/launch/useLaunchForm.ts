@@ -27,13 +27,14 @@ import {
   postSessionInput,
   postSessionInputMultipart,
   type MachineDirectoryEntry,
+  type MachineProviderModels,
 } from "@/shared/api/index";
 import { newClientRequestId, persistInputOutbox } from "@/features/session/chat/inputOutboxStorage";
 import { useMachineModels } from "./ModelPicker";
 import { lastSeenLabel } from "@/features/machines/machineStatus";
 import { MACHINE_DIRECTORY_QUERY_KEY, useMachineDirectory } from "@/features/machines/useMachines";
 import { useComposerAttachments } from "@/features/session/chat/useComposerAttachments";
-import { CONSOLE_EFFORT_LEVELS } from "@/shared/lib/consoleEffort";
+import { effortToSend, findMatchingModelRow } from "./modelSearch";
 
 const WORKSPACE_LIMIT = 12;
 
@@ -78,6 +79,20 @@ function matchingWorkspace(workspaces: Workspace[], from: { path: string; repo: 
   const samePath = candidates.filter((w) => portablePath(w.path) === portablePath(path));
   if (samePath.length === 1) return samePath[0].path;
   return sameRepo.length === 1 ? sameRepo[0].path : undefined;
+}
+
+type ModelChoice = { deviceId: string; model: string; effort: string | null };
+
+/**
+ * A model picked by hand on one machine holds on another only when that
+ * machine lists it. OMP, Pi and OpenCode ids also name the account that pays,
+ * which belongs to the machine, so theirs never move.
+ */
+function choiceHolds(choice: ModelChoice, deviceId: string, catalog: MachineProviderModels | null): boolean {
+  if (choice.deviceId === deviceId) return true;
+  if (!catalog || catalog.multi_provider) return false;
+  const row = findMatchingModelRow(catalog.models, choice.model);
+  return row?.source === "machine" && !row.update_required;
 }
 
 // The server accepts caller-selected UUIDs. crypto.randomUUID is unavailable
@@ -140,8 +155,9 @@ export function useLaunchForm({
   const [wantedProvider, setWantedProvider] = useState("");
   // Per agent, so switching agents back and forth keeps each one's choice.
   // An empty model is a choice too: the CLI's own default.
-  const [pickedModels, setPickedModels] = useState<Record<string, string>>({});
-  const [pickedEfforts, setPickedEfforts] = useState<Record<string, string | null>>({});
+  const [pickedModels, setPickedModels] = useState<Record<string, ModelChoice>>({});
+  // The recommendation a draft started on, kept while the draft lasts.
+  const [heldModel, setHeldModel] = useState<(ModelChoice & { provider: string }) | null>(null);
   const [pickedCwd, setPickedCwd] = useState<string | null>(null);
   // The folder the last machine was on, to find the same checkout on this one.
   const [previousFolder, setPreviousFolder] = useState<{ path: string; repo: string | null } | null>(null);
@@ -179,18 +195,27 @@ export function useLaunchForm({
   const workspaces = useMemo(() => workspacesQuery.data?.workspaces ?? [], [workspacesQuery.data]);
   // The picker's own query, so the two share one fetch.
   const modelsQuery = useMachineModels(deviceId || null, provider);
-  const model = pickedModels[provider] ?? modelsQuery.data?.recommended_model ?? "";
-  const effort = Object.hasOwn(pickedEfforts, provider)
-    ? pickedEfforts[provider]
-    : (modelsQuery.data?.recommended_effort ?? null);
-  const setModel = useCallback(
-    (next: string) => setPickedModels((prev) => ({ ...prev, [provider]: next })),
-    [provider],
+  const picked = pickedModels[provider];
+  const chosen =
+    picked && choiceHolds(picked, deviceId, modelsQuery.data)
+      ? picked
+      : heldModel?.deviceId === deviceId && heldModel.provider === provider
+        ? heldModel
+        : null;
+  const model = chosen ? chosen.model : (modelsQuery.data?.recommended_model ?? "");
+  const effort = chosen ? chosen.effort : (modelsQuery.data?.recommended_effort ?? null);
+  const modelSettled = chosen !== null || modelsQuery.settled;
+  const pickModel = useCallback(
+    (change: { model: string } | { effort: string | null }) =>
+      setPickedModels((prev) => {
+        // The picker sets a model and its effort one after the other.
+        const base = prev[provider]?.deviceId === deviceId ? prev[provider] : { deviceId, model, effort };
+        return { ...prev, [provider]: { ...base, ...change } };
+      }),
+    [provider, deviceId, model, effort],
   );
-  const setEffort = useCallback(
-    (next: string | null) => setPickedEfforts((prev) => ({ ...prev, [provider]: next })),
-    [provider],
-  );
+  const setModel = useCallback((next: string) => pickModel({ model: next }), [pickModel]);
+  const setEffort = useCallback((next: string | null) => pickModel({ effort: next }), [pickModel]);
 
   const startFolder = previousFolder ? matchingWorkspace(workspaces, previousFolder) : workspaces.at(0)?.path;
   const cwd = pickedCwd ?? startFolder ?? "";
@@ -203,7 +228,16 @@ export function useLaunchForm({
     !!deviceId &&
     !!provider &&
     !!cwd.trim() &&
+    modelSettled &&
     !!selectedMachine?.launch.providers.some((option) => option.provider === provider);
+
+  // Say so when the usual machine cannot start a session and this one stands in.
+  const usualId = deviceId === initialDeviceId ? null : selectedMachine?.launch.instead_of;
+  const usual = usualId ? machines.find((m) => m.device_id === usualId) : undefined;
+  const standInNote =
+    usual && selectedMachine
+      ? `${usual.machine_name} ${usual.online ? "can't start sessions right now" : "is offline"}, using ${selectedMachine.machine_name}.`
+      : null;
 
   const filteredWorkspaces = useMemo(() => {
     const q = workspaceSearch.trim().toLowerCase();
@@ -217,18 +251,19 @@ export function useLaunchForm({
     );
   }, [workspaces, workspaceSearch]);
 
-  // Once a draft exists its machine, agent and folder hold still: a machine
-  // reconnecting, or a launch from the phone, must not retarget it. An agent
+  // Once a draft exists its machine, agent, folder and model hold still: a
+  // machine reconnecting, or a launch from the phone, must not retarget it. An agent
   // that signs out stays too (Start waits and ProviderSignInList says why).
   const drafting = Boolean(
     prompt || displayName || pickedCwd !== null || attachments.attachments.length || attachments.isCompressing ||
-      Object.keys(pickedModels).length || Object.keys(pickedEfforts).length,
+      Object.keys(pickedModels).length,
   );
   useEffect(() => {
     if (!drafting) return;
     if (!target && deviceId && provider) setTarget({ deviceId, provider });
     if (pickedCwd === null && cwd) setPickedCwd(cwd);
-  }, [drafting, target, deviceId, provider, pickedCwd, cwd]);
+    if (!chosen && modelSettled) setHeldModel({ deviceId, provider, model, effort });
+  }, [drafting, target, deviceId, provider, pickedCwd, cwd, chosen, modelSettled, model, effort]);
 
   // After a first message failed, changing anything the launch sends means a
   // new launch: the started session stays reachable from the error's link.
@@ -275,8 +310,7 @@ export function useLaunchForm({
     // A retry must send what this attempt sent, whatever the server would
     // recommend by then.
     setTarget({ deviceId, provider });
-    setPickedModels((prev) => ({ ...prev, [provider]: model }));
-    setPickedEfforts((prev) => ({ ...prev, [provider]: effort }));
+    if (!chosen) setHeldModel({ deviceId, provider, model, effort });
     setPickedCwd(cwd);
     // Include the exact image bytes in the comparison without putting the
     // images themselves into sessionStorage.
@@ -298,23 +332,7 @@ export function useLaunchForm({
     let sessionId: string;
     const journey = beginJourney("launch");
     try {
-      const matchedModelRow = modelsQuery.data?.models.find((row) => {
-        const value = model.trim().toLowerCase();
-        if (!value) return false;
-        if (row.model.toLowerCase() === value) return true;
-        if (row.effort_variants) {
-          return Object.values(row.effort_variants).some((v) => v.toLowerCase() === value);
-        }
-        return false;
-      });
-      const allowedEfforts = matchedModelRow?.effort_variants
-        ? []
-        : matchedModelRow?.efforts?.length
-          ? matchedModelRow.efforts
-          : modelsQuery.data?.default_efforts?.length
-            ? modelsQuery.data.default_efforts
-            : [...(CONSOLE_EFFORT_LEVELS[provider] ?? [])];
-      const sendEffort = effort && allowedEfforts.includes(effort) ? effort : null;
+      const sendEffort = effortToSend(modelsQuery.data, provider, model, effort);
       const result = launch.started ? { session_id: launch.started } : await createConsoleSession({
         session_id: launch.session_id,
         thread_id: launch.thread_id,
@@ -398,7 +416,7 @@ export function useLaunchForm({
     attachments.clear();
     setSubmitLabel(null);
     onLaunched(sessionId);
-  }, [queryClient, canSubmit, firstInputFailure, deviceId, provider, model, effort, cwd, displayName, prompt, attachments, modelsQuery.data, onLaunched]);
+  }, [queryClient, canSubmit, firstInputFailure, deviceId, provider, model, effort, chosen, cwd, displayName, prompt, attachments, modelsQuery.data, onLaunched]);
 
   return {
     machinesQuery,
@@ -406,6 +424,7 @@ export function useLaunchForm({
     launchable,
     unavailable,
     selectedMachine,
+    standInNote,
     deviceId,
     provider,
     model,

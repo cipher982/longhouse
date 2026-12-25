@@ -2,9 +2,8 @@
  * The new-session pane: what to work on first, then where. It is the main
  * pane of the app shell (`/timeline/new`), beside the session rail, the way a
  * new chat is in a chat app. Machine, workspace, agent, model and reasoning
- * effort are chips under the prompt; the machine and folder start where the
- * last launch ran, the agent and model on what was used most recently, and the
- * effort on the level last launched from this browser. Images pasted or
+ * effort are chips under the prompt; the server picks what they start on (see
+ * `useLaunchForm`). Images pasted or
  * dropped on the prompt go with the first message. Only the Start button
  * starts a session; Enter in the prompt is a newline.
  */
@@ -557,6 +556,12 @@ function ComposerView({form, discard}: {form: ReturnType<typeof useLaunchForm>; 
             </div>
           </form>
         )}
+
+        {composerShown && form.standInNote ? (
+          <p className="new-session__note" data-testid="launch-stand-in" role="status">
+            {form.standInNote}
+          </p>
+        ) : null}
 
         {composerShown && ready && (
           <p id={permissionNoteId} className="new-session__note">

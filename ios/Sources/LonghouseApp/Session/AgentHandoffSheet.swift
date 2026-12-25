@@ -26,17 +26,37 @@ struct AgentHandoffSheet: View {
         catalogs.choices(serverURL: serverURL, deviceId: target.deviceId, provider: agent)
     }
 
-    /// What a new session with this agent starts on, when the list has it.
-    private var model: String {
-        pickedModel ?? choices.models.first { $0.model == choices.recommendedModel }?.model ?? ""
+    /// What a new session with this agent starts on. Cursor and Antigravity keep
+    /// the effort in the id, so the recommended id can be one of a row's variants.
+    private var startRow: MachineModel? { choices.matchingRow(for: choices.recommendedModel) }
+
+    private var startModel: String { startRow == nil ? "" : choices.recommendedModel ?? "" }
+
+    private var model: String { pickedModel ?? startModel }
+
+    private var effort: String? {
+        guard !startModel.isEmpty, model == startModel else { return nil }
+        return ModelEffortStyle.effortToSend(model: startModel, effort: choices.recommendedEffort, in: choices)
+    }
+
+    private var modelSettled: Bool {
+        pickedModel != nil || catalogs.entry(serverURL: serverURL, deviceId: target.deviceId).settled
+    }
+
+    private func modelLabel(_ row: MachineModel) -> String {
+        let effort = row.model != startRow?.model ? nil
+            : row.variantEffort(for: startModel)
+                ?? ModelEffortStyle.effortToSend(model: startModel, effort: choices.recommendedEffort, in: choices)
+        return [row.label, row.upstreamProvider, effort.map(ModelEffortStyle.formatLabel)]
+            .compactMap { $0 }.joined(separator: " · ")
     }
 
     private var request: AgentHandoffRequest? {
         let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
         let cwd = folder.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let preview, !text.isEmpty, !text.hasPrefix("/"), !cwd.isEmpty,
+        guard modelSettled, let preview, !text.isEmpty, !text.hasPrefix("/"), !cwd.isEmpty,
               target.otherProviders?.contains(agent) == true else { return nil }
-        return AgentHandoffRequest(deviceId: target.deviceId, provider: agent, model: model.isEmpty ? nil : model,
+        return AgentHandoffRequest(deviceId: target.deviceId, provider: agent, model: model.isEmpty ? nil : model, effort: effort,
                                    cwd: cwd, message: text, digest: preview.digest)
     }
 
@@ -60,7 +80,7 @@ struct AgentHandoffSheet: View {
                     Picker("Model", selection: Binding(get: { model }, set: { pickedModel = $0 })) {
                         Text("Default").tag("")
                         ForEach(choices.models) { row in
-                            Text(row.label + (row.upstreamProvider.map { " · " + $0 } ?? "")).tag(row.model)
+                            Text(modelLabel(row)).tag(row.model == startRow?.model ? startModel : row.model)
                         }
                     }
                     TextField("Working directory", text: $folder, axis: .vertical)

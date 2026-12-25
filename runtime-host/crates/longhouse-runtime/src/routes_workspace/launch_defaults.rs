@@ -94,30 +94,36 @@ impl LaunchHistory {
 
     /// Sets `launch.is_default` on the launchable machine used most lately, or
     /// on the first launchable one. `machines` is already in display order.
+    /// When a machine used more cannot start a session now, `launch.instead_of`
+    /// names it, so the form can say why it starts somewhere else.
     pub(super) fn mark_default_machine(&self, machines: &mut [Value], now: DateTime<Utc>) {
         let mut score: HashMap<&str, f64> = HashMap::new();
         for launch in &self.0 {
             *score.entry(&launch.device_id).or_default() += usage_weight(now, launch.started_at);
         }
-        let mut best: Option<(usize, f64)> = None;
+        let mut ready: Option<(usize, f64)> = None;
+        let mut blocked: Option<(usize, f64)> = None;
         for (index, machine) in machines.iter().enumerate() {
-            if machine["launch"]["providers"]
+            let can_launch = machine["launch"]["providers"]
                 .as_array()
-                .is_none_or(Vec::is_empty)
-            {
-                continue;
-            }
+                .is_some_and(|providers| !providers.is_empty());
+            let best = if can_launch { &mut ready } else { &mut blocked };
             let points = str_field(machine, "device_id")
                 .and_then(|id| score.get(id))
                 .copied()
                 .unwrap_or(0.0);
             if best.is_none_or(|(_, top)| points > top) {
-                best = Some((index, points));
+                *best = Some((index, points));
             }
         }
-        if let Some((index, _)) = best {
-            machines[index]["launch"]["is_default"] = json!(true);
-        }
+        let Some((index, points)) = ready else {
+            return;
+        };
+        let usual = blocked
+            .filter(|(_, top)| *top > points)
+            .map(|(usual, _)| machines[usual]["device_id"].clone());
+        machines[index]["launch"]["is_default"] = json!(true);
+        machines[index]["launch"]["instead_of"] = json!(usual);
     }
 }
 
@@ -207,7 +213,8 @@ pub(super) fn starting_model(
                 .find(|row| row["tier"] == "primary")
         })
         .or_else(|| rows.iter().find(listed))
-        .or_else(|| rows.first())
+        // No list from this machine: only a model that ran on it is known to run.
+        .or_else(|| rows.iter().find(|row| row["device_id"] == device_id))
         .and_then(plain)
 }
 
@@ -278,6 +285,57 @@ mod tests {
         // The usual machine is asleep: the next most used one, not the first by name.
         let asleep = [("build-box", true), ("spare", true), ("workbench", false)];
         assert_eq!(default_machine(&h, &asleep).as_deref(), Some("build-box"));
+    }
+
+    #[test]
+    fn the_default_machine_names_the_usual_one_it_stands_in_for() {
+        let h = history(&[
+            (1, "build-box", "codex", None, None),
+            (5, "workbench", "claude", None, None),
+            (6, "workbench", "claude", None, None),
+            (40, "laptop", "omp", None, None),
+        ]);
+        let instead_of = |ids: &[(&str, bool)]| {
+            let mut list = machines(ids);
+            h.mark_default_machine(&mut list, now());
+            list.iter()
+                .find(|m| m["launch"]["is_default"] == true)
+                .map(|m| m["launch"]["instead_of"].clone())
+        };
+        assert_eq!(
+            instead_of(&[("build-box", true), ("workbench", false)]),
+            Some(json!("workbench"))
+        );
+        // A machine used less than the default is not missed.
+        assert_eq!(
+            instead_of(&[("workbench", true), ("laptop", false)]),
+            Some(Value::Null)
+        );
+        assert_eq!(instead_of(&[("workbench", false)]), None);
+    }
+
+    #[test]
+    fn a_machine_with_no_list_starts_only_on_a_model_that_ran_there() {
+        let ran_on = |device: &str| {
+            json!({"model": "gpt-6.3-astra", "source": "history", "device_id": device,
+                   "tier": null, "last_used_at": "2026-12-05T00:00:00Z"})
+        };
+        let start = |rows: &[Value]| {
+            starting_model(
+                &LaunchHistory::default(),
+                "workbench",
+                "codex",
+                false,
+                rows,
+                &Value::Null,
+            )
+            .map(|start| start.model)
+        };
+        assert_eq!(start(&[ran_on("laptop")]), None);
+        assert_eq!(
+            start(&[ran_on("laptop"), ran_on("workbench")]).as_deref(),
+            Some("gpt-6.3-astra")
+        );
     }
 
     #[test]

@@ -88,7 +88,7 @@ export type MachineModel = {
   /** The provider's own display name, else a short form of the id ("opus 5.5"). */
   label: string;
   source: "machine" | "history";
-  /** Machine that listed or last ran it; differs from the response device_id when borrowed. */
+  /** Machine that listed or last ran it; a `history` row may name another machine. */
   device_id: string;
   last_used_at: string | null;
   /** Upstream LLM/billing route when disambiguating (e.g. "bedrock", "cursor", "openrouter"). */

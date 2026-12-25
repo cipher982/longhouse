@@ -23,6 +23,10 @@ final class MachineModelCatalogStore: ObservableObject {
         var fetchedAt: Date?
         var loading = false
         var failed = false
+
+        /// The server has answered in this app run, or cannot. Until then the
+        /// recommendation may be a disk copy naming yesterday's model.
+        var settled: Bool { failed || (fetchedAt != nil && !loading) }
     }
 
     @Published private(set) var entries: [String: Entry] = [:]

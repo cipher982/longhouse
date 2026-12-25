@@ -1248,6 +1248,11 @@ def test_new_session_defaults_come_from_the_sessions_people_started(tmp_path: Pa
                 "INSERT INTO device_tokens (id, owner_id, device_id, token_hash) VALUES (?, 1, ?, ?)",
                 (str(uuid4()), name, f"hash-{name}"),
             )
+            # A machine that has reported stays in the directory while offline.
+            conn.execute(
+                "INSERT INTO live_heartbeat_stamps (device_id, received_at) VALUES (?, ?)",
+                (name, "2026-12-01T00:00:00Z"),
+            )
     port = _free_port()
     log = (tmp_path / "server.log").open("w+")
     proc = subprocess.Popen(
@@ -1310,6 +1315,20 @@ def test_new_session_defaults_come_from_the_sessions_people_started(tmp_path: Pa
             codex = next(p for p in res.json()["providers"] if p["provider"] == "codex")
             assert (codex["recommended_model"], codex["recommended_effort"]) == ("gpt-6.3-astra", "high")
             assert codex["default"]["model"] == "gpt-5.6-luna"
+
+            # The usual machine drops off: the other one stands in and names it.
+            await sockets.pop().close()
+            for _ in range(50):
+                left = await directory()
+                if left["build-box"]["is_default"]:
+                    break
+                await asyncio.sleep(0.05)
+            assert left["build-box"]["instead_of"] == "workbench"
+
+            # With no list of its own it shows only what ran on it, never build-box's list.
+            res = await client.get("/api/timeline/machines/workbench/models")
+            rows = [m for p in res.json()["providers"] for m in p["models"]]
+            assert [m for m in rows if m["source"] == "machine"] == []
         finally:
             for sock in sockets:
                 await sock.close()

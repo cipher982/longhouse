@@ -207,6 +207,7 @@ struct AgentHandoffRequest: Equatable, Sendable {
     let deviceId: String
     let provider: String
     let model: String?
+    let effort: String?
     let cwd: String
     let message: String
     let digest: String

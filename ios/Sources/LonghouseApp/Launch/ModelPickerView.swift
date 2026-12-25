@@ -36,6 +36,15 @@ enum ModelEffortStyle {
         return choices.availableEfforts(for: selectedModel)
     }
 
+    /// The effort to send beside `model`: nil when it takes none, or carries it in its id.
+    static func effortToSend(model: String?, effort: String?, in choices: MachineModelsResponse) -> String? {
+        let row = choices.matchingRow(for: model) ?? (model == nil ? defaultMatchingRow(in: choices) : nil)
+        if let variants = row?.effortVariants, !variants.isEmpty { return nil }
+        guard let effort, !effort.isEmpty else { return nil }
+        let allowed = availableEfforts(for: model, in: choices)
+        return allowed.isEmpty || allowed.contains(effort) ? effort : nil
+    }
+
     /// Resolve the wire `(model, effort)` pair when a user selects a model row.
     static func resolveSelection(
         row: MachineModel?,
@@ -541,7 +550,11 @@ struct ModelPickerView: View {
     }
 
     private var machineName: String { Self.machineName(currentDeviceId, names: machineNamesByDeviceId) }
-    private var showsDefault: Bool { allowsDefault || choices.configuredDefault != nil }
+    /// This machine sent no list for the agent, so nothing here is known to run on it.
+    private var unreported: Bool { !loading && !failed && choices.listed.isEmpty }
+    private var showsDefault: Bool {
+        allowsDefault || choices.configuredDefault != nil || (unreported && choices.recommendedModel == nil)
+    }
     private var normalizedSelectedModel: String? {
         let trimmed = selectedModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return trimmed.isEmpty ? nil : trimmed
@@ -793,6 +806,10 @@ struct ModelPickerView: View {
                     }
                 }
 
+                if unreported && !isSearching {
+                    statusRow { Text("\(machineName) hasn't listed \(providerName) models yet. You can still enter an id.") }
+                }
+
                 if let suggestion = result.didYouMean, result.current == nil {
                     Section {
                         modelRow(suggestion, highlighted: true)
@@ -994,6 +1011,7 @@ struct ModelPickerView: View {
             selected: isSelected,
             highlighted: highlighted,
             caution: row.source == .history,
+            isNew: row.isNew,
             identifier: "launch-model-row-\(row.model)"
         ) {
             pick(model: row.model, row: row, explicitEffort: nil)
@@ -1010,6 +1028,7 @@ struct ModelPickerView: View {
         selected: Bool,
         highlighted: Bool = false,
         caution: Bool = false,
+        isNew: Bool = false,
         identifier: String,
         action: @escaping () -> Void
     ) -> some View {
@@ -1030,6 +1049,15 @@ struct ModelPickerView: View {
                             .truncationMode(.middle)
                         if let route, !route.isEmpty {
                             RoutePillBadge(route: route)
+                        }
+                        if isNew {
+                            Text("New")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Ember.gold)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Ember.gold.opacity(0.14), in: Capsule())
+                                .fixedSize()
                         }
                     }
                     if let detail {

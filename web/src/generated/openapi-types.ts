@@ -5184,6 +5184,11 @@ export interface components {
              * @default false
              */
             is_default: boolean;
+            /**
+             * Instead Of
+             * @description On the default machine only: the device_id of the machine used more, when that one cannot start a session now.
+             */
+            instead_of?: string | null;
             /** Providers */
             providers: components["schemas"]["MachineLaunchProviderOption"][];
             /**

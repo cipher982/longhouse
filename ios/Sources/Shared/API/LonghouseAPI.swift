@@ -1269,7 +1269,7 @@ struct LonghouseAPI: Sendable {
     func continueWithAgent(id: String, handoff: AgentHandoffRequest, clientRequestId: String) async throws -> SessionContinuation {
         try await postContinuation(id: id, targetDeviceId: handoff.deviceId, targetCwd: handoff.cwd,
                                    message: handoff.message, clientRequestId: clientRequestId, model: handoff.model,
-                                   effort: nil, targetProvider: handoff.provider, digest: handoff.digest)
+                                   effort: handoff.effort, targetProvider: handoff.provider, digest: handoff.digest)
     }
 
     private func postContinuation(

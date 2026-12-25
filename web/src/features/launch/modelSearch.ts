@@ -1,4 +1,5 @@
-import type { MachineModel } from "@/shared/api/index";
+import type { MachineModel, MachineProviderModels } from "@/shared/api/index";
+import { CONSOLE_EFFORT_LEVELS } from "@/shared/lib/consoleEffort";
 
 /**
  * Model ids are typed from memory, so the picker compares a forgiving form:
@@ -71,6 +72,24 @@ export function findMatchingModelRow(rows: MachineModel[], model: string): Machi
     rows.find((row) => row.model.toLowerCase() === value) ??
     rows.find((row) => rowMatchesId(row, value))
   );
+}
+
+/** The effort to send beside `model`: null when it takes none, or carries it in its id. */
+export function effortToSend(
+  catalog: MachineProviderModels | null,
+  provider: string,
+  model: string,
+  effort: string | null | undefined,
+): string | null {
+  if (!effort) return null;
+  const row = findMatchingModelRow(catalog?.models ?? [], model);
+  if (row?.effort_variants) return null;
+  const levels = row?.efforts?.length
+    ? row.efforts
+    : catalog?.default_efforts?.length
+      ? catalog.default_efforts
+      : (CONSOLE_EFFORT_LEVELS[provider] ?? []);
+  return levels.includes(effort) ? effort : null;
 }
 
 export function variantEffortForModel(row: MachineModel | undefined, model: string): string | null {

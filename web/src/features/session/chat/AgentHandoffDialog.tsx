@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useMachineModels } from "@/features/launch/ModelPicker";
+import { effortToSend, findMatchingModelRow, variantEffortForModel } from "@/features/launch/modelSearch";
 import { createSessionContinuation, previewAgentHandoff, type SessionContinuationTarget } from "@/shared/api/agents";
+import { formatEffortLabel } from "@/shared/lib/consoleEffort";
 import { getProviderLabel } from "@/shared/lib/providers";
 import "./agent-handoff.css";
 
@@ -40,9 +42,15 @@ export function AgentHandoffDialog({
   const [message, setMessage] = useState(draft.trim() || "Continue where the previous agent stopped. Check the current changes first, then finish the remaining work.");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
-  const { data: catalog } = useMachineModels(origin.device_id, agent);
-  const start = catalog?.models.find((row) => row.model === catalog.recommended_model)?.model;
-  const model = pickedModel ?? start ?? "";
+  const { data: catalog, settled } = useMachineModels(origin.device_id, agent);
+  // What a new session with this agent starts on. Cursor and Antigravity keep
+  // the effort in the id, so the recommended id can be one of a row's variants.
+  const recommended = catalog?.recommended_model ?? "";
+  const startRow = findMatchingModelRow(catalog?.models ?? [], recommended);
+  const startEffort = effortToSend(catalog, agent, recommended, catalog?.recommended_effort);
+  const startEffortShown = startEffort ?? variantEffortForModel(startRow, recommended);
+  const model = pickedModel ?? (startRow ? recommended : "");
+  const effort = startRow && model === recommended ? startEffort : null;
   const preview = useQuery({
     queryKey: ["agent-handoff", sessionId],
     queryFn: () => previewAgentHandoff(sessionId),
@@ -60,7 +68,8 @@ export function AgentHandoffDialog({
   }, []);
 
   const invalid = !message.trim() || !folder.trim() || message.trimStart().startsWith("/") ||
-    !origin.other_providers?.includes(agent) || preview.isFetching || preview.isError;
+    !origin.other_providers?.includes(agent) || preview.isFetching || preview.isError ||
+    (pickedModel === null && !settled);
   async function submit() {
     if (invalid || sending || !preview.data) return;
     const settings = {
@@ -68,6 +77,7 @@ export function AgentHandoffDialog({
       target_device_id: origin.device_id,
       target_cwd: folder.trim(),
       model: model || null,
+      ...(effort ? { effort } : {}),
       message: message.trim(),
       handoff_digest: preview.data.digest,
     };
@@ -107,8 +117,9 @@ export function AgentHandoffDialog({
         <label>Model
           <select value={model} onChange={(event) => setModel(event.target.value)}>
             <option value="">Default{catalog?.default ? ` · ${catalog.default.label}` : ""}</option>
-            {catalog?.models.map((row) => <option key={row.model} value={row.model}>
+            {catalog?.models.map((row) => <option key={row.model} value={row === startRow ? recommended : row.model}>
               {row.label || row.model}{row.upstream_provider ? ` · ${row.upstream_provider}` : ""}
+              {row === startRow && startEffortShown ? ` · ${formatEffortLabel(startEffortShown)}` : ""}
             </option>)}
           </select>
         </label>

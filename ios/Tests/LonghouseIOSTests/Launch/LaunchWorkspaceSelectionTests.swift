@@ -70,6 +70,49 @@ struct LaunchWorkspaceSelectionTests {
     }
 
     @Test
+    func aFolderUnderAnUnknownHomeCanBeLaunched() {
+        #expect(["/srv/app", "~", "~/git/project"].allSatisfy(isLaunchFolder))
+        #expect(!["", "git/project", "~other/project"].contains(where: isLaunchFolder))
+        let selection = resolveFreshWorkspaceSelection(
+            currentPath: "~/git/project",
+            source: .explicitUserChoice,
+            suggestions: [workspace("/home/example/git/other", score: 200)]
+        )
+        #expect(selection.path == "~/git/project")
+    }
+
+    @Test
+    func aModelPickedByHandMovesOnlyToAMachineThatListsIt() {
+        func choices(_ rows: [MachineModel], multi: Bool = false) -> MachineModelsResponse {
+            MachineModelsResponse(multiProvider: multi, configuredDefault: nil, models: rows)
+        }
+        func row(_ source: MachineModel.Source, updateRequired: Bool = false) -> MachineModel {
+            MachineModel(model: "gpt-6.3-astra", source: source, deviceId: "b", updateRequired: updateRequired)
+        }
+        let pick = LaunchModelPick(deviceId: "a", model: "gpt-6.3-astra", effort: "high")
+        #expect(pick.holds(on: "a", choices: .empty))
+        #expect(pick.holds(on: "b", choices: choices([row(.machine)])))
+        #expect(!pick.holds(on: "b", choices: .empty))
+        #expect(!pick.holds(on: "b", choices: choices([row(.history)])))
+        #expect(!pick.holds(on: "b", choices: choices([row(.machine, updateRequired: true)])))
+        #expect(!pick.holds(on: "b", choices: choices([row(.machine)], multi: true)))
+        #expect(!LaunchModelPick(deviceId: "a", model: nil, effort: nil).holds(on: "b", choices: choices([row(.machine)])))
+    }
+
+    @Test
+    func theModelIsSettledOnlyByAnAnswerFromThisRun() {
+        var entry = MachineModelCatalogStore.Entry(catalog: MachineModelCatalog(deviceId: "a", providers: []))
+        #expect(!entry.settled)
+        entry.loading = true
+        #expect(!entry.settled)
+        entry.fetchedAt = Date()
+        #expect(!entry.settled)
+        entry.loading = false
+        #expect(entry.settled)
+        #expect(MachineModelCatalogStore.Entry(failed: true).settled)
+    }
+
+    @Test
     func versionTwoCacheIgnoresVersionOneKeyAndRoundTrips() throws {
         let suite = "LaunchWorkspaceSelectionTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))

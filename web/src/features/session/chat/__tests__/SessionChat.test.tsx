@@ -478,6 +478,45 @@ describe("SessionChat", () => {
       message: "Finish the work", handoff_digest: "hash", model: "test-model" });
   });
 
+  it.each([
+    ["an id that is one of a row's effort variants", { recommended_model: "gem-high" }, "gem-high", undefined, "Gem · high"],
+    ["a model with its effort beside it", { recommended_model: "plain", recommended_effort: "high" }, "plain", "high", "Plain · high"],
+  ])("starts a fork on %s", async (_name, recommended, model, effort, shown) => {
+    const user = userEvent.setup();
+    const state = makeSessionStateFacts({ access: "live_control", mode: "console" });
+    state.run = { lifecycle: "ended", end_reason: "provider_quota_exceeded" };
+    const sent: Record<string, unknown>[] = [];
+    requestMock.mockImplementation((path: string, init?: RequestInit) => {
+      if (path.endsWith("/lock")) return Promise.resolve({ locked: false, fork_available: false });
+      if (path.endsWith("/models")) return Promise.resolve({ providers: [{ provider: "codex", ...recommended, models: [
+        { model: "gem-low", label: "Gem", source: "machine", efforts: ["low", "high"], effort_variants: { low: "gem-low", high: "gem-high" } },
+        { model: "plain", label: "Plain", source: "machine", efforts: ["low", "high"] },
+      ] }] });
+      if (path.endsWith("/continuation-brief")) return Promise.resolve({ text: "Proposal", digest: "hash", estimated_tokens: 12 });
+      if (path.endsWith("/continuations")) {
+        sent.push(JSON.parse(String(init?.body)));
+        return Promise.resolve({ session_id: "child" });
+      }
+      return Promise.reject(new Error("Unexpected request " + path));
+    });
+    renderSessionChat({
+      chatMode: "managed_local", onContinued: vi.fn(),
+      session: makeSession({ device_id: "desk", cwd: "/work", session_state: state }),
+      continuationTargets: [{
+        device_id: "desk", machine_name: "Desk", online: true, is_origin: true, mechanism: "in_place",
+        default_cwd: "/work", workspaces: [], provider_available: false, other_providers: ["codex"],
+      }],
+    });
+    await user.click(screen.getByTestId("session-agent-recovery"));
+    await waitFor(() => expect(screen.getByLabelText("Model")).toHaveDisplayValue(shown));
+    const submit = screen.getByRole("button", { name: "Fork to Codex" });
+    await waitFor(() => expect(submit).toBeEnabled());
+    await user.click(submit);
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0].model).toBe(model);
+    expect(sent[0].effort).toBe(effort);
+  });
+
   it("hides the standalone fork button on healthy live Helm sessions and forks agents from the bottom dropdown", async () => {
     const user = userEvent.setup();
     const state = makeSessionStateFacts({ access: "live_control", mode: "helm" });

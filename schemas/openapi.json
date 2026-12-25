@@ -4120,6 +4120,18 @@
             "title": "Is Default",
             "type": "boolean"
           },
+          "instead_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On the default machine only: the device_id of the machine used more, when that one cannot start a session now.",
+            "title": "Instead Of"
+          },
           "providers": {
             "items": {
               "$ref": "#/components/schemas/MachineLaunchProviderOption"

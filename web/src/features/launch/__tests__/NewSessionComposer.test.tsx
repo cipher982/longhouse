@@ -882,6 +882,105 @@ describe("NewSessionComposer", () => {
       expect(chip("provider")).toHaveTextContent("Codex");
       expect(screen.getByTestId("launch-cwd-input")).toHaveValue("/Users/me/laptop");
     });
+
+    it("keeps the model a draft started on when the server's answer changes", async () => {
+      const user = userEvent.setup();
+      renderModal();
+      await waitFor(() => expect(chip("model")).toHaveTextContent("glm-5.3"));
+      const push = (model: string) =>
+        act(() => lastQueryClient.setQueryData(["machine-models", "workbench"], modelsResponse({
+          device_id: "workbench", recommended_model: model, models: [],
+        })));
+      push("glm-6");
+      await waitFor(() => expect(chip("model")).toHaveTextContent("glm-6"));
+      await user.type(screen.getByTestId("launch-prompt"), "Fix it");
+      push("glm-7");
+      expect(chip("model")).toHaveTextContent("glm-6");
+    });
+
+    it("waits for the server's model before Start, even with a cached one on screen", async () => {
+      window.localStorage.setItem("longhouse.machineModels.v3:workbench", JSON.stringify({
+        savedAt: Date.now() - 86_400_000,
+        data: modelsResponse({ device_id: "workbench", recommended_model: "old-model", models: [] }),
+      }));
+      let answer: (value: unknown) => void = () => {};
+      apiMocks.fetchMachineModels.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+      const user = userEvent.setup();
+      renderModal();
+      await waitFor(() => expect(screen.getByTestId("launch-cwd-input")).toHaveValue("/Users/me/workbench"));
+      await user.type(screen.getByTestId("launch-prompt"), "Fix it");
+      expect(chip("model")).toHaveTextContent("old-model");
+      expect(screen.getByTestId("launch-submit")).toBeDisabled();
+
+      await act(async () => answer(modelsResponse({ device_id: "workbench", recommended_model: "new-model", models: [] })));
+      await waitFor(() => expect(chip("model")).toHaveTextContent("new-model"));
+      expect(screen.getByTestId("launch-submit")).toBeEnabled();
+    });
+
+    it("still starts when the model list cannot be read", async () => {
+      apiMocks.fetchMachineModels.mockRejectedValue(new Error("down"));
+      renderModal();
+      await waitFor(() => expect(screen.getByTestId("launch-submit")).toBeEnabled());
+    });
+
+    it.each([
+      ["a machine that does not list it", false, ["workbench"], "glm-5.3"],
+      ["a machine that lists it", false, ["workbench", "laptop"], "Hand pick"],
+      ["any machine when its id names the account that pays", true, ["workbench", "laptop"], "glm-5.3"],
+    ])("moves a model picked by hand to %s only if it can run there", async (_name, multi, listedOn, expected) => {
+      apiMocks.fetchMachineModels.mockImplementation(async (dev: string) => {
+        const body = modelsResponse({
+          device_id: dev,
+          recommended_model: "glm-5.3",
+          models: [
+            { source: "machine", model: "glm-5.3", label: "glm-5.3", device_id: dev, last_used_at: null },
+            ...(listedOn.includes(dev)
+              ? [{ source: "machine", model: "hand-pick", label: "Hand pick", device_id: dev, last_used_at: null }]
+              : []),
+          ],
+        });
+        return { ...body, providers: body.providers.map((entry) => ({ ...entry, multi_provider: multi })) };
+      });
+      const user = userEvent.setup();
+      renderModal();
+      await waitFor(() => expect(chip("model")).toHaveTextContent("glm-5.3"));
+      await user.click(chip("model")!);
+      await user.click(await screen.findByRole("option", { name: /Hand pick/ }));
+      expect(chip("model")).toHaveTextContent("Hand pick");
+
+      await user.click(screen.getByRole("option", { name: /laptop/ }));
+      await waitFor(() => expect(chip("model")).toHaveTextContent(expected));
+      // Going back finds the pick where it was made.
+      await user.click(screen.getByRole("option", { name: /workbench/ }));
+      await waitFor(() => expect(chip("model")).toHaveTextContent("Hand pick"));
+    });
+
+    it("says when it starts somewhere else because the usual machine is offline", async () => {
+      const directory = fleet("build-box");
+      const standIn = directory.machines[1];
+      standIn.launch = { ...standIn.launch, instead_of: "sleeper" };
+      apiMocks.listMachines.mockResolvedValue({
+        machines: [...directory.machines, machine({ device_id: "sleeper", machine_name: "sleeper", online: false })],
+      });
+      const user = userEvent.setup();
+      renderModal();
+      expect(await screen.findByTestId("launch-stand-in")).toHaveTextContent("sleeper is offline, using build-box.");
+      await user.click(screen.getByRole("option", { name: /laptop/ }));
+      expect(screen.queryByTestId("launch-stand-in")).toBeNull();
+    });
+
+    it("says a machine has listed no models instead of naming one", async () => {
+      apiMocks.fetchMachineModels.mockResolvedValue(modelsResponse({
+        device_id: "workbench",
+        models: [{ source: "history", model: "glm-5.3", label: "glm-5.3", device_id: "laptop", last_used_at: "2026-12-02T12:00:00Z" }],
+      }));
+      const user = userEvent.setup();
+      renderModal();
+      await waitFor(() => expect(chip("model")).toHaveTextContent("Default model"));
+      await user.click(chip("model")!);
+      expect(await screen.findByText(/workbench hasn't listed OpenCode models yet/)).toBeInTheDocument();
+      expect(screen.getByRole("option", { name: /^Default/ })).toBeInTheDocument();
+    });
   });
 
   it("prices the bet by saying how long a machine has actually been up", async () => {
@@ -1096,7 +1195,7 @@ describe("NewSessionComposer", () => {
     expect(apiMocks.createConsoleSession.mock.calls[0][0]).not.toHaveProperty("model");
   });
 
-  it("labels borrowed models from another machine with the machine name", async () => {
+  it("names the machine a model ran on when it was another one", async () => {
     const user = userEvent.setup();
     apiMocks.listMachines.mockResolvedValue({
       machines: [
@@ -1209,8 +1308,8 @@ describe("NewSessionComposer", () => {
       recommended_model: prov === "claude" ? undefined : "gpt-6.1-sol",
       models:
         prov === "claude"
-          ? [{ source: "history", model: "claude-opus-5-5", label: "opus 5.5", last_used_at: new Date().toISOString(), device_id: "cinder" }]
-          : [{ source: "history", model: "gpt-6.1-sol", label: "gpt 6.1 sol", last_used_at: new Date().toISOString(), device_id: "cinder" }],
+          ? [{ source: "machine", model: "claude-opus-5-5", label: "opus 5.5", last_used_at: new Date().toISOString(), device_id: dev }]
+          : [{ source: "machine", model: "gpt-6.1-sol", label: "gpt 6.1 sol", last_used_at: new Date().toISOString(), device_id: dev }],
     })));
 
     renderModal({ initialDeviceId: "cinder" });
@@ -1232,7 +1331,9 @@ describe("NewSessionComposer", () => {
     await user.click(screen.getByRole("option", { name: /cube-ws/i }));
 
     expect(screen.getByTestId("launch-provider-select").querySelector("summary")).toHaveTextContent("Claude");
-    expect(screen.getByTestId("launch-model-select").querySelector("summary")).toHaveTextContent("opus 5.5");
+    await waitFor(() =>
+      expect(screen.getByTestId("launch-model-select").querySelector("summary")).toHaveTextContent("opus 5.5"),
+    );
     await waitFor(() => {
       expect(screen.getByTestId("launch-cwd-input")).toHaveValue("/home/david/git/zerg/longhouse");
     });

@@ -52,7 +52,7 @@ export interface ModelPickerProps {
    * its CLI's default is. A live session's composer does: no model there means
    * the session goes on with the one it has. The launch pane does not: a new
    * session with no model runs whatever the machine's config says, so it shows
-   * "Default" only when the machine has named that model.
+   * "Default" only when the machine has named that model, or has listed none.
    */
   allowDefault?: boolean;
   /** Current reasoning effort for orthogonal harnesses; null when unset or variant-encoded. */
@@ -108,7 +108,10 @@ export default function ModelPicker({
   const providerData = modelsQuery.data;
   const models = useMemo(() => providerData?.models ?? [], [providerData]);
   const configuredDefault = providerData?.default ?? null;
-  const showDefault = allowDefault || configuredDefault !== null;
+  // This machine sent no list for the agent, so nothing here is known to run on it.
+  const unreported = modelsQuery.isSuccess && !models.some((row) => row.source === "machine");
+  const showDefault =
+    allowDefault || configuredDefault !== null || (unreported && !providerData?.recommended_model);
 
   const [query, setQuery] = useState("");
   const [activeKey, setActiveKey] = useState<string | null>(null);
@@ -613,7 +616,7 @@ export default function ModelPicker({
     ? selectedRow?.label || selectedModel
     : configuredDefault
       ? configuredDefault.label
-      : allowDefault
+      : allowDefault || unreported
         ? "Default model"
         : "Choose a model";
   const chipLabel =
@@ -1024,7 +1027,7 @@ export default function ModelPicker({
           {failed ? (
             <div className="model-chip__note">Couldn't load models. You can still enter an id.</div>
           ) : null}
-          {!loading && !failed && !searching && models.length === 0 ? (
+          {!searching && unreported ? (
             <div className="model-chip__note">
               {thisMachine} hasn't listed {providerLabel} models yet. Click Refresh or enter an id.
             </div>
@@ -1271,6 +1274,12 @@ export function useMachineModels(deviceId: string | null, provider: string) {
     isSuccess: query.isSuccess,
     isError: query.isError,
     isLoading: query.isLoading,
+    /**
+     * The recommendation shown is the one a start would use: the server has
+     * answered since this form opened, or cannot. A cached copy still being
+     * checked may name yesterday's model.
+     */
+    settled: query.isError || (Boolean(query.data) && (query.isFetchedAfterMount || !query.isFetching)),
   };
 }
 

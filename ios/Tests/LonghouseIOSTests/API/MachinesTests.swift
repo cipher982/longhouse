@@ -170,6 +170,23 @@ struct MachinesTests {
         #expect(try directory([("asleep", asleep), ("build-box", ready)]).launchDefault?.deviceId == "build-box")
         #expect(try directory([("asleep", asleep), ("out", signedOut)]).launchDefault?.deviceId == "out")
         #expect(try directory([]).launchDefault == nil)
+
+        let standIn = #"{"providers":[{"provider":"codex"}],"default_provider":"codex","is_default":true,"instead_of":"out"}"#
+        let fleet = try directory([("build-box", standIn), ("spare", ready), ("out", signedOut)])
+        #expect(fleet.standInNote(for: "build-box") == "out can't start sessions right now, using build-box.")
+        #expect(fleet.standInNote(for: "spare") == nil)
+    }
+
+    @Test
+    func effortIsSentOnlyWhereTheModelTakesItSeparately() {
+        let choices = MachineModelsResponse(configuredDefault: nil, models: [
+            MachineModel(model: "gem-low", source: .machine, deviceId: "a", efforts: ["low", "high"],
+                         effortVariants: ["low": "gem-low", "high": "gem-high"]),
+            MachineModel(model: "plain", source: .machine, deviceId: "a", efforts: ["low", "high"]),
+        ])
+        #expect(ModelEffortStyle.effortToSend(model: "gem-high", effort: "high", in: choices) == nil)
+        #expect(ModelEffortStyle.effortToSend(model: "plain", effort: "high", in: choices) == "high")
+        #expect(ModelEffortStyle.effortToSend(model: "plain", effort: "max", in: choices) == nil)
     }
 
     @Test
@@ -190,7 +207,7 @@ struct MachinesTests {
               ]
             },
             {"provider": "codex", "default": null, "models": [
-              {"model": "gpt-6.2-sol", "label": "GPT-6.2-Sol", "source": "machine", "device_id": "workbench", "last_used_at": null}
+              {"model": "gpt-6.2-sol", "label": "GPT-6.2-Sol", "source": "machine", "device_id": "workbench", "last_used_at": null, "is_new": true}
             ]}
           ]
         }
@@ -203,6 +220,8 @@ struct MachinesTests {
         #expect(response.listed.map(\.model) == ["kimi-k3"])
         #expect(response.history.map(\.model) == ["grok-4.7", "composer-2.5"])
         #expect(catalog.choices(for: "codex").models.map(\.model) == ["gpt-6.2-sol"])
+        #expect(catalog.choices(for: "codex").models.map(\.isNew) == [true])
+        #expect(response.models.allSatisfy { !$0.isNew })
         #expect(catalog.choices(for: "pi") == .empty)
         // The server picks the starting model, even over the CLI's own default.
         #expect(response.recommendedModel == "grok-4.7")

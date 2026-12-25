@@ -480,6 +480,8 @@ pub(super) fn derive_operations_by_provider(supports: &[String]) -> BTreeMap<Str
 /// - `default_provider` and `is_default` answer "what would the owner start
 ///   next", from the launches in `history` (see `launch_defaults`). Clients
 ///   render them and keep no memory of their own.
+/// - `instead_of` on the default machine names the usual one when that cannot
+///   start a session now, so a fallback is never silent.
 /// - An offline entry never claims last-known capability or readiness: current
 ///   capability is live truth, and there is no last-known capability cache.
 /// - `device_id` is an opaque routing identity. Clients never humanize or strip
@@ -581,6 +583,7 @@ pub(crate) fn build_machine_directory_entry(
                 "providers": launch_providers,
                 "default_provider": default_provider,
                 "is_default": false,
+                "instead_of": Value::Null,
                 "unavailable_providers": unavailable,
             },
             "status": {
@@ -607,6 +610,7 @@ pub(crate) fn build_machine_directory_entry(
                 "providers": [],
                 "default_provider": Value::Null,
                 "is_default": false,
+                "instead_of": Value::Null,
                 "unavailable_providers": [],
             },
             "status": {
@@ -1829,32 +1833,6 @@ pub(super) fn group_variant_model_rows(
     out
 }
 
-fn provider_supported_on_machine(
-    own_info: Option<&crate::control_channel::ConnectedMachine>,
-    provider: &str,
-) -> bool {
-    let Some(info) = own_info else {
-        return false;
-    };
-    if info.launch_blocker(provider).is_some() {
-        return false;
-    }
-    if info
-        .provider_models
-        .as_object()
-        .is_some_and(|m| m.contains_key(provider))
-    {
-        return true;
-    }
-    if !info.supports.is_empty() {
-        let prefix = format!("{provider}.");
-        if !info.supports.iter().any(|cap| cap.starts_with(&prefix)) {
-            return false;
-        }
-    }
-    true
-}
-
 async fn build_machine_models_payload(
     state: &AppState,
     owner_id: i64,
@@ -1893,41 +1871,11 @@ async fn build_machine_models_payload(
         .as_ref()
         .is_some_and(|m| m.supports.iter().any(|s| s == "provider.probe_model"));
 
-    let mut others: Vec<crate::control_channel::ConnectedMachine> = state
-        .control_registry
-        .list_for_owner(owner_id)
-        .await
-        .into_iter()
-        .filter(|m| m.device_id != device_id)
-        .collect();
-    others.sort_by(|a, b| {
-        let ka = if a.machine_name.is_empty() {
-            &a.device_id
-        } else {
-            &a.machine_name
-        };
-        let kb = if b.machine_name.is_empty() {
-            &b.device_id
-        } else {
-            &b.machine_name
-        };
-        ka.to_ascii_lowercase().cmp(&kb.to_ascii_lowercase())
-    });
-
     let mut provider_names: std::collections::BTreeSet<String> =
         history_providers.keys().cloned().collect();
     if let Some(ref own) = own_info {
         if let Some(pm) = own.provider_models.as_object() {
             provider_names.extend(pm.keys().cloned());
-        }
-    }
-    for info in &others {
-        if let Some(pm) = info.provider_models.as_object() {
-            for prov in pm.keys() {
-                if provider_supported_on_machine(own_info.as_ref(), prov) {
-                    provider_names.insert(prov.clone());
-                }
-            }
         }
     }
 
@@ -2008,28 +1956,12 @@ async fn build_machine_models_payload(
             }
         }
 
-        let (listed_on, listed_rows): (String, Vec<Value>) = if let Some(arr) = own_prov
+        // Only this machine's own list. Another machine's says nothing about
+        // what this one can run, or which account it would bill.
+        let listed_rows: &[Value] = own_prov
             .and_then(|p| p.get("models"))
             .and_then(Value::as_array)
-            .filter(|a| !a.is_empty())
-        {
-            (device_id.to_string(), arr.clone())
-        } else {
-            let mut borrowed = (device_id.to_string(), Vec::new());
-            for info in &others {
-                if let Some(arr) = info
-                    .provider_models
-                    .get(&provider)
-                    .and_then(|v| v.get("models"))
-                    .and_then(Value::as_array)
-                    .filter(|a| !a.is_empty())
-                {
-                    borrowed = (info.device_id.clone(), arr.clone());
-                    break;
-                }
-            }
-            borrowed
-        };
+            .map_or(&[], Vec::as_slice);
 
         let mut raw_rows: Vec<Value> = Vec::new();
         let mut seen_index: HashMap<(String, String), usize> = HashMap::new();
@@ -2080,7 +2012,7 @@ async fn build_machine_models_payload(
             }
         };
 
-        for row in &listed_rows {
+        for row in listed_rows {
             let Some(wire_model) = row
                 .get("model")
                 .and_then(Value::as_str)
@@ -2158,7 +2090,7 @@ async fn build_machine_models_payload(
                 "model": wire_model,
                 "label": label,
                 "source": "machine",
-                "device_id": &listed_on,
+                "device_id": device_id,
                 "last_used_at": used.and_then(|u| normalize_iso_dt(u.get("last_used_at"))),
                 "upstream_provider": parsed.display_route,
                 "efforts": row_efforts,

@@ -48,6 +48,8 @@ public struct MachineLaunchProjection: Decodable, Sendable, Hashable {
     public let defaultProvider: String?
     /// True on the one machine a new session starts on.
     public let isDefault: Bool
+    /// On that machine only: the one used more, when it cannot start a session now.
+    public let insteadOf: String?
     public let unavailableProviders: [MachineLaunchUnavailableProvider]
 
     public init(
@@ -55,17 +57,19 @@ public struct MachineLaunchProjection: Decodable, Sendable, Hashable {
         providers: [MachineLaunchProviderOption],
         defaultProvider: String?,
         isDefault: Bool = false,
+        insteadOf: String? = nil,
         unavailableProviders: [MachineLaunchUnavailableProvider] = []
     ) {
         self.blockedBy = blockedBy
         self.providers = providers
         self.defaultProvider = defaultProvider
         self.isDefault = isDefault
+        self.insteadOf = insteadOf
         self.unavailableProviders = unavailableProviders
     }
 
     private enum CodingKeys: String, CodingKey {
-        case blockedBy, providers, defaultProvider, isDefault, unavailableProviders
+        case blockedBy, providers, defaultProvider, isDefault, insteadOf, unavailableProviders
     }
 
     public init(from decoder: Decoder) throws {
@@ -74,6 +78,7 @@ public struct MachineLaunchProjection: Decodable, Sendable, Hashable {
         providers = try c.decode([MachineLaunchProviderOption].self, forKey: .providers)
         defaultProvider = try c.decodeIfPresent(String.self, forKey: .defaultProvider)
         isDefault = try c.decodeIfPresent(Bool.self, forKey: .isDefault) ?? false
+        insteadOf = try c.decodeIfPresent(String.self, forKey: .insteadOf)
         // Absent on Runtime Hosts that predate provider readiness gating.
         unavailableProviders = try c.decodeIfPresent([MachineLaunchUnavailableProvider].self, forKey: .unavailableProviders) ?? []
     }
@@ -163,6 +168,15 @@ public extension [MachineDirectoryEntry] {
             ?? first { $0.launch.blockedBy == "providers_not_ready" }
             ?? first
     }
+
+    /// Why a new session does not start on the usual machine, while the one
+    /// standing in for it is selected.
+    func standInNote(for deviceId: String) -> String? {
+        guard let machine = first(where: { $0.deviceId == deviceId }),
+              let usual = first(where: { $0.deviceId == machine.launch.insteadOf }) else { return nil }
+        let reason = usual.online ? "can't start sessions right now" : "is offline"
+        return "\(usual.machineName) \(reason), using \(machine.machineName)."
+    }
 }
 
 public struct MachineDirectoryResponse: Decodable, Sendable {
@@ -226,7 +240,7 @@ public struct MachineModel: Codable, Sendable, Hashable, Identifiable {
     public let model: String
     public let label: String
     public let source: Source
-    /// Machine that listed or last ran it; differs from the requested machine when borrowed.
+    /// Machine that listed or last ran it; a `history` row may name another machine.
     public let deviceId: String
     public let lastUsedAt: String?
     /// Upstream LLM/billing route when disambiguating (e.g. "bedrock", "cursor", "openrouter").
@@ -237,6 +251,10 @@ public struct MachineModel: Codable, Sendable, Hashable, Identifiable {
     public let defaultEffort: String?
     /// For harnesses with effort baked into model ids (Cursor, Antigravity), maps effort level to wire model id.
     public let effortVariants: [String: String]?
+    /// The CLI on this machine is too old to run it.
+    public let updateRequired: Bool
+    /// Appeared on the machine's list lately and has not been used yet.
+    public let isNew: Bool
 
     public var id: String { model }
 
@@ -249,7 +267,9 @@ public struct MachineModel: Codable, Sendable, Hashable, Identifiable {
         upstreamProvider: String? = nil,
         efforts: [String] = [],
         defaultEffort: String? = nil,
-        effortVariants: [String: String]? = nil
+        effortVariants: [String: String]? = nil,
+        updateRequired: Bool = false,
+        isNew: Bool = false
     ) {
         self.model = model
         self.label = label ?? model
@@ -260,11 +280,13 @@ public struct MachineModel: Codable, Sendable, Hashable, Identifiable {
         self.efforts = efforts
         self.defaultEffort = defaultEffort
         self.effortVariants = effortVariants
+        self.updateRequired = updateRequired
+        self.isNew = isNew
     }
 
     private enum CodingKeys: String, CodingKey {
         case model, label, source, deviceId, lastUsedAt
-        case upstreamProvider, efforts, defaultEffort, effortVariants
+        case upstreamProvider, efforts, defaultEffort, effortVariants, updateRequired, isNew
     }
 
     public init(from decoder: Decoder) throws {
@@ -278,6 +300,8 @@ public struct MachineModel: Codable, Sendable, Hashable, Identifiable {
         efforts = try c.decodeIfPresent([String].self, forKey: .efforts) ?? []
         defaultEffort = try c.decodeIfPresent(String.self, forKey: .defaultEffort)
         effortVariants = try c.decodeIfPresent([String: String].self, forKey: .effortVariants)
+        updateRequired = try c.decodeIfPresent(Bool.self, forKey: .updateRequired) ?? false
+        isNew = try c.decodeIfPresent(Bool.self, forKey: .isNew) ?? false
     }
 
     /// True when `modelId` equals this row's wire id, any of its `effortVariants`,
