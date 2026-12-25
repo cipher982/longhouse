@@ -25,6 +25,7 @@ import os
 import statistics
 import sys
 import time
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -72,9 +73,17 @@ class Host:
                 "User-Agent": "longhouse-transcript-census/1",
             },
         )
-        started = time.monotonic()
-        with urllib.request.urlopen(request, timeout=60) as response:
-            body = json.load(response)
+        while True:
+            started = time.monotonic()
+            try:
+                with urllib.request.urlopen(request, timeout=60) as response:
+                    body = json.load(response)
+                break
+            except urllib.error.HTTPError as error:
+                # The Machine API limits one token's calls; wait as it says.
+                if error.code != 429:
+                    raise
+                time.sleep(float(error.headers.get("Retry-After") or 5))
         if label:
             self.ms.setdefault(label, []).append((time.monotonic() - started) * 1000)
         return body
