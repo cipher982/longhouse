@@ -802,7 +802,7 @@ def test_omp_runtime_events_snapshot_exhausts_pages_under_one_generation(monkeyp
         [
             {
                 "session_id": "session-1",
-                "events": [{"id": "event-1"}],
+                "events": [{"event_id": "event-1"}],
                 "total": 2,
                 "generation_id": "generation-1",
                 "branch_mode": "head",
@@ -811,7 +811,7 @@ def test_omp_runtime_events_snapshot_exhausts_pages_under_one_generation(monkeyp
             },
             {
                 "session_id": "session-1",
-                "events": [{"id": "event-2"}],
+                "events": [{"event_id": "event-2"}],
                 "total": 2,
                 "generation_id": "generation-1",
                 "branch_mode": "head",

@@ -340,7 +340,10 @@ def _runtime_events_snapshot(api_url: str, token: str, session_id: str) -> dict[
         raw_events = page.get("events")
         if not isinstance(raw_events, list) or any(not isinstance(event, Mapping) for event in raw_events):
             raise RuntimeError("Runtime Host returned an invalid events page")
-        events.extend(dict(event) for event in raw_events)
+        if any(not isinstance(event.get("event_id"), str) for event in raw_events):
+            raise RuntimeError("Runtime Host served an event without an event_id")
+        # `event_id` is the provider's row id; the oracles in console_served_state_core read it as `id`.
+        events.extend({**event, "id": event["event_id"]} for event in raw_events)
         has_more = page.get("has_more")
         next_cursor = page.get("next_cursor")
         if has_more is False and next_cursor is None:

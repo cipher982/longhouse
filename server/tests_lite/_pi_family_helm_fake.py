@@ -901,7 +901,7 @@ class FakeRuntimeHost:
                 message = entry.get("message") or {}
                 text = "\n".join(block.get("text") or "" for block in message.get("content") or [] if block.get("type") == "text")
                 if message.get("role") in {"user", "assistant"} and text:
-                    event = {"id": entry["id"], "session_id": session_id, "role": message["role"], "content_text": text}
+                    event = {"event_id": entry["id"], "session_id": session_id, "role": message["role"], "content_text": text}
                     events.append({**event, "event_origin": "durable", "tool_name": None})
         return events
 
