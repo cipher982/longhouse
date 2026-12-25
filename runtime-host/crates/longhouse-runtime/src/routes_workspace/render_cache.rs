@@ -1,7 +1,7 @@
 //! Per-tenant bounded LRU cache of decoded render objects, object root resolution,
 //! and storage-v2 render manifest/event readers.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -349,7 +349,7 @@ pub(super) async fn read_transcript_window(
                 "transcript was rebuilt during the read; read again",
             ));
         }
-        let mut targets = object_targets(&step);
+        let targets = object_targets(&step);
         let places: Vec<Option<String>> = step["objects"]
             .as_array()
             .into_iter()
@@ -358,27 +358,33 @@ pub(super) async fn read_transcript_window(
             .collect();
         let mut truncated = step["objects_truncated"] == true;
         let found = first.get_or_insert(step);
-        // A step past the memory budget is cut until it fits, so the window
-        // still reaches as far back as the budget allows.
+        // What a step has past the memory budget is left out, down to the last
+        // object that fits, so the window reaches as far back as it can.
         let mut full = false;
-        while found["found"] == true && !targets.is_empty() {
-            match load_page_objects_within_budget(state, &targets, &objects).await {
+        let mut taken = 0;
+        let mut take = targets.len();
+        while found["found"] == true && taken < targets.len() {
+            take = take.min(targets.len() - taken);
+            match load_page_objects_within_budget(state, &targets[taken..taken + take], &objects).await {
                 Ok(more) => {
                     objects.extend(more);
-                    break;
+                    taken += take;
                 }
-                Err(ObjectReadError::SizeExceeded(_)) if targets.len() > 1 || !objects.is_empty() => {
-                    targets.truncate(targets.len() / 2);
+                Err(ObjectReadError::SizeExceeded(_)) if take > 1 || !objects.is_empty() => {
                     (full, truncated) = (true, true);
+                    if take == 1 {
+                        break;
+                    }
+                    take /= 2;
                 }
                 Err(e) => return Err(object_unreadable(e)),
             }
         }
         // Everything newer than the last object loaded is loaded.
-        let next = if targets.is_empty() {
+        let next = if taken == 0 {
             object_cursor.clone()
         } else {
-            places[targets.len() - 1].clone()
+            places[taken - 1].clone()
         }
         .filter(|_| truncated);
         let edge = next.as_deref().and_then(object_cursor_key);
@@ -789,8 +795,8 @@ pub(super) async fn read_storage_v2_event_bodies(
 
 /// Per-tenant bounded LRU cache of immutable decoded render objects (zero global state).
 ///
-/// It has to hold what one read may load (`MAX_AGGREGATE_RENDER_BYTES`): an
-/// LRU smaller than a read it repeats keeps nothing for the next one. At 1,000
+/// It is as big as the text one read may load (`MAX_AGGREGATE_RENDER_BYTES`):
+/// an LRU smaller than a read it repeats keeps nothing for the next one. At 1,000
 /// objects and 16 MB, a chat inside a 2,700-row turn read all of it from disk
 /// for every answer, about 400 ms (measured on dogfood 2026-12-25). A live
 /// commit is an object of a few KB, so the count is a backstop, not the limit.
@@ -852,8 +858,19 @@ struct CachedRenderObjectEntry {
 #[derive(Default)]
 struct RenderObjectCacheInner {
     entries: HashMap<String, CachedRenderObjectEntry>,
+    /// Hashes by `last_access_tick`, oldest first.
+    by_age: BTreeMap<u64, String>,
     total_bytes: usize,
     tick: u64,
+}
+
+impl RenderObjectCacheInner {
+    fn remove(&mut self, object_hash: &str) {
+        if let Some(entry) = self.entries.remove(object_hash) {
+            self.by_age.remove(&entry.last_access_tick);
+            self.total_bytes -= entry.estimated_bytes;
+        }
+    }
 }
 
 /// Bounded per-tenant LRU cache for immutable decoded render objects keyed by SHA-256 `object_hash`.
@@ -886,11 +903,13 @@ impl RenderObjectCache {
     }
 
     pub fn get(&self, object_hash: &str) -> Option<Arc<DecodedRenderObject>> {
-        let mut inner = self.inner.lock();
-        inner.tick = inner.tick.wrapping_add(1);
-        let tick = inner.tick;
+        let inner = &mut *self.inner.lock();
         let entry = inner.entries.get_mut(object_hash)?;
-        entry.last_access_tick = tick;
+        inner.tick += 1;
+        if let Some(hash) = inner.by_age.remove(&entry.last_access_tick) {
+            inner.by_age.insert(inner.tick, hash);
+        }
+        entry.last_access_tick = inner.tick;
         Some(Arc::clone(&entry.object))
     }
 
@@ -902,34 +921,25 @@ impl RenderObjectCache {
         if estimated_bytes > self.max_bytes {
             return;
         }
-        let mut inner = self.inner.lock();
-        if let Some(prev) = inner.entries.remove(&object_hash) {
-            inner.total_bytes = inner.total_bytes.saturating_sub(prev.estimated_bytes);
-        }
+        let inner = &mut *self.inner.lock();
+        inner.remove(&object_hash);
         while inner.entries.len() >= self.max_entries
             || inner.total_bytes.saturating_add(estimated_bytes) > self.max_bytes
         {
-            let Some(lru_key) = inner
-                .entries
-                .iter()
-                .min_by_key(|(_, e)| e.last_access_tick)
-                .map(|(k, _)| k.clone())
-            else {
+            let Some(oldest) = inner.by_age.first_key_value().map(|(_, hash)| hash.clone()) else {
                 break;
             };
-            if let Some(evicted) = inner.entries.remove(&lru_key) {
-                inner.total_bytes = inner.total_bytes.saturating_sub(evicted.estimated_bytes);
-            }
+            inner.remove(&oldest);
         }
-        inner.tick = inner.tick.wrapping_add(1);
-        let tick = inner.tick;
-        inner.total_bytes = inner.total_bytes.saturating_add(estimated_bytes);
+        inner.tick += 1;
+        inner.total_bytes += estimated_bytes;
+        inner.by_age.insert(inner.tick, object_hash.clone());
         inner.entries.insert(
             object_hash,
             CachedRenderObjectEntry {
                 object,
                 estimated_bytes,
-                last_access_tick: tick,
+                last_access_tick: inner.tick,
             },
         );
     }

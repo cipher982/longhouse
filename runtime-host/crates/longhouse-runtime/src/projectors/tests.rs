@@ -3136,25 +3136,43 @@ async fn a_long_turn_is_read_from_disk_once() {
     let id = Uuid::new_v4();
     let (epoch, generation) = (Uuid::new_v4(), Uuid::new_v4());
     create_console_prompt(&state, id, "claude", "ask", Utc::now() - chrono::Duration::seconds(5), None).await;
+    const ROWS: i64 = 1100;
+    let commit = |n: i64, end: u64| {
+        let state = state.clone();
+        async move {
+            let role = if n == 0 { "user" } else { "assistant" };
+            let name = format!("row {n}");
+            commit_transcript_rows(&state, id, epoch, generation, end, n, &[(&name, role, &name)]).await
+        }
+    };
     let mut end = 0;
-    for n in 0..1100 {
-        let role = if n == 0 { "user" } else { "assistant" };
-        end = commit_transcript_rows(&state, id, epoch, generation, end, n, &[(&format!("ev-{n}"), role, "text")]).await;
+    for n in 0..ROWS {
+        end = commit(n, end).await;
     }
     let app = crate::build_router(state.clone(), false);
-    let read = || {
+    let newest = || {
         let app = app.clone();
         async move {
             let request = Request::post(format!("/api/timeline/sessions/{id}/transcript"))
                 .header("content-type", "application/json")
-                .body(Body::from(json!({"limit": 3}).to_string()))
+                .body(Body::from(json!({"limit": 2}).to_string()))
                 .unwrap();
-            app.oneshot(request).await.unwrap().status()
+            let response = app.oneshot(request).await.unwrap();
+            assert_eq!(response.status(), 200);
+            let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+            let answer: Value = serde_json::from_slice(&body).unwrap();
+            let rows = answer["rows"].as_array().unwrap();
+            rows.iter().map(|row| row["item"]["event"]["content_text"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
         }
     };
-    assert_eq!(read().await, 200);
+    assert_eq!(newest().await, ["row 1098", "row 1099"]);
+    // Whatever is read from here on is what the first read kept, and new rows.
     fs::remove_dir_all(&state.objects_root).unwrap();
-    assert_eq!(read().await, 200);
+    fs::create_dir_all(&state.objects_root).unwrap();
+    commit(ROWS, end).await;
+    assert_eq!(newest().await, ["row 1099", "row 1100"]);
+    // The turn is all held, not only the rows shown: its prompt included.
+    assert!(state.render_object_cache.len() as i64 > ROWS);
     state.lifecycle.cancel.cancel();
 }
 
