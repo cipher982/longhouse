@@ -2,6 +2,7 @@
 // The app's WKWebView calls these globals; their names and arguments are
 // the bridge protocol, so they must not change without the Swift side.
 import { installDocumentDelegates } from "./delegates";
+import { updateAgo } from "./liveLine";
 import { applyReturnContext, disarmReturn, readingMemory, readingPlace, renderTranscript, waitForTranscriptFrame } from "./render";
 import { installScrollOwner, scrollStats, setStickToBottom } from "./scroll";
 
@@ -28,3 +29,4 @@ window.disarmReturn = disarmReturn;
 window.__lhScrollStats = scrollStats;
 installDocumentDelegates();
 installScrollOwner(document.getElementById("root")!);
+setInterval(updateAgo, 30_000);

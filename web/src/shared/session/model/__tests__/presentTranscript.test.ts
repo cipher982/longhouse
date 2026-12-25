@@ -40,6 +40,25 @@ describe("presentTranscript hostile transcript", () => {
   });
 });
 
+describe("presentTranscript row times", () => {
+  it("dates a row, and each call in a group, by when it started", () => {
+    const read = (id: number) => [
+      ev({ id, role: "assistant", tool_name: "Read", tool_call_id: `c${id}`, tool_call_state: "completed", tool_input_json: { file_path: "a.ts" } }),
+      ev({ id: id + 1, role: "tool", tool_name: "Read", tool_call_id: `c${id}`, tool_output_text: "ok" }),
+    ];
+    const items = [ev({ id: 1, role: "user", content_text: "Status?", item: { provider_time: "2026-11-15T09:59:00Z" } } as never), ...read(2), ...read(4)];
+    const overlay = [{ row: { id: "s", kind: "submitted", body: "Next" }, createdAtMs: Date.parse("2026-11-15T10:01:00Z"), phase: "queued" }];
+    const rows = presentTranscript({ items, overlay });
+    const clock = (ms?: number) => new Date(ms!).toISOString().slice(11, 19);
+    expect(rows.map((row) => [row.kind, clock(row.atMs)])).toEqual([["message", "09:59:00"], ["activityGroup", "10:00:02"], ["submitted", "10:01:00"]]);
+    const work = { working: false, waiting: false } as never;
+    expect(clock(presentTranscript({ items, overlay, work }).at(-1)?.live?.sinceMs ?? 0)).toBe("10:01:00");
+    // At rest the line counts from the last result, not from when its call started.
+    expect(clock(presentTranscript({ items, work }).at(-1)?.live?.sinceMs ?? 0)).toBe("10:00:05");
+    expect(rows[1].calls?.map((call) => clock(call.atMs))).toEqual(["10:00:02", "10:00:04"]);
+  });
+});
+
 describe("presentTranscript Claude fidelity (port of the Swift payload test)", () => {
   const subagents = [
     {

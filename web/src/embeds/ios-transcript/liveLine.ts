@@ -1,6 +1,7 @@
 // The line that closes an open session's transcript: what the agent thinks,
 // writes or waits on right now, at one height (the web's LiveLine.tsx). A tap
-// opens the whole command and its newest output.
+// opens the whole command and its newest output. At rest it says how long ago
+// anything last happened.
 import { escapeHtml } from "./escape";
 import { formatRunningElapsed } from "./toolCards";
 import type { TranscriptItem } from "./types";
@@ -10,12 +11,33 @@ const CLOCK_FROM_S = 2;
 
 let shownKey: string | null = null;
 
+/** "12 min ago", "1h 12m ago", "3d ago". */
+export function agoText(sinceMs: number, nowMs = Date.now()): string {
+  const minutes = Math.floor((nowMs - sinceMs) / 60_000);
+  const hours = Math.floor(minutes / 60);
+  if (minutes < 1) return "just now";
+  if (hours < 1) return `${minutes} min ago`;
+  if (hours < 24) return `${hours}h ${minutes % 60}m ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
+
+export function updateAgo(): void {
+  for (const label of document.querySelectorAll<HTMLElement>("[data-ago-ms]")) {
+    label.textContent = agoText(Number(label.dataset.agoMs));
+  }
+}
+
 export function liveLine(item: TranscriptItem, nowMs: number = Date.now()): string {
   const live = item.live;
   if (!live) return "";
   // Only a new step fades in: more output or a second call redraws the same one.
   const isNew = shownKey !== null && shownKey !== live.key;
   shownKey = live.key;
+
+  if (live.step === "rest") {
+    const ago = live.sinceMs != null ? `<span data-ago-ms="${live.sinceMs}">${agoText(live.sinceMs, nowMs)}</span>` : "";
+    return `<div class="live row" data-testid="session-live-line" data-step="rest"><div class="live-line">${ago}</div></div>`;
+  }
 
   const seconds = live.sinceMs != null ? Math.max(0, (nowMs - live.sinceMs) / 1000) : null;
   // The clock, the warmth and the timeout's bar all run from the step's start,

@@ -12,6 +12,7 @@ import {
   settle,
   showRowAt,
 } from "./scroll";
+import { stampTimes, type ReaderClock } from "./rowTimes";
 import { stackSteps, type StepLayout } from "./stackSteps";
 import { holdLive, unsavedLive, withLive, withLiveOutput } from "../../shared/session/model/liveItems";
 import { isLivePreviewEvent } from "../../shared/session/model/timelineModel";
@@ -207,18 +208,18 @@ function sendsBelowLine({ overlay, work }: TranscriptProjection): Set<string> {
   return new Set([...sendSides].flatMap(([id, below]) => (below ? [id] : [])));
 }
 
+function readerClock({ timeZone, hourCycle }: TranscriptProjection): ReaderClock {
+  // A fixed-offset Foundation identifier may be unknown to WebKit.
+  try { new Intl.DateTimeFormat(undefined, { timeZone }); } catch { return { hourCycle }; }
+  return { timeZone, hourCycle };
+}
+
 /// Native sends served events and its own state; the shared model builds the
 /// rows, so this document and the web timeline cannot disagree.
-function presentProjection(projection: TranscriptProjection): { items: TranscriptItem[]; rowTimes: Map<string, number> } {
+function presentProjection(projection: TranscriptProjection, clock: ReaderClock): { items: TranscriptItem[]; rowTimes: Map<string, number> } {
   const lite = projection.liteBodies;
-  // A fixed-offset Foundation identifier may be unknown to WebKit.
-  let timeZone = projection.timeZone;
-  if (timeZone) {
-    try { new Intl.DateTimeFormat(undefined, { timeZone }); } catch { timeZone = undefined; }
-  }
   return presentTranscriptWithTimes({
-    timeZone,
-    hourCycle: projection.hourCycle,
+    ...clock,
     items: withHeldLive(projection),
     subagents: projection.subagents,
     serverUrl: projection.serverUrl ? "lh-media://server" : undefined,
@@ -457,11 +458,12 @@ export function renderTranscript(
   setStickToBottom(awaitingRestore ? false : shouldStickToBottom);
   const presentStartedAt = performance.now();
   document.body.dataset.previewSession = nextSessionKey ?? "";
+  const clock = payload.projection ? readerClock(payload.projection) : {};
   const presented = payload.projection
-    ? presentProjection(payload.projection)
+    ? presentProjection(payload.projection, clock)
     : { items: payload.items || [], rowTimes: new Map<string, number>() };
   const stacked = stackSteps(presented.items, isStickingToBottom() ? null : stepLayout, presented.rowTimes);
-  currentItems = stacked.items;
+  currentItems = stampTimes(stacked.items, clock);
   currentRowTimes = stacked.rowTimes;
   latestSavedRowTime = newestTime(currentItems.slice(-32).map((item) => stacked.rowTimes.get(item.id) ?? null));
   stepLayout = stacked.layout;

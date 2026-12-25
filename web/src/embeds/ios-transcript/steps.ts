@@ -2,6 +2,7 @@
 // the rows inside only when it is opened (a long turn holds hundreds).
 import { escapeHtml } from "./escape";
 import { renderItem } from "./rows";
+import { rowTime } from "./rowTimes";
 import { failurePreviewNote, runningOutputTail } from "./toolCards";
 import type { TranscriptItem } from "./types";
 
@@ -18,6 +19,7 @@ export function stepsRow(item: TranscriptItem): string {
             <span class="steps-count">${escapeHtml(item.title || "")}</span>
             <span class="steps-hint">${escapeHtml(item.subtitle || "")}</span>
             ${status}
+            ${rowTime(item)}
           </summary>
           <div class="steps-body"></div>
         </details>${runningOutputTail(item.output)}${failurePreviewNote(item)}

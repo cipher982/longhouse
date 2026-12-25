@@ -17,6 +17,7 @@ import {
 } from "../../shared/session/receiptMark";
 import { COPIED_MS, copyMarkSvg } from "../../shared/session/copyMark";
 import { liveLine } from "./liveLine";
+import { rowTime } from "./rowTimes";
 import { stepsRow } from "./steps";
 import { activityGroup, question, toolDetails } from "./toolCards";
 import type { TranscriptItem } from "./types";
@@ -26,6 +27,7 @@ function renderApiErrorBlock(
   body?: string | null,
   recovered = false,
   openKey?: string,
+  time = "",
 ): string {
   const summary = summarizeApiError(apiError, body);
   const badgeHtml = summary.badge ? `<span class="api-error-badge">${escapeHtml(summary.badge)}</span>` : "";
@@ -41,6 +43,7 @@ function renderApiErrorBlock(
           <summary>
             ${badgeHtml}
             <span class="tool-title">${escapeHtml(summary.title)}</span>
+            ${time}
           </summary>
           <div class="details-body"><pre><code>${escapeHtml(summary.detail)}</code></pre></div>
         </details>
@@ -49,7 +52,7 @@ function renderApiErrorBlock(
   }
   return `
         <div class="tool row notice static api-error-notice${recoveredClass}" data-testid="session-api-error-notice">
-          <div class="tool-head">${badgeHtml}<span class="tool-title">${escapeHtml(summary.title)}</span></div>
+          <div class="tool-head">${badgeHtml}<span class="tool-title">${escapeHtml(summary.title)}</span>${time}</div>
         </div>
         ${sentenceHtml}
       `;
@@ -143,18 +146,24 @@ export function message(item: TranscriptItem, index: number, recovered = false):
               ${attached}
               ${media}
               ${expand}
-              ${messageFoot(item, receiptHtml)}
+              ${messageFoot(item, rowTime(item) + receiptHtml)}
             </div>
           </div>
         `;
   }
   const commentaryClass = item.phase === "commentary" ? " commentary" : "";
-  const errorNotice = item.apiError ? renderApiErrorBlock(item.apiError, item.body, recovered, `api-error:${item.id}`) : "";
+  const time = rowTime(item);
+  // An error with no prose is one line, so the time goes on it.
+  const isBareError = Boolean(item.apiError) && !item.body?.trim();
+  const errorNotice = item.apiError
+    ? renderApiErrorBlock(item.apiError, item.body, recovered, `api-error:${item.id}`, isBareError ? time : "")
+    : "";
   const goalEndHtml = item.goalEnd
     ? `<div class="goal-end ${escapeHtml(item.goalEnd.outcome)}" data-testid="session-goal-end"><span class="goal-end-rule"></span><span class="goal-end-glyph">${item.goalEnd.outcome === "complete" ? "◉" : "◌"}</span><span class="goal-end-text">${escapeHtml(item.goalEnd.text)}</span><span class="goal-end-rule"></span></div>`
     : "";
   return `
         <article class="row message assistant${commentaryClass}" data-message-index="${index}">
+          ${isBareError ? "" : time}
           <div class="message-content">${body}</div>
           ${media}
           ${expand}
@@ -223,7 +232,7 @@ export function submitted(item: TranscriptItem): string {
           <div>
             <div class="bubble">${submittedBubble}</div>
             ${attachments}
-            ${messageFoot(item, `<div class="submitted-status${submittedStatusTone}">${mark}${escapeHtml(cmd?.label || item.subtitle || "")}</div>`)}
+            ${messageFoot(item, `${rowTime(item)}<div class="submitted-status${submittedStatusTone}">${mark}${escapeHtml(cmd?.label || item.subtitle || "")}</div>`)}
             ${actions}
           </div>
         </div>
@@ -254,6 +263,7 @@ export function action(item: TranscriptItem): string {
           <span class="action-rule"></span>
           <span class="action-title">${escapeHtml(item.title || "Session action")}</span>
           ${subtitle}
+          ${rowTime(item)}
         </div>
       `;
 }
@@ -265,6 +275,7 @@ export function seam(item: TranscriptItem): string {
           <span class="action-rule"></span>
           <span class="action-title">${escapeHtml(item.title || "Continued")}</span>
           ${subtitle}
+          ${rowTime(item)}
         </div>
       `;
 }
@@ -285,6 +296,7 @@ export function compaction(item: TranscriptItem): string {
           <span class="action-rule"></span>
           <span class="action-title">${escapeHtml(item.title || "Context compacted")}</span>
           ${subtitle}
+          ${rowTime(item)}
         </div>
         ${summary}
       `;
@@ -335,7 +347,7 @@ function routineNoticeRow(item: TranscriptItem): string {
   const raw = bodies.map((body) => `<pre><code>${escapeHtml(body)}</code></pre>`).join("");
   return `
         <details class="tool row notice routine-notice" data-testid="session-routine-notices" data-open-key="${escapeHtml(item.id)}">
-          <summary><span class="tool-title">System messages</span><span class="tool-subtitle">${count} ${noun} · agy restarted between turns</span></summary>
+          <summary><span class="tool-title">System messages</span><span class="tool-subtitle">${count} ${noun} · agy restarted between turns</span>${rowTime(item)}</summary>
           <div class="details-body">${raw}</div>
         </details>
       `;
@@ -344,6 +356,7 @@ function routineNoticeRow(item: TranscriptItem): string {
 export function providerNotification(item: TranscriptItem, recovered = false): string {
   if (item.routineNotices && item.routineNotices.length > 0) return routineNoticeRow(item);
   if (item.taskStream) return taskStreamRow(item);
+  const time = rowTime(item);
   if (item.taskNotification) {
     const summary = summarizeTaskNotification(item.taskNotification, item.body);
     const statusDot = summary.status
@@ -355,13 +368,13 @@ export function providerNotification(item: TranscriptItem, recovered = false): s
     if (!summary.result) {
       return `
         <div class="tool row notice static task-notice" data-testid="session-task-notification">
-          <div class="tool-head">${statusDot}${kindChip}<span class="tool-title">${escapeHtml(summary.title)}</span>${meta}${note}</div>
+          <div class="tool-head">${statusDot}${kindChip}<span class="tool-title">${escapeHtml(summary.title)}</span>${meta}${note}${time}</div>
         </div>
       `;
     }
     return `
         <details class="tool row notice task-notice" data-testid="session-task-notification" data-open-key="${escapeHtml(item.id)}">
-          <summary>${statusDot}${kindChip}<span class="tool-title">${escapeHtml(summary.title)}</span>${meta}${note}</summary>
+          <summary>${statusDot}${kindChip}<span class="tool-title">${escapeHtml(summary.title)}</span>${meta}${note}${time}</summary>
           <div class="details-body"><pre><code>${escapeHtml(summary.result)}</code></pre></div>
         </details>
       `;
@@ -371,18 +384,18 @@ export function providerNotification(item: TranscriptItem, recovered = false): s
     const unit = count === 1 ? "agent" : "agents";
     return `
         <div class="tool row notice static waiting-agents" data-testid="session-waiting-background-agents">
-          <div class="tool-head"><span class="task-notice-dot status-waiting" aria-hidden="true"></span><span class="tool-title">Waiting for ${count} background ${unit} to finish</span></div>
+          <div class="tool-head"><span class="task-notice-dot status-waiting" aria-hidden="true"></span><span class="tool-title">Waiting for ${count} background ${unit} to finish</span>${time}</div>
         </div>
       `;
   }
   if (item.apiError) {
-    return renderApiErrorBlock(item.apiError, item.body, recovered, `api-error:${item.id}`);
+    return renderApiErrorBlock(item.apiError, item.body, recovered, `api-error:${item.id}`, time);
   }
   const wakeAttribute = item.wake ? ' data-wake="true"' : "";
   if (item.origin === "longhouse") {
     return `
         <div class="tool row notice static" data-testid="session-provider-notification" data-origin="longhouse"${wakeAttribute}>
-          <div class="tool-head"><span class="tool-title">${escapeHtml((item.body || "").trim())}</span></div>
+          <div class="tool-head"><span class="tool-title">${escapeHtml((item.body || "").trim())}</span>${time}</div>
         </div>
       `;
   }
@@ -390,7 +403,7 @@ export function providerNotification(item: TranscriptItem, recovered = false): s
   if (body === null) {
     return `
         <div class="tool row notice static" data-testid="session-provider-notification"${wakeAttribute}>
-          <div class="tool-head"><span class="tool-title">${escapeHtml(title)}</span></div>
+          <div class="tool-head"><span class="tool-title">${escapeHtml(title)}</span>${time}</div>
         </div>
       `;
   }
@@ -399,6 +412,7 @@ export function providerNotification(item: TranscriptItem, recovered = false): s
           <summary>
             <span class="tool-title">${escapeHtml(title)}</span>
             <span class="tool-subtitle">${escapeHtml(hint || "")}</span>
+            ${time}
           </summary>
           <div class="details-body"><pre><code>${escapeHtml(body)}</code></pre></div>
         </details>
@@ -413,6 +427,7 @@ export function reasoning(item: TranscriptItem): string {
     return `
         <div class="reasoning row reasoning-withheld" data-testid="session-reasoning-withheld">
           <span class="reasoning-withheld-label">Reasoning withheld</span>
+          ${rowTime(item)}
         </div>
       `;
   }
@@ -420,7 +435,7 @@ export function reasoning(item: TranscriptItem): string {
   const prose = escapeHtml(thoughtProse(text) || "No reasoning details");
   return `
         <details class="reasoning row" data-testid="session-reasoning" data-open-key="${escapeHtml(item.id)}">
-          <summary><span class="reasoning-prose">${prose}</span></summary>
+          <summary><span class="reasoning-prose">${prose}</span>${rowTime(item)}</summary>
           <div class="details-body message-content">${markdownToHtml(text)}</div>
         </details>
       `;

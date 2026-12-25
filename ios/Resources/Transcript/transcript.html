@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-dz515XGtiGgUCduQvo0F/VJt5s6hNzH+6g7eI4U9oME='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-/wMSSeKpYaPDHrGtPdLqH+bT0qKpcITbAZ1HILGYEQ8='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -853,11 +853,12 @@ summary::-webkit-details-marker {
    thought behind a tap. It is the step's narration for models that write no
    prose between tool calls. */
 .reasoning summary {
-  display: block;
+  align-items: baseline;
   padding: 4px 10px;
 }
 
 .reasoning-prose {
+  min-width: 0;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
@@ -915,6 +916,37 @@ summary::-webkit-details-marker {
   font-size: 11px;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+
+/* When a row happened (rowTimes.ts), at the right end of its header or foot. */
+.row-time,
+.live[data-step="rest"] .live-line {
+  color: var(--tertiary);
+  font-size: 11px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.row-time {
+  flex: none;
+  margin-left: auto;
+  letter-spacing: normal;
+  text-transform: none;
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.message-foot > .row-time {
+  margin-left: 0;
+}
+/* Prose wraps around its time, so a remark gains no line. */
+.message.assistant > .row-time,
+.question-eyebrow .row-time {
+  float: right;
+  margin: 2px 0 0 10px;
+}
+/* A block with its own edges starts under the time, not beside it. */
+.row-time + .message-content > :is(pre, .code-caption, .table-wrap, hr, blockquote):first-child {
+  clear: right;
 }
 
 .tool-meta.running {
@@ -1265,10 +1297,6 @@ details.trail .tool-meta {
   background: var(--text);
 }
 
-.live[data-step="rest"] .live-line {
-  visibility: hidden;
-}
-
 .live-prompt {
   flex: none;
   font: 13px ui-monospace, "SF Mono", Menlo, monospace;
@@ -1404,6 +1432,8 @@ details.steps > .steps-body {
 }
 
 .reasoning-withheld {
+  display: flex;
+  align-items: baseline;
   padding: 4px 10px;
   margin-left: 2px;
   border-left: 1.5px solid var(--trace);
@@ -2779,6 +2809,435 @@ summary:has(> .run-dot) {
 	// src/embeds/ios-transcript/escape.ts
 	function escapeHtml$1(value) {
 		return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+	}
+	// src/shared/session/model/planSteps.ts
+	/** A provider's step status in the five words every plan surface uses. */
+	function normalizePlanStatus(raw) {
+		const s = (raw || "").trim().toLowerCase();
+		if (s === "completed" || s === "done" || s === "complete") return "completed";
+		if (s === "in_progress" || s === "in-progress" || s === "running" || s === "active") return "in_progress";
+		if (s === "skipped" || s === "cancelled" || s === "canceled") return "skipped";
+		if (s === "failed" || s === "error") return "failed";
+		return "pending";
+	}
+	function text(value) {
+		return typeof value === "string" && value.trim() ? value.trim() : null;
+	}
+	/**
+	* The steps a plan-writing call carries, in each provider's own shape:
+	* Antigravity `update_steps` ({steps: [{title, status}]}), Claude `TodoWrite`
+	* and OpenCode `todowrite` ({todos: [{content, status, activeForm}]}), Codex
+	* `update_plan` ({plan: [{step, status}], explanation}). Null for any other
+	* shape, so the caller shows the raw input.
+	*/
+	function planFromToolInput(input) {
+		if (typeof input === "string") try {
+			input = JSON.parse(input);
+		} catch {
+			return null;
+		}
+		if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+		const record = input;
+		const raw = [
+			record.steps,
+			record.todos,
+			record.plan
+		].find(Array.isArray);
+		if (!raw) return null;
+		const items = [];
+		for (const entry of raw) {
+			if (!entry || typeof entry !== "object") return null;
+			const step = entry;
+			const title = text(step.title) ?? text(step.content) ?? text(step.step);
+			const status = text(step.status);
+			if (!title || !status) return null;
+			items.push({
+				id: text(step.id),
+				title,
+				status,
+				active_title: text(step.activeForm) ?? text(step.active_title),
+				group: text(step.group)
+			});
+		}
+		return items.length > 0 ? {
+			items,
+			explanation: text(record.explanation)
+		} : null;
+	}
+	// src/embeds/ios-transcript/diffs.ts
+	function renderDiff(lines) {
+		if (!lines || !lines.length) return "";
+		return "<div class=\"section-label\">Diff</div><div class=\"diff\">" + lines.map((line) => {
+			const gutter = line.kind === "add" ? "+" : line.kind === "remove" ? "−" : " ";
+			return "<div class=\"diff-line diff-line--" + line.kind + "\"><span class=\"diff-gutter\">" + gutter + "</span><span class=\"diff-text\">" + escapeHtml$1(line.text || " ") + "</span></div>";
+		}).join("") + "</div>";
+	}
+	// src/embeds/ios-transcript/media.ts
+	function mediaStrip(media) {
+		const items = (media || []).map((ref) => {
+			const upload = ref?.uploadUrl?.startsWith("lh-media://server/") ? ref.uploadUrl : void 0;
+			const source = upload ?? ref?.url;
+			if (!ref || !source) return `<span class="media-placeholder">${escapeHtml$1(ref && ref.mediaState === "pending" ? "Media pending" : "Media unavailable")}</span>`;
+			const href = ref.blobUrl || ref.url || source;
+			const preview = upload && ref.url && ref.url !== href ? ` data-preview="${escapeHtml$1(ref.url)}"` : "";
+			const alt = "Session media " + String(ref.sha256 || "").slice(0, 12);
+			const hasDimensions = Number.isInteger(ref.width) && ref.width > 0 && Number.isInteger(ref.height) && ref.height > 0;
+			const dimensions = hasDimensions ? ` width="${ref.width}" height="${ref.height}"` : "";
+			const ratio = hasDimensions ? `${ref.width} / ${ref.height}` : "4 / 3";
+			const animated = String(ref.mimeType || "").toLowerCase().startsWith("image/gif") ? "<span class=\"media-animated\">Animated still</span>" : "";
+			return `
+          <a class="media-item" style="aspect-ratio: ${ratio}" href="${escapeHtml$1(href)}" target="_blank" rel="noreferrer noopener">
+            <img src="${escapeHtml$1(source)}"${preview} alt="${escapeHtml$1(alt)}" loading="lazy"${dimensions} data-fallback="${FALLBACK_MEDIA}">
+            ${animated}
+          </a>
+        `;
+		}).join("");
+		return items ? `<div class="media-strip">${items}</div>` : "";
+	}
+	// src/embeds/ios-transcript/rowTimes.ts
+	var MINUTE_MS = 6e4;
+	var DAY_MS = 864e5;
+	var LIST_STEP_MS = 5 * MINUTE_MS;
+	var labels = null;
+	/** Building a formatter costs far more than using one, and every streamed update stamps the page. */
+	function labelsFor({ timeZone, hourCycle }) {
+		const key = `${timeZone} ${hourCycle}`;
+		if (labels?.key !== key) {
+			const label = (options) => {
+				const format = new Intl.DateTimeFormat(void 0, {
+					...options,
+					timeZone
+				});
+				return (ms) => format.format(ms);
+			};
+			labels = {
+				key,
+				time: label({
+					hour: "numeric",
+					minute: "2-digit",
+					hourCycle
+				}),
+				weekday: label({ weekday: "short" }),
+				monthDay: label({
+					month: "short",
+					day: "numeric"
+				}),
+				date: label({
+					year: "numeric",
+					month: "short",
+					day: "numeric"
+				})
+			};
+		}
+		return labels;
+	}
+	/**
+	* Stamps a row that falls in a different five minutes than the row above, and
+	* names the day where it changes. Steps go by the minute: they carry on from
+	* their stack's time when it shows one, else the first step shows its own.
+	*/
+	function stampTimes(items, clock, nowMs = Date.now()) {
+		const { time, weekday, monthDay, date } = labelsFor(clock);
+		const dayName = (ms) => {
+			const days = (nowMs - ms) / DAY_MS;
+			return days < 6 ? weekday(ms) : days < 300 ? monthDay(ms) : date(ms);
+		};
+		const stamp = (rows, stepMs, day, above) => rows.map((row) => {
+			const { atMs, steps } = row;
+			if (atMs === void 0) return row;
+			const isDue = above === void 0 || Math.floor(atMs / stepMs) !== Math.floor(above / stepMs);
+			above = atMs;
+			const stamped = { ...row };
+			if (isDue) {
+				stamped.time = date(atMs) === day ? time(atMs) : `${dayName(atMs)} ${time(atMs)}`;
+				day = date(atMs);
+			}
+			if (steps) stamped.steps = stamp(steps, MINUTE_MS, day, isDue ? atMs : void 0);
+			return stamped;
+		});
+		return stamp(items, LIST_STEP_MS, date(nowMs));
+	}
+	function rowTime({ time }) {
+		return time ? `<span class="row-time">${escapeHtml$1(time)}</span>` : "";
+	}
+	// src/embeds/ios-transcript/subagents.ts
+	function formatCompactDuration(ms) {
+		const total = Math.max(0, Math.floor(ms / 1e3));
+		const hours = Math.floor(total / 3600);
+		const minutes = Math.floor(total % 3600 / 60);
+		const seconds = total % 60;
+		if (hours > 0) return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+		if (minutes > 0) return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
+		return `${seconds}s`;
+	}
+	function formatCompactTokens$1(tokens) {
+		const safe = Math.max(0, Math.round(tokens));
+		if (safe >= 1e6) {
+			const m = safe / 1e6;
+			return `${m >= 10 ? Math.round(m) : m.toFixed(1)}M tok`;
+		}
+		if (safe >= 1e3) {
+			const k = safe / 1e3;
+			if (k >= 100) return `${Math.round(k)}k tok`;
+			const r = k.toFixed(1);
+			return `${r.endsWith(".0") ? r.slice(0, -2) : r}k tok`;
+		}
+		return `${safe} tok`;
+	}
+	function formatChildMeta(child) {
+		const parts = [];
+		if (typeof child.durationMs === "number" && Number.isFinite(child.durationMs) && child.durationMs >= 0) parts.push(formatCompactDuration(child.durationMs));
+		if (typeof child.totalTokens === "number" && Number.isFinite(child.totalTokens) && child.totalTokens > 0) parts.push(formatCompactTokens$1(child.totalTokens));
+		parts.push(`${child.toolCalls}${child.toolCalls === 1 ? " call" : " calls"}`);
+		return parts.join(" · ");
+	}
+	function subagentNode(item) {
+		const children = item.subagents || [];
+		if (!children.length) return "";
+		const rows = children.map((child, idx) => {
+			const depth = typeof child.depth === "number" && child.depth > 0 ? Math.min(child.depth, 4) : 0;
+			const indentAttr = depth > 0 ? ` data-depth="${depth}" style="margin-left:${depth * 14}px"` : "";
+			const liveStatus = child.liveStatus?.trim();
+			const statusDot = liveStatus ? `<span class="subagent-dot status-${escapeHtml$1(liveStatus)}" aria-label="${escapeHtml$1(liveStatus)}"></span>` : "";
+			const typePill = child.agentType ? `<span class="subagent-pill">${escapeHtml$1(child.agentType)}</span>` : "";
+			const forkBadge = child.isFork ? "<span class=\"subagent-pill fork\">fork</span>" : "";
+			const statusTag = liveStatus && [
+				"queued",
+				"starting",
+				"waiting",
+				"blocked",
+				"failed",
+				"cancelled"
+			].includes(liveStatus) ? `<span class="subagent-status ${liveStatus}">${liveStatus}</span>` : "";
+			const buttonHtml = `${children.length === 1 && idx === 0 ? "<span class=\"subagents-branch\" aria-hidden=\"true\">└─</span>" : ""}<button type="button" class="subagent-link" data-subagent-session="` + escapeHtml$1(child.sessionId) + "\">" + statusDot + typePill + forkBadge + "<span class=\"subagent-label\">" + escapeHtml$1(child.label) + "</span>" + statusTag + "<span class=\"subagent-meta\">" + escapeHtml$1(formatChildMeta(child)) + "</span></button>";
+			return children.length === 1 ? buttonHtml : `<li${indentAttr}>${buttonHtml}</li>`;
+		});
+		if (children.length === 1) return `<div class="subagents subagents-single" data-open-key="${escapeHtml$1(item.id)}">${rows[0]}</div>`;
+		const rawSummary = (item.subagentSummary || "").trim();
+		const summaryLabel = !rawSummary || rawSummary === "1 agent" && children.length > 1 ? `${children.length} agents` : rawSummary;
+		return "<details class=\"subagents\" data-open-key=\"" + escapeHtml$1(item.id) + "\"><summary>" + escapeHtml$1(summaryLabel) + "</summary><ul class=\"subagent-list\">" + rows.join("") + "</ul></details>";
+	}
+	function attachSubagentHandlers(scope = document) {
+		for (const button of scope.querySelectorAll("[data-subagent-session]")) button.addEventListener("click", () => {
+			const sessionId = button.getAttribute("data-subagent-session");
+			if (!sessionId) return;
+			postToNative({
+				type: "openSubagent",
+				sessionId
+			});
+		});
+	}
+	// src/embeds/ios-transcript/toolCards.ts
+	function bodyAttributes(item) {
+		const cursors = item.bodyCursors || [];
+		const openKey = " data-open-key=\"row:" + escapeHtml$1(item.id) + "\"";
+		return cursors.length ? openKey + " data-body-cursors=\"" + escapeHtml$1(cursors.join(" ")) + "\"" : openKey;
+	}
+	var BODY_NOTES = {
+		loading: "Loading the full output…",
+		failed: "Couldn't load the full output; this is a preview. Reopen the row in a few seconds to try again.",
+		unavailable: "The full output is no longer available; this is a preview.",
+		preview: "This is a preview of the output."
+	};
+	function bodyNote(item) {
+		if (!(item.bodyCursors || []).length) return "";
+		return "<p class=\"body-note\" role=\"status\">" + escapeHtml$1(BODY_NOTES[item.bodyState || "preview"] || BODY_NOTES.preview) + "</p>";
+	}
+	var MAX_LIVE_RUNNING_ELAPSED_MS = 864e5;
+	function isStaleRunningStart(startedAtMs, nowMs = Date.now()) {
+		return !Number.isFinite(startedAtMs) || nowMs - startedAtMs > MAX_LIVE_RUNNING_ELAPSED_MS;
+	}
+	function formatRunningElapsed(startedAtMs, nowMs = Date.now()) {
+		const total = Math.max(0, Math.floor((nowMs - startedAtMs) / 1e3));
+		const hours = Math.floor(total / 3600);
+		const minutes = Math.floor(total % 3600 / 60);
+		const seconds = total % 60;
+		const pad = (n) => String(n).padStart(2, "0");
+		if (hours > 0) return `${hours}:${pad(minutes)}:${pad(seconds)}`;
+		return `${minutes}:${pad(seconds)}`;
+	}
+	/** The last two lines a running call printed, under its row or the stack that holds it. */
+	function runningOutputTail(output) {
+		const tail = runningTailPreview(output);
+		return tail ? "<div class=\"running-output-tail\"><pre><code>" + escapeHtml$1(tail) + "</code></pre></div>" : "";
+	}
+	function runningTailPreview(output) {
+		const lines = (output || "").replace(/\r\n?/g, "\n").split("\n").map((line) => line.trimEnd()).filter((line) => line.trim().length > 0);
+		if (!lines.length) return "";
+		return lines.slice(-2).join("\n");
+	}
+	function updateRunningTimers(scope = document, nowMs = Date.now()) {
+		const nodes = scope.querySelectorAll("[data-started-at-ms]");
+		let updated = 0;
+		for (const el of nodes) {
+			const raw = Number(el.getAttribute("data-started-at-ms"));
+			if (isStaleRunningStart(raw, nowMs)) continue;
+			const from = Number(el.getAttribute("data-clock-from") ?? 0);
+			el.textContent = nowMs - raw >= from * 1e3 ? formatRunningElapsed(raw, nowMs) : "";
+			updated += 1;
+		}
+		return updated;
+	}
+	/** Sits outside <details> so it needs no tap (R4). */
+	function failurePreviewNote(item) {
+		return item.failurePreview ? "<div class=\"failure-preview\" role=\"note\"><span class=\"sr-only\">Error output: </span><pre>" + escapeHtml$1(item.failurePreview) + "</pre></div>" : "";
+	}
+	var PLAN_CHECK = "<svg viewBox=\"0 0 12 12\" width=\"9\" height=\"9\"><path d=\"M2.5 6.2 5 8.6l4.6-5.2\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>";
+	var PLAN_STATUS_WORD = {
+		completed: "done",
+		in_progress: "in progress",
+		pending: "not started",
+		skipped: "skipped",
+		failed: "failed"
+	};
+	/** A plan call's steps as the dock's stepper: check, ring or number on a rail. */
+	function renderPlan(input) {
+		const plan = planFromToolInput(input);
+		if (!plan) return "";
+		const steps = plan.items.map((item, index) => {
+			const status = normalizePlanStatus(item.status);
+			const title = status === "in_progress" && item.active_title || item.title;
+			const node = status === "completed" ? PLAN_CHECK : status === "failed" ? "×" : status === "skipped" ? "–" : status === "in_progress" ? "<span class=\"plan-node-core\"></span>" : String(index + 1);
+			return `<li class="plan-step plan-step--${status}" aria-label="${escapeHtml$1(`${title}, ${PLAN_STATUS_WORD[status]}`)}"><span class="plan-node plan-node--${status}" aria-hidden="true">${node}</span><span class="plan-title">${escapeHtml$1(title)}</span></li>`;
+		}).join("");
+		return `<div class="section-label">Plan</div><ol class="plan-steps" data-testid="tool-plan-steps">${plan.explanation ? `<li class="plan-note">${escapeHtml$1(plan.explanation)}</li>` : ""}${steps}</ol>`;
+	}
+	function toolDetails(item) {
+		const isFailure = !!item.failurePreview || typeof item.status === "string" && (item.status.indexOf("exit ") === 0 || item.status === "failed");
+		const meta = item.status === "running" ? "running" : item.status === "dropped" ? "dropped" : item.status === "orphan" ? "orphan" : isFailure ? "failed" : "";
+		const hasFreshRunningClock = item.status === "running" && typeof item.startedAtMs === "number" && Number.isFinite(item.startedAtMs) && !isStaleRunningStart(item.startedAtMs);
+		const runningClock = hasFreshRunningClock ? formatRunningElapsed(item.startedAtMs) : null;
+		const status = isFailure ? item.status || "failed" : runningClock || item.duration || item.status || "";
+		const metaAttr = hasFreshRunningClock ? ` data-started-at-ms="${Math.round(item.startedAtMs)}"` : "";
+		const subtitleText = item.narrationTrail && item.toolIntent ? item.toolIntent : item.subtitle || item.toolIntent || "";
+		const intentNote = item.toolIntent && item.toolIntent !== subtitleText ? `<span class="tool-intent">${escapeHtml$1(item.toolIntent)}</span>` : "";
+		const diffHtml = renderDiff(item.diff);
+		const planHtml = diffHtml || !item.plan ? "" : renderPlan(item.input);
+		const input = diffHtml ? diffHtml : planHtml ? planHtml : item.input ? "<div class=\"section-label\">Input</div><pre><code>" + escapeHtml$1(item.input) + "</code></pre>" : "";
+		const media = mediaStrip(item.media || []);
+		const provenance = (item.calls || []).map((call) => {
+			const childInput = call.input ? "<pre><code>" + escapeHtml$1(call.input) + "</code></pre>" : "";
+			const rawInput = call.rawInput ? "<pre><code>" + escapeHtml$1(call.rawInput) + "</code></pre>" : "";
+			return "<details class=\"raw-disclosure\"><summary>" + escapeHtml$1(call.title || "Provider evidence") + "</summary>" + childInput + rawInput + "</details>";
+		}).join("");
+		let output = "";
+		if (item.output) output = "<div class=\"section-label\">Output</div><pre><code>" + escapeHtml$1(item.output) + "</code></pre>";
+		else if (item.status === "running") output = "<div class=\"section-label\">Output</div><p>Running...</p>";
+		else if (item.status === "dropped") output = "<p>No result recorded, likely dropped during ingest.</p>";
+		else if (item.status === "failed" && !item.failurePreview) output = "<p>The tool failed without recording any output.</p>";
+		const preview = failurePreviewNote(item);
+		const runningTail = item.status === "running" ? runningOutputTail(item.output) : "";
+		return `
+        <details class="tool row${item.narrationTrail ? " trail" : ""}"${bodyAttributes(item)}>
+          <summary>
+            ${item.status === "running" ? `<span class="run-dot${hasFreshRunningClock ? " live" : ""}" aria-hidden="true"></span>` : ""}
+            ${item.narrationTrail && item.toolIntent ? "" : `<span class="tool-title">${escapeHtml$1(item.title || "Tool")}</span>`}
+            <span class="tool-subtitle">${escapeHtml$1(subtitleText)}</span>
+            ${intentNote}
+            <span class="tool-meta ${meta}"${metaAttr}>${escapeHtml$1(status)}</span>
+            ${rowTime(item)}
+          </summary>
+          <div class="details-body">${input}${provenance}${output}${media}${bodyNote(item)}</div>
+        </details>
+        ${runningTail}
+        ${preview}
+        ${subagentNode(item)}
+      `;
+	}
+	function activityGroup(item) {
+		const all = item.calls || [];
+		const earlierCount = Math.max(0, all.length - 8);
+		const renderCall = (call) => {
+			const input = call.input ? "<div class=\"section-label\">Input</div><pre><code>" + escapeHtml$1(call.input) + "</code></pre>" : "";
+			const rawInput = call.rawInput ? "<details class=\"raw-disclosure\"><summary>Raw enclosing wrapper</summary><pre><code>" + escapeHtml$1(call.rawInput) + "</code></pre></details>" : "";
+			const output = call.output ? "<div class=\"section-label\">Output</div><pre><code>" + escapeHtml$1(call.output) + "</code></pre>" : "";
+			const media = mediaStrip(call.media || []);
+			const intent = call.toolIntent ? `<div class="tool-intent">${escapeHtml$1(call.toolIntent)}</div>` : "";
+			return `
+          <div class="passive-call">
+            <div class="passive-call-title">${escapeHtml$1(call.title || "Tool")}</div>
+            <div class="passive-call-subtitle">${escapeHtml$1(call.subtitle || "")}</div>
+            ${intent}${input}${rawInput}${output}${media}
+          </div>
+        `;
+		};
+		const earlierHtml = earlierCount > 0 ? all.slice(0, earlierCount).map(renderCall).join("") : "";
+		const latestHtml = all.slice(earlierCount).map(renderCall).join("");
+		const earlierControl = earlierCount > 0 ? `<button type="button" class="passive-earlier-btn">Show ${earlierCount} earlier</button><div class="passive-earlier" hidden>${earlierHtml}</div>` : "";
+		return `
+        <details class="passive row${item.narrationTrail ? " trail" : ""}"${bodyAttributes(item)}>
+          <summary>
+            <span class="tool-title">${escapeHtml$1(item.title || "Activity")}</span>
+            <span class="tool-subtitle">${escapeHtml$1(item.subtitle || "")}</span>
+          </summary>
+          <div class="details-body">${earlierControl}${latestHtml}${bodyNote(item)}</div>
+        </details>
+        ${subagentNode(item)}
+      `;
+	}
+	function question(item) {
+		const options = (item.calls || []).map((call) => `
+        <div class="question-option" aria-disabled="true">
+          <span class="question-option-title">${escapeHtml$1(call.title || "")}</span>
+          ${call.subtitle ? `<span class="question-option-subtitle">${escapeHtml$1(call.subtitle)}</span>` : ""}
+        </div>
+      `).join("");
+		return `
+        <article class="row question">
+          <div class="question-eyebrow">Needs answer${rowTime(item)}</div>
+          <div class="question-title">${escapeHtml$1(item.title || "Question")}</div>
+          <div class="question-subtitle">${escapeHtml$1(item.subtitle || "Waiting for your answer")}</div>
+          <div class="question-body">${escapeHtml$1(item.body || "Claude is waiting for your answer.")}</div>
+          ${options ? `<div class="question-options" aria-label="Answer options">${options}</div>` : ""}
+        </article>
+      `;
+	}
+	// src/embeds/ios-transcript/liveLine.ts
+	/** A step shorter than this never shows a clock, unless it has a timeout. */
+	var CLOCK_FROM_S = 2;
+	var shownKey = null;
+	/** "12 min ago", "1h 12m ago", "3d ago". */
+	function agoText(sinceMs, nowMs = Date.now()) {
+		const minutes = Math.floor((nowMs - sinceMs) / 6e4);
+		const hours = Math.floor(minutes / 60);
+		if (minutes < 1) return "just now";
+		if (hours < 1) return `${minutes} min ago`;
+		if (hours < 24) return `${hours}h ${minutes % 60}m ago`;
+		return `${Math.floor(hours / 24)}d ago`;
+	}
+	function updateAgo() {
+		for (const label of document.querySelectorAll("[data-ago-ms]")) label.textContent = agoText(Number(label.dataset.agoMs));
+	}
+	function liveLine(item, nowMs = Date.now()) {
+		const live = item.live;
+		if (!live) return "";
+		const isNew = shownKey !== null && shownKey !== live.key;
+		shownKey = live.key;
+		if (live.step === "rest") return `<div class="live row" data-testid="session-live-line" data-step="rest"><div class="live-line">${live.sinceMs != null ? `<span data-ago-ms="${live.sinceMs}">${agoText(live.sinceMs, nowMs)}</span>` : ""}</div></div>`;
+		const seconds = live.sinceMs != null ? Math.max(0, (nowMs - live.sinceMs) / 1e3) : null;
+		const since = seconds != null ? ` style="--live-age:-${seconds.toFixed(1)}s;--live-timeout:${live.timeoutSeconds ?? 0}s"` : "";
+		const from = live.timeoutSeconds ? 0 : CLOCK_FROM_S;
+		const clock = live.sinceMs != null ? `<span class="live-clock"><span data-started-at-ms="${Math.round(live.sinceMs)}" data-clock-from="${from}">${seconds >= from ? formatRunningElapsed(live.sinceMs, nowMs) : ""}</span>${live.timeoutSeconds ? `<span class="live-timeout"> / ${formatRunningElapsed(0, live.timeoutSeconds * 1e3)}</span>` : ""}</span>` : "";
+		const line = `
+            <span class="live-node" aria-hidden="true"></span>
+            ${live.isCommand ? "<span class=\"live-prompt\" aria-hidden=\"true\">$</span>" : ""}
+            <span class="live-text${live.isCommand ? " is-command" : ""}">${escapeHtml$1(live.text)}</span>
+            ${live.note ? `<span class="live-note">${escapeHtml$1(live.note)}</span>` : ""}
+            ${clock}
+            ${live.timeoutSeconds ? "<span class=\"live-bar\" aria-hidden=\"true\"></span>" : ""}`;
+		const attributes = `class="live row${isNew ? " is-new" : ""}" data-testid="session-live-line" data-step="${live.step}"${since}`;
+		if (live.calls.length === 0) return `<div ${attributes}><div class="live-line">${line}</div></div>`;
+		const calls = live.calls.map((call) => `
+            <div class="live-call">
+              ${call.text ? `<p>${escapeHtml$1(call.text)}</p>` : ""}
+              ${call.target ? `<pre><code>${call.isCommand ? "$ " : ""}${escapeHtml$1(call.target)}</code></pre>` : ""}
+              ${call.output ? `<pre class="live-output"><code>${escapeHtml$1(call.output)}</code></pre>` : ""}
+            </div>`).join("");
+		return `
+        <details ${attributes} data-open-key="${escapeHtml$1(live.key)}">
+          <summary class="live-line">${line}</summary>
+          <div class="live-body">${calls}</div>
+        </details>`;
 	}
 	// src/shared/math/delimiters.ts
 	var MAX_MATH_LENGTH = 2e4;
@@ -5432,28 +5891,6 @@ summary:has(> .run-dot) {
 	function markdownToHtml(value) {
 		return renderBlocks(String(value ?? "").split(/\r?\n/).map((line) => line.startsWith("	") ? line.replace(/^\t+/, (tabs) => "    ".repeat(tabs.length)) : line));
 	}
-	// src/embeds/ios-transcript/media.ts
-	function mediaStrip(media) {
-		const items = (media || []).map((ref) => {
-			const upload = ref?.uploadUrl?.startsWith("lh-media://server/") ? ref.uploadUrl : void 0;
-			const source = upload ?? ref?.url;
-			if (!ref || !source) return `<span class="media-placeholder">${escapeHtml$1(ref && ref.mediaState === "pending" ? "Media pending" : "Media unavailable")}</span>`;
-			const href = ref.blobUrl || ref.url || source;
-			const preview = upload && ref.url && ref.url !== href ? ` data-preview="${escapeHtml$1(ref.url)}"` : "";
-			const alt = "Session media " + String(ref.sha256 || "").slice(0, 12);
-			const hasDimensions = Number.isInteger(ref.width) && ref.width > 0 && Number.isInteger(ref.height) && ref.height > 0;
-			const dimensions = hasDimensions ? ` width="${ref.width}" height="${ref.height}"` : "";
-			const ratio = hasDimensions ? `${ref.width} / ${ref.height}` : "4 / 3";
-			const animated = String(ref.mimeType || "").toLowerCase().startsWith("image/gif") ? "<span class=\"media-animated\">Animated still</span>" : "";
-			return `
-          <a class="media-item" style="aspect-ratio: ${ratio}" href="${escapeHtml$1(href)}" target="_blank" rel="noreferrer noopener">
-            <img src="${escapeHtml$1(source)}"${preview} alt="${escapeHtml$1(alt)}" loading="lazy"${dimensions} data-fallback="${FALLBACK_MEDIA}">
-            ${animated}
-          </a>
-        `;
-		}).join("");
-		return items ? `<div class="media-strip">${items}</div>` : "";
-	}
 	// src/shared/session/model/thoughtProse.ts
 	/**
 	* The collapsed thought is plain text, not a markdown renderer — a raw
@@ -5884,333 +6321,6 @@ summary:has(> .run-dot) {
 	function copyMarkSvg(kind) {
 		return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${COPY_MARK_PATHS[kind].map((d) => `<path d="${d}"/>`).join("")}</svg>`;
 	}
-	// src/shared/session/model/planSteps.ts
-	/** A provider's step status in the five words every plan surface uses. */
-	function normalizePlanStatus(raw) {
-		const s = (raw || "").trim().toLowerCase();
-		if (s === "completed" || s === "done" || s === "complete") return "completed";
-		if (s === "in_progress" || s === "in-progress" || s === "running" || s === "active") return "in_progress";
-		if (s === "skipped" || s === "cancelled" || s === "canceled") return "skipped";
-		if (s === "failed" || s === "error") return "failed";
-		return "pending";
-	}
-	function text(value) {
-		return typeof value === "string" && value.trim() ? value.trim() : null;
-	}
-	/**
-	* The steps a plan-writing call carries, in each provider's own shape:
-	* Antigravity `update_steps` ({steps: [{title, status}]}), Claude `TodoWrite`
-	* and OpenCode `todowrite` ({todos: [{content, status, activeForm}]}), Codex
-	* `update_plan` ({plan: [{step, status}], explanation}). Null for any other
-	* shape, so the caller shows the raw input.
-	*/
-	function planFromToolInput(input) {
-		if (typeof input === "string") try {
-			input = JSON.parse(input);
-		} catch {
-			return null;
-		}
-		if (!input || typeof input !== "object" || Array.isArray(input)) return null;
-		const record = input;
-		const raw = [
-			record.steps,
-			record.todos,
-			record.plan
-		].find(Array.isArray);
-		if (!raw) return null;
-		const items = [];
-		for (const entry of raw) {
-			if (!entry || typeof entry !== "object") return null;
-			const step = entry;
-			const title = text(step.title) ?? text(step.content) ?? text(step.step);
-			const status = text(step.status);
-			if (!title || !status) return null;
-			items.push({
-				id: text(step.id),
-				title,
-				status,
-				active_title: text(step.activeForm) ?? text(step.active_title),
-				group: text(step.group)
-			});
-		}
-		return items.length > 0 ? {
-			items,
-			explanation: text(record.explanation)
-		} : null;
-	}
-	// src/embeds/ios-transcript/diffs.ts
-	function renderDiff(lines) {
-		if (!lines || !lines.length) return "";
-		return "<div class=\"section-label\">Diff</div><div class=\"diff\">" + lines.map((line) => {
-			const gutter = line.kind === "add" ? "+" : line.kind === "remove" ? "−" : " ";
-			return "<div class=\"diff-line diff-line--" + line.kind + "\"><span class=\"diff-gutter\">" + gutter + "</span><span class=\"diff-text\">" + escapeHtml$1(line.text || " ") + "</span></div>";
-		}).join("") + "</div>";
-	}
-	// src/embeds/ios-transcript/subagents.ts
-	function formatCompactDuration(ms) {
-		const total = Math.max(0, Math.floor(ms / 1e3));
-		const hours = Math.floor(total / 3600);
-		const minutes = Math.floor(total % 3600 / 60);
-		const seconds = total % 60;
-		if (hours > 0) return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
-		if (minutes > 0) return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
-		return `${seconds}s`;
-	}
-	function formatCompactTokens$1(tokens) {
-		const safe = Math.max(0, Math.round(tokens));
-		if (safe >= 1e6) {
-			const m = safe / 1e6;
-			return `${m >= 10 ? Math.round(m) : m.toFixed(1)}M tok`;
-		}
-		if (safe >= 1e3) {
-			const k = safe / 1e3;
-			if (k >= 100) return `${Math.round(k)}k tok`;
-			const r = k.toFixed(1);
-			return `${r.endsWith(".0") ? r.slice(0, -2) : r}k tok`;
-		}
-		return `${safe} tok`;
-	}
-	function formatChildMeta(child) {
-		const parts = [];
-		if (typeof child.durationMs === "number" && Number.isFinite(child.durationMs) && child.durationMs >= 0) parts.push(formatCompactDuration(child.durationMs));
-		if (typeof child.totalTokens === "number" && Number.isFinite(child.totalTokens) && child.totalTokens > 0) parts.push(formatCompactTokens$1(child.totalTokens));
-		parts.push(`${child.toolCalls}${child.toolCalls === 1 ? " call" : " calls"}`);
-		return parts.join(" · ");
-	}
-	function subagentNode(item) {
-		const children = item.subagents || [];
-		if (!children.length) return "";
-		const rows = children.map((child, idx) => {
-			const depth = typeof child.depth === "number" && child.depth > 0 ? Math.min(child.depth, 4) : 0;
-			const indentAttr = depth > 0 ? ` data-depth="${depth}" style="margin-left:${depth * 14}px"` : "";
-			const liveStatus = child.liveStatus?.trim();
-			const statusDot = liveStatus ? `<span class="subagent-dot status-${escapeHtml$1(liveStatus)}" aria-label="${escapeHtml$1(liveStatus)}"></span>` : "";
-			const typePill = child.agentType ? `<span class="subagent-pill">${escapeHtml$1(child.agentType)}</span>` : "";
-			const forkBadge = child.isFork ? "<span class=\"subagent-pill fork\">fork</span>" : "";
-			const statusTag = liveStatus && [
-				"queued",
-				"starting",
-				"waiting",
-				"blocked",
-				"failed",
-				"cancelled"
-			].includes(liveStatus) ? `<span class="subagent-status ${liveStatus}">${liveStatus}</span>` : "";
-			const buttonHtml = `${children.length === 1 && idx === 0 ? "<span class=\"subagents-branch\" aria-hidden=\"true\">└─</span>" : ""}<button type="button" class="subagent-link" data-subagent-session="` + escapeHtml$1(child.sessionId) + "\">" + statusDot + typePill + forkBadge + "<span class=\"subagent-label\">" + escapeHtml$1(child.label) + "</span>" + statusTag + "<span class=\"subagent-meta\">" + escapeHtml$1(formatChildMeta(child)) + "</span></button>";
-			return children.length === 1 ? buttonHtml : `<li${indentAttr}>${buttonHtml}</li>`;
-		});
-		if (children.length === 1) return `<div class="subagents subagents-single" data-open-key="${escapeHtml$1(item.id)}">${rows[0]}</div>`;
-		const rawSummary = (item.subagentSummary || "").trim();
-		const summaryLabel = !rawSummary || rawSummary === "1 agent" && children.length > 1 ? `${children.length} agents` : rawSummary;
-		return "<details class=\"subagents\" data-open-key=\"" + escapeHtml$1(item.id) + "\"><summary>" + escapeHtml$1(summaryLabel) + "</summary><ul class=\"subagent-list\">" + rows.join("") + "</ul></details>";
-	}
-	function attachSubagentHandlers(scope = document) {
-		for (const button of scope.querySelectorAll("[data-subagent-session]")) button.addEventListener("click", () => {
-			const sessionId = button.getAttribute("data-subagent-session");
-			if (!sessionId) return;
-			postToNative({
-				type: "openSubagent",
-				sessionId
-			});
-		});
-	}
-	// src/embeds/ios-transcript/toolCards.ts
-	function bodyAttributes(item) {
-		const cursors = item.bodyCursors || [];
-		const openKey = " data-open-key=\"row:" + escapeHtml$1(item.id) + "\"";
-		return cursors.length ? openKey + " data-body-cursors=\"" + escapeHtml$1(cursors.join(" ")) + "\"" : openKey;
-	}
-	var BODY_NOTES = {
-		loading: "Loading the full output…",
-		failed: "Couldn't load the full output; this is a preview. Reopen the row in a few seconds to try again.",
-		unavailable: "The full output is no longer available; this is a preview.",
-		preview: "This is a preview of the output."
-	};
-	function bodyNote(item) {
-		if (!(item.bodyCursors || []).length) return "";
-		return "<p class=\"body-note\" role=\"status\">" + escapeHtml$1(BODY_NOTES[item.bodyState || "preview"] || BODY_NOTES.preview) + "</p>";
-	}
-	var MAX_LIVE_RUNNING_ELAPSED_MS = 864e5;
-	function isStaleRunningStart(startedAtMs, nowMs = Date.now()) {
-		return !Number.isFinite(startedAtMs) || nowMs - startedAtMs > MAX_LIVE_RUNNING_ELAPSED_MS;
-	}
-	function formatRunningElapsed(startedAtMs, nowMs = Date.now()) {
-		const total = Math.max(0, Math.floor((nowMs - startedAtMs) / 1e3));
-		const hours = Math.floor(total / 3600);
-		const minutes = Math.floor(total % 3600 / 60);
-		const seconds = total % 60;
-		const pad = (n) => String(n).padStart(2, "0");
-		if (hours > 0) return `${hours}:${pad(minutes)}:${pad(seconds)}`;
-		return `${minutes}:${pad(seconds)}`;
-	}
-	/** The last two lines a running call printed, under its row or the stack that holds it. */
-	function runningOutputTail(output) {
-		const tail = runningTailPreview(output);
-		return tail ? "<div class=\"running-output-tail\"><pre><code>" + escapeHtml$1(tail) + "</code></pre></div>" : "";
-	}
-	function runningTailPreview(output) {
-		const lines = (output || "").replace(/\r\n?/g, "\n").split("\n").map((line) => line.trimEnd()).filter((line) => line.trim().length > 0);
-		if (!lines.length) return "";
-		return lines.slice(-2).join("\n");
-	}
-	function updateRunningTimers(scope = document, nowMs = Date.now()) {
-		const nodes = scope.querySelectorAll("[data-started-at-ms]");
-		let updated = 0;
-		for (const el of nodes) {
-			const raw = Number(el.getAttribute("data-started-at-ms"));
-			if (isStaleRunningStart(raw, nowMs)) continue;
-			const from = Number(el.getAttribute("data-clock-from") ?? 0);
-			el.textContent = nowMs - raw >= from * 1e3 ? formatRunningElapsed(raw, nowMs) : "";
-			updated += 1;
-		}
-		return updated;
-	}
-	/** Sits outside <details> so it needs no tap (R4). */
-	function failurePreviewNote(item) {
-		return item.failurePreview ? "<div class=\"failure-preview\" role=\"note\"><span class=\"sr-only\">Error output: </span><pre>" + escapeHtml$1(item.failurePreview) + "</pre></div>" : "";
-	}
-	var PLAN_CHECK = "<svg viewBox=\"0 0 12 12\" width=\"9\" height=\"9\"><path d=\"M2.5 6.2 5 8.6l4.6-5.2\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>";
-	var PLAN_STATUS_WORD = {
-		completed: "done",
-		in_progress: "in progress",
-		pending: "not started",
-		skipped: "skipped",
-		failed: "failed"
-	};
-	/** A plan call's steps as the dock's stepper: check, ring or number on a rail. */
-	function renderPlan(input) {
-		const plan = planFromToolInput(input);
-		if (!plan) return "";
-		const steps = plan.items.map((item, index) => {
-			const status = normalizePlanStatus(item.status);
-			const title = status === "in_progress" && item.active_title || item.title;
-			const node = status === "completed" ? PLAN_CHECK : status === "failed" ? "×" : status === "skipped" ? "–" : status === "in_progress" ? "<span class=\"plan-node-core\"></span>" : String(index + 1);
-			return `<li class="plan-step plan-step--${status}" aria-label="${escapeHtml$1(`${title}, ${PLAN_STATUS_WORD[status]}`)}"><span class="plan-node plan-node--${status}" aria-hidden="true">${node}</span><span class="plan-title">${escapeHtml$1(title)}</span></li>`;
-		}).join("");
-		return `<div class="section-label">Plan</div><ol class="plan-steps" data-testid="tool-plan-steps">${plan.explanation ? `<li class="plan-note">${escapeHtml$1(plan.explanation)}</li>` : ""}${steps}</ol>`;
-	}
-	function toolDetails(item) {
-		const isFailure = !!item.failurePreview || typeof item.status === "string" && (item.status.indexOf("exit ") === 0 || item.status === "failed");
-		const meta = item.status === "running" ? "running" : item.status === "dropped" ? "dropped" : item.status === "orphan" ? "orphan" : isFailure ? "failed" : "";
-		const hasFreshRunningClock = item.status === "running" && typeof item.startedAtMs === "number" && Number.isFinite(item.startedAtMs) && !isStaleRunningStart(item.startedAtMs);
-		const runningClock = hasFreshRunningClock ? formatRunningElapsed(item.startedAtMs) : null;
-		const status = isFailure ? item.status || "failed" : runningClock || item.duration || item.status || "";
-		const metaAttr = hasFreshRunningClock ? ` data-started-at-ms="${Math.round(item.startedAtMs)}"` : "";
-		const subtitleText = item.narrationTrail && item.toolIntent ? item.toolIntent : item.subtitle || item.toolIntent || "";
-		const intentNote = item.toolIntent && item.toolIntent !== subtitleText ? `<span class="tool-intent">${escapeHtml$1(item.toolIntent)}</span>` : "";
-		const diffHtml = renderDiff(item.diff);
-		const planHtml = diffHtml || !item.plan ? "" : renderPlan(item.input);
-		const input = diffHtml ? diffHtml : planHtml ? planHtml : item.input ? "<div class=\"section-label\">Input</div><pre><code>" + escapeHtml$1(item.input) + "</code></pre>" : "";
-		const media = mediaStrip(item.media || []);
-		const provenance = (item.calls || []).map((call) => {
-			const childInput = call.input ? "<pre><code>" + escapeHtml$1(call.input) + "</code></pre>" : "";
-			const rawInput = call.rawInput ? "<pre><code>" + escapeHtml$1(call.rawInput) + "</code></pre>" : "";
-			return "<details class=\"raw-disclosure\"><summary>" + escapeHtml$1(call.title || "Provider evidence") + "</summary>" + childInput + rawInput + "</details>";
-		}).join("");
-		let output = "";
-		if (item.output) output = "<div class=\"section-label\">Output</div><pre><code>" + escapeHtml$1(item.output) + "</code></pre>";
-		else if (item.status === "running") output = "<div class=\"section-label\">Output</div><p>Running...</p>";
-		else if (item.status === "dropped") output = "<p>No result recorded, likely dropped during ingest.</p>";
-		else if (item.status === "failed" && !item.failurePreview) output = "<p>The tool failed without recording any output.</p>";
-		const preview = failurePreviewNote(item);
-		const runningTail = item.status === "running" ? runningOutputTail(item.output) : "";
-		return `
-        <details class="tool row${item.narrationTrail ? " trail" : ""}"${bodyAttributes(item)}>
-          <summary>
-            ${item.status === "running" ? `<span class="run-dot${hasFreshRunningClock ? " live" : ""}" aria-hidden="true"></span>` : ""}
-            ${item.narrationTrail && item.toolIntent ? "" : `<span class="tool-title">${escapeHtml$1(item.title || "Tool")}</span>`}
-            <span class="tool-subtitle">${escapeHtml$1(subtitleText)}</span>
-            ${intentNote}
-            <span class="tool-meta ${meta}"${metaAttr}>${escapeHtml$1(status)}</span>
-          </summary>
-          <div class="details-body">${input}${provenance}${output}${media}${bodyNote(item)}</div>
-        </details>
-        ${runningTail}
-        ${preview}
-        ${subagentNode(item)}
-      `;
-	}
-	function activityGroup(item) {
-		const all = item.calls || [];
-		const earlierCount = Math.max(0, all.length - 8);
-		const renderCall = (call) => {
-			const input = call.input ? "<div class=\"section-label\">Input</div><pre><code>" + escapeHtml$1(call.input) + "</code></pre>" : "";
-			const rawInput = call.rawInput ? "<details class=\"raw-disclosure\"><summary>Raw enclosing wrapper</summary><pre><code>" + escapeHtml$1(call.rawInput) + "</code></pre></details>" : "";
-			const output = call.output ? "<div class=\"section-label\">Output</div><pre><code>" + escapeHtml$1(call.output) + "</code></pre>" : "";
-			const media = mediaStrip(call.media || []);
-			const intent = call.toolIntent ? `<div class="tool-intent">${escapeHtml$1(call.toolIntent)}</div>` : "";
-			return `
-          <div class="passive-call">
-            <div class="passive-call-title">${escapeHtml$1(call.title || "Tool")}</div>
-            <div class="passive-call-subtitle">${escapeHtml$1(call.subtitle || "")}</div>
-            ${intent}${input}${rawInput}${output}${media}
-          </div>
-        `;
-		};
-		const earlierHtml = earlierCount > 0 ? all.slice(0, earlierCount).map(renderCall).join("") : "";
-		const latestHtml = all.slice(earlierCount).map(renderCall).join("");
-		const earlierControl = earlierCount > 0 ? `<button type="button" class="passive-earlier-btn">Show ${earlierCount} earlier</button><div class="passive-earlier" hidden>${earlierHtml}</div>` : "";
-		return `
-        <details class="passive row${item.narrationTrail ? " trail" : ""}"${bodyAttributes(item)}>
-          <summary>
-            <span class="tool-title">${escapeHtml$1(item.title || "Activity")}</span>
-            <span class="tool-subtitle">${escapeHtml$1(item.subtitle || "")}</span>
-          </summary>
-          <div class="details-body">${earlierControl}${latestHtml}${bodyNote(item)}</div>
-        </details>
-        ${subagentNode(item)}
-      `;
-	}
-	function question(item) {
-		const options = (item.calls || []).map((call) => `
-        <div class="question-option" aria-disabled="true">
-          <span class="question-option-title">${escapeHtml$1(call.title || "")}</span>
-          ${call.subtitle ? `<span class="question-option-subtitle">${escapeHtml$1(call.subtitle)}</span>` : ""}
-        </div>
-      `).join("");
-		return `
-        <article class="row question">
-          <div class="question-eyebrow">Needs answer</div>
-          <div class="question-title">${escapeHtml$1(item.title || "Question")}</div>
-          <div class="question-subtitle">${escapeHtml$1(item.subtitle || "Waiting for your answer")}</div>
-          <div class="question-body">${escapeHtml$1(item.body || "Claude is waiting for your answer.")}</div>
-          ${options ? `<div class="question-options" aria-label="Answer options">${options}</div>` : ""}
-        </article>
-      `;
-	}
-	// src/embeds/ios-transcript/liveLine.ts
-	/** A step shorter than this never shows a clock, unless it has a timeout. */
-	var CLOCK_FROM_S = 2;
-	var shownKey = null;
-	function liveLine(item, nowMs = Date.now()) {
-		const live = item.live;
-		if (!live) return "";
-		const isNew = shownKey !== null && shownKey !== live.key;
-		shownKey = live.key;
-		const seconds = live.sinceMs != null ? Math.max(0, (nowMs - live.sinceMs) / 1e3) : null;
-		const since = seconds != null ? ` style="--live-age:-${seconds.toFixed(1)}s;--live-timeout:${live.timeoutSeconds ?? 0}s"` : "";
-		const from = live.timeoutSeconds ? 0 : CLOCK_FROM_S;
-		const clock = live.sinceMs != null ? `<span class="live-clock"><span data-started-at-ms="${Math.round(live.sinceMs)}" data-clock-from="${from}">${seconds >= from ? formatRunningElapsed(live.sinceMs, nowMs) : ""}</span>${live.timeoutSeconds ? `<span class="live-timeout"> / ${formatRunningElapsed(0, live.timeoutSeconds * 1e3)}</span>` : ""}</span>` : "";
-		const line = `
-            <span class="live-node" aria-hidden="true"></span>
-            ${live.isCommand ? "<span class=\"live-prompt\" aria-hidden=\"true\">$</span>" : ""}
-            <span class="live-text${live.isCommand ? " is-command" : ""}">${escapeHtml$1(live.text)}</span>
-            ${live.note ? `<span class="live-note">${escapeHtml$1(live.note)}</span>` : ""}
-            ${clock}
-            ${live.timeoutSeconds ? "<span class=\"live-bar\" aria-hidden=\"true\"></span>" : ""}`;
-		const attributes = `class="live row${isNew ? " is-new" : ""}" data-testid="session-live-line" data-step="${live.step}"${since}`;
-		if (live.calls.length === 0) return `<div ${attributes}><div class="live-line">${line}</div></div>`;
-		const calls = live.calls.map((call) => `
-            <div class="live-call">
-              ${call.text ? `<p>${escapeHtml$1(call.text)}</p>` : ""}
-              ${call.target ? `<pre><code>${call.isCommand ? "$ " : ""}${escapeHtml$1(call.target)}</code></pre>` : ""}
-              ${call.output ? `<pre class="live-output"><code>${escapeHtml$1(call.output)}</code></pre>` : ""}
-            </div>`).join("");
-		return `
-        <details ${attributes} data-open-key="${escapeHtml$1(live.key)}">
-          <summary class="live-line">${line}</summary>
-          <div class="live-body">${calls}</div>
-        </details>`;
-	}
 	// src/embeds/ios-transcript/steps.ts
 	var rowsOf = /* @__PURE__ */ new WeakMap();
 	function stepsRow(item) {
@@ -6222,6 +6332,7 @@ summary:has(> .run-dot) {
             <span class="steps-count">${escapeHtml$1(item.title || "")}</span>
             <span class="steps-hint">${escapeHtml$1(item.subtitle || "")}</span>
             ${status}
+            ${rowTime(item)}
           </summary>
           <div class="steps-body"></div>
         </details>${runningOutputTail(item.output)}${failurePreviewNote(item)}
@@ -6248,7 +6359,7 @@ summary:has(> .run-dot) {
 		attach(body);
 	}
 	// src/embeds/ios-transcript/rows.ts
-	function renderApiErrorBlock(apiError, body, recovered = false, openKey) {
+	function renderApiErrorBlock(apiError, body, recovered = false, openKey, time = "") {
 		const summary = summarizeApiError(apiError, body);
 		const badgeHtml = summary.badge ? `<span class="api-error-badge">${escapeHtml$1(summary.badge)}</span>` : "";
 		const recoveredClass = recovered ? " recovered" : "";
@@ -6258,6 +6369,7 @@ summary:has(> .run-dot) {
           <summary>
             ${badgeHtml}
             <span class="tool-title">${escapeHtml$1(summary.title)}</span>
+            ${time}
           </summary>
           <div class="details-body"><pre><code>${escapeHtml$1(summary.detail)}</code></pre></div>
         </details>
@@ -6265,7 +6377,7 @@ summary:has(> .run-dot) {
       `;
 		return `
         <div class="tool row notice static api-error-notice${recoveredClass}" data-testid="session-api-error-notice">
-          <div class="tool-head">${badgeHtml}<span class="tool-title">${escapeHtml$1(summary.title)}</span></div>
+          <div class="tool-head">${badgeHtml}<span class="tool-title">${escapeHtml$1(summary.title)}</span>${time}</div>
         </div>
         ${sentenceHtml}
       `;
@@ -6334,18 +6446,24 @@ summary:has(> .run-dot) {
               ${attached}
               ${media}
               ${expand}
-              ${messageFoot(item, receiptHtml)}
+              ${messageFoot(item, rowTime(item) + receiptHtml)}
             </div>
           </div>
         `;
 		}
+		const commentaryClass = item.phase === "commentary" ? " commentary" : "";
+		const time = rowTime(item);
+		const isBareError = Boolean(item.apiError) && !item.body?.trim();
+		const errorNotice = item.apiError ? renderApiErrorBlock(item.apiError, item.body, recovered, `api-error:${item.id}`, isBareError ? time : "") : "";
+		const goalEndHtml = item.goalEnd ? `<div class="goal-end ${escapeHtml$1(item.goalEnd.outcome)}" data-testid="session-goal-end"><span class="goal-end-rule"></span><span class="goal-end-glyph">${item.goalEnd.outcome === "complete" ? "◉" : "◌"}</span><span class="goal-end-text">${escapeHtml$1(item.goalEnd.text)}</span><span class="goal-end-rule"></span></div>` : "";
 		return `
-        <article class="row message assistant${item.phase === "commentary" ? " commentary" : ""}" data-message-index="${index}">
+        <article class="row message assistant${commentaryClass}" data-message-index="${index}">
+          ${isBareError ? "" : time}
           <div class="message-content">${body}</div>
           ${media}
           ${expand}
-          ${item.apiError ? renderApiErrorBlock(item.apiError, item.body, recovered, `api-error:${item.id}`) : ""}
-          ${item.goalEnd ? `<div class="goal-end ${escapeHtml$1(item.goalEnd.outcome)}" data-testid="session-goal-end"><span class="goal-end-rule"></span><span class="goal-end-glyph">${item.goalEnd.outcome === "complete" ? "◉" : "◌"}</span><span class="goal-end-text">${escapeHtml$1(item.goalEnd.text)}</span><span class="goal-end-rule"></span></div>` : ""}
+          ${errorNotice}
+          ${goalEndHtml}
           ${messageFoot(item)}
         </article>
       `;
@@ -6382,7 +6500,7 @@ summary:has(> .run-dot) {
           <div>
             <div class="bubble">${submittedBubble}</div>
             ${attachments}
-            ${messageFoot(item, `<div class="submitted-status${submittedStatusTone}">${mark}${escapeHtml$1(cmd?.label || item.subtitle || "")}</div>`)}
+            ${messageFoot(item, `${rowTime(item)}<div class="submitted-status${submittedStatusTone}">${mark}${escapeHtml$1(cmd?.label || item.subtitle || "")}</div>`)}
             ${actions}
           </div>
         </div>
@@ -6411,6 +6529,7 @@ summary:has(> .run-dot) {
           <span class="action-rule"></span>
           <span class="action-title">${escapeHtml$1(item.title || "Session action")}</span>
           ${subtitle}
+          ${rowTime(item)}
         </div>
       `;
 	}
@@ -6421,6 +6540,7 @@ summary:has(> .run-dot) {
           <span class="action-rule"></span>
           <span class="action-title">${escapeHtml$1(item.title || "Continued")}</span>
           ${subtitle}
+          ${rowTime(item)}
         </div>
       `;
 	}
@@ -6435,6 +6555,7 @@ summary:has(> .run-dot) {
           <span class="action-rule"></span>
           <span class="action-title">${escapeHtml$1(item.title || "Context compacted")}</span>
           ${subtitle}
+          ${rowTime(item)}
         </div>
         ${summary}
       `;
@@ -6466,7 +6587,7 @@ summary:has(> .run-dot) {
 		const raw = bodies.map((body) => `<pre><code>${escapeHtml$1(body)}</code></pre>`).join("");
 		return `
         <details class="tool row notice routine-notice" data-testid="session-routine-notices" data-open-key="${escapeHtml$1(item.id)}">
-          <summary><span class="tool-title">System messages</span><span class="tool-subtitle">${count} ${noun} · agy restarted between turns</span></summary>
+          <summary><span class="tool-title">System messages</span><span class="tool-subtitle">${count} ${noun} · agy restarted between turns</span>${rowTime(item)}</summary>
           <div class="details-body">${raw}</div>
         </details>
       `;
@@ -6474,6 +6595,7 @@ summary:has(> .run-dot) {
 	function providerNotification(item, recovered = false) {
 		if (item.routineNotices && item.routineNotices.length > 0) return routineNoticeRow(item);
 		if (item.taskStream) return taskStreamRow$1(item);
+		const time = rowTime(item);
 		if (item.taskNotification) {
 			const summary = summarizeTaskNotification(item.taskNotification, item.body);
 			const statusDot = summary.status ? `<span class="task-notice-dot status-${escapeHtml$1(summary.status)}" aria-label="${escapeHtml$1(summary.status)}"></span>` : "";
@@ -6482,12 +6604,12 @@ summary:has(> .run-dot) {
 			const kindChip = summary.kind ? `<span class="task-stream-kind">${escapeHtml$1(summary.kind)}</span>` : "";
 			if (!summary.result) return `
         <div class="tool row notice static task-notice" data-testid="session-task-notification">
-          <div class="tool-head">${statusDot}${kindChip}<span class="tool-title">${escapeHtml$1(summary.title)}</span>${meta}${note}</div>
+          <div class="tool-head">${statusDot}${kindChip}<span class="tool-title">${escapeHtml$1(summary.title)}</span>${meta}${note}${time}</div>
         </div>
       `;
 			return `
         <details class="tool row notice task-notice" data-testid="session-task-notification" data-open-key="${escapeHtml$1(item.id)}">
-          <summary>${statusDot}${kindChip}<span class="tool-title">${escapeHtml$1(summary.title)}</span>${meta}${note}</summary>
+          <summary>${statusDot}${kindChip}<span class="tool-title">${escapeHtml$1(summary.title)}</span>${meta}${note}${time}</summary>
           <div class="details-body"><pre><code>${escapeHtml$1(summary.result)}</code></pre></div>
         </details>
       `;
@@ -6496,21 +6618,21 @@ summary:has(> .run-dot) {
 			const count = Math.max(0, Math.round(item.waitingBackgroundAgents));
 			return `
         <div class="tool row notice static waiting-agents" data-testid="session-waiting-background-agents">
-          <div class="tool-head"><span class="task-notice-dot status-waiting" aria-hidden="true"></span><span class="tool-title">Waiting for ${count} background ${count === 1 ? "agent" : "agents"} to finish</span></div>
+          <div class="tool-head"><span class="task-notice-dot status-waiting" aria-hidden="true"></span><span class="tool-title">Waiting for ${count} background ${count === 1 ? "agent" : "agents"} to finish</span>${time}</div>
         </div>
       `;
 		}
-		if (item.apiError) return renderApiErrorBlock(item.apiError, item.body, recovered, `api-error:${item.id}`);
+		if (item.apiError) return renderApiErrorBlock(item.apiError, item.body, recovered, `api-error:${item.id}`, time);
 		const wakeAttribute = item.wake ? " data-wake=\"true\"" : "";
 		if (item.origin === "longhouse") return `
         <div class="tool row notice static" data-testid="session-provider-notification" data-origin="longhouse"${wakeAttribute}>
-          <div class="tool-head"><span class="tool-title">${escapeHtml$1((item.body || "").trim())}</span></div>
+          <div class="tool-head"><span class="tool-title">${escapeHtml$1((item.body || "").trim())}</span>${time}</div>
         </div>
       `;
 		const { title, hint, body } = summarizeProviderNotice(item.body);
 		if (body === null) return `
         <div class="tool row notice static" data-testid="session-provider-notification"${wakeAttribute}>
-          <div class="tool-head"><span class="tool-title">${escapeHtml$1(title)}</span></div>
+          <div class="tool-head"><span class="tool-title">${escapeHtml$1(title)}</span>${time}</div>
         </div>
       `;
 		return `
@@ -6518,6 +6640,7 @@ summary:has(> .run-dot) {
           <summary>
             <span class="tool-title">${escapeHtml$1(title)}</span>
             <span class="tool-subtitle">${escapeHtml$1(hint || "")}</span>
+            ${time}
           </summary>
           <div class="details-body"><pre><code>${escapeHtml$1(body)}</code></pre></div>
         </details>
@@ -6527,13 +6650,14 @@ summary:has(> .run-dot) {
 		if (item.reasoningWithheld) return `
         <div class="reasoning row reasoning-withheld" data-testid="session-reasoning-withheld">
           <span class="reasoning-withheld-label">Reasoning withheld</span>
+          ${rowTime(item)}
         </div>
       `;
 		const text = item.body || "";
 		const prose = escapeHtml$1(thoughtProse(text) || "No reasoning details");
 		return `
         <details class="reasoning row" data-testid="session-reasoning" data-open-key="${escapeHtml$1(item.id)}">
-          <summary><span class="reasoning-prose">${prose}</span></summary>
+          <summary><span class="reasoning-prose">${prose}</span>${rowTime(item)}</summary>
           <div class="details-body message-content">${markdownToHtml(text)}</div>
         </details>
       `;
@@ -7004,6 +7128,7 @@ summary:has(> .run-dot) {
 			const item = {
 				id: call.id || `${row.id}:call:${index}`,
 				kind: "tool",
+				atMs: call.atMs,
 				title: call.title || "Tool",
 				subtitle: call.subtitle || "",
 				status: call.status || "done",
@@ -7042,6 +7167,7 @@ summary:has(> .run-dot) {
 		const item = {
 			id,
 			kind: "steps",
+			atMs: rows[0].atMs,
 			title: `${count} ${noun}${count === 1 ? "" : "s"}`,
 			subtitle: hint(rows),
 			steps: flattenSteps(rows)
@@ -12380,7 +12506,8 @@ summary:has(> .run-dot) {
 			setIf(entry, "output", truncatedOutput(result ?? (state === "running" ? call : null)));
 			setIf(entry, "media", mediaRefs([...call.media_refs ?? [], ...result?.media_refs ?? []], serverUrl));
 			if (editStat?.patch) setIf(entry, "diff", diffRows(editStat.patch, editStat.hasStat));
-			if (state === "running") setIf(entry, "startedAtMs", parseMs(call.timestamp));
+			setIf(entry, "atMs", parseMs(call.timestamp));
+			if (state === "running") setIf(entry, "startedAtMs", entry.atMs);
 			const intent = trimmed(call.tool_intent);
 			if (intent !== summaryLine) setIf(entry, "toolIntent", intent);
 			const cursors = bodyCursors([interaction]);
@@ -12499,6 +12626,7 @@ summary:has(> .run-dot) {
 			else {
 				const merged = notificationRow(latest.id, `${latest.body ?? "Background task finished"} (${run.length} updates)`, { wake: true });
 				if (latest.turnEnd) merged.turnEnd = latest.turnEnd;
+				setIf(merged, "atMs", latest.atMs);
 				if (rowTimes) {
 					let maxTime = null;
 					for (const entry of run) {
@@ -12606,13 +12734,14 @@ summary:has(> .run-dot) {
 		return out;
 	}
 	/** The line that closes an open session's transcript (`liveStep.ts`), as a row. */
-	function liveRow(step, provider) {
+	function liveRow(step, provider, lastMs) {
 		const row = baseRow(LIVE_LINE_ID, "live");
 		if (!step) {
 			row.live = {
 				step: "rest",
 				key: "rest",
 				text: "",
+				sinceMs: lastMs,
 				calls: []
 			};
 			return row;
@@ -12653,6 +12782,10 @@ summary:has(> .run-dot) {
 			live,
 			...items.slice(index)
 		];
+	}
+	/** When a row says it happened: the provider's own stamp where a message has one, as on the web. */
+	function shownMs(item) {
+		return parseMs((item.kind === "message" ? item.event.item?.provider_time : null) ?? void 0) ?? sortMs(item);
 	}
 	function isLiveAssistantRow(item) {
 		return item.kind === "message" && item.event.role !== "user" && isLivePreviewEvent(item.event);
@@ -12716,6 +12849,7 @@ summary:has(> .run-dot) {
 			if (id === null) return;
 			const row = mapItem(item, id, input, clock, goalEnds);
 			if (!row) return;
+			setIf(row, "atMs", shownMs(item));
 			if (trail.has(timelineItemIdentity(item))) row.narrationTrail = true;
 			(item.kind === "tool" ? [item.interaction] : item.kind === "activity_group" ? item.group.interactions : []).forEach((call, index) => {
 				if (!inBackground?.has(call.key)) return;
@@ -12735,10 +12869,19 @@ summary:has(> .run-dot) {
 				at
 			});
 		});
-		const overlay = input.overlay ?? [];
+		const overlay = (input.overlay ?? []).map((entry) => ({
+			...entry,
+			row: {
+				...entry.row,
+				atMs: entry.createdAtMs
+			}
+		}));
 		const where = overlay.length ? overlayPlacement(overlay, split, model.items) : null;
 		let placed = where ? placeOverlay(rows, overlay, where) : rows.map((entry) => entry.row);
-		if (input.work && placed.length + onLine.size > 0) placed = withLiveRow(placed, liveRow(step, input.provider), input.belowLine);
+		if (input.work && placed.length + onLine.size > 0) {
+			const lastMs = newestTime([...rowTimes.values(), ...overlay.map((entry) => entry.createdAtMs)]);
+			placed = withLiveRow(placed, liveRow(step, input.provider, lastMs), input.belowLine);
+		}
 		return {
 			items: collapsingProviderNotifications(placed, rowTimes),
 			rowTimes
@@ -12891,17 +13034,21 @@ summary:has(> .run-dot) {
 		for (const { row } of overlay ?? []) if (!sendSides.has(row.id)) sendSides.set(row.id, isBusy);
 		return new Set([...sendSides].flatMap(([id, below]) => below ? [id] : []));
 	}
-	function presentProjection(projection) {
-		const lite = projection.liteBodies;
-		let timeZone = projection.timeZone;
-		if (timeZone) try {
+	function readerClock({ timeZone, hourCycle }) {
+		try {
 			new Intl.DateTimeFormat(void 0, { timeZone });
 		} catch {
-			timeZone = void 0;
+			return { hourCycle };
 		}
-		return presentTranscriptWithTimes({
+		return {
 			timeZone,
-			hourCycle: projection.hourCycle,
+			hourCycle
+		};
+	}
+	function presentProjection(projection, clock) {
+		const lite = projection.liteBodies;
+		return presentTranscriptWithTimes({
+			...clock,
 			items: withHeldLive(projection),
 			subagents: projection.subagents,
 			serverUrl: projection.serverUrl ? "lh-media://server" : void 0,
@@ -13074,12 +13221,13 @@ summary:has(> .run-dot) {
 		setStickToBottom(Boolean(returnState?.memory && !returnState.memory.atBottom) ? false : shouldStickToBottom);
 		const presentStartedAt = performance.now();
 		document.body.dataset.previewSession = nextSessionKey ?? "";
-		const presented = payload.projection ? presentProjection(payload.projection) : {
+		const clock = payload.projection ? readerClock(payload.projection) : {};
+		const presented = payload.projection ? presentProjection(payload.projection, clock) : {
 			items: payload.items || [],
 			rowTimes: /* @__PURE__ */ new Map()
 		};
 		const stacked = stackSteps(presented.items, isStickingToBottom() ? null : stepLayout, presented.rowTimes);
-		currentItems = stacked.items;
+		currentItems = stampTimes(stacked.items, clock);
 		currentRowTimes = stacked.rowTimes;
 		latestSavedRowTime = newestTime(currentItems.slice(-32).map((item) => stacked.rowTimes.get(item.id) ?? null));
 		stepLayout = stacked.layout;
@@ -13130,6 +13278,7 @@ summary:has(> .run-dot) {
 	window.__lhScrollStats = scrollStats;
 	installDocumentDelegates();
 	installScrollOwner(document.getElementById("root"));
+	setInterval(updateAgo, 3e4);
 })();
   </script>
 </body>

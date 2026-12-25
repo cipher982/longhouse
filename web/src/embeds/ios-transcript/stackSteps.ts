@@ -57,6 +57,7 @@ function flattenSteps(rows: TranscriptItem[]): TranscriptItem[] {
         const item: TranscriptItem = {
           id: call.id || `${row.id}:call:${index}`,
           kind: "tool",
+          atMs: call.atMs,
           title: call.title || "Tool",
           subtitle: call.subtitle || "",
           status: call.status || "done",
@@ -102,6 +103,7 @@ function stack(id: string, rows: TranscriptItem[]): TranscriptItem {
   const item: TranscriptItem = {
     id,
     kind: "steps",
+    atMs: rows[0].atMs,
     title: `${count} ${noun}${count === 1 ? "" : "s"}`,
     subtitle: hint(rows),
     steps: flattenSteps(rows),

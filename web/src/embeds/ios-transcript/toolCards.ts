@@ -2,6 +2,7 @@ import { normalizePlanStatus, planFromToolInput } from "../../shared/session/mod
 import { renderDiff } from "./diffs";
 import { escapeHtml } from "./escape";
 import { mediaStrip } from "./media";
+import { rowTime } from "./rowTimes";
 import { subagentNode } from "./subagents";
 import type { ToolCall, TranscriptItem } from "./types";
 
@@ -192,6 +193,7 @@ export function toolDetails(item: TranscriptItem): string {
             <span class="tool-subtitle">${escapeHtml(subtitleText)}</span>
             ${intentNote}
             <span class="tool-meta ${meta}"${metaAttr}>${escapeHtml(status)}</span>
+            ${rowTime(item)}
           </summary>
           <div class="details-body">${input}${provenance}${output}${media}${bodyNote(item)}</div>
         </details>
@@ -254,7 +256,7 @@ export function question(item: TranscriptItem): string {
     .join("");
   return `
         <article class="row question">
-          <div class="question-eyebrow">Needs answer</div>
+          <div class="question-eyebrow">Needs answer${rowTime(item)}</div>
           <div class="question-title">${escapeHtml(item.title || "Question")}</div>
           <div class="question-subtitle">${escapeHtml(item.subtitle || "Waiting for your answer")}</div>
           <div class="question-body">${escapeHtml(item.body || "Claude is waiting for your answer.")}</div>

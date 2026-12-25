@@ -19,6 +19,7 @@ export interface MediaRef {
 
 export interface ToolCall {
   id?: string;
+  atMs?: number;
   title?: string;
   subtitle?: string;
   status?: string;
@@ -103,6 +104,10 @@ export interface LiveRow {
 export interface TranscriptItem {
   id: string;
   kind: string;
+  /** Epoch milliseconds when it happened, or started. */
+  atMs?: number;
+  /** The clock time drawn on the row, where one is due (`rowTimes.ts`). */
+  time?: string;
   role?: string | null;
   title?: string | null;
   subtitle?: string | null;

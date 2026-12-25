@@ -12,6 +12,11 @@
       "reason": "Landing page background drift only; paused when the window is ambient or hidden (styles.css)."
     },
     {
+      "file": "src/embeds/ios-transcript/main.ts",
+      "setInterval": 1,
+      "reason": "Clock tick for the resting transcript's \"12 min ago\"; no network."
+    },
+    {
       "file": "src/embeds/ios-transcript/render.ts",
       "setInterval": 1,
       "reason": "Clock tick for running-tool elapsed timers; no network."

@@ -72,7 +72,7 @@ import {
   timelineItemIdentity,
 } from "./timelineModel";
 import { resolveToolInfo } from "./toolTiers.generated";
-import { timelineItemTime } from "./readingMemory";
+import { newestTime, timelineItemTime } from "./readingMemory";
 import {
   backgroundRunningCalls,
   callText,
@@ -785,7 +785,8 @@ function activityRow(
     setIf(entry, "output", truncatedOutput(result ?? (state === "running" ? call : null)));
     setIf(entry, "media", mediaRefs([...(call.media_refs ?? []), ...(result?.media_refs ?? [])], serverUrl));
     if (editStat?.patch) setIf(entry, "diff", diffRows(editStat.patch, editStat.hasStat));
-    if (state === "running") setIf(entry, "startedAtMs", parseMs(call.timestamp));
+    setIf(entry, "atMs", parseMs(call.timestamp));
+    if (state === "running") setIf(entry, "startedAtMs", entry.atMs);
     const intent = trimmed(call.tool_intent);
     if (intent !== summaryLine) setIf(entry, "toolIntent", intent);
     const cursors = bodyCursors([interaction]);
@@ -959,6 +960,7 @@ export function collapsingProviderNotifications(
         wake: true,
       });
       if (latest.turnEnd) merged.turnEnd = latest.turnEnd;
+      setIf(merged, "atMs", latest.atMs);
       if (rowTimes) {
         let maxTime: number | null = null;
         for (const entry of run) {
@@ -1098,10 +1100,10 @@ function placeOverlay(rows: PresentedRow[], overlay: OverlayRow[], where: Overla
 }
 
 /** The line that closes an open session's transcript (`liveStep.ts`), as a row. */
-function liveRow(step: LiveStep | null, provider: string | null | undefined): PresentedTranscriptItem {
+function liveRow(step: LiveStep | null, provider: string | null | undefined, lastMs: number | null): PresentedTranscriptItem {
   const row = baseRow(LIVE_LINE_ID, "live");
   if (!step) {
-    row.live = { step: "rest", key: "rest", text: "", calls: [] };
+    row.live = { step: "rest", key: "rest", text: "", sinceMs: lastMs, calls: [] };
     return row;
   }
   const [first] = step.calls;
@@ -1129,6 +1131,12 @@ function withLiveRow(items: PresentedTranscriptItem[], live: PresentedTranscript
   let index = items.length;
   while (index > 0 && below?.has(items[index - 1].id)) index -= 1;
   return [...items.slice(0, index), live, ...items.slice(index)];
+}
+
+/** When a row says it happened: the provider's own stamp where a message has one, as on the web. */
+function shownMs(item: TimelineItem): number | null {
+  const providerTime = item.kind === "message" ? item.event.item?.provider_time : null;
+  return parseMs(providerTime ?? undefined) ?? sortMs(item);
 }
 
 function isLiveAssistantRow(item: TimelineItem): boolean {
@@ -1198,6 +1206,7 @@ export function presentTranscriptWithTimes(input: PresentTranscriptInput): Prese
     if (id === null) return;
     const row = mapItem(item, id, input, clock, goalEnds);
     if (!row) return;
+    setIf(row, "atMs", shownMs(item));
     if (trail.has(timelineItemIdentity(item))) row.narrationTrail = true;
     const calls = item.kind === "tool" ? [item.interaction] : item.kind === "activity_group" ? item.group.interactions : [];
     calls.forEach((call, index) => {
@@ -1213,12 +1222,13 @@ export function presentTranscriptWithTimes(input: PresentTranscriptInput): Prese
     }
     rows.push({ row, live: isLiveAssistantRow(item), liveMs: sortMs(item) ?? Number.NEGATIVE_INFINITY, at });
   });
-  const overlay = input.overlay ?? [];
+  const overlay = (input.overlay ?? []).map((entry) => ({ ...entry, row: { ...entry.row, atMs: entry.createdAtMs } }));
   const where = overlay.length ? overlayPlacement(overlay, split, model.items) : null;
   let placed = where ? placeOverlay(rows, overlay, where) : rows.map((entry) => entry.row);
   // An empty transcript keeps its own message.
   if (input.work && placed.length + onLine.size > 0) {
-    placed = withLiveRow(placed, liveRow(step, input.provider), input.belowLine);
+    const lastMs = newestTime([...rowTimes.values(), ...overlay.map((entry) => entry.createdAtMs)]);
+    placed = withLiveRow(placed, liveRow(step, input.provider, lastMs), input.belowLine);
   }
   return { items: collapsingProviderNotifications(placed, rowTimes), rowTimes };
 }

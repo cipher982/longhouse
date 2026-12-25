@@ -5,7 +5,8 @@
     "calls": [],
     "collapsed": false,
     "role": "user",
-    "body": "Investigate the failing job and report what Alex changed."
+    "body": "Investigate the failing job and report what Alex changed.",
+    "atMs": 1780164000000
   },
   {
     "id": "prose:2",
@@ -13,7 +14,8 @@
     "calls": [],
     "collapsed": false,
     "role": "assistant",
-    "body": "Now I can see what Alex did. Two blockers appeared: **PROJ-101** and **PROJ-102**. Here is a `code` span and a [link](https://example.com)."
+    "body": "Now I can see what Alex did. Two blockers appeared: **PROJ-101** and **PROJ-102**. Here is a `code` span and a [link](https://example.com).",
+    "atMs": 1780164001000
   },
   {
     "id": "activity:3",
@@ -26,7 +28,8 @@
         "status": "done",
         "duration": "1.0s",
         "input": "{\n  \"issueKey\": \"PROJ-101\"\n}",
-        "output": "PROJ-101: blocked on MR rename by Alex at 18:42."
+        "output": "PROJ-101: blocked on MR rename by Alex at 18:42.",
+        "atMs": 1780164002000
       },
       {
         "id": "tool:5",
@@ -35,7 +38,8 @@
         "status": "done",
         "duration": "1.0s",
         "input": "{\n  \"command\": \"git log --oneline\"\n}",
-        "output": "line 01 of changelog parsing output\nline 02 of changelog parsing output\nline 03 of changelog parsing output\nline 04 of changelog parsing output\nline 05 of changelog parsing output\nline 06 of changelog parsing output\nline 07 of changelog parsing output\nline 08 of changelog parsing output\nline 09 of changelog parsing output\nline 10 of changelog parsing output"
+        "output": "line 01 of changelog parsing output\nline 02 of changelog parsing output\nline 03 of changelog parsing output\nline 04 of changelog parsing output\nline 05 of changelog parsing output\nline 06 of changelog parsing output\nline 07 of changelog parsing output\nline 08 of changelog parsing output\nline 09 of changelog parsing output\nline 10 of changelog parsing output",
+        "atMs": 1780164004000
       },
       {
         "id": "tool:7",
@@ -44,7 +48,8 @@
         "status": "done",
         "duration": "1.0s",
         "input": "{\n  \"pattern\": \"/repo/a.txt\"\n}",
-        "output": "contents of a.txt"
+        "output": "contents of a.txt",
+        "atMs": 1780164006000
       },
       {
         "id": "tool:9",
@@ -53,12 +58,14 @@
         "status": "done",
         "duration": "1.0s",
         "input": "{\n  \"pattern\": \"/repo/b.txt\"\n}",
-        "output": "contents of b.txt"
+        "output": "contents of b.txt",
+        "atMs": 1780164008000
       }
     ],
     "collapsed": false,
     "title": "Searched 2 times, read 1 file, ran 1 command",
-    "subtitle": "4"
+    "subtitle": "4",
+    "atMs": 1780164002000
   },
   {
     "id": "orphan:11",
@@ -70,6 +77,7 @@
     "status": "orphan",
     "duration": "0ms",
     "input": "",
-    "output": "orphan result with no matching call"
+    "output": "orphan result with no matching call",
+    "atMs": 1780164010000
   }
 ]
