@@ -3120,6 +3120,44 @@ async fn a_body_is_found_among_many_rows_of_one_instant() {
     state.lifecycle.cancel.cancel();
 }
 
+/// A page asks again after every change of a busy session, and each answer
+/// reads back to the start of its turn. However long the turn, only the first
+/// read of it goes to disk.
+#[tokio::test]
+async fn a_long_turn_is_read_from_disk_once() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let tmp = TempDir::new("long-turn");
+    let host = Arc::new(HostContext::from_env().unwrap());
+    let tenant = open_test_tenant(host, &tmp.path, "tenant-long-turn");
+    let state = tenant.app_state();
+    let id = Uuid::new_v4();
+    let (epoch, generation) = (Uuid::new_v4(), Uuid::new_v4());
+    create_console_prompt(&state, id, "claude", "ask", Utc::now() - chrono::Duration::seconds(5), None).await;
+    let mut end = 0;
+    for n in 0..1100 {
+        let role = if n == 0 { "user" } else { "assistant" };
+        end = commit_transcript_rows(&state, id, epoch, generation, end, n, &[(&format!("ev-{n}"), role, "text")]).await;
+    }
+    let app = crate::build_router(state.clone(), false);
+    let read = || {
+        let app = app.clone();
+        async move {
+            let request = Request::post(format!("/api/timeline/sessions/{id}/transcript"))
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"limit": 3}).to_string()))
+                .unwrap();
+            app.oneshot(request).await.unwrap().status()
+        }
+    };
+    assert_eq!(read().await, 200);
+    fs::remove_dir_all(&state.objects_root).unwrap();
+    assert_eq!(read().await, 200);
+    state.lifecycle.cancel.cancel();
+}
+
 /// A live session is many small objects, more than one manifest read lists.
 /// Its newest rows, a window opened from its first one, and a full body from
 /// its end are all still there.

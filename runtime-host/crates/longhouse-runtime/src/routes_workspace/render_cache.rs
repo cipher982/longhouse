@@ -299,9 +299,10 @@ pub(super) struct TranscriptWindow {
     pub(super) reach: Option<String>,
 }
 
-/// Objects listed first for a window, and then for every step farther back.
+/// Objects listed first for a window. Every step farther back lists as many
+/// as are loaded, so at most half of what is read was not needed.
 const WINDOW_OBJECTS: usize = 200;
-const WINDOW_STEP_OBJECTS: usize = 1000;
+const WINDOW_MOST_OBJECTS: usize = 1000;
 
 /// Reads back from the newest row until the window and the turns before it are
 /// loaded. A window too big for the memory budget comes back shorter, with
@@ -331,7 +332,7 @@ pub(super) async fn read_transcript_window(
                     "before_order_key": Value::Null,
                     "object_cursor": object_cursor,
                     "paths_only": true,
-                    "limit": if first.is_none() { WINDOW_OBJECTS } else { WINDOW_STEP_OBJECTS },
+                    "limit": objects.len().clamp(WINDOW_OBJECTS, WINDOW_MOST_OBJECTS),
                     "input_anchor_requests": if first.is_none() { input_anchor_requests } else { &[] },
                 }),
             )
@@ -476,7 +477,6 @@ async fn load_page_objects_within_budget(
     held: &[Arc<DecodedRenderObject>],
 ) -> Result<Vec<Arc<DecodedRenderObject>>, ObjectReadError> {
     const MAX_AGGREGATE_RENDER_EVENTS: usize = 250_000;
-    const MAX_AGGREGATE_RENDER_BYTES: usize = 64 * 1024 * 1024;
     let events: usize = held.iter().map(|object| object.spec.records.len()).sum();
     let bytes: usize = held.iter().map(|object| render_object_text_bytes(object)).sum();
     load_cached_render_objects(
@@ -788,10 +788,15 @@ pub(super) async fn read_storage_v2_event_bodies(
 }
 
 /// Per-tenant bounded LRU cache of immutable decoded render objects (zero global state).
-// Keep two small-object manifest windows so an append or an older read
-// can reuse the last open. Large objects hit the same byte cap as before.
-pub const DEFAULT_RENDER_OBJECT_CACHE_MAX_ENTRIES: usize = 2 * RENDER_MANIFEST_PAGE_LIMIT;
-pub const DEFAULT_RENDER_OBJECT_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
+///
+/// It has to hold what one read may load (`MAX_AGGREGATE_RENDER_BYTES`): an
+/// LRU smaller than a read it repeats keeps nothing for the next one. At 1,000
+/// objects and 16 MB, a chat inside a 2,700-row turn read all of it from disk
+/// for every answer, about 400 ms (measured on dogfood 2026-12-25). A live
+/// commit is an object of a few KB, so the count is a backstop, not the limit.
+pub const DEFAULT_RENDER_OBJECT_CACHE_MAX_ENTRIES: usize = 16_384;
+pub const DEFAULT_RENDER_OBJECT_CACHE_MAX_BYTES: usize = MAX_AGGREGATE_RENDER_BYTES;
+const MAX_AGGREGATE_RENDER_BYTES: usize = 64 * 1024 * 1024;
 
 fn estimate_json_bytes(val: &Value) -> usize {
     match val {
