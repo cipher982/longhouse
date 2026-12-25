@@ -180,9 +180,9 @@ export const SessionRow = memo(function SessionRow({
         onMarkDone(thread);
         return;
       }
-      await markDone(session.id, session.session_state.last_result_at ?? null);
+      await markDone(session.id, session.session_state.last_result_at ?? null, { version: session.preference_version });
     },
-    [markDone, onMarkDone, session.id, session.session_state.last_result_at, thread],
+    [markDone, onMarkDone, session.id, session.preference_version, session.session_state.last_result_at, thread],
   );
 
   const isUserHidden = session.user_hidden_from_timeline === true;

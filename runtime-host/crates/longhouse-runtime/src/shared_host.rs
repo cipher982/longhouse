@@ -358,12 +358,22 @@ async fn start_router(state: AppState) -> Result<Router> {
     Ok(build_router(state, false))
 }
 
+fn restarting() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(header::RETRY_AFTER, "2")],
+        axum::Json(serde_json::json!({
+            "code": "runtime_restarting", "admission": "draining", "retryable": true
+        })),
+    ).into_response()
+}
+
 async fn dispatch(State(host): State<Arc<SharedHost>>, mut req: Request) -> Response {
     let Some(name) = request_host(&req) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     if host.draining.is_cancelled() {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        return restarting();
     }
     // The runtime image probes localhost from inside the container. This
     // checks the listener and manifest without opening any tenant databases.
@@ -440,7 +450,7 @@ async fn dispatch(State(host): State<Arc<SharedHost>>, mut req: Request) -> Resp
         }
     };
     if host.draining.is_cancelled() {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        return restarting();
     }
     let response = router.oneshot(req).await.unwrap();
     // Keep the tenant leased until the last SSE event or streamed byte.
@@ -720,6 +730,7 @@ mod tests {
             .oneshot(probe("127.0.0.1:1234").body(Body::empty()).unwrap())
             .await
             .unwrap();
+        assert_eq!(resp.headers()[header::RETRY_AFTER], "2");
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 

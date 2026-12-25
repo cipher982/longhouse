@@ -222,7 +222,7 @@ fn load_catalog_map(
                     last_console_result_outcome, last_read_at, done_at, last_user_input_at, \
                     primary_thread_id, notification_muted, origin_kind, \
                     hidden_from_default_timeline, user_hidden_from_timeline, user_hidden_at, \
-                    launch_actor, launch_surface, permission_mode, permission_mode_source \
+                    launch_actor, launch_surface, permission_mode, permission_mode_source, COALESCE(updated_at, 'initial') \
              FROM live_session_catalog WHERE session_id IN ({ph})"
         );
         let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
@@ -346,6 +346,7 @@ fn load_catalog_map(
                 m.insert("launch_surface".into(), json!(row_opt_str(r, 38)?));
                 m.insert("permission_mode".into(), json!(row_opt_str(r, 39)?));
                 m.insert("permission_mode_source".into(), json!(row_opt_str(r, 40)?));
+                m.insert("preference_version".into(), json!(row_opt_str(r, 41)?));
                 Ok((sid, m))
             })
             .map_err(StoreError::from)?;
@@ -2377,6 +2378,7 @@ mod tests {
             )
             .unwrap();
             assert!(plain.heads.is_empty());
+            assert_eq!(plain.facts[0]["catalog"]["preference_version"], "initial");
             assert_eq!(plain.facts, with_heads.facts);
             assert!(plain.facts[0]["machine_heartbeat"]["reconnected_at"].is_string());
             assert_eq!(plain.facts.len(), 2);

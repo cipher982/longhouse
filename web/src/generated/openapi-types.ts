@@ -8132,6 +8132,8 @@ export interface components {
         };
         /** SessionPreferencesResponse */
         SessionPreferencesResponse: {
+            /** @description Opaque session version for conditional Done and Reopen requests. */
+            preference_version?: string | null;
             /** Done At */
             done_at?: string | null;
             /**
@@ -8151,6 +8153,8 @@ export interface components {
         };
         /** SessionPreferencesUpdateRequest */
         SessionPreferencesUpdateRequest: {
+            /** @description Opaque session version for conditional Done and Reopen requests. */
+            if_preference_version?: string;
             /**
              * Done
              * @description Move a Console session to History (true) or reopen it into Open (false).
@@ -8416,6 +8420,8 @@ export interface components {
          * @description Response for a single session.
          */
         SessionResponse: {
+            /** @description Opaque session version for conditional Done and Reopen requests. */
+            preference_version?: string | null;
             /**
              * Active Tool
              * @description Active tool label for runtime display

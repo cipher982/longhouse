@@ -331,6 +331,7 @@ function SessionDetailWorkspaceRoute({
     try {
       const sessionId = session.id;
       const ok = await markDone(sessionId, session.session_state.last_result_at ?? null, {
+        version: session.preference_version,
         // Done navigates away from the session, so Undo brings it back into
         // the main pane, not just back into the rail's Open list.
         onUndo: () =>
@@ -358,7 +359,7 @@ function SessionDetailWorkspaceRoute({
     }
     setMarkingDone(true);
     try {
-      await reopenSession(session.id);
+      await reopenSession(session.id, session.preference_version);
     } finally {
       setMarkingDone(false);
     }

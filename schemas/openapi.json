@@ -11506,6 +11506,10 @@
       },
       "SessionPreferencesResponse": {
         "properties": {
+          "preference_version": {
+            "description": "Opaque session version for conditional Done and Reopen requests.",
+            "anyOf": [{"type": "string"}, {"type": "null"}]
+          },
           "done_at": {
             "anyOf": [
               {
@@ -11553,6 +11557,10 @@
       },
       "SessionPreferencesUpdateRequest": {
         "properties": {
+          "if_preference_version": {
+            "description": "Opaque session version for conditional Done and Reopen requests.",
+            "type": "string"
+          },
           "done": {
             "anyOf": [
               {
@@ -12129,6 +12137,10 @@
       "SessionResponse": {
         "description": "Response for a single session.",
         "properties": {
+          "preference_version": {
+            "description": "Opaque session version for conditional Done and Reopen requests.",
+            "anyOf": [{"type": "string"}, {"type": "null"}]
+          },
           "active_tool": {
             "anyOf": [
               {

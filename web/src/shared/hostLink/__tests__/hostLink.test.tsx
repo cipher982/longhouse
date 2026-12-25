@@ -20,6 +20,22 @@ const claim = (overrides: Partial<HostLifecycle> = {}): HostLifecycle => ({
 });
 
 describe("host-link store", () => {
+  it("keeps a drain announcement through proxy misses but bounds a missing deadline", () => {
+    let now = 0;
+    const store = new HostLinkStore({ pageCommit, now: () => now });
+    store.observeLifecycle({ state: "updating", runtime_epoch: "old" });
+    store.observeApiError(503, { code: "runtime_unreachable" });
+    expect(store.getSnapshot().state).toBe("updating");
+    now = 12_000;
+    store.observeApiError(503, { code: "runtime_unreachable" });
+    expect(store.getSnapshot().state).toBe("slow_update");
+    now = 30_000;
+    store.refreshSnapshot();
+    expect(store.getSnapshot().state).toBe("unreachable");
+    store.observeConnected({ admission: "open", runtime_epoch: "new" });
+    expect(store.getSnapshot().state).toBe("serving");
+  });
+
   it("gives serving evidence precedence over an active claim", () => {
     const store = new HostLinkStore({
       pageCommit,

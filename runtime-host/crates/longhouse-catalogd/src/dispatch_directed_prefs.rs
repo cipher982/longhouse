@@ -72,6 +72,7 @@ async fn handle_update_session_preferences(
         "observed_at",
         "done",
         "done_through",
+        "if_preference_version",
         "notification_muted",
         "user_hidden_from_timeline",
         "last_read_at",
@@ -145,6 +146,11 @@ async fn handle_update_session_preferences(
         Ok(v) => v,
         Err(m) => return error_response(id, "invalid_request", m, false, None),
     };
+    let version = match params.get("if_preference_version") {
+        None => None,
+        Some(Value::String(v)) => Some(v.clone()),
+        _ => return error_response(id, "invalid_request", "Invalid session version", false, None),
+    };
     let done_through = match parse_opt_dt("done_through") {
         Ok(v) => v,
         Err(m) => return error_response(id, "invalid_request", m, false, None),
@@ -185,6 +191,7 @@ async fn handle_update_session_preferences(
                     owner_id,
                     done,
                     done_through,
+                    version.as_deref(),
                     notification_muted,
                     user_hidden_from_timeline,
                     observed_at,

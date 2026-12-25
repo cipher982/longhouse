@@ -573,6 +573,7 @@ struct APIUsageLatestResponse: Codable, Hashable, Sendable {
 }
 
 struct APISessionResponse: Codable, Hashable, Sendable {
+    let preferenceVersion: String?
     let activeTool: String?
     let anchorTitle: String?
     let assistantMessages: Int

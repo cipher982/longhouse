@@ -321,6 +321,7 @@ mod tests {
                     None,
                     None,
                     None,
+                    None,
                     Utc::now(),
                     None,
                     None,
@@ -513,6 +514,21 @@ mod tests {
         );
         assert_eq!(replay["created"], false);
         assert_eq!(replay["turn"]["turn_id"], moved["turn"]["turn_id"]);
+    }
+
+    #[test]
+    fn old_reopen_cannot_undo_a_new_done() {
+        let mut desk = Desk::new();
+        let first = desk.mark_done(true);
+        let version = first["preferences"]["preference_version"].as_str().unwrap();
+        let reopen = |desk: &mut Desk| desk.store.update_session_preferences(
+            &desk.session, OWNER, Some(false), None, Some(version), None, None,
+            Utc::now(), None, None,
+        ).unwrap();
+        assert_eq!(reopen(&mut desk)["updated"], true);
+        assert_eq!(desk.mark_done(true)["updated"], true);
+        assert_eq!(reopen(&mut desk)["version_changed"], true);
+        assert_eq!(desk.mark_done(false)["updated"], true);
     }
 
     #[test]

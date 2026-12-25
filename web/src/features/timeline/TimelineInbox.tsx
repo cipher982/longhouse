@@ -154,7 +154,7 @@ export function TimelineInbox({
 
   const handleMarkDone = useCallback(
     (thread: TimelineSessionCard) => {
-      void markDone(thread.head.id, thread.head.session_state.last_result_at ?? null);
+      void markDone(thread.head.id, thread.head.session_state.last_result_at ?? null, { version: thread.head.preference_version });
     },
     [markDone],
   );

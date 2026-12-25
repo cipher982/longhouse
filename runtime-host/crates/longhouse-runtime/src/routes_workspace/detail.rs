@@ -2419,6 +2419,12 @@ async fn patch_session_preferences_impl(
     if let Some(d) = done {
         rpc.insert("done".to_string(), json!(d));
     }
+    if let Some(version) = obj.get("if_preference_version") {
+        if done.is_none() || !version.is_string() {
+            return json_err(StatusCode::BAD_REQUEST, "Expected a session version and Done state");
+        }
+        rpc.insert("if_preference_version".into(), version.clone());
+    }
     if let Some(dt) = done_through {
         rpc.insert("done_through".to_string(), json!(dt));
     }
@@ -2453,6 +2459,9 @@ async fn patch_session_preferences_impl(
     {
         return json_err(StatusCode::NOT_FOUND, "Session not found");
     }
+    if bool_field(&result, "version_changed") {
+        return json_err(StatusCode::PRECONDITION_FAILED, "Session changed. Check its current state and try again.");
+    }
     if let Some(work) = result.get("live_work").filter(|w| w.is_array()) {
         return json_err(
             StatusCode::CONFLICT,
@@ -2477,6 +2486,7 @@ async fn patch_session_preferences_impl(
         StatusCode::OK,
         Json(json!({
             "session_id": parsed_id.to_string(),
+            "preference_version": prefs.get("preference_version"),
             "done_at": normalize_iso_dt(prefs.get("done_at")),
             "last_read_at": normalize_iso_dt(prefs.get("last_read_at")),
             "hidden": bool_field(prefs, "user_hidden_from_timeline"),

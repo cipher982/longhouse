@@ -246,8 +246,8 @@ export class HostLinkStore {
 
     if (status === 503 && response.code === "runtime_unreachable") {
       this.servingEvidence = false;
-      this.claim = null;
-      this.claimStartedAtMs = null;
+      // A proxy miss is expected while the old process is gone. Only a
+      // serving response or the original deadline ends a planned update.
       this.refreshSnapshot();
     }
   }
@@ -310,19 +310,16 @@ export class HostLinkStore {
     if (this.servingEvidence) {
       state = "serving";
     } else if (this.claim) {
-      const deadline = effectiveClaimDeadline(this.claim);
-      if (deadline !== null && now >= deadline) {
+      // Shared servers announce shutdown without a deployer deadline.
+      // Repeated misses must never extend the original grace period.
+      const seenSince = this.claimStartedAtMs ?? now;
+      const deadline = effectiveClaimDeadline(this.claim) ?? seenSince + 30_000;
+      if (now >= deadline) {
         state = "unreachable";
       } else {
         const expectedBack = timestampMs(this.claim.expected_back_by);
-        // "Taking longer" is measured from when this page saw the update start,
-        // never less than the shortest update the server plans for. The served
-        // expected_back_by was anchored when the warm candidate was created, 10
-        // to 18 s before the drain, so every deploy after a tenant's first
-        // opened with the amber "Update is taking longer than usual · 0s".
-        const seenSince = this.claimStartedAtMs ?? now;
-        const slowAt = expectedBack === null ? null : Math.max(expectedBack, seenSince + MIN_EXPECTED_UPDATE_MS);
-        state = slowAt !== null && now >= slowAt ? "slow_update" : "updating";
+        const slowAt = Math.max(expectedBack ?? 0, seenSince + MIN_EXPECTED_UPDATE_MS);
+        state = now >= slowAt ? "slow_update" : "updating";
       }
     }
 

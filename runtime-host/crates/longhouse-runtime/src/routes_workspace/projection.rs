@@ -1585,6 +1585,7 @@ pub(super) fn build_session_response_json(
     );
     out.insert("control".to_string(), json!(control_obj));
     out.insert("capabilities".to_string(), capabilities);
+    out.insert("preference_version".to_string(), json!(catalog.get("preference_version")));
     out.insert("session_state".to_string(), json!(state));
     out.insert("timeline_card".to_string(), timeline_card(state));
     out.insert("runtime_display".to_string(), runtime_display);

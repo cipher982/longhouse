@@ -5,7 +5,7 @@
  * Device-token ingest and machine workflows stay on `/api/agents/*`.
  */
 
-import { buildUrl, request } from "./base";
+import { ApiError, buildUrl, request } from "./base";
 import { hydrateLiteProjection, hydrateLiteWorkspace } from "./liteTranscript";
 import type { InputCommandResponse, QueuedInputSummary } from "./sessionChat";
 import type { components } from "@/generated/openapi-types";
@@ -56,6 +56,7 @@ export interface SessionGoal {
 }
 
 export interface AgentSession {
+  preference_version?: string | null;
   /** Canonical source classification when the ingest path supplied one. */
   origin_kind?: string | null;
   id: string;
@@ -482,6 +483,7 @@ export type AgentSessionStatus =
 export type PresenceState = components["schemas"]["PresenceState"];
 
 export interface SessionPreferencesUpdate {
+  if_preference_version?: string;
   done?: boolean;
   done_through?: string;
   read_through?: string;
@@ -490,6 +492,7 @@ export interface SessionPreferencesUpdate {
 }
 
 export interface SessionPreferencesResponse {
+  preference_version?: string | null;
   session_id: string;
   done_at: string | null;
   last_read_at: string | null;
@@ -1735,12 +1738,37 @@ export async function setSessionDone(
   sessionId: string,
   done: boolean,
   doneThrough?: string | null,
-): Promise<SessionPreferencesResponse> {
+  version?: string | null,
+): Promise<Pick<SessionPreferencesResponse, "session_id" | "done_at" | "preference_version">> {
   const payload: SessionPreferencesUpdate = { done };
   if (done && doneThrough) {
     payload.done_through = doneThrough;
   }
-  return updateSessionPreferences(sessionId, payload);
+  if (!version) return updateSessionPreferences(sessionId, payload);
+  payload.if_preference_version = version;
+
+  // A missing reply leaves the commit uncertain. Wait on a safe read, then
+  // retry once only if the writer can still match the original session.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await updateSessionPreferences(sessionId, payload);
+    } catch (error) {
+      const uncertain = error instanceof TypeError ||
+        (error instanceof ApiError && [502, 503, 504].includes(error.status));
+      if (!uncertain && !(error instanceof ApiError && error.status === 412)) throw error;
+      const { session } = await fetchAgentSessionWorkspace(sessionId, { include_projection: false });
+      const state = session.session_state;
+      if (session.id !== sessionId) throw error;
+      if (done ? state.working_set === "history" && state.done_at : state.working_set === "open" && !state.done_at) {
+        return {
+          session_id: sessionId,
+          done_at: state.done_at ?? null,
+          preference_version: session.preference_version,
+        };
+      }
+      if (!uncertain || attempt || session.preference_version !== version) throw error;
+    }
+  }
 }
 
 export async function markSessionRead(

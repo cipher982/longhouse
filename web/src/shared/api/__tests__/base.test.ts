@@ -199,3 +199,47 @@ describe("request across a tenant restart", () => {
     expect(fetchWithAuthMock).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("Done across a server replacement", () => {
+  beforeEach(() => fetchWithAuthMock.mockReset());
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
+    status, headers: { "Content-Type": "application/json" },
+  });
+  const unavailable = () => json({ code: "runtime_unreachable", retryable: true }, 503);
+  const workspace = (version: string, done: boolean) => json({ session: {
+    id: "s", preference_version: version,
+    session_state: { working_set: done ? "history" : "open", done_at: done ? "result" : null },
+  } });
+
+  it("waits on a read and repeats the identical conditional patch only for an unchanged session", async () => {
+    const { setSessionDone } = await import("../agents");
+    fetchWithAuthMock.mockResolvedValueOnce(unavailable()).mockResolvedValueOnce(workspace("a", false))
+      .mockResolvedValueOnce(json({ session_id: "s", done_at: "result", preference_version: "b" }));
+    await expect(setSessionDone("s", true, "result", "a")).resolves.toMatchObject({ done_at: "result" });
+    const requests = fetchWithAuthMock.mock.calls.map(([, init]) => init);
+    expect(requests.map(r => r.method)).toEqual(["PATCH", "GET", "PATCH"]);
+    expect(JSON.parse(requests[2].body)).toEqual({ done: true, done_through: "result", if_preference_version: "a" });
+    expect(requests[2].body).toEqual(requests[0].body);
+  });
+
+  it.each([true, false])("reconciles a lost reply without replaying a committed change (done=%s)", async (done) => {
+    const { setSessionDone } = await import("../agents");
+    fetchWithAuthMock.mockRejectedValueOnce(new TypeError("connection lost")).mockResolvedValueOnce(workspace("b", done));
+    await expect(setSessionDone("s", done, null, "a")).resolves.toMatchObject({ preference_version: "b" });
+    expect(fetchWithAuthMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not close a session that has since reopened", async () => {
+    const { setSessionDone } = await import("../agents");
+    fetchWithAuthMock.mockResolvedValueOnce(unavailable()).mockResolvedValueOnce(workspace("c", false));
+    await expect(setSessionDone("s", true, null, "a")).rejects.toMatchObject({ status: 503 });
+    expect(fetchWithAuthMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("surfaces live work immediately", async () => {
+    const { setSessionDone } = await import("../agents");
+    fetchWithAuthMock.mockResolvedValueOnce(json({detail: "Stop it first"}, 409));
+    await expect(setSessionDone("s", true, null, "a")).rejects.toThrow("Stop it first");
+    expect(fetchWithAuthMock).toHaveBeenCalledTimes(1);
+  });
+});

@@ -33,6 +33,7 @@ export type RailRow = RailActiveSession & {
   canDone?: boolean;
   /** Result timestamp to pass as done_through when marking Done. */
   lastResultAt?: string | null;
+  preferenceVersion?: string | null;
   /** The row's fire, from the listed session's own counters; absent for an
    * open session the list does not carry, which keeps the plain dot. */
   hearth?: HearthSnapshot;

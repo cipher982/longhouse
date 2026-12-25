@@ -1202,6 +1202,7 @@ fn build_session_json(
     out.insert("continuation_kind".to_string(), json!(continuation_kind));
     out.insert("origin_label".to_string(), json!(origin_label));
     out.insert("provider_sign_in_notice".to_string(), Value::Null);
+    out.insert("preference_version".to_string(), json!(catalog.get("preference_version")));
     out.insert("home_label".to_string(), json!(home_label));
     out.insert("branched_from_event_id".to_string(), Value::Null);
     out.insert("is_writable_head".to_string(), json!(head == sid));

@@ -221,6 +221,7 @@ export function rowFromCard(
     group,
     unread,
     canDone: canMarkSessionDone(card),
+    preferenceVersion: session.preference_version,
     lastResultAt: session.session_state.last_result_at ?? null,
     hearth: hearthSnapshotFromSession(session, hearthModeForLamp(status.lampState), nowMs),
     goal: activeGoal,
@@ -483,7 +484,7 @@ function SessionRail({
             data-testid="session-rail-done-button"
             onClick={(event) => {
               event.stopPropagation();
-              void markDone(row.id, row.lastResultAt ?? null);
+              void markDone(row.id, row.lastResultAt ?? null, { version: row.preferenceVersion });
             }}
           >
             <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

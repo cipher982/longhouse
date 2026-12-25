@@ -488,6 +488,7 @@ impl CatalogWriteStore {
         owner_id: i64,
         done: Option<bool>,
         done_through: Option<DateTime<Utc>>,
+        expected_version: Option<&str>,
         notification_muted: Option<bool>,
         user_hidden_from_timeline: Option<bool>,
         observed_at: DateTime<Utc>,
@@ -505,6 +506,18 @@ impl CatalogWriteStore {
                 }));
             }
 
+            // A lost response can leave a delayed retry racing a reopen or a new
+            // result. Check the observed row inside the same transaction as Done.
+            if let Some(version) = expected_version {
+                let matches = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM live_session_catalog WHERE session_id = ?1 AND COALESCE(updated_at, 'initial') = ?2)",
+                    params![session_id, version],
+                    |row| row.get::<_, bool>(0),
+                ).map_err(StoreError::from)?;
+                if !matches {
+                    return Ok(json!({"found": true, "version_changed": true}));
+                }
+            }
             // Done and the admission of new work commit in this one writer, so
             // whichever is first, the other sees it. Reopening (`done: false`)
             // is never refused.
@@ -808,6 +821,7 @@ impl CatalogWriteStore {
             Ok(json!({
                 "found": true,
                 "preferences": {
+                    "preference_version": if catalog_changed { Some(obs_ts.as_str()) } else { expected_version },
                     "notification_muted": eff_muted,
                     "user_hidden_from_timeline": eff_hidden,
                     "last_read_at": eff_read_dt.map(format_python_utc_iso),

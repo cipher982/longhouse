@@ -13,6 +13,7 @@ function patchSessionDoneInLists(
   sessionId: string,
   done: boolean,
   doneAt: string | null,
+  version?: string | null,
 ): void {
   queryClient.setQueriesData<TimelineSessionsListResponse>(
     { queryKey: ["agent-sessions"] },
@@ -26,6 +27,7 @@ function patchSessionDoneInLists(
           ...card,
           head: {
             ...card.head,
+            preference_version: version,
             session_state: {
               ...card.head.session_state,
               working_set: done ? ("history" as const) : ("open" as const),
@@ -46,6 +48,7 @@ function patchSessionDoneInLists(
         ...current,
         session: {
           ...current.session,
+          preference_version: version,
           session_state: {
             ...current.session.session_state,
             working_set: done ? ("history" as const) : ("open" as const),
@@ -63,12 +66,12 @@ export function useMarkSessionDone() {
   const pendingRef = useRef<Set<string>>(new Set());
 
   const reopenSession = useCallback(
-    async (sessionId: string) => {
+    async (sessionId: string, version?: string | null) => {
       if (pendingRef.current.has(sessionId)) return false;
       pendingRef.current.add(sessionId);
-      patchSessionDoneInLists(queryClient, sessionId, false, null);
       try {
-        await setSessionDone(sessionId, false);
+        const response = await setSessionDone(sessionId, false, null, version);
+        patchSessionDoneInLists(queryClient, sessionId, false, null, response?.preference_version);
         void queryClient.invalidateQueries({ queryKey: ["agent-sessions"] });
         void queryClient.invalidateQueries({ queryKey: ["agent-session-workspace", sessionId] });
         toast.success("Moved back to Open");
@@ -90,6 +93,7 @@ export function useMarkSessionDone() {
       sessionId: string,
       doneThrough?: string | null,
       options?: {
+        version?: string | null;
         // Runs when the person clicks Undo, alongside the reopen. A caller
         // that navigated away on Done uses it to bring the session back.
         onUndo?: () => void;
@@ -98,8 +102,8 @@ export function useMarkSessionDone() {
       if (pendingRef.current.has(sessionId)) return false;
       pendingRef.current.add(sessionId);
       try {
-        await setSessionDone(sessionId, true, doneThrough);
-        patchSessionDoneInLists(queryClient, sessionId, true, doneThrough ?? new Date().toISOString());
+        const response = await setSessionDone(sessionId, true, doneThrough, options?.version);
+        patchSessionDoneInLists(queryClient, sessionId, true, response?.done_at ?? doneThrough ?? null, response?.preference_version);
         void queryClient.invalidateQueries({ queryKey: ["agent-sessions"] });
         void queryClient.invalidateQueries({ queryKey: ["agent-session-workspace", sessionId] });
         toast(
@@ -112,8 +116,7 @@ export function useMarkSessionDone() {
                 onClick={async (event) => {
                   event.stopPropagation();
                   toast.dismiss(t.id);
-                  options?.onUndo?.();
-                  await reopenSession(sessionId);
+                  if (await reopenSession(sessionId, response?.preference_version)) options?.onUndo?.();
                 }}
               >
                 Undo
@@ -126,7 +129,7 @@ export function useMarkSessionDone() {
       } catch (error) {
         void queryClient.invalidateQueries({ queryKey: ["agent-sessions"] });
         void queryClient.invalidateQueries({ queryKey: ["agent-session-workspace", sessionId] });
-        toast.error(error instanceof ApiError ? error.message : "Couldn’t move this session to History");
+        toast.error(error instanceof ApiError && error.status < 500 ? error.message : "Couldn’t confirm the move to History. Check the session and try again.");
         return false;
       } finally {
         pendingRef.current.delete(sessionId);

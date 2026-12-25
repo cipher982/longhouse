@@ -627,7 +627,7 @@ describe("SessionDetailPage", () => {
     renderSessionDetailPage();
     await user.click(screen.getByRole("button", { name: "Done" }));
 
-    expect(agentApiMocks.setSessionDone).toHaveBeenCalledWith("session-codex", true, null);
+    expect(agentApiMocks.setSessionDone).toHaveBeenCalledWith("session-codex", true, null, undefined);
     await waitFor(() =>
       expect(navigate).toHaveBeenCalledWith("/timeline/done", { replace: true, state: { from: "/timeline" } }),
     );
@@ -665,7 +665,7 @@ describe("SessionDetailPage", () => {
       replace: true,
       state: { from: "/timeline" },
     });
-    await waitFor(() => expect(agentApiMocks.setSessionDone).toHaveBeenCalledWith("session-codex", false));
+    await waitFor(() => expect(agentApiMocks.setSessionDone).toHaveBeenCalledWith("session-codex", false, null, undefined));
     navigateSpy.mockRestore();
   });
 
