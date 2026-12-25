@@ -54,8 +54,8 @@ one now stops his tenant, so do it only when he asks in that session:
   on an exact SHA whose run was dropped: `make ci-sha SHA=<full sha>`, then delete its
   `ci-verify/<sha12>` branch.
 - Red main: the "Attribute main failure" job names the suspect commit, and
-  `git ls-remote --refs origin 'refs/ship-owner/*'` names the session repairing it. Only
-  that session fixes forward.
+  `git ls-remote --refs origin 'refs/ship-owner/*'` names the session
+  repairing it.
 - Code the hosted normalizer runs belongs in `engine/src/normalize/` or
   `engine/src/pipeline/`. If the image build asks for another module, move the code there
   rather than adding the module to the list.

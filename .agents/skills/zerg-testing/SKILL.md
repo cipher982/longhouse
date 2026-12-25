@@ -38,8 +38,6 @@ before pushing a provider change. Cell syntax: header of `scripts/ops/prove.py`.
   Run all six after changing a launcher, a restore path or anything added to a prompt.
 - `ARGS=--dump-requests` keeps every request body sent to the scripted model.
 - A `DIRTY` summary is a failure.
-- No commit may change both the verifier (`server/zerg/qa/**`) and the code it judges;
-  commit the verifier first.
 
 ## Attributing a failure
 

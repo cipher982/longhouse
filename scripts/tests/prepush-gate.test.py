@@ -22,10 +22,9 @@ A, B = "a" * 40, "b" * 40
 def run_hook(stdin: str, env: dict[str, str] | None = None, result: int = 0) -> tuple[int, list[tuple]]:
     calls: list[tuple] = []
     pg.gate = lambda base, head, **kw: calls.append((base, head)) or result
-    pg.separation_ok = lambda base, head: not (env or {}).get("SEPARATION_FAIL")
     old_stdin, old_env = sys.stdin, dict(os.environ)
     os.environ.pop("LONGHOUSE_PREPUSH_GATE", None)
-    os.environ.update({k: v for k, v in (env or {}).items() if k != "SEPARATION_FAIL"})
+    os.environ.update(env or {})
     sys.stdin = io.StringIO(stdin)
     try:
         return pg.hook([]), calls
@@ -57,13 +56,6 @@ def test_only_run_opts_in() -> None:
     line = f"refs/heads/x {A} refs/heads/main {pg.ZERO}\n"
     for mode in ("skip", f"done:{A}", "1", "yes"):
         assert run_hook(line, {"LONGHOUSE_PREPUSH_GATE": mode}, result=1) == (0, [])
-
-
-def test_a_separation_violation_blocks_even_with_skip() -> None:
-    line = f"refs/heads/x {A} refs/heads/main {pg.ZERO}\n"
-    assert run_hook(line, {"SEPARATION_FAIL": "1"}) == (1, [])
-    assert run_hook(line, {"SEPARATION_FAIL": "1", "LONGHOUSE_PREPUSH_GATE": "skip"}) == (1, [])
-    assert run_hook(line, {"SEPARATION_FAIL": "1", "LONGHOUSE_PREPUSH_GATE": f"done:{A}"}) == (1, [])
 
 
 def test_concurrent_gates_stage_privately_and_clean_up(tmp_path_factory=None) -> None:

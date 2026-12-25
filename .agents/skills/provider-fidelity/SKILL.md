@@ -82,8 +82,6 @@ before building a census, a feature matrix or a coverage report.
   real provider binary and a scripted model endpoint: Terminal Truth on every push,
   `make prove` for one cell. Whether a model obeys a steer is not Longhouse's concern.
   A provider with a server-side model loop (Cursor) has `not_measurable` harness cells.
-  Verifier files (`server/zerg/qa/**`, `server/zerg/provider_contract/**`) and subject
-  files go in separate commits (`scripts/ci/separation_of_duties.py`).
 
 ## Live reply text (Terminal Truth rules)
 

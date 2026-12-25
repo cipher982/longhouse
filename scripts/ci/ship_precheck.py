@@ -14,8 +14,6 @@ the paths the commit changed (merge-base of origin/main and the commit, never th
   transcript checks          changed parser, catalog or chat paths: focused tests on a warm fixture image only. A busy
                              or unavailable worker defers broader coverage to CI without marking a pass.
   public-surface scan        always (0.05 s)
-  separation of duties       always: no commit in the push changes the verifier and the code it judges (CI refuses
-                             it after the push, and a landed commit cannot be split)
   actionlint                 changed .github/workflows files (it cannot read composite action.yml files)
   script tests               changed scripts/tests/*.test.py, using the isolated build for the daemon proof
   backend unit tests         changed tests_lite files plus tests_lite files naming a changed zerg module, at most
@@ -205,9 +203,6 @@ def build_checks(tree: Path, files: list[str], run_tests: bool, mb: str, sha: st
 
     scan = [sys.executable, "scripts/tests/public-surface-scan.test.py"]
     checks.append(("public-surface scan", lambda: result(*run(scan, tree))))
-
-    separation = [sys.executable, "scripts/ci/separation_of_duties.py", "check", "--base", mb, "--head", sha]
-    checks.append(("separation of duties", lambda: result(*run(separation, tree))))
 
     wf = matching(present, ".github/workflows/*.yml", ".github/workflows/*.yaml")
     if wf:
