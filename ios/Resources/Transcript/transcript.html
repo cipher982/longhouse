@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-/wMSSeKpYaPDHrGtPdLqH+bT0qKpcITbAZ1HILGYEQ8='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-TvToQ+hsk4BhCg5udc4MEuLEdn9mmxNMcBwybC8qrF0='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -11466,54 +11466,11 @@ summary:has(> .run-dot) {
 		const rem = minutes % 60;
 		return rem > 0 ? `${hours}h ${rem}m` : `${hours}h`;
 	}
-	// src/shared/api/projectionInputs.ts
-	/**
-	* Longhouse input rows in a projection (`inputs=rows`): the server places
-	* each one among the transcript rows, and these keep held pages true to that
-	* placement as they change.
-	*/
+	// src/shared/session/model/inputRows.ts
 	/** The identity of a Longhouse input row: its request id, or the server's ids for it. */
 	function inputItemIdentity(input) {
 		return input.client_request_id || input.live_input_id || String(input.id ?? "");
 	}
-	function isInputItem(item) {
-		return item.kind === "input";
-	}
-	/**
-	* Input rows as the server placed them, kept true while held pages change by
-	* appending: an input whose transcript row the page now holds (the row
-	* carries its request id) is gone; an input held twice stands once, where
-	* the later copy puts it (held rows come before the rows a newer read added,
-	* older pages before the tail), since the server moves an input when its
-	* turn starts; and an input waiting at the tail stays after every row, new
-	* ones included.
-	*/
-	function settleInputItems(items) {
-		if (!items.some(isInputItem)) return items;
-		const echoed = /* @__PURE__ */ new Set();
-		const lastAt = /* @__PURE__ */ new Map();
-		items.forEach((item, index) => {
-			const requestId = item.event?.input_origin?.client_request_id;
-			if (requestId) echoed.add(requestId);
-			if (isInputItem(item) && item.input) lastAt.set(inputItemIdentity(item.input), index);
-		});
-		const rows = [];
-		const tail = [];
-		items.forEach((item, index) => {
-			if (!isInputItem(item)) {
-				rows.push(item);
-				return;
-			}
-			if (item.input && lastAt.get(inputItemIdentity(item.input)) !== index) return;
-			const requestId = item.input?.client_request_id;
-			if (requestId && echoed.has(requestId)) return;
-			if (item.placement === "tail") tail.push(item);
-			else rows.push(item);
-		});
-		const settled = [...rows, ...tail];
-		return settled.length === items.length && settled.every((item, index) => item === items[index]) ? items : settled;
-	}
-	// src/shared/session/model/inputRows.ts
 	function orderKey(item) {
 		if (item.kind === "event" && item.event) return String(item.event.id);
 		if (item.kind === "action" && item.action) return `action:${item.action.id}`;
@@ -11533,11 +11490,10 @@ summary:has(> .run-dot) {
 				order
 			};
 		}
-		const settled = settleInputItems(items);
 		const transcript = [];
 		const inputRows = [];
 		const order = /* @__PURE__ */ new Map();
-		for (const item of settled) {
+		for (const item of items) {
 			if (item.kind === "input") {
 				if (item.input) inputRows.push({
 					input: item.input,

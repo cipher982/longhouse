@@ -40,7 +40,9 @@ for (const name of ["localStorage", "sessionStorage"] as const) {
 type MemoryIndexedDb = {
   stores: Map<string, Map<IDBValidKey, unknown>>;
   database: {
+    objectStoreNames: { contains: (storeName: string) => boolean };
     createObjectStore: (storeName: string) => IDBObjectStore;
+    deleteObjectStore: (storeName: string) => void;
     transaction: (storeName: string, mode: IDBTransactionMode) => {
       objectStore: (name: string) => {
         put: (value: unknown, key: IDBValidKey) => IDBRequest<unknown>;
@@ -56,9 +58,13 @@ const memoryIndexedDbs = new Map<string, MemoryIndexedDb>();
 function createMemoryIndexedDb(name: string): MemoryIndexedDb {
   const stores = new Map<string, Map<IDBValidKey, unknown>>();
   const database = {
+    objectStoreNames: { contains: (storeName: string) => stores.has(storeName) },
     createObjectStore(storeName: string) {
       stores.set(storeName, new Map<IDBValidKey, unknown>());
       return {} as IDBObjectStore;
+    },
+    deleteObjectStore(storeName: string) {
+      stores.delete(storeName);
     },
     transaction(storeName: string, _mode: IDBTransactionMode) {
       const store = stores.get(storeName) ?? new Map<IDBValidKey, unknown>();
