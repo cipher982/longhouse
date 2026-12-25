@@ -77,8 +77,10 @@ status=${PIPESTATUS[0]}
 set -e
 # xcodebuild succeeds when -only-testing matches nothing, or matches a test the
 # smoke plan skips. A shot that ran no test is a failure, not a pass.
-if [[ "$status" -eq 0 ]] && ! grep -qE 'Executed [1-9][0-9]* tests?' "$OUT/test.log"; then
-  echo "$TEST ran no test: wrong name, or in skippedTests of LonghouseSmoke.xctestplan" >&2
+# A test that calls XCTSkip still counts as executed ("Executed 1 test, with 1 test skipped"), so subtract those.
+read -r executed skipped < <(sed -nE 's/.*Executed ([0-9]+) tests?(, with ([0-9]+) tests? skipped)?.*/\1 \3/p' "$OUT/test.log" | tail -1) || true
+if [[ "$status" -eq 0 ]] && (( ${executed:-0} - ${skipped:-0} <= 0 )); then
+  echo "$TEST ran no test: wrong name, skipped itself, or in skippedTests of LonghouseSmoke.xctestplan" >&2
   status=1
 fi
 xcrun xcresulttool export attachments --path "$OUT/result.xcresult" --output-path "$OUT/attachments" >/dev/null 2>&1 || true

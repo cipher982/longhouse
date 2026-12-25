@@ -104,9 +104,8 @@ when the provider exited, three times, with no way for the sender to tell.
   `longhouse-engine claude-channel inspect --session-id <id>` and a real
   `claude-channel send`.
 - Pass hook tokens through process env, never in shell commands or PTY launch logs.
-- Liveness comes from process scanning
-  (`server/zerg/services/local_health/process.py`); there is no bridge daemon,
-  state file or flock sidecar to look for.
+- Liveness comes from process scanning in the engine; there is no bridge
+  daemon, state file or flock sidecar to look for.
 - Bedrock Claude needs a local binary patch for channels: the local-only skill
   `private-claude-bedrock-channels` (not in git).
 
@@ -260,9 +259,9 @@ the refusal rules for every provider, and each provider's `slash_commands` block
 |---|---|
 | Native launchers (`launch_managed_<provider>`) | `engine/src/longhouse.rs` |
 | Codex bridge, WS relay | `engine/src/codex_bridge.rs`, `engine/src/codex_ws_relay.rs` |
-| Installer and cleanup | `server/zerg/services/local_runtime_installer.py` |
-| Local health and liveness | `server/zerg/services/local_health/` |
-| Served state wording and facts | `server/zerg/services/session_state_contract.py`, `server/zerg/services/session_state_facts_projector.py` |
+| Installer and cleanup | `engine/src/device.rs`, `engine/src/machine_uninstall.rs` |
+| Local health and liveness | `engine/src/device.rs` (`longhouse local-health`) |
+| Served state wording and facts | `schemas/session_state_contract.yml`, `runtime-host/crates/longhouse-core/src/state_projector.rs` |
 | Phase ledger | `engine/src/state/session_phase.rs` |
 
 Tests: `make test-engine` for launcher, bridge and relay;
