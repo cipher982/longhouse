@@ -153,9 +153,9 @@ def whole(tmp_path_factory):
         if provider not in runs:
             with pytest.MonkeyPatch.context() as monkeypatch:
                 monkeypatch.delenv(fake.FAULT_ENV, raising=False)
-                # The first control request through the Runtime Host is refused once as a reconnecting channel.
+                # The Machine Agent is still reconnecting when the first flush returns.
                 code, root, left = fake.run_lifecycle(
-                    provider, tmp_path_factory.mktemp(provider), monkeypatch.setenv, reconnecting=1, page_size=5
+                    provider, tmp_path_factory.mktemp(provider), monkeypatch.setenv, reconnecting=3, page_size=5
                 )
             runs[provider] = (code, json.loads((root / "result.json").read_text(encoding="utf-8")), root, left)
         return runs[provider]
@@ -189,14 +189,8 @@ def test_a_whole_lifecycle_holds_every_cell(provider, whole):
     assert json.loads((root / "cleanup-receipt.json").read_text(encoding="utf-8"))["status"] == "pass"
     # The producer removed its own isolation; the fixture had nothing to remove.
     assert left_isolated == []
-    # The one refusal the first host request waited out is in that control's record, and nowhere else.
-    retries = {
-        name: record["command"]["retries"]["count"]
-        for name, record in result["observation"]["controls"].items()
-        if isinstance(record.get("command"), dict) and "retries" in record["command"]
-    }
-    assert retries["send"] == 1 and sum(retries.values()) == 1
-    assert result["observation"]["controls"]["send"]["command"]["retries"]["refused_with"]["http_status"] == 409
+    # Each flush waited for the restarted agent before the next command was sent.
+    assert result["observation"]["flush"]["launch"]["control_reconnected"] is True
     # The host served its events five to a page: each served turn was read to the end of them, under one generation.
     pages = {turn: served["served_projection"]["events_page"] for turn, served in result["observation"]["convergence"].items()}
     assert all(page["complete"] is True and page["returned_count"] == page["total"] for page in pages.values())

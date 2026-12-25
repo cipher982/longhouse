@@ -1690,39 +1690,8 @@ def _stale_frame(old_state: Mapping[str, Any], family: Family, *, text: str) -> 
     return value if isinstance(value, dict) else {}
 
 
-_MANAGED_CONTROL_UNAVAILABLE = "Managed control channel is not connected or does not advertise this capability"
-
-
-def _control_channel_reconnecting(status: int, detail: str) -> bool:
-    """True only when the Runtime Host refused before dispatching anything.
-
-    Input answers 409 while no live channel exists. Interrupt/terminate answer
-    424 with the managed-control-unavailable message, which the dispatcher
-    returns only when transport selection or grant preparation refused: the
-    command never reached the Machine Agent. A dispatched failure carries a
-    different message and is never retried.
-    """
-
-    if status == 409:
-        return "live longhouse control channel" in detail.lower()
-    if status != 424:
-        return False
-    try:
-        body = json.loads(detail)
-    except json.JSONDecodeError:
-        return False
-    error = body.get("detail") if isinstance(body, dict) else None
-    return (
-        isinstance(error, dict)
-        and (error.get("error_code") or error.get("code")) in {"interrupt_failed", "terminate_failed"}
-        and error.get("message") == _MANAGED_CONTROL_UNAVAILABLE
-    )
-
-
-def _runtime_post(
-    api_url: str, token: str, path: str, payload: Mapping[str, Any] | None = None, retried: list[dict[str, Any]] | None = None
-) -> dict[str, Any]:
-    """One control request. Each refusal it retried on (the control channel reconnecting) is appended to ``retried``."""
+def _runtime_post(api_url: str, token: str, path: str, payload: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """One control request, sent once: a refused message is kept as a failed row in the session, so a retry leaves two."""
 
     body = None if payload is None else json.dumps(dict(payload)).encode("utf-8")
     headers = {
@@ -1732,32 +1701,35 @@ def _runtime_post(
     }
     if body is not None:
         headers["Content-Type"] = "application/json"
-    for attempt in range(60):
-        request = urllib.request.Request(
-            f"{api_url.rstrip('/')}{path}",
-            data=body,
-            method="POST",
-            headers=headers,
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=20) as response:
-                value = json.loads(response.read())
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")
-            # TranscriptShipper.flush restarts the real Machine Agent after
-            # the storage proof. The control websocket can take a few seconds
-            # to re-register; do not mistake that bounded reconnect window for
-            # a failed provider control path.
-            if _control_channel_reconnecting(exc.code, detail) and attempt < 59:
-                if retried is not None:
-                    retried.append({"http_status": exc.code, "detail": detail[:300]})
-                time.sleep(0.5)
-                continue
-            raise RuntimeHostError(exc.code, detail[:500]) from exc
-        if not isinstance(value, dict):
-            raise RuntimeError("Runtime Host returned a non-object control response")
-        return value
-    raise RuntimeError("Runtime Host control request exhausted reconnect attempts")
+    request = urllib.request.Request(f"{api_url.rstrip('/')}{path}", data=body, method="POST", headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            value = json.loads(response.read())
+    except urllib.error.HTTPError as exc:
+        raise RuntimeHostError(exc.code, exc.read().decode("utf-8", errors="replace")[:500]) from exc
+    if not isinstance(value, dict):
+        raise RuntimeError("Runtime Host returned a non-object control response")
+    return value
+
+
+def _machine_connected_since(api_url: str, token: str, device_id: str) -> str | None:
+    """When the Machine Agent's current control connection opened, or None while it has none."""
+
+    for machine in _runtime_get(api_url, token, "/api/agents/machines").get("machines") or ():
+        if machine.get("device_id") == device_id and machine.get("control_channel_status") == "connected":
+            return str(machine["connected_since"])
+    return None
+
+
+def _wait_machine_reconnected(api_url: str, token: str, device_id: str, *, before: str | None, timeout: float = 30) -> bool:
+    """Wait for a control connection other than ``before``: the host refuses every command until the restarted agent has one."""
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if _machine_connected_since(api_url, token, device_id) not in {None, before}:
+            return True
+        time.sleep(0.1)
+    return False
 
 
 def _host_control(api_url: str, token: str, family: Family, command: str, session_id: str, *, text: str | None = None) -> dict[str, object]:
@@ -1790,8 +1762,7 @@ def _host_control(api_url: str, token: str, family: Family, command: str, sessio
     else:
         raise RuntimeError(f"unsupported {family.name} Helm control command: {command}")
 
-    retried: list[dict[str, Any]] = []
-    response = _runtime_post(api_url, token, path, payload, retried)
+    response = _runtime_post(api_url, token, path, payload)
     accepted = {
         "send": response.get("outcome") in {"sent", "queued"},
         "steer": response.get("outcome") in {"sent", "queued"},
@@ -1806,8 +1777,6 @@ def _host_control(api_url: str, token: str, family: Family, command: str, sessio
         "transport": "runtime_host_agents_api",
         "path": path,
         "request": {"method": "POST", "path": path, "payload": dict(payload) if isinstance(payload, Mapping) else None},
-        # A command the channel took only on a later try is not the same evidence as one it took at once.
-        "retries": {"count": len(retried), "refused_with": retried[-1] if retried else None},
     }
 
 
@@ -2570,7 +2539,12 @@ class Lifecycle:
         return row, evidence
 
     def flush(self, label: str) -> dict[str, Any]:
+        device_id = self.shipper.machine_name
+        before = _machine_connected_since(self.api_url, self.token, device_id)
         receipt = self.shipper.flush(f"{self.f.provider}-helm-{label}")
+        # The flush restarts the Machine Agent. A flush that never reconnects is recorded, and the next command fails on it.
+        if receipt.get("daemon_restarted") is True:
+            receipt["control_reconnected"] = _wait_machine_reconnected(self.api_url, self.token, device_id, before=before)
         self.observation["flush"][label] = receipt
         return receipt
 

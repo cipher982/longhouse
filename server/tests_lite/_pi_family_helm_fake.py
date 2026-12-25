@@ -805,7 +805,7 @@ class FakeRuntimeHost:
         queue_busy_sends: bool = False,
         stuck_busy_sends: bool = False,
     ) -> None:
-        """``reconnecting`` control requests are first refused as a control channel that is reconnecting;
+        """The first ``reconnecting`` reads of the machine list serve it disconnected, and until then every command is refused;
         ``never_hides`` leaves a session visible however it is retired (a cleanup that cannot be proven);
         ``page_size`` serves the events that many to a page; ``pages_never_end`` says there are more and gives
         no cursor to read them with; ``queue_busy_sends`` queues busy/task setup sends and drains them;
@@ -813,6 +813,7 @@ class FakeRuntimeHost:
 
         self.token = token
         self.reconnecting = reconnecting
+        self.machine_reads = 0
         self.never_hides = never_hides
         self.page_size = page_size
         self.pages_never_end = pages_never_end
@@ -915,6 +916,14 @@ class FakeRuntimeHost:
             return 200, {}
         if path == "/api/agents/storage/v2/capabilities":
             return 200, {"machine_id": "fake-machine"}
+        if path == "/api/agents/machines":
+            with self.lock:
+                self.reconnecting, self.machine_reads = max(0, self.reconnecting - 1), self.machine_reads + 1
+                connected = self.reconnecting == 0
+            # Every flush restarts the agent, so each connected read may be a new connection.
+            since = f"connection-{self.machine_reads}" if connected else None
+            status = "connected" if connected else "disconnected"
+            return 200, {"machines": [{"device_id": "fake-machine", "control_channel_status": status, "connected_since": since}]}
         if path == "/api/agents/sessions":
             with self.lock:
                 listed = [{"id": session_id} for session_id, session in self.sessions.items() if not session["hidden"]]
@@ -969,10 +978,7 @@ class FakeRuntimeHost:
                 "notification_muted": False,
             }
         if action in {"input", "send-live", "interrupt-live", "terminate-live"} and self.reconnecting > 0:
-            # What the Runtime Host answers while the Machine Agent's control channel re-registers
-            # (zerg.qa.pi_family_helm: _control_channel_reconnecting).
-            self.reconnecting -= 1
-            return 409, {"detail": "no live Longhouse control channel for this session"}
+            return 424, {"detail": {"code": "machine_unreachable", "message": "Managed control channel is not connected"}}
         if action == "input":
             steer = body.get("intent") == "steer"
             text = str(body.get("text") or "")

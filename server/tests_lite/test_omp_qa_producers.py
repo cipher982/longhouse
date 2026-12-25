@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import functools
-import io
 import json
-import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -343,43 +341,23 @@ def test_omp_helm_controls_use_runtime_agents_api(monkeypatch, tmp_path) -> None
     assert result["request"]["payload"]["intent"] == "steer"
 
 
-def test_omp_runtime_control_retries_machine_agent_reconnect(monkeypatch) -> None:
-    attempts = 0
+def test_a_restarted_machine_agent_is_awaited_by_its_new_connection(monkeypatch) -> None:
+    def machine(status: str, since: str | None, device_id: str = "device-1") -> dict[str, object]:
+        return {"device_id": device_id, "control_channel_status": status, "connected_since": since}
 
-    class _Response:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return False
-
-        def read(self):
-            return b'{"outcome": "sent"}'
-
-    def _urlopen(_request, timeout):
-        nonlocal attempts
-        assert timeout == 20
-        attempts += 1
-        if attempts < 3:
-            raise urllib.error.HTTPError(
-                "https://runtime.test/api/agents/sessions/session-1/input",
-                409,
-                "conflict",
-                {},
-                io.BytesIO(b'{"detail":"no live Longhouse control channel"}'),
-            )
-        return _Response()
-
-    monkeypatch.setattr("urllib.request.urlopen", _urlopen)
+    # The old connection can still be listed for a moment, and another machine's connection proves nothing.
+    reads = iter(
+        [
+            [machine("connected", "t1")],
+            [machine("disconnected", None), machine("connected", "t2", "device-2")],
+            [machine("connected", "t3")],
+        ]
+    )
+    monkeypatch.setattr(helm, "_runtime_get", lambda *_args: {"machines": next(reads)})
     monkeypatch.setattr(helm.time, "sleep", lambda _seconds: None)
 
-    retried: list[dict[str, object]] = []
-    response = helm._runtime_post("https://runtime.test", "agent-token", "/api/agents/sessions/session-1/input", {"text": "hello"}, retried)
-
-    assert response == {"outcome": "sent"}
-    assert attempts == 3
-    # Each refusal it waited out is kept: a channel that needed three tries is not one that took the command at once.
-    assert retried == [{"http_status": 409, "detail": '{"detail":"no live Longhouse control channel"}'}] * 2
+    assert helm._wait_machine_reconnected("https://runtime.test", "agent-token", "device-1", before="t1") is True
+    assert next(reads, None) is None
 
 
 def test_omp_channel_ack_binds_real_runtime_input_response_to_channel_state() -> None:
@@ -1794,24 +1772,3 @@ def test_omp_cleanup_retirement_is_bound_to_the_exact_hidden_archived_session() 
         },
         "session-1",
     )
-
-
-def test_omp_helm_control_retries_only_undispatched_channel_reconnect() -> None:
-    unavailable = "Managed control channel is not connected or does not advertise this capability"
-    reconnecting = helm._control_channel_reconnecting
-
-    # The Machine Agent restart after a transcript flush leaves a sub-second
-    # window where terminate/interrupt are refused before dispatch.
-    assert reconnecting(
-        424,
-        json.dumps({"detail": {"error_code": "terminate_failed", "message": unavailable, "exit_code": None, "released_lock": False}}),
-    )
-    assert reconnecting(424, json.dumps({"detail": {"code": "interrupt_failed", "message": unavailable}}))
-    assert reconnecting(409, "no live Longhouse control channel for this session")
-    # A dispatched failure (different message) is a real result.
-    assert not reconnecting(
-        424,
-        json.dumps({"detail": {"error_code": "terminate_failed", "message": "OMP extension did not acknowledge the command"}}),
-    )
-    assert not reconnecting(424, "not json")
-    assert not reconnecting(500, json.dumps({"detail": {"error_code": "terminate_failed", "message": unavailable}}))
