@@ -1,43 +1,40 @@
 #!/usr/bin/env python3
-"""Measure whether a served transcript row depends on the read that served it.
+"""Check on a live Runtime Host that a chat reads the same however it is asked for.
 
-The transcript replica design (see web/src/shared/transcript/replica.ts)
-needs every served row to be a stored fact. This census measures, on a live
-Runtime Host and read-only, how far today's reads are from that:
+For each session it opens the transcript four ways through
+`POST /api/agents/sessions/{id}/transcript` and compares every row by hash,
+which covers everything a client draws:
 
-    window  For each session, compare the 200-row tail with a whole-session
-            read (forward, 1000-row pages): rows whose fields differ, rows the
-            whole read places inside the tail's span that the tail lacks, and
-            synthesized rows (receipt:, fact:, run:, sleep:) placed before the
-            tail's first real row.
-    suffix  For each session, read forward from just before a few user rows
-            (turn boundaries) and compare every row with the whole read. This
-            is the materializer's premise: a suffix from a turn boundary
-            reproduces the whole read.
+    paged    a 50-row window opened farther back, 50 rows at a time
+    reached  a window opened back to one row in the middle
+    held     the whole window asked for again naming every row: nothing is sent
+    stale    the same with a third of the hashes wrong: only those are sent
 
-Session ids come on stdin, one per line. Auth is this machine's device token
-against its enrolled Runtime Host, unless --url and LONGHOUSE_TOKEN say
-otherwise.
+Read-only. Auth is this machine's device token against its enrolled Runtime
+Host, unless --url and LONGHOUSE_TOKEN say otherwise. Session ids come on
+stdin, one per line, or --recent N takes the newest ones.
 
-    python3 scripts/ops/transcript-window-census.py window < ids.txt
-    python3 scripts/ops/transcript-window-census.py suffix --boundaries 3 < ids.txt
+    python3 scripts/ops/transcript-window-census.py --recent 40
 """
 
 from __future__ import annotations
 
 import argparse
-import collections
 import json
 import os
-import random
+import statistics
 import sys
-import urllib.parse
+import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 MACHINE_DIR = Path.home() / ".longhouse" / "machine"
-SYNTHETIC_PREFIXES = ("receipt:", "fact:", "run:", "sleep:")
-VOLATILE = ("cursor", "provisional_cursor")
+HASH = 8
+UNKNOWN = "-" * HASH
+BUSY = "busy"
+# Rows the server makes up from facts; no link points at one.
+SYNTHETIC = ("receipt:", "fact:", "run:", "sleep:")
 
 
 def runtime_url() -> str | None:
@@ -61,149 +58,115 @@ def device_token() -> str | None:
 
 class Host:
     def __init__(self, url: str, token: str) -> None:
-        self.base = f"{url}/api/agents/sessions"
+        self.url = url
         self.token = token
+        self.ms: dict[str, list[float]] = {}
 
-    def get(self, path: str, **params: object) -> dict:
-        query = urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
+    def call(self, path: str, ask: dict | None = None, label: str = "") -> dict:
         request = urllib.request.Request(
-            f"{self.base}/{path}?{query}",
-            headers={"X-Agents-Token": self.token, "User-Agent": "longhouse-window-census/1"},
+            f"{self.url}/api/agents/sessions{path}",
+            data=None if ask is None else json.dumps(ask).encode(),
+            headers={
+                "X-Agents-Token": self.token,
+                "Content-Type": "application/json",
+                "User-Agent": "longhouse-transcript-census/1",
+            },
         )
-        with urllib.request.urlopen(request, timeout=180) as response:
-            return json.load(response)
+        started = time.monotonic()
+        with urllib.request.urlopen(request, timeout=60) as response:
+            body = json.load(response)
+        if label:
+            self.ms.setdefault(label, []).append((time.monotonic() - started) * 1000)
+        return body
 
-    def rows(self, session_id: str, **params: object) -> dict:
-        page = self.get(f"{session_id}/projection", **params)
-        page["rows"] = [item["event"] for item in page.get("items", []) if item.get("kind") == "event" and item.get("event")]
-        return page
-
-    def forward(self, session_id: str, cursor: str | None = None, branch_mode: str = "head") -> list[dict]:
-        rows: list[dict] = []
-        for _ in range(500):
-            page = self.rows(session_id, limit=1000, anchor="start", cursor=cursor, branch_mode=branch_mode)
-            rows += page["rows"]
-            if not page.get("has_more") or not page.get("next_cursor"):
-                break
-            cursor = page["next_cursor"]
-        return rows
-
-
-def synthetic(row: dict) -> bool:
-    return str(row.get("id", "")).startswith(SYNTHETIC_PREFIXES)
-
-
-def stable(row: dict) -> str:
-    return json.dumps({k: v for k, v in row.items() if k not in VOLATILE}, sort_keys=True)
+    def ask(self, session: str, held: list[str], label: str, **ask) -> tuple[dict, list[str], int]:
+        """The answer, the window's hashes after it, and how many rows were sent."""
+        answer = self.call(f"/{session}/transcript", {**ask, "have": "".join(held)}, label)
+        window: list[str] = []
+        sent = 0
+        for row in answer["rows"]:
+            if "keep" in row:
+                at, count = row["keep"]
+                window += held[at : at + count]
+            else:
+                window.append(row["hash"])
+                sent += 1
+        return answer, window, sent
 
 
-def differing_fields(a: dict, b: dict) -> list[str]:
-    return sorted(
-        k for k in set(a) | set(b) if k not in VOLATILE and json.dumps(a.get(k), sort_keys=True) != json.dumps(b.get(k), sort_keys=True)
-    )
+def read_all_ways(host: Host, session: str, most: int) -> tuple[list[str], list[str], list[str]]:
+    """The rows before, the rows after, and the ways that read them differently."""
+    whole, truth, _ = host.ask(session, [], "open whole", limit=most)
+    wrong: list[str] = []
+
+    answer, window, _ = host.ask(session, [], "open 50", limit=50)
+    while answer["has_older"] and len(window) < len(truth):
+        held = len(window)
+        answer, window, _ = host.ask(session, window, "50 more", start=answer["start"], extend=50)
+        if len(window) <= held:
+            break
+    if window[-len(truth) :] != truth:
+        wrong.append("paged")
+
+    # Older than the 50 newest, so a window that ignored `reach` lacks it.
+    rows = [(at, (row["item"].get("event") or {}).get("id")) for at, row in enumerate(whole["rows"][:-50])]
+    saved = [(at, event) for at, event in rows if event and not event.startswith(SYNTHETIC)]
+    if saved:
+        at, event = saved[len(saved) // 2]
+        _, window, _ = host.ask(session, [], "reach a row", limit=50, reach=event)
+        if truth[at] not in window or window != truth[-len(window) :]:
+            wrong.append("reached")
+
+    if whole["start"]:
+        _, window, sent = host.ask(session, truth, "nothing new", start=whole["start"])
+        if window != truth or sent:
+            wrong.append("held")
+        stale = [UNKNOWN if at % 3 == 0 else name for at, name in enumerate(truth)]
+        _, window, sent = host.ask(session, stale, "a third new", start=whole["start"])
+        if window != truth or sent != stale.count(UNKNOWN):
+            wrong.append("stale")
+
+    after = host.ask(session, [], "open whole", limit=most)[1] if wrong else truth
+    return truth, after, wrong
 
 
-def window_census(host: Host, ids: list[str], examples: list) -> collections.Counter:
-    totals: collections.Counter = collections.Counter()
-    for session_id in ids:
-        try:
-            tail = host.rows(session_id, limit=200, anchor="tail", branch_mode="head")["rows"]
-            whole = {row["id"]: row for row in host.forward(session_id)}
-        except Exception as exc:  # noqa: BLE001 - a census skips what it cannot read
-            print(f"skip {session_id}: {exc}", file=sys.stderr)
-            totals["skipped"] += 1
-            continue
-        totals["sessions"] += 1
-        dependent = False
-        real = [row for row in tail if not synthetic(row)]
-        tail_ids = {row["id"] for row in tail}
-        for row in tail:
-            totals["tail_rows"] += 1
-            if synthetic(row) and real and row.get("timestamp", "") < real[0].get("timestamp", ""):
-                totals["synthetic_row_outside_window"] += 1
-                dependent = True
-            reference = whole.get(row["id"])
-            if reference is None:
-                totals["in_tail_not_whole"] += 1
-                dependent = True
-                continue
-            for field in differing_fields(row, reference):
-                totals[f"field:{field}"] += 1
-                dependent = True
-                if len(examples) < 20:
-                    examples.append(("field", session_id[:8], row["id"][:48], field))
-        if real:
-            start = real[0].get("timestamp", "")
-            for row in whole.values():
-                if not synthetic(row) and row.get("timestamp", "") > start and row["id"] not in tail_ids:
-                    totals["in_span_not_tail"] += 1
-                    dependent = True
-                    if len(examples) < 20:
-                        examples.append(("missing", session_id[:8], row["id"][:48], row.get("role"), row.get("timestamp")))
-        totals["sessions_window_dependent"] += dependent
-    return totals
-
-
-def suffix_census(host: Host, ids: list[str], boundaries: int, examples: list) -> collections.Counter:
-    totals: collections.Counter = collections.Counter()
-    chooser = random.Random(7)
-    for session_id in ids:
-        try:
-            whole = host.forward(session_id, branch_mode="all")
-        except Exception as exc:  # noqa: BLE001 - a census skips what it cannot read
-            print(f"skip {session_id}: {exc}", file=sys.stderr)
-            totals["skipped"] += 1
-            continue
-        totals["sessions"] += 1
-        by_id = {row["id"]: row for row in whole}
-        users = [i for i, row in enumerate(whole) if row.get("role") == "user" and i > 0 and whole[i - 1].get("cursor")]
-        for index in chooser.sample(users, min(boundaries, len(users))):
-            try:
-                suffix = host.forward(session_id, whole[index - 1]["cursor"], branch_mode="all")
-            except Exception:  # noqa: BLE001
-                totals["read_errors"] += 1
-                continue
-            totals["boundaries"] += 1
-            suffix_ids = {row["id"] for row in suffix}
-            totals["missing_in_suffix"] += sum(1 for row in whole[index:] if row["id"] not in suffix_ids)
-            for row in suffix:
-                totals["rows"] += 1
-                reference = by_id.get(row["id"])
-                if reference is None:
-                    totals["extra_in_suffix"] += 1
-                elif stable(reference) != stable(row):
-                    totals["diff_rows"] += 1
-                    for field in differing_fields(reference, row):
-                        totals[f"field:{field}"] += 1
-                    if len(examples) < 20:
-                        examples.append(("diff", session_id[:8], row["id"][:48], differing_fields(reference, row)[:4]))
-    return totals
+def check(host: Host, session: str, most: int) -> tuple[str, int, str]:
+    for _ in range(4):
+        before, after, wrong = read_all_ways(host, session, most)
+        if not wrong:
+            return session, len(before), "same"
+        # A chat written to meanwhile did change, so it proves nothing.
+        if before == after:
+            return session, len(before), ", ".join(wrong)
+    return session, len(before), BUSY
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("mode", choices=("window", "suffix"))
-    parser.add_argument("--url", default=None, help="Runtime Host URL (default: this machine's enrolled host)")
-    parser.add_argument("--boundaries", type=int, default=3, help="turn boundaries per session (suffix mode)")
-    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--url", default=runtime_url())
+    parser.add_argument("--recent", type=int, default=0, help="check the newest N sessions instead of stdin")
+    parser.add_argument("--rows", type=int, default=600, help="most rows read per session")
+    parser.add_argument("--workers", type=int, default=4)
     args = parser.parse_args()
-    url = args.url or runtime_url()
     token = device_token()
-    if not url or not token:
-        print("No Runtime Host URL or device token; pass --url and set LONGHOUSE_TOKEN.", file=sys.stderr)
-        return 2
-    ids = [line.strip() for line in sys.stdin if line.strip()]
-    host = Host(url.rstrip("/"), token)
-    examples: list = []
-    totals = window_census(host, ids, examples) if args.mode == "window" else suffix_census(host, ids, args.boundaries, examples)
-    if args.json:
-        print(json.dumps({"mode": args.mode, "totals": totals, "examples": examples}, indent=1))
+    if not args.url or not token:
+        parser.error("no Runtime Host or token; pass --url and set LONGHOUSE_TOKEN")
+    host = Host(args.url.rstrip("/"), token)
+    if args.recent:
+        sessions = [row["id"] for row in host.call(f"?limit={args.recent}")["sessions"]]
     else:
-        for key, value in sorted(totals.items()):
-            print(f"{key:40} {value}")
-        for example in examples:
-            print(*example)
-    return 0
+        sessions = [line.strip() for line in sys.stdin if line.strip()]
+    with ThreadPoolExecutor(args.workers) as pool:
+        results = list(pool.map(lambda session: check(host, session, args.rows), sessions))
+    bad = [result for result in results if result[2] not in ("same", BUSY)]
+    for session, rows, wrong in bad:
+        print(f"{session}  {rows} rows  {wrong}")
+    busy = sum(result[2] == BUSY for result in results)
+    print(f"{len(results)} sessions, {sum(rows for _, rows, _ in results)} rows: {len(bad)} read differently, {busy} too busy to tell")
+    for label, ms in host.ms.items():
+        ms.sort()
+        print(f"  {label:12} p50 {statistics.median(ms):6.0f} ms  p95 {ms[int(len(ms) * 0.95) - 1]:6.0f} ms  n {len(ms)}")
+    return 1 if bad else 0
 
 
 if __name__ == "__main__":

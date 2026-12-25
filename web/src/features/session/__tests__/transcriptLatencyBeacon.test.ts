@@ -74,10 +74,8 @@ describe("transcriptLatencyBeacon", () => {
       trace: { p: 5, e: 20, u: 10, s: 60 },
       server_fanout_at_ms: 1_000,
       frame_server_now_ms: 1_004,
-      wake_to_delta_ms: null,
       wake_to_rows_ms: 50,
       commit_to_paint_ms: 10,
-      via: "http",
     });
     expect(posts[0].rtt_ms).toBeNull();
   });

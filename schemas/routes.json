@@ -1902,17 +1902,6 @@
       "include_in_schema": true,
       "kind": "http",
       "methods": [
-        "GET"
-      ],
-      "names": [
-        "get_timeline_session_mobile_tail"
-      ],
-      "path": "/api/timeline/sessions/{session_id}/mobile-tail"
-    },
-    {
-      "include_in_schema": true,
-      "kind": "http",
-      "methods": [
         "PATCH"
       ],
       "names": [
@@ -1941,17 +1930,6 @@
         "preview_session_file"
       ],
       "path": "/api/timeline/sessions/{session_id}/preview-file"
-    },
-    {
-      "include_in_schema": true,
-      "kind": "http",
-      "methods": [
-        "GET"
-      ],
-      "names": [
-        "get_timeline_session_projection"
-      ],
-      "path": "/api/timeline/sessions/{session_id}/projection"
     },
     {
       "include_in_schema": true,

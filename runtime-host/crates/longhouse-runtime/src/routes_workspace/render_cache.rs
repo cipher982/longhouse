@@ -877,7 +877,6 @@ impl RenderObjectCacheInner {
 ///
 /// Owned by `TenantContext` via `AppState` so dropping a tenant immediately releases its cache.
 pub struct RenderObjectCache {
-    pub(super) pages: super::prepared_page::PreparedPages,
     max_entries: usize,
     max_bytes: usize,
     inner: Mutex<RenderObjectCacheInner>,
@@ -898,7 +897,6 @@ impl RenderObjectCache {
             max_entries,
             max_bytes,
             inner: Mutex::new(RenderObjectCacheInner::default()),
-            pages: Default::default(),
         }
     }
 

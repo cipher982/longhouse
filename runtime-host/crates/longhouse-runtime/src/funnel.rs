@@ -45,10 +45,8 @@ fn classify(req: &Request, extended: bool) -> Option<(&'static str, &'static str
         (
             "GET",
             "/api/timeline/sessions/{session_id}"
-            | "/api/timeline/sessions/{session_id}/mobile-tail"
             | "/api/timeline/sessions/{session_id}/workspace"
             | "/api/timeline/sessions/{session_id}/events"
-            | "/api/timeline/sessions/{session_id}/projection"
             | "/api/timeline/sessions/{session_id}/thread",
         )
         | ("POST", "/api/timeline/sessions/{session_id}/transcript") => "detail",

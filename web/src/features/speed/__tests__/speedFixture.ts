@@ -298,8 +298,8 @@ export const SPEED_FIXTURE: SpeedResponse = {
           total_s: 31.2,
         },
         {
-          route: "/api/timeline/sessions/{session_id}/mobile-tail",
-          method: "GET",
+          route: "/api/timeline/sessions/{session_id}/transcript",
+          method: "POST",
           n: 66,
           rate_per_min: 0.073,
           error_pct: 0.0,
@@ -318,17 +318,6 @@ export const SPEED_FIXTURE: SpeedResponse = {
           p95_ms: 366.3,
           p99_ms: null,
           total_s: 5.6,
-        },
-        {
-          route: "/api/timeline/sessions/{session_id}/projection",
-          method: "GET",
-          n: 21,
-          rate_per_min: 0.023,
-          error_pct: 0.0,
-          p50_ms: 737.4,
-          p95_ms: 1757.8,
-          p99_ms: null,
-          total_s: 18.5,
         },
         {
           route: "/api/timeline/sessions",

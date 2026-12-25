@@ -93,19 +93,13 @@ const HOPS: &[(&str, &str, &str, &str)] = &[
         "server_to_frame",
         "Server receive to SSE frame",
         "host",
-        "commit, publish and the frame's pushed rows",
+        "commit and publish",
     ),
     (
         "frame_to_client",
         "SSE frame to browser",
         "estimate",
         "half the browser's recent beacon round trip",
-    ),
-    (
-        "client_wake_to_delta",
-        "Wake to pushed rows arrive",
-        "browser",
-        "wake frame to its projection_delta frame",
     ),
     (
         "client_wake_to_rows",
@@ -219,10 +213,8 @@ pub struct TranscriptLatency {
 pub struct PaintSample<'a> {
     pub trace: Option<&'a HashMap<String, Option<f64>>>,
     pub browser_rtt_ms: Option<f64>,
-    pub wake_to_delta_ms: Option<f64>,
     pub wake_to_rows_ms: f64,
     pub commit_to_paint_ms: f64,
-    pub via: &'a str,
 }
 
 impl TranscriptLatency {
@@ -361,11 +353,6 @@ impl TranscriptLatency {
             .and_then(|ms| plausible(ms, MAX_PROVIDER_LAG_MS));
         let (engine_total, upload, server_to_frame) = (number("e"), number("u"), number("s"));
         let frame_to_client = sample.browser_rtt_ms.and_then(|rtt| hop(rtt / 2.0));
-        let wake_to_delta = if sample.via == "delta" {
-            sample.wake_to_delta_ms.and_then(hop)
-        } else {
-            None
-        };
         let wake_to_rows = hop(sample.wake_to_rows_ms);
         let commit_to_paint = hop(sample.commit_to_paint_ms);
         let chain = [
@@ -384,7 +371,6 @@ impl TranscriptLatency {
         let mut inner = self.lock();
         inner.observe(now, "server_to_frame", server_to_frame);
         inner.observe(now, "frame_to_client", frame_to_client);
-        inner.observe(now, "client_wake_to_delta", wake_to_delta);
         inner.observe(now, "client_wake_to_rows", wake_to_rows);
         inner.observe(now, "client_commit_to_paint", commit_to_paint);
         inner.observe(now, "seen_to_paint", seen_to_paint);
@@ -498,10 +484,8 @@ mod tests {
             lat.note_paint(PaintSample {
                 trace: Some(&echoed),
                 browser_rtt_ms: Some(20.0),
-                wake_to_delta_ms: Some(4.0),
                 wake_to_rows_ms: 8.0,
                 commit_to_paint_ms: 2.0,
-                via: "delta",
             });
         }
         let path = lat.transcript_path(Duration::from_secs(3600));
@@ -515,7 +499,6 @@ mod tests {
         // 30 + 15 + 5 + 10 + 8 + 2
         assert_eq!(get("seen_to_paint")["p50_ms"], json!(70.0));
         assert_eq!(get("provider_to_paint")["p50_ms"], json!(80.0));
-        assert_eq!(get("client_wake_to_delta")["n"], json!(2));
         assert_eq!(get("engine_total")["n"], json!(1));
     }
 
@@ -559,15 +542,12 @@ mod tests {
         lat.note_paint(PaintSample {
             trace: None,
             browser_rtt_ms: None,
-            wake_to_delta_ms: Some(4.0),
             wake_to_rows_ms: 8.0,
             commit_to_paint_ms: 2.0,
-            via: "wake",
         });
         let path = lat.transcript_path(Duration::from_secs(60));
         let n = |name: &str| path.iter().find(|h| h["hop"] == name).unwrap()["n"].clone();
         assert_eq!(n("client_wake_to_rows"), json!(1));
-        assert_eq!(n("client_wake_to_delta"), json!(0));
         assert_eq!(n("seen_to_paint"), json!(0));
     }
 }

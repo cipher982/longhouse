@@ -171,43 +171,6 @@ pub fn input_anchor_requests(rows: &[InputRow]) -> Vec<Value> {
         .collect()
 }
 
-/// Anchored user inputs whose state can still change (in delivery, or their
-/// turn still running) that this page of items does not hold. A pushed tail
-/// delta replaces only the rows it carries, so with any of these a client
-/// must read instead (`workspace_delta`).
-pub fn changing_inputs_off_page(rows: &[InputRow], items: &[Value]) -> usize {
-    let identity = |input: &Value| {
-        str_at(input, "/client_request_id")
-            .map(str::to_string)
-            .or_else(|| input.get("id").map(Value::to_string))
-    };
-    let held: std::collections::HashSet<String> = items
-        .iter()
-        .filter(|item| item.get("kind").and_then(Value::as_str) == Some("input"))
-        .filter_map(|item| item.get("input").and_then(identity))
-        .collect();
-    rows.iter()
-        .filter(|row| row.placement.anchor_time().is_some())
-        .filter(|row| input_may_move(&row.receipt))
-        .filter(|row| identity(&row.receipt).is_none_or(|id| !held.contains(&id)))
-        .count()
-}
-
-/// Whether an anchored input's row can still change: a user's input in
-/// delivery, not read yet, or whose turn still runs (its state shows), or a wake or notice
-/// whose turn has not started (its place moves to where the turn starts).
-pub fn input_may_move(receipt: &Value) -> bool {
-    let running =
-        str_at(receipt, "/turn/state").is_some_and(|s| !TERMINAL_TURN_STATES.contains(&s));
-    if waits_for_agent(receipt) {
-        true
-    } else if str_at(receipt, "/origin").unwrap_or("user") == "user" {
-        str_at(receipt, "/status") != Some("delivered") || running
-    } else {
-        running && str_at(receipt, "/turn/started_at").is_none()
-    }
-}
-
 fn parse_anchor_key(value: &Value) -> Option<OrderKey> {
     let a = value.as_array()?;
     if a.len() != 7 {
@@ -533,7 +496,6 @@ mod tests {
             let waiting = steer(json!({"delivery": "waiting_for_agent", "origin": origin}));
             let rows = input_rows(std::slice::from_ref(&waiting));
             assert_eq!(rows[0].placement, InputPlacement::Tail, "{origin}");
-            assert!(input_may_move(&waiting), "{origin}");
             let page = splice_input_rows(
                 vec![row(1), row(2), row(3)],
                 &rows,
@@ -552,7 +514,6 @@ mod tests {
             input_rows(std::slice::from_ref(&unread))[0].placement,
             InputPlacement::At("2026-12-16 21:09:00.000000".into())
         );
-        assert!(!input_may_move(&unread));
     }
 
     #[test]
@@ -655,48 +616,5 @@ mod tests {
         assert_eq!(input_anchor_requests(&rows).len(), 5000);
         assert_eq!(rows[0].receipt["client_request_id"], "wake:0");
         assert_eq!(rows.last().unwrap().placement, InputPlacement::Tail);
-    }
-    #[test]
-    fn a_tail_delta_cannot_carry_a_changing_input_it_does_not_hold() {
-        let rows = input_rows(&[
-            receipt(
-                "running",
-                json!({"status": "delivering", "turn": {"state": "active",
-                       "started_at": "2026-12-16T21:02:00Z"}}),
-            ),
-            receipt("settled", json!({})),
-            receipt(
-                "wake:1",
-                json!({"origin": "wake",
-                       "turn": {"state": "active", "started_at": "2026-12-16T21:03:00Z"}}),
-            ),
-        ]);
-        let anchors = [json!(key_json(1)), json!(key_json(1)), json!(key_json(1))];
-        // Anchored before the page: only the running send can still change.
-        let page = splice_input_rows(vec![row(2), row(3)], &rows, &anchors, SID, false, true);
-        assert_eq!(ids(&page), ["e2", "e3"]);
-        assert_eq!(changing_inputs_off_page(&rows, &page), 1);
-        // On the page that holds it, nothing is missing.
-        let page = splice_input_rows(vec![row(1), row(2)], &rows, &anchors, SID, false, true);
-        assert_eq!(changing_inputs_off_page(&rows, &page), 0);
-    }
-
-    #[test]
-    fn a_wake_moves_until_its_turn_starts() {
-        let waiting = receipt(
-            "wake:1",
-            json!({"origin": "wake", "turn": {"state": "queued"}}),
-        );
-        let started = receipt(
-            "wake:2",
-            json!({"origin": "wake", "turn": {"state": "active", "started_at": "2026-12-16T21:02:00Z"}}),
-        );
-        assert!(input_may_move(&waiting));
-        assert!(!input_may_move(&started));
-        assert!(input_may_move(&receipt(
-            "sending",
-            json!({"status": "delivering"})
-        )));
-        assert!(!input_may_move(&receipt("settled", json!({}))));
     }
 }

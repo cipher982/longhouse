@@ -895,8 +895,6 @@ struct APISessionProjectionResponse: Codable, Hashable, Sendable {
     let generationId: String?
     let hasMore: Bool?
     let headSessionId: String
-    let inputsSeq: Int?
-    let inputsSig: String?
     let items: [APISessionProjectionItemResponse]
     let nextCursor: String?
     let pageOffset: Int?

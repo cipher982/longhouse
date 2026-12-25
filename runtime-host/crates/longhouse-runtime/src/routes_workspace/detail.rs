@@ -1,8 +1,8 @@
-//! Session detail, workspace, projection, events, event bodies, mobile/agent tail,
+//! Session detail, workspace, projection, events, event bodies, agent tail,
 //! thread/subagents, export/archive, raw objects, state diagnostics, preview,
 //! file sandbox, and session metadata mutation handlers.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use axum::body::Body;
 use axum::extract::{Path, Query, Request, State};
@@ -10,7 +10,7 @@ use axum::http::header::{HeaderName, HeaderValue};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use longhouse_core::state_contract::{
     SessionStateFacts, PRESENTATION_POLICY_VERSION, STATE_CONTRACT_VERSION,
 };
@@ -24,7 +24,7 @@ use crate::http_util::{bool_field, i64_field, json_err, str_field};
 use crate::transcript_render::{
     build_projection_value, cut_page_items, decode_raw_export_cursor_token,
     encode_jsonl_b64_gzip, format_transcript_json_export, format_transcript_markdown,
-    input_anchor_requests, input_rows, is_lower_sha256, lite_workspace, project_goal,
+    input_anchor_requests, input_rows, is_lower_sha256, lite_projection, lite_workspace, project_goal,
     project_last_turn, project_page_items, project_recap, project_turn_ends_by_event,
     raw_export_cursor_token, read_raw_object, read_verified_compressed, served_event_id,
     splice_input_rows, strip_noise, InputRow, ObjectReadError, RawExportCursor, RenderPageResult,
@@ -33,14 +33,13 @@ use crate::transcript_render::{
 use crate::AppState;
 
 use super::machines::is_known_effort;
-use super::prepared_page::PageRequest;
 use super::projection::{
     attach_session_headers, build_machine_session_response, build_session_response_json,
     build_workspace_revision, cursor_run_ended, workspace_transcript_revision, load_machine_sleeps, load_session_hud_extras,
     input_origins_unavailable, input_receipts_unavailable, load_session_input_receipts,
     load_session_input_receipts_at,
     project_session_hud_json,
-    resolve_live_session,
+    resolve_live_session, ResolvedSession,
 };
 use super::render_cache::{
     read_storage_v2_event_bodies, read_storage_v2_events_page,
@@ -138,17 +137,6 @@ pub struct EventsQuery {
     pub roles: Option<String>,
     pub tool_name: Option<String>,
     pub query: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct MobileTailQuery {
-    pub limit: Option<usize>,
-    pub branch_mode: Option<String>,
-    pub cursor: Option<String>,
-    pub anchor: Option<String>,
-    pub detail: Option<String>,
-    /// `rows`: serve Longhouse inputs as transcript rows (`input_rows`).
-    pub inputs: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -303,7 +291,7 @@ async fn session_workspace_impl(
 
     let (storage, provider_facts, media_refs, sync_warning) =
         load_session_hud_extras(&state, &resolved, owner_id, true).await;
-    let (input_receipts, inputs_seq) =
+    let (input_receipts, _) =
         match load_session_input_receipts_at(&state, &resolved, owner_id).await {
             Some(receipts) => receipts,
             None if include_projection && query.inputs.as_deref() == Some("rows") => {
@@ -316,12 +304,6 @@ async fn session_workspace_impl(
         .legacy_facts
         .pointer("/catalog/provider")
         .and_then(Value::as_str);
-    let closed = resolved.session_state.disposition.state == "closed";
-    let machine_name = resolved
-        .legacy_facts
-        .pointer("/catalog/device_name")
-        .or_else(|| resolved.legacy_facts.pointer("/catalog/device_id"))
-        .and_then(Value::as_str);
     let root_id = resolved
         .legacy_facts
         .pointer("/catalog/thread_root_session_id")
@@ -333,77 +315,25 @@ async fn session_workspace_impl(
     );
 
     let (projection_json, latest_event_id, control_only, turn_ends) = if include_projection {
-        let rows = requested_input_rows(query.inputs.as_deref(), &input_receipts);
-        let anchor_requests = rows
-            .as_deref()
-            .map(input_anchor_requests)
-            .unwrap_or_default();
-        let loaded = match read_storage_v2_events_page_with_inputs(
-            &state,
-            effective_uuid,
-            owner_id,
-            query.cursor.as_deref(),
-            &anchor,
+        let page = PageRead {
+            anchor: &anchor,
+            cursor: query.cursor.as_deref(),
             limit,
-            &branch_mode,
-            &anchor_requests,
-        )
-        .await
-        {
-            Ok(l) => l,
+            branch_mode: &branch_mode,
+            inputs: query.inputs.as_deref(),
+        }
+        .read(&state, owner_id, effective_uuid, &resolved, &provider_facts, &media_refs, &sleeps, &input_receipts)
+        .await;
+        let (proj, page, turn_ends) = match page {
+            Ok(read) => read,
             Err(resp) => return resp,
         };
-        let Some(origins) = crate::routes_session_chat::input_origins_for_events(
-            &state,
-            &resolved.effective_session_id,
-            owner_id,
-            &loaded.page.loaded,
-        )
-        .await
-        else {
-            return input_origins_unavailable();
-        };
-        let (mut items, turn_ends) = project_page_items(
-            effective_uuid,
-            provider,
-            closed,
-            cursor_run_ended(&resolved),
-            Some(&loaded.page),
-            &provider_facts,
-            &media_refs,
-            &sleeps,
-            machine_name,
-            &origins,
-        );
-        insert_machine_change(&mut items, &resolved.legacy_facts);
-        let items = with_input_rows(
-            items,
-            rows.as_deref(),
-            &loaded.input_anchors,
-            effective_uuid,
-            &loaded.page,
-        );
-        let mut proj = build_projection_value(
-            effective_uuid,
-            &branch_mode,
-            &anchor,
-            query.cursor.as_deref(),
-            Some(&loaded.page),
-            items,
-            root_id,
-            &resolved.effective_session_id,
-            transcript_rev,
-        );
-        if rows.is_some() {
-            stamp_inputs(&mut proj, inputs_seq, &input_receipts);
-        }
-        let last_eid = loaded
-            .page
+        let last_eid = page
             .events()
             .last()
             .map(served_event_id)
             .filter(|s| !s.is_empty());
-        let control_only = loaded.page.total == 0 && resolved.session_state.control.is_some();
+        let control_only = page.total == 0 && resolved.session_state.control.is_some();
         (proj, last_eid, control_only, turn_ends)
     } else {
         let proj = build_projection_value(
@@ -513,6 +443,77 @@ pub async fn agents_session_workspace_handler(
 // 3. Projection Routes
 // ---------------------------------------------------------------------------
 
+/// One page of a session as the Machine API's `/projection` and `/workspace`
+/// serve it. The app reads `transcript.rs` instead.
+struct PageRead<'a> {
+    anchor: &'a str,
+    cursor: Option<&'a str>,
+    limit: usize,
+    branch_mode: &'a str,
+    /// `rows`: serve Longhouse inputs as transcript rows (`input_rows`).
+    inputs: Option<&'a str>,
+}
+
+impl PageRead<'_> {
+    #[allow(clippy::too_many_arguments)]
+    async fn read(
+        &self,
+        state: &AppState,
+        owner_id: i64,
+        id: Uuid,
+        resolved: &ResolvedSession,
+        facts: &[Value],
+        media: &[Value],
+        sleeps: &[(DateTime<Utc>, DateTime<Utc>)],
+        receipts: &[Value],
+    ) -> Result<(Value, RenderPageResult, HashMap<String, Value>), Response> {
+        let catalog = &resolved.legacy_facts["catalog"];
+        let rows = requested_input_rows(self.inputs, receipts);
+        let anchor_requests = rows.as_deref().map(input_anchor_requests).unwrap_or_default();
+        let loaded = read_storage_v2_events_page_with_inputs(
+            state, id, owner_id, self.cursor, self.anchor, self.limit, self.branch_mode, &anchor_requests,
+        )
+        .await?;
+        let origins = crate::routes_session_chat::input_origins_for_events(
+            state,
+            &resolved.effective_session_id,
+            owner_id,
+            &loaded.page.loaded,
+        )
+        .await
+        .ok_or_else(input_origins_unavailable)?;
+        let (mut items, turn_ends) = project_page_items(
+            id,
+            catalog["provider"].as_str(),
+            resolved.session_state.disposition.state == "closed",
+            cursor_run_ended(resolved),
+            Some(&loaded.page),
+            facts,
+            media,
+            sleeps,
+            catalog["device_name"].as_str().or_else(|| catalog["device_id"].as_str()),
+            &origins,
+        );
+        insert_machine_change(&mut items, &resolved.legacy_facts);
+        let items = with_input_rows(items, rows.as_deref(), &loaded.input_anchors, id, &loaded.page);
+        let projection = build_projection_value(
+            id,
+            self.branch_mode,
+            self.anchor,
+            self.cursor,
+            Some(&loaded.page),
+            items,
+            catalog["thread_root_session_id"].as_str().unwrap_or(&resolved.effective_session_id),
+            &resolved.effective_session_id,
+            Some(
+                workspace_transcript_revision(&resolved.legacy_facts)
+                    .unwrap_or(resolved.session_state.transcript.transcript_revision),
+            ),
+        );
+        Ok((projection, loaded.page, turn_ends))
+    }
+}
+
 pub(crate) async fn read_session_projection(
     state: AppState,
     owner_id: i64,
@@ -533,61 +534,26 @@ pub(crate) async fn read_session_projection(
 
     let resolved = resolve_live_session(&state, &session_id, owner_id, true).await?;
     let effective_uuid = parse_uuid_or_422(&resolved.effective_session_id, "session_id")?;
-    let ((storage, provider_facts, media_refs, _), sleeps, receipts) = tokio::join!(
+    let ((_, provider_facts, media_refs, _), sleeps, receipts) = tokio::join!(
         load_session_hud_extras(&state, &resolved, owner_id, false),
         load_machine_sleeps(&state, &resolved, owner_id),
         load_session_input_receipts_at(&state, &resolved, owner_id),
     );
-    let inputs = query.inputs.as_deref() == Some("rows");
-    let (input_receipts, inputs_seq) = match receipts {
-        Some(receipts) => receipts,
-        None if inputs => return Err(input_receipts_unavailable()),
-        None => (Vec::new(), None),
+    let input_receipts = match receipts {
+        Some((receipts, _)) => receipts,
+        None if query.inputs.as_deref() == Some("rows") => return Err(input_receipts_unavailable()),
+        None => Vec::new(),
     };
-    let page = PageRequest {
+    let (projection, _, _) = PageRead {
         anchor: &anchor,
         cursor: query.cursor.as_deref(),
         limit,
-        branch: &branch_mode,
-        detail: &detail,
-        adaptive: false,
-        inputs,
+        branch_mode: &branch_mode,
+        inputs: query.inputs.as_deref(),
     }
-    .read(
-        &state,
-        owner_id,
-        effective_uuid,
-        &resolved,
-        storage.as_ref(),
-        &provider_facts,
-        &media_refs,
-        &sleeps,
-        &input_receipts,
-    )
+    .read(&state, owner_id, effective_uuid, &resolved, &provider_facts, &media_refs, &sleeps, &input_receipts)
     .await?;
-    let mut projection = page.projection;
-    if inputs {
-        stamp_inputs(&mut projection, inputs_seq, &input_receipts);
-    }
-    Ok(projection)
-}
-
-/// Input rows carry the catalog commit their receipts were read at. A receipt
-/// or turn change does not move the transcript revision, so this is what
-/// tells a client which of two reads at one revision is newer. They also
-/// carry the receipts' fingerprint (`inputs_sig`), which the workspace stream
-/// sends when it attaches: a client whose page has another reads again.
-fn stamp_inputs(projection: &mut Value, inputs_seq: Option<i64>, receipts: &[Value]) {
-    let Some(obj) = projection.as_object_mut() else {
-        return;
-    };
-    if let Some(seq) = inputs_seq {
-        obj.insert("inputs_seq".to_string(), json!(seq));
-    }
-    obj.insert(
-        "inputs_sig".to_string(),
-        json!(crate::routes_session_chat::receipts_signature(receipts)),
-    );
+    Ok(if detail == DETAIL_LITE { lite_projection(&projection) } else { projection })
 }
 
 async fn session_projection_impl(
@@ -601,19 +567,6 @@ async fn session_projection_impl(
         Ok(body) => Json(body).into_response(),
         Err(response) => response,
     }
-}
-
-pub async fn timeline_session_projection_handler(
-    State(state): State<AppState>,
-    Path(session_id): Path<String>,
-    Query(query): Query<ProjectionQuery>,
-    req: Request,
-) -> Response {
-    let owner_id = match authorize_browser(req.headers(), &state).await {
-        Ok(id) => id,
-        Err(resp) => return resp,
-    };
-    session_projection_impl(state, owner_id, session_id, query, false).await
 }
 
 pub async fn agents_session_projection_handler(
@@ -875,146 +828,8 @@ pub async fn agents_session_event_bodies_handler(
 }
 
 // ---------------------------------------------------------------------------
-// 6. Mobile Tail & Agent Tail Routes
+// 6. Agent Tail Route
 // ---------------------------------------------------------------------------
-
-pub async fn timeline_session_mobile_tail_handler(
-    State(state): State<AppState>,
-    Path(session_id): Path<String>,
-    Query(query): Query<MobileTailQuery>,
-    req: Request,
-) -> Response {
-    let started = std::time::Instant::now();
-    let owner_id = match authorize_browser(req.headers(), &state).await {
-        Ok(id) => id,
-        Err(resp) => return resp,
-    };
-    let limit = query.limit.unwrap_or(50).clamp(1, 200);
-    let branch_mode = match parse_branch_mode(query.branch_mode.as_deref()) {
-        Ok(m) => m,
-        Err(r) => return r,
-    };
-    let detail = match parse_detail_mode(query.detail.as_deref()) {
-        Ok(d) => d,
-        Err(r) => return r,
-    };
-    // A cursor is exclusive in both directions. Only a delta asks for "start".
-    let page_anchor = match parse_anchor(query.anchor.as_deref(), "tail") {
-        Ok(anchor) => anchor,
-        Err(resp) => return resp,
-    };
-
-    let resolved = match resolve_live_session(&state, &session_id, owner_id, true).await {
-        Ok(r) => r,
-        Err(resp) => return resp,
-    };
-    let effective_uuid = match parse_uuid_or_422(&resolved.effective_session_id, "session_id") {
-        Ok(u) => u,
-        Err(r) => return r,
-    };
-
-    let ((storage, provider_facts, media_refs, sync_warning), sleeps, receipts) = tokio::join!(
-        load_session_hud_extras(&state, &resolved, owner_id, true),
-        load_machine_sleeps(&state, &resolved, owner_id),
-        load_session_input_receipts_at(&state, &resolved, owner_id),
-    );
-    let inputs = query.inputs.as_deref() == Some("rows");
-    let (input_receipts, inputs_seq) = match receipts {
-        Some(receipts) => receipts,
-        None if inputs => return input_receipts_unavailable(),
-        None => (Vec::new(), None),
-    };
-    let request = PageRequest {
-        anchor: &page_anchor,
-        cursor: query.cursor.as_deref(),
-        limit,
-        branch: &branch_mode,
-        detail: &detail,
-        adaptive: detail == DETAIL_LITE
-            && limit == 200
-            && page_anchor == "tail"
-            && query.cursor.is_none(),
-        inputs,
-    };
-    let mut page = match request
-        .read(
-            &state,
-            owner_id,
-            effective_uuid,
-            &resolved,
-            storage.as_ref(),
-            &provider_facts,
-            &media_refs,
-            &sleeps,
-            &input_receipts,
-        )
-        .await
-    {
-        Ok(page) => page,
-        Err(resp) => return resp,
-    };
-    if inputs {
-        stamp_inputs(&mut page.projection, inputs_seq, &input_receipts);
-    }
-    let provider = resolved
-        .legacy_facts
-        .pointer("/catalog/provider")
-        .and_then(Value::as_str);
-    let runtime_meta = resolved
-        .legacy_facts
-        .get("runtime_meta")
-        .unwrap_or(&Value::Null);
-    let last_turn = page.last_turn;
-    let recap = project_recap(&provider_facts);
-    let goal = project_goal(&provider_facts);
-    let hud = project_session_hud_json(
-        &provider_facts,
-        runtime_meta,
-        provider,
-        &resolved.session_state.delegation,
-    );
-
-    let session_json = build_session_response_json(
-        &resolved,
-        storage.as_ref(),
-        sync_warning,
-        last_turn,
-        recap,
-        goal,
-        &hud,
-        input_receipts,
-        None,
-    );
-
-    let projection = page.projection;
-    let snapshot_event_id = page.snapshot_event_id;
-    let latest_event_id = page.latest_event_id;
-    let workspace_revision = build_workspace_revision(&resolved, latest_event_id.as_deref(), 1);
-
-    let mut resp = (
-        StatusCode::OK,
-        Json(json!({
-            "session": session_json,
-            "projection": projection,
-            "snapshot_event_id": snapshot_event_id,
-            "workspace_revision": workspace_revision,
-            "page_anchor": page_anchor,
-        })),
-    )
-        .into_response();
-    attach_session_headers(&mut resp, &resolved);
-    let source = if page.reused { "hit" } else { "build" };
-    let timing = format!(
-        "transcript;dur={:.1};desc={source}",
-        started.elapsed().as_secs_f64() * 1000.0
-    );
-    if let Ok(value) = HeaderValue::from_str(&timing) {
-        resp.headers_mut().append("server-timing", value);
-    }
-    resp.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    resp
-}
 
 pub async fn agents_session_tail_handler(
     State(state): State<AppState>,

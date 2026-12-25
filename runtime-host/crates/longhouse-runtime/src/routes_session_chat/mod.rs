@@ -66,7 +66,6 @@ pub use inputs::{
 };
 pub(crate) use inputs::{
     input_origins_for_events, list_recent_input_summaries, list_recent_input_summaries_at,
-    receipts_signature,
 };
 #[allow(unused_imports)]
 pub use interactions::{

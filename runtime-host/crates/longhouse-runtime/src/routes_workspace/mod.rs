@@ -6,7 +6,6 @@
 //! Mounted via `routes_workspace::router()` (or individual `pub async fn` handlers).
 
 mod detail;
-pub(crate) use detail::read_session_projection;
 mod import;
 mod launch_defaults;
 mod machines;
@@ -14,7 +13,6 @@ mod machines;
 pub(crate) use machines::build_machine_directory_entry;
 pub(crate) use machines::fetch_machines_directory_body;
 pub(crate) mod projection;
-mod prepared_page;
 mod render_cache;
 mod timeline;
 mod transcript;
@@ -36,11 +34,11 @@ pub use detail::{
     timeline_patch_session_config_handler, timeline_patch_session_preferences_handler,
     timeline_post_session_resume_intent_handler, timeline_session_detail_handler,
     timeline_session_event_bodies_handler, timeline_session_events_handler,
-    timeline_session_export_handler, timeline_session_mobile_tail_handler,
-    timeline_session_preview_handler, timeline_session_projection_handler,
+    timeline_session_export_handler,
+    timeline_session_preview_handler,
     timeline_session_subagents_handler, timeline_session_thread_handler,
     timeline_session_workspace_handler, AgentTailQuery, ArchiveBundleQuery, EventsQuery,
-    ExportQuery, MobileTailQuery, ObjectsManifestQuery, PreviewQuery, ProjectionQuery,
+    ExportQuery, ObjectsManifestQuery, PreviewQuery, ProjectionQuery,
     SubagentsQuery, WorkspaceQuery,
 };
 #[allow(unused_imports)]
@@ -161,10 +159,6 @@ pub fn router() -> Router<AppState> {
             get(timeline_session_workspace_handler),
         )
         .route(
-            "/api/timeline/sessions/{session_id}/projection",
-            get(timeline_session_projection_handler),
-        )
-        .route(
             "/api/timeline/sessions/{session_id}/transcript",
             post(transcript::timeline_session_transcript_handler),
         )
@@ -175,10 +169,6 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/timeline/sessions/{session_id}/event-bodies",
             get(timeline_session_event_bodies_handler),
-        )
-        .route(
-            "/api/timeline/sessions/{session_id}/mobile-tail",
-            get(timeline_session_mobile_tail_handler),
         )
         .route(
             "/api/timeline/sessions/{session_id}/thread",

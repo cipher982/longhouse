@@ -3074,23 +3074,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/timeline/sessions/{session_id}/mobile-tail": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Timeline Session Mobile Tail */
-        get: operations["get_timeline_session_mobile_tail_timeline_sessions__session_id__mobile_tail_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/timeline/sessions/{session_id}/preferences": {
         parameters: {
             query?: never;
@@ -3139,23 +3122,6 @@ export interface paths {
          * @description Read a bounded file on the recorded device, only for the signed-in viewer.
          */
         post: operations["preview_session_file_timeline_sessions__session_id__preview_file_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/sessions/{session_id}/projection": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Timeline Session Projection */
-        get: operations["get_timeline_session_projection_timeline_sessions__session_id__projection_get"];
-        put?: never;
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -7994,28 +7960,6 @@ export interface components {
              */
             message: string;
         };
-        /**
-         * SessionMobileTailResponse
-         * @description Small bootstrap payload for mobile session reads.
-         */
-        SessionMobileTailResponse: {
-            /**
-             * Page Anchor
-             * @description The anchor this page was read with: tail, or start for a delta after the request cursor
-             */
-            page_anchor?: string | null;
-            /** @description Tail page of the stitched lineage projection */
-            projection: components["schemas"]["SessionProjectionResponse"];
-            /** @description Focused session metadata */
-            session: components["schemas"]["SessionResponse"];
-            /**
-             * Snapshot Event Id
-             * @description Durable event id anchoring older-page fetches: legacy integer or storage-v2 string
-             */
-            snapshot_event_id?: number | string | null;
-            /** @description Durable viewport freshness revision */
-            workspace_revision: components["schemas"]["SessionWorkspaceRevisionResponse"];
-        };
         /** SessionPauseQuestionOptionResponse */
         SessionPauseQuestionOptionResponse: {
             /**
@@ -8387,10 +8331,6 @@ export interface components {
             has_more: boolean;
             /** Head Session Id */
             head_session_id: string;
-            /** @description With `inputs=rows`: the catalog commit the input rows were read at */
-            inputs_seq?: number | null;
-            /** @description With `inputs=rows`: fingerprint of the receipts the input rows came from */
-            inputs_sig?: string | null;
             /** Items */
             items: components["schemas"]["SessionProjectionItemResponse"][];
             /**
@@ -17001,52 +16941,6 @@ export interface operations {
             };
         };
     };
-    get_timeline_session_mobile_tail_timeline_sessions__session_id__mobile_tail_get: {
-        parameters: {
-            query?: {
-                /** @description Branch projection mode: head|all */
-                branch_mode?: string;
-                /** @description Max projected tail items */
-                limit?: number;
-                /** @description Items before the latest tail window */
-                offset?: number;
-                /** @description Previous snapshot marker for older-page drift detection */
-                snapshot_event_id?: string | null;
-                /** @description Exclusive storage-v2 cursor: older events with anchor=tail, newer events (a delta) with anchor=start */
-                cursor?: string | null;
-                /** @description Page anchor: tail (the latest window, or older with cursor) or start (a delta after cursor) */
-                anchor?: string;
-                /** @description full sends every tool body; lite sends each as its collapsed preview (fetch full bodies from /event-bodies) */
-                detail?: string;
-            };
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionMobileTailResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     patch_timeline_session_preferences_timeline_sessions__session_id__preferences_patch: {
         parameters: {
             query?: never;
@@ -17234,52 +17128,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
-                };
-            };
-        };
-    };
-    get_timeline_session_projection_timeline_sessions__session_id__projection_get: {
-        parameters: {
-            query?: {
-                /** @description Thread lane to project; defaults to the primary session thread */
-                thread_id?: string | null;
-                /** @description Branch projection mode: head|all */
-                branch_mode?: string;
-                /** @description Page anchor: start|tail */
-                anchor?: string;
-                /** @description Max projected items */
-                limit?: number;
-                /** @description Offset within the stitched projection */
-                offset?: number;
-                /** @description Exclusive storage-v2 cursor: older events with anchor=tail, newer events (a delta) with anchor=start */
-                cursor?: string | null;
-                /** @description full sends every tool body; lite sends each as its collapsed preview (fetch full bodies from /event-bodies) */
-                detail?: string;
-            };
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -17503,12 +17351,8 @@ export interface operations {
                 stream_epoch?: string | null;
                 /** @description Comma-separated preview kinds the client can render beyond reply, tool and subagent. `thinking` sends reasoning text on transcript_preview frames; without it a thinking preview is never sent to this connection. */
                 preview_kinds?: string | null;
-                /** @description When true, an ingest wake is marked `projection_delta: follows` and the newest head rows (lite detail) arrive in a following `projection_delta` frame, so the client need not read them back over HTTP. */
-                projection_delta?: boolean;
                 /** @description When true, non-preview wakes are marked `state_delta: follows` and the updated session header/state arrives in a following `state_delta` frame, avoiding an HTTP workspace refetch on runtime updates. */
                 include_state?: boolean;
-                /** @description When true, an ingest wake whose commit only appended rows carries them as `rows` (lite detail, with `base_revision`, the revision they follow, and `tool_states` for held calls they finish); any other ingest wake says why in `rows_skipped`. Such a wake sends no `projection_delta`. */
-                wake_rows?: boolean;
             };
             header?: never;
             path: {

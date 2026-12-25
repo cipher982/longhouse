@@ -1312,16 +1312,10 @@ async fn a_delivered_send_keeps_its_origin_and_photo_past_the_recent_window() {
                 .await
                 .unwrap();
             assert_eq!(response.status(), 200);
-            let timing = response
-                .headers()
-                .get("server-timing")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or_default()
-                .to_string();
             let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
                 .await
                 .unwrap();
-            (serde_json::from_slice::<Value>(&body).unwrap(), timing)
+            serde_json::from_slice::<Value>(&body).unwrap()
         }
     };
     // `/projection` answers with the projection itself; the others wrap it.
@@ -1335,8 +1329,7 @@ async fn a_delivered_send_keeps_its_origin_and_photo_past_the_recent_window() {
             .unwrap()
     };
 
-    // A full page is never prepared ahead, so reading it first caches nothing.
-    let (full, _) = get(format!("/api/timeline/sessions/{id}/projection?limit=10")).await;
+    let full = get(format!("/api/agents/sessions/{id}/projection?limit=10")).await;
     let row = user_row(&full);
     assert!(row["input_origin"].is_null(), "{row}");
     let event_id = row["id"].as_str().unwrap().to_string();
@@ -1365,26 +1358,11 @@ async fn a_delivered_send_keeps_its_origin_and_photo_past_the_recent_window() {
     )
     .unwrap();
 
-    for (uri, cached) in [
-        (
-            format!("/api/timeline/sessions/{id}/workspace?limit=10"),
-            false,
-        ),
-        (
-            format!("/api/timeline/sessions/{id}/projection?limit=10"),
-            false,
-        ),
-        (
-            format!("/api/timeline/sessions/{id}/mobile-tail?limit=10&detail=lite"),
-            false,
-        ),
-        (
-            format!("/api/timeline/sessions/{id}/mobile-tail?limit=10&detail=lite"),
-            true,
-        ),
+    for uri in [
+        format!("/api/timeline/sessions/{id}/workspace?limit=10"),
+        format!("/api/agents/sessions/{id}/projection?limit=10"),
     ] {
-        let (page, timing) = get(uri.clone()).await;
-        assert_eq!(timing.contains("desc=hit"), cached, "{uri}: {timing}");
+        let page = get(uri.clone()).await;
         let origin = user_row(&page)["input_origin"].clone();
         assert_eq!(origin["authored_via"], "longhouse", "{uri}: {page}");
         assert_eq!(origin["client_request_id"], "phone-send-1", "{uri}");
@@ -1396,101 +1374,6 @@ async fn a_delivered_send_keeps_its_origin_and_photo_past_the_recent_window() {
         );
     }
     tenant.shutdown();
-}
-
-#[tokio::test]
-async fn mobile_tail_pages_back_by_default_and_forward_only_on_request() {
-    use axum::body::Body;
-    use axum::http::Request;
-    use tower::ServiceExt;
-
-    let tmp = TempDir::new("mobile-tail");
-    let host = Arc::new(HostContext::from_env().unwrap());
-    let tenant = open_test_tenant(host, &tmp.path, "tenant-mobile");
-    let state = tenant.app_state();
-    let id = Uuid::new_v4();
-    seed_storage_v2_session_with_render(&state, id, "question", "answer").await;
-    let app = crate::build_router(state.clone(), false);
-    let page = |params: String, cached: bool| {
-        let app = app.clone();
-        async move {
-            let uri =
-                format!("/api/timeline/sessions/{id}/mobile-tail?limit=1&detail=lite{params}");
-            let response = app
-                .oneshot(Request::get(uri).body(Body::empty()).unwrap())
-                .await
-                .unwrap();
-            assert_eq!(response.status(), 200);
-            let timing = response.headers()["server-timing"].to_str().unwrap();
-            assert_eq!(timing.contains("desc=hit"), cached, "{timing}");
-            let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
-                .await
-                .unwrap();
-            serde_json::from_slice::<Value>(&body).unwrap()
-        }
-    };
-
-    let latest = page(String::new(), false).await;
-    let projection = &latest["projection"];
-    assert_eq!(&page(String::new(), true).await["projection"], projection);
-    assert_eq!(projection["items"][0]["event"]["content_text"], "answer");
-    assert_eq!(projection["has_more"], true);
-    let cursor = projection["next_cursor"].as_str().unwrap();
-    let older = page(format!("&cursor={cursor}"), false).await;
-    assert_eq!(older["page_anchor"], "tail");
-    let first = &older["projection"]["items"][0]["event"];
-    assert_eq!(first["content_text"], "question");
-    assert_eq!(older["projection"]["has_more"], false);
-    let cursor = first["cursor"].as_str().unwrap();
-    let newer = page(format!("&cursor={cursor}&anchor=start"), false).await;
-    assert_eq!(newer["page_anchor"], "start");
-    assert_eq!(newer["projection"]["items"], projection["items"]);
-    assert_eq!(projection["total"], 2);
-    assert_eq!(projection["page_offset"], 1);
-    // A revision change makes every prepared page for the old revision unusable.
-    let db = rusqlite::Connection::open(tmp.path.join("tenant-mobile/live.db")).unwrap();
-    db.execute(
-        "UPDATE sessions SET transcript_revision = transcript_revision + 1 WHERE session_id = ?",
-        [id.to_string()],
-    )
-    .unwrap();
-    let changed = page(String::new(), false).await;
-    assert_ne!(
-        changed["projection"]["transcript_revision"],
-        projection["transcript_revision"]
-    );
-    // A media reference can appear or retire without a transcript revision.
-    // Both the page with the attachment and the latest page stay cacheable.
-    let inserted = db
-        .execute(
-            "INSERT INTO session_media_refs
-         (session_id, media_hash, envelope_id, ref_key, commit_seq, created_at)
-         SELECT session_id, ?1, envelope_id, 'inline_data_url:0:0:0', 1, CURRENT_TIMESTAMP
-         FROM raw_objects WHERE session_id = ?2 LIMIT 1",
-            [&"a".repeat(64), &id.to_string()],
-        )
-        .unwrap();
-    assert_eq!(inserted, 1);
-    let prior = format!("&cursor={}", projection["next_cursor"].as_str().unwrap());
-    let with_media = page(prior.clone(), false).await;
-    assert_eq!(
-        with_media["projection"]["items"][0]["event"]["media_refs"][0]["media_state"],
-        "missing"
-    );
-    assert_eq!(
-        page(prior.clone(), true).await["projection"],
-        with_media["projection"]
-    );
-    page(String::new(), false).await;
-    page(String::new(), true).await;
-    db.execute(
-        "UPDATE session_media_refs SET state = 'retired' WHERE session_id = ?",
-        [id.to_string()],
-    )
-    .unwrap();
-    let without_media = page(prior, false).await;
-    assert!(without_media["projection"]["items"][0]["event"]["media_refs"].is_null());
-    state.lifecycle.cancel.cancel();
 }
 
 #[tokio::test]
@@ -2613,9 +2496,9 @@ async fn an_input_row_stands_where_the_server_accepted_it() {
         let app = app.clone();
         async move {
             let uri = if params.contains("anchor=") {
-                format!("/api/timeline/sessions/{id}/projection?inputs=rows{params}")
+                format!("/api/agents/sessions/{id}/projection?inputs=rows{params}")
             } else {
-                format!("/api/timeline/sessions/{id}/projection?anchor=tail{params}")
+                format!("/api/agents/sessions/{id}/projection?anchor=tail{params}")
             };
             let response = app
                 .oneshot(Request::get(uri).body(Body::empty()).unwrap())
@@ -2685,34 +2568,6 @@ async fn an_input_row_stands_where_the_server_accepted_it() {
     );
     let lite = read("&limit=50&inputs=rows&detail=lite".into()).await;
     assert_eq!(order(&lite), rows);
-
-    // The iPhone reads the same page through mobile-tail.
-    let mobile = |params: &str| {
-        let app = app.clone();
-        let uri = format!("/api/timeline/sessions/{id}/mobile-tail?limit=50&detail=lite{params}");
-        async move {
-            let response = app
-                .oneshot(Request::get(uri).body(Body::empty()).unwrap())
-                .await
-                .unwrap();
-            assert_eq!(response.status(), 200);
-            let body = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
-                .await
-                .unwrap();
-            serde_json::from_slice::<Value>(&body).unwrap()["projection"].clone()
-        }
-    };
-    let mobile_rows = mobile("&inputs=rows").await;
-    assert_eq!(order(&mobile_rows), rows);
-    assert!(mobile_rows["inputs_seq"].as_i64().is_some(), "{mobile_rows}");
-    assert_eq!(mobile_rows["inputs_sig"], with_inputs["inputs_sig"]);
-    let mobile_plain = mobile("").await;
-    assert!(
-        !order(&mobile_plain).iter().any(|row| row.starts_with("input:")),
-        "{:?}",
-        order(&mobile_plain)
-    );
-    assert!(mobile_plain.get("inputs_sig").is_none());
 
     // The transcript read serves the same rows, and then only what changed.
     let transcript = |ask: Value| {
@@ -2884,7 +2739,7 @@ async fn an_input_among_rows_committed_out_of_order_stands_on_one_page() {
     let read = |params: String| {
         let app = app.clone();
         async move {
-            let uri = format!("/api/timeline/sessions/{id}/projection?anchor=tail&inputs=rows{params}");
+            let uri = format!("/api/agents/sessions/{id}/projection?anchor=tail&inputs=rows{params}");
             let response = app
                 .oneshot(Request::get(uri).body(Body::empty()).unwrap())
                 .await
@@ -3111,7 +2966,7 @@ async fn a_body_is_found_among_many_rows_of_one_instant() {
             serde_json::from_slice::<Value>(&body).unwrap()
         }
     };
-    let page = get(format!("/api/timeline/sessions/{id}/projection?anchor=tail&limit=100")).await;
+    let page = get(format!("/api/agents/sessions/{id}/projection?anchor=tail&limit=100")).await;
     for item in page["items"].as_array().unwrap() {
         let cursor = item["event"]["cursor"].as_str().unwrap();
         let bodies = get(format!("/api/timeline/sessions/{id}/event-bodies?cursor={cursor}")).await;

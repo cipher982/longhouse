@@ -114,10 +114,8 @@ function send(
         trace: row.trace,
         server_fanout_at_ms: row.serverFanoutAtMs,
         frame_server_now_ms: row.frameServerNowMs,
-        wake_to_delta_ms: null,
         wake_to_rows_ms: hop(committedAt - row.wakeAt),
         commit_to_paint_ms: hop(paintedAt - committedAt),
-        via: "http",
       };
     }),
   });

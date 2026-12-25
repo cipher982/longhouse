@@ -740,18 +740,8 @@ struct TranscriptPaintSampleReq {
     #[allow(dead_code)]
     #[serde(default)]
     frame_server_now_ms: Option<i64>,
-    #[serde(default)]
-    wake_to_delta_ms: Option<f64>,
     wake_to_rows_ms: f64,
     commit_to_paint_ms: f64,
-    #[serde(default = "default_via_http")]
-    via: String,
-    #[serde(default)]
-    reason: Option<String>,
-}
-
-fn default_via_http() -> String {
-    "http".to_string()
 }
 
 #[derive(Debug, Deserialize)]
@@ -781,30 +771,14 @@ pub(super) async fn transcript_latency_handler(
         );
     }
     for s in &batch.samples {
-        if !matches!(s.via.as_str(), "wake" | "delta" | "http")
-            || !(0.0..=600_000.0).contains(&s.wake_to_rows_ms)
+        if !(0.0..=600_000.0).contains(&s.wake_to_rows_ms)
             || !(0.0..=600_000.0).contains(&s.commit_to_paint_ms)
-            || s.wake_to_delta_ms
-                .is_some_and(|v| !(0.0..=600_000.0).contains(&v))
             || s.session_id.as_deref().is_some_and(|v| v.len() > 128)
         {
             return json_err(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "Invalid transcript latency sample",
             );
-        }
-        if let Some(ref reason) = s.reason {
-            if reason.is_empty()
-                || reason.len() > 64
-                || !reason
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || matches!(b, b'_' | b':' | b'.'))
-            {
-                return json_err(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "Invalid transcript latency reason",
-                );
-            }
         }
     }
 
@@ -831,10 +805,8 @@ pub(super) async fn transcript_latency_handler(
             .note_paint(crate::transcript_latency::PaintSample {
                 trace: (!s.trace.is_empty()).then_some(&s.trace),
                 browser_rtt_ms: batch.rtt_ms,
-                wake_to_delta_ms: s.wake_to_delta_ms,
                 wake_to_rows_ms: s.wake_to_rows_ms,
                 commit_to_paint_ms: s.commit_to_paint_ms,
-                via: &s.via,
             });
     }
 

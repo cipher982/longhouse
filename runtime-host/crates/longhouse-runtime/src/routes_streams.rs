@@ -89,15 +89,6 @@ const WS_HEARTBEAT_SECS: u64 = 30;
 const WS_PONG_TIMEOUT_SECS: u64 = 65;
 const WS_SEND_TIMEOUT_SECS: u64 = 2;
 const SSE_CHANNEL_CAPACITY: usize = 64;
-/// A workspace stream pushes a projection delta only when its read beats this
-/// budget; a slower read leaves the client on its normal revision wake. Tests
-/// share the machine with hundreds of others, so there it admits a slow read.
-const WORKSPACE_DELTA_BUDGET: Duration = if cfg!(test) {
-    Duration::from_secs(2)
-} else {
-    Duration::from_millis(100)
-};
-
 const CLOSE_PROTOCOL_ERROR: u16 = 1002;
 const CLOSE_SERVICE_RESTART: u16 = 1012;
 const CLOSE_TRY_AGAIN_LATER: u16 = 1013;
@@ -1583,115 +1574,7 @@ pub struct WorkspaceStreamQuery {
     pub stream_epoch: Option<String>,
     #[allow(dead_code)]
     pub preview_kinds: Option<String>,
-    pub projection_delta: Option<bool>,
     pub include_state: Option<bool>,
-    /// Accepted for clients that still ask (web sends `wake_rows=true`), but
-    /// the host does not put rows on the wake: it pushes `projection_delta`
-    /// when `projection_delta=true`, otherwise the client reads.
-    #[allow(dead_code)]
-    pub wake_rows: Option<bool>,
-    /// `rows`: deltas carry Longhouse inputs as transcript rows, and a
-    /// receipt or turn change pushes one (`input_rows`).
-    pub inputs: Option<String>,
-}
-
-// Use the same owner-scoped, hydrated lite page as the HTTP reader. Send a
-// short overlapping suffix. The browser verifies the anchor against its own
-// cache and falls back to HTTP for gaps and older running tools.
-async fn workspace_delta(
-    state: &AppState,
-    owner_id: i64,
-    session_id: &str,
-    revision: i64,
-    seq: i64,
-    input_rows: bool,
-    inputs_moved: bool,
-) -> Option<String> {
-    use crate::routes_workspace::{read_session_projection, ProjectionQuery};
-    let query = ProjectionQuery {
-        limit: Some(21), // anchor plus the web reader’s 20-event overlap
-        offset: None,
-        branch_mode: Some("head".into()),
-        anchor: Some("tail".into()),
-        cursor: None,
-        detail: Some("lite".into()),
-        inputs: input_rows.then(|| "rows".to_string()),
-    };
-    let page = read_session_projection(state.clone(), owner_id, session_id.to_owned(), query, true)
-        .await
-        .ok()?;
-    // An input outside the tail that changed in this burst would go stale
-    // under a delta that carries only the tail: let the client read. Only a
-    // receipt, turn or runtime write changes one there; the transcript row
-    // that takes an input's place is in the delta, and the client drops the
-    // input it echoes wherever it holds it.
-    if inputs_moved && page["changing_inputs_off_page"].as_u64().unwrap_or(0) > 0 {
-        return None;
-    }
-    let delta = delta_from_tail(page, session_id, revision, inputs_moved)?;
-    // `inputs_moved` tells the client whether this push may pass an input it
-    // holds above the anchor that may still move (only a moved one cannot).
-    let body = json!({
-        "session_id": session_id,
-        "pubsub_seq": seq,
-        "server_now_ms": now_ms(),
-        "inputs_moved": inputs_moved,
-        "delta": delta,
-    })
-    .to_string();
-    (body.len() <= 64 * 1024).then_some(body)
-}
-
-/// A cheap fingerprint of a session's recent receipts (`GET /inputs`), which
-/// every input row is drawn from.
-async fn receipts_signature(state: &AppState, session_id: &str, owner_id: i64) -> Option<String> {
-    let (rows, _) =
-        crate::routes_session_chat::list_recent_input_summaries_at(state, session_id, owner_id)
-            .await
-            .ok()?;
-    Some(crate::routes_session_chat::receipts_signature(&rows))
-}
-
-fn delta_from_tail(
-    mut page: Value,
-    session_id: &str,
-    revision: i64,
-    inputs_moved: bool,
-) -> Option<Value> {
-    if page["head_session_id"].as_str()? != session_id
-        || page["transcript_revision"].as_i64()? != revision
-        || page["generation_id"].as_str()?.is_empty()
-    {
-        return None;
-    }
-    let items = page["items"].as_array_mut()?;
-    let at = items.iter().position(|item| {
-        item.pointer("/event/cursor")
-            .and_then(Value::as_str)
-            .is_some_and(|c| !c.is_empty())
-    })?;
-    // An input row before the anchor is not in the delta; the client keeps
-    // what it holds there, so one that moved in this burst needs a read.
-    if inputs_moved
-        && items[..at].iter().any(|item| {
-            item["kind"] == "input"
-                && longhouse_catalog_core::transcript::input_may_move(&item["input"])
-        })
-    {
-        return None;
-    }
-    let anchor = items[at]["event"]["cursor"].take();
-    items.drain(..=at);
-    if items.is_empty() {
-        return None;
-    }
-    // The tail's pagination metadata points backwards. This suffix ends at
-    // the newest row and has no further page in the forward direction.
-    page["anchor_cursor"] = anchor;
-    page["has_more"] = json!(false);
-    page["next_cursor"] = Value::Null;
-    page["page_offset"] = json!(0);
-    Some(page)
 }
 
 fn workspace_event_matches(ev: &CatalogChangeEvent, owner_id: i64, session_id: &str) -> bool {
@@ -1708,15 +1591,6 @@ fn workspace_event_matches(ev: &CatalogChangeEvent, owner_id: i64, session_id: &
                 | CatalogEventKind::MachineUpdated
         ),
     }
-}
-
-/// A receipt or turn write, or a runtime apply (it settles turns and writes
-/// wakes), can add or move an input row without a new transcript revision.
-fn moves_input_rows(kind: CatalogEventKind) -> bool {
-    matches!(
-        kind,
-        CatalogEventKind::ConsoleTurnUpdated | CatalogEventKind::RuntimeStateUpdated
-    )
 }
 
 fn change_kind_for_catalog_event(kind: CatalogEventKind) -> &'static str {
@@ -1843,11 +1717,6 @@ fn build_workspace_sse_stream(
             .as_ref()
             .and_then(crate::live_preview::preview_signature);
         let mut last_commit_seq = initial_snap.commit_seq;
-        // The commit of the newest envelope trace this stream sent
-        // (`transcript_latency`).
-        // The receipts behind the input rows this stream last read: a receipt
-        // or runtime write that changed none of them needs no read or push.
-        let mut last_receipts_sig: Option<String> = None;
         let mut transcript_revision = initial_snap.transcript_revision;
         let (mut last_state_sig, initial_delta) =
             project_owned_session_state_delta_with_sig(&initial_snap);
@@ -1860,11 +1729,10 @@ fn build_workspace_sse_stream(
         drop(initial_delta);
         let mut pubsub_seq: i64 = last_event_id.unwrap_or(0);
 
-        // 1. Emit `connected` + `host_lifecycle`. A stream serving input rows
-        // says which receipts it starts from (`inputs_sig`, as reads stamp
-        // it): a change between the client's read and this attach reaches no
-        // event, so a client holding another fingerprint reads again.
-        let mut connected = json!({
+        // 1. Emit `connected` + `host_lifecycle`. A client asks for the transcript
+        // on `connected`: a change between its read and this attach reaches
+        // no event.
+        let connected = json!({
             "session_id": session_id,
             "stream_epoch": stream_epoch,
             "server_now_ms": now_ms(),
@@ -1872,11 +1740,6 @@ fn build_workspace_sse_stream(
             "admission": state.admission.admission_str(),
             "transcript_revision": transcript_revision,
         });
-        if query.inputs.as_deref() == Some("rows") {
-            if let Some(sig) = receipts_signature(&state, &session_id, owner_id).await {
-                connected["inputs_sig"] = json!(sig);
-            }
-        }
         let connected = Event::default().event("connected").data(connected.to_string());
         if tx.send(Ok(connected)).await.is_err() {
             return;
@@ -1945,8 +1808,6 @@ fn build_workspace_sse_stream(
             }
 
             let mut matched_kind: Option<&'static str> = None;
-            // Any matched event in the burst that can move an input row.
-            let mut inputs_moved = false;
             let mut explicit_session_match = false;
             let mut lagged_missed: Option<u64> = None;
             let mut from_fallback = false;
@@ -2053,7 +1914,6 @@ fn build_workspace_sse_stream(
                             {
                                 woke_seq = woke_seq.max(ev.commit_seq);
                                 matched_kind = Some(change_kind_for_catalog_event(ev.kind));
-                                inputs_moved |= moves_input_rows(ev.kind);
                                 if ev.session_id.as_deref() == Some(session_id.as_str()) {
                                     explicit_session_match = true;
                                 }
@@ -2067,7 +1927,6 @@ fn build_workspace_sse_stream(
                                     && e.commit_seq > last_commit_seq
                                 {
                                     woke_seq = woke_seq.max(e.commit_seq);
-                                    inputs_moved |= moves_input_rows(e.kind);
                                     if e.session_id.as_deref() == Some(session_id.as_str()) {
                                         explicit_session_match = true;
                                     }
@@ -2128,7 +1987,6 @@ fn build_workspace_sse_stream(
                     }
                     last_state_sig = next_state_sig;
                     last_preview_sig = next_preview_sig;
-                    let advanced = snap.transcript_revision > transcript_revision;
                     transcript_revision = snap.transcript_revision;
                     pubsub_seq += 1;
 
@@ -2153,59 +2011,6 @@ fn build_workspace_sse_stream(
                         }
                     }
 
-                    // Advertise a follow-up only once it is ready. Keep the
-                    // normal revision wake on slow, missing or oversized reads.
-                    // With input rows, a change that moves an input row
-                    // without a new transcript revision pushes the tail too.
-                    let input_rows = query.inputs.as_deref() == Some("rows");
-                    let ingest_push = advanced && matched_kind == Some("ingest");
-                    // One budget for the receipts check and the delta read,
-                    // so neither holds the frame past it.
-                    let push_deadline = tokio::time::Instant::now() + WORKSPACE_DELTA_BUDGET;
-                    let mut inputs_unchanged = false;
-                    let mut receipts_sig = None;
-                    if query.projection_delta == Some(true)
-                        && !is_lag_resync
-                        && input_rows
-                        && inputs_moved
-                        && !ingest_push
-                    {
-                        receipts_sig = tokio::time::timeout_at(
-                            push_deadline,
-                            receipts_signature(&state, &session_id, owner_id),
-                        )
-                        .await
-                        .ok()
-                        .flatten();
-                        inputs_unchanged =
-                            receipts_sig.is_some() && receipts_sig == last_receipts_sig;
-                    }
-                    let push_delta = query.projection_delta == Some(true)
-                        && !is_lag_resync
-                        && (ingest_push || (input_rows && inputs_moved && !inputs_unchanged));
-                    let pushed = match transcript_revision {
-                        Some(rev) if push_delta => tokio::time::timeout_at(
-                            push_deadline,
-                            workspace_delta(
-                                &state,
-                                owner_id,
-                                &session_id,
-                                rev,
-                                pubsub_seq,
-                                input_rows,
-                                inputs_moved,
-                            ),
-                        )
-                        .await
-                        .unwrap_or(None),
-                        _ => None,
-                    };
-                    // The client holds these receipts only once a delta
-                    // carried them; until then it reads, and "unchanged"
-                    // would leave a failed read stale.
-                    if pushed.is_some() && receipts_sig.is_some() {
-                        last_receipts_sig = receipts_sig;
-                    }
                     let fanout_ms = now_ms();
                     let change_kind = if preview_changed && matched_kind.is_none() {
                         "transcript_preview"
@@ -2234,19 +2039,6 @@ fn build_workspace_sse_stream(
                     if let Some(rev) = transcript_revision {
                         payload["transcript_revision"] = json!(rev);
                     }
-                    if pushed.is_some() {
-                        payload["projection_delta"] = json!("follows");
-                    } else if inputs_unchanged {
-                        // Nothing to read: no input row moved.
-                        payload["input_rows"] = json!("unchanged");
-                    }
-                    // The burst held a receipt, turn or runtime change, which
-                    // can move an input row whatever kind the frame names (a
-                    // turn ending beside an ingest is named "ingest"). A
-                    // client holding inputs above the pushed tail reads them.
-                    if inputs_moved {
-                        payload["inputs_moved"] = json!(true);
-                    }
                     if change_kind == "ingest" {
                         payload["trace"] = state.utility.transcript_latency.frame_trace(
                             &session_id,
@@ -2267,12 +2059,6 @@ fn build_workspace_sse_stream(
                             .record_stream_push("workspace", &session_id, at.elapsed());
                     }
 
-                    if let Some(body) = pushed {
-                        let frame = Event::default().event("projection_delta").data(body);
-                        if tx.send(Ok(frame)).await.is_err() {
-                            return;
-                        }
-                    }
                     if include_state {
                         let delta_ev = Event::default().event("state_delta").data(
                             json!({
@@ -3610,45 +3396,6 @@ mod tests {
     use crate::normalizer_pool::NormalizerPoolConfig;
     use crate::routes_health::BuildInfo;
 
-    #[test]
-    fn projection_delta_requires_a_matching_revision_and_overlapping_event() {
-        let page = crate::transcript_render::lite_projection(&json!({
-            "generation_id": "g", "head_session_id": "s", "transcript_revision": 8,
-            "has_more": true, "next_cursor": "older", "page_offset": 10,
-            "items": [
-                {"kind": "event", "event": {"id": 10, "cursor": "c10"}},
-                {"kind": "event", "event": {"id": 11, "cursor": "c11", "content_text": "fresh"}}
-            ]
-        }));
-        assert!(delta_from_tail(page.clone(), "other", 8, false).is_none());
-        assert!(delta_from_tail(page.clone(), "s", 9, false).is_none());
-        let delta = delta_from_tail(page, "s", 8, false).unwrap();
-        assert_eq!(delta["anchor_cursor"], "c10");
-        assert_eq!(delta["items"].as_array().unwrap().len(), 1);
-        assert_eq!(delta["items"][0]["event"]["content_text"], "fresh");
-        assert_eq!(delta["has_more"], false);
-        assert!(delta["next_cursor"].is_null());
-        assert!(delta_from_tail(delta, "s", 8, false).is_none());
-    }
-
-    #[test]
-    fn a_moving_input_above_the_anchor_blocks_only_a_delta_that_moved_inputs() {
-        let page = json!({
-            "generation_id": "g", "head_session_id": "s", "transcript_revision": 8,
-            "items": [
-                {"kind": "input", "placement": "anchored",
-                 "input": {"origin": "user", "status": "delivered",
-                           "turn": {"state": "active", "started_at": "2026-12-16T21:02:00Z"}}},
-                {"kind": "event", "event": {"id": 10, "cursor": "c10"}},
-                {"kind": "event", "event": {"id": 11, "cursor": "c11"}}
-            ]
-        });
-        assert!(delta_from_tail(page.clone(), "s", 8, true).is_none());
-        let delta = delta_from_tail(page, "s", 8, false).unwrap();
-        assert_eq!(delta["anchor_cursor"], "c10");
-        assert_eq!(delta["items"].as_array().unwrap().len(), 1);
-    }
-
     fn test_host() -> Arc<HostContext> {
         Arc::new(
             HostContext::new(HostContextConfig {
@@ -4780,7 +4527,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn workspace_sse_pushes_rendered_rows_after_ingest() {
+    async fn workspace_sse_announces_an_ingest_with_its_trace() {
         let tmp = std::env::temp_dir().join(format!("longhouse-stream-delta-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&tmp).unwrap();
         let (_tenant, state, db_path) = make_tenant(
@@ -4816,7 +4563,6 @@ mod tests {
             known_workspace_fingerprint: project_owned_session_state_delta(&before)
                 ["workspace_revision"]["fingerprint"].as_str().map(str::to_owned),
             skip_initial: Some(true),
-            projection_delta: Some(true),
             ..Default::default()
         };
         let mut stream = Box::pin(build_workspace_sse_stream(
@@ -4852,7 +4598,7 @@ mod tests {
             device_id: None,
         });
         let mut frames = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..3 {
             let frame = tokio::time::timeout(Duration::from_secs(2), stream.next())
                 .await
                 .unwrap()
@@ -4862,164 +4608,12 @@ mod tests {
         }
         state.lifecycle.cancel.cancel();
         let _ = std::fs::remove_dir_all(&tmp);
-        assert!(frames[2].contains("follows"), "{frames:?}");
+        assert!(frames[2].contains("ingest"), "{frames:?}");
         // The wake frame carries the envelope's trace for the browser to echo.
         assert!(
             frames[2].contains("trace") && frames[2].contains("37.0"),
             "{frames:?}"
         );
-        // A transcript write alone moves no input row.
-        assert!(!frames[2].contains("inputs_moved"), "{frames:?}");
-        assert!(
-            frames[3].contains("projection_delta")
-                && frames[3].contains("anchor_cursor")
-                && frames[3].contains("fresh answer")
-                && frames[3].contains(r#"inputs_moved\":false"#),
-            "{frames:?}"
-        );
-    }
-
-    /// A receipt change moves an input row with no new transcript revision: a
-    /// stream that asked for input rows gets the tail pushed anyway.
-    #[tokio::test]
-    async fn workspace_sse_pushes_input_rows_on_a_receipt_change() {
-        let tmp = std::env::temp_dir().join(format!("longhouse-stream-inputs-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&tmp).unwrap();
-        let (_tenant, state, db_path) = make_tenant(
-            &tmp,
-            "default",
-            AuthConfig {
-                auth_disabled: true,
-                jwt_secret: None,
-                default_owner_id: 1,
-                control_plane_auth: false,
-            },
-            None,
-        );
-        let id = Uuid::new_v4();
-        let sid = id.to_string();
-        seed_session(&db_path, 1, &sid, "codex", "test");
-        crate::projectors::tests::seed_storage_v2_session_with_render(
-            &state, id, "question", "answer",
-        )
-        .await;
-        let before = lookup_owned_session(&state, &sid, 1)
-            .await
-            .unwrap()
-            .unwrap();
-        let next_seq = before.commit_seq + 1;
-        let upsert = state
-            .catalog
-            .call(
-                "session.input.receipt.upsert.v2",
-                json!({"receipt": {
-                    "owner_id": 1,
-                    "session_id": sid,
-                    "thread_id": Value::Null,
-                    "provider": "codex",
-                    "device_id": "test-mac",
-                    "client_request_id": "web-unrecorded-steer",
-                    "intent": "steer",
-                    "status": "delivered",
-                    "text": "unrecorded steer",
-                    "archive_session_input_id": Value::Null,
-                    "control_command_id": Value::Null,
-                    "delivery_request_id": Value::Null,
-                    "error": Value::Null,
-                    "expires_at": Value::Null,
-                    "enqueue_archive_projection": false,
-                }}),
-            )
-            .await
-            .unwrap();
-        assert!(upsert.is_object(), "{upsert}");
-        let bus = CatalogEventBus::new(8);
-        let wake = CatalogWakeSource::from_event_stream(bus.subscribe());
-        let guard = state.sse_limiter.try_acquire(1).unwrap();
-        let query = WorkspaceStreamQuery {
-            known_workspace_fingerprint: project_owned_session_state_delta(&before)
-                ["workspace_revision"]["fingerprint"].as_str().map(str::to_owned),
-            skip_initial: Some(true),
-            projection_delta: Some(true),
-            inputs: Some("rows".into()),
-            ..Default::default()
-        };
-        let mut stream = Box::pin(build_workspace_sse_stream(
-            state.clone(),
-            1,
-            before,
-            query,
-            None,
-            wake,
-            state.control_registry.subscribe_connect_events(),
-            state.preview_hub.subscribe(),
-            guard,
-        ));
-        bus.publish(CatalogChangeEvent {
-            commit_seq: next_seq,
-            kind: CatalogEventKind::ConsoleTurnUpdated,
-            owner_id: Some(1),
-            session_id: Some(sid.clone()),
-            device_id: None,
-        });
-        let mut frames = Vec::new();
-        for _ in 0..4 {
-            let frame = tokio::time::timeout(Duration::from_secs(2), stream.next())
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap();
-            frames.push(format!("{frame:?}"));
-        }
-        // A second receipt write that changed no input row: nothing to read.
-        bus.publish(CatalogChangeEvent {
-            commit_seq: next_seq + 1,
-            kind: CatalogEventKind::ConsoleTurnUpdated,
-            owner_id: Some(1),
-            session_id: Some(sid.clone()),
-            device_id: None,
-        });
-        let frame = tokio::time::timeout(Duration::from_secs(2), stream.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        let unchanged = format!("{frame:?}");
-        state.lifecycle.cancel.cancel();
-        let _ = std::fs::remove_dir_all(&tmp);
-        assert!(
-            unchanged.contains("input_rows") && unchanged.contains("unchanged"),
-            "{unchanged}"
-        );
-        assert!(!unchanged.contains("projection_delta"), "{unchanged}");
-        assert!(
-            frames[2].contains("console_turn")
-                && frames[2].contains("follows")
-                && frames[2].contains("inputs_moved"),
-            "{frames:?}"
-        );
-        assert!(
-            frames[3].contains("projection_delta")
-                && frames[3].contains("unrecorded steer")
-                && frames[3].contains("waiting_for_agent")
-                && frames[3].contains("inputs_seq")
-                && frames[3].contains(r#"inputs_moved\":true"#),
-            "{frames:?}"
-        );
-        // The stream says which receipts it attached at, in the fingerprint a
-        // read of the same receipts carries.
-        let sig = |frame: &str| -> Option<String> {
-            let at = frame.find("inputs_sig")? + "inputs_sig".len();
-            let hex: String = frame[at..]
-                .chars()
-                .skip_while(|c| !c.is_ascii_hexdigit())
-                .take_while(char::is_ascii_hexdigit)
-                .collect();
-            (hex.len() == 16).then_some(hex)
-        };
-        assert!(frames[0].contains("connected"), "{frames:?}");
-        assert!(sig(&frames[0]).is_some(), "{frames:?}");
-        assert_eq!(sig(&frames[0]), sig(&frames[3]), "{frames:?}");
     }
 
     #[tokio::test]
@@ -5087,7 +4681,6 @@ mod tests {
         let query = WorkspaceStreamQuery {
             known_workspace_fingerprint: Some(fingerprint),
             skip_initial: Some(true),
-            projection_delta: Some(true),
             include_state: Some(true),
             ..WorkspaceStreamQuery::default()
         };
@@ -5168,8 +4761,6 @@ mod tests {
             .unwrap();
         let changed_str = format!("{changed:?}").replace("\\\"", "\"");
         let delta_str = format!("{delta:?}").replace("\\\"", "\"");
-        // No render objects in this fixture. Don't make the browser wait for a missing delta.
-        assert!(!changed_str.contains("projection_delta"));
         assert!(
             changed_str.contains("\"transcript_revision\":105"),
             "changed_str={changed_str}"

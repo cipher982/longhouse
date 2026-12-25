@@ -5258,7 +5258,6 @@ pub(crate) mod tests {
         for uri in [
             format!("/api/timeline/sessions/{session_id}"),
             format!("/api/timeline/sessions/{session_id}/workspace?limit=50&branch_mode=head"),
-            format!("/api/timeline/sessions/{session_id}/mobile-tail?limit=50&offset=0&branch_mode=head"),
         ] {
             let body = get(uri.clone()).await;
             let detail_receipts = body

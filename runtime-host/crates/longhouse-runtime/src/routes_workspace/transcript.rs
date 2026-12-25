@@ -32,7 +32,6 @@ use crate::transcript_render::{
 use crate::AppState;
 
 use super::detail::{insert_machine_change, with_input_rows};
-use super::prepared_page::{keep_newest, opening_count};
 use super::projection::{
     attach_session_headers, build_session_response_json, build_workspace_revision,
     cursor_run_ended, input_origins_unavailable, input_receipts_unavailable,
@@ -124,6 +123,39 @@ fn answer_rows(items: Vec<Value>, have: &str, presentations: &mut Map<String, Va
     }
     *presentations = used;
     rows
+}
+
+// Keep the normal 50-event window for prose. On a run of collapsed tools
+// walk farther back for roughly a screen and a half of text. WebKit still
+// measures the real height and can ask for another page on a large device.
+fn opening_count(events: &[Value]) -> usize {
+    let mut lines = 0;
+    for (i, event) in events.iter().rev().enumerate() {
+        if matches!(event["role"].as_str(), Some("user" | "assistant"))
+            && event["tool_name"].is_null()
+            && event["interaction_kind"].as_str() != Some("provider_reasoning")
+        {
+            if let Some(text) = event["content_text"].as_str().filter(|t| !t.is_empty()) {
+                lines += 1 + text
+                    .lines()
+                    .map(|line| line.chars().count().div_ceil(42).max(1))
+                    .sum::<usize>();
+            }
+        }
+        if i >= 49 && lines >= 32 {
+            return i + 1;
+        }
+    }
+    events.len()
+}
+
+fn keep_newest(page: &mut RenderPageResult, count: usize) {
+    if page.window.len() <= count {
+        return;
+    }
+    page.window.start = page.window.end - count;
+    page.has_more = true;
+    page.next_cursor = page.events()[0]["cursor"].as_str().map(str::to_owned);
 }
 
 async fn session_transcript(
@@ -400,5 +432,36 @@ mod tests {
         let have = row_hash(&items[0]);
         answer_rows(items, &have, &mut presentations);
         assert_eq!(Value::Object(presentations), json!({"p2": 2}));
+    }
+
+    #[test]
+    fn an_opening_window_grows_through_tools_but_stops_at_enough_text() {
+        let mut events: Vec<_> = (0..200)
+            .map(|n| json!({"cursor":n.to_string(),"role":"assistant","tool_name":"shell"}))
+            .collect();
+        assert_eq!(opening_count(&events), 200);
+        events[195] = json!({"role":"assistant","interaction_kind":"provider_reasoning",
+                            "content_text":"hidden\n".repeat(100),"cursor":"195"});
+        assert_eq!(opening_count(&events), 200);
+        events[118] =
+            json!({"role":"user","content_text":"long conversation\n".repeat(40),"cursor":"118"});
+        assert_eq!(opening_count(&events), 82);
+        let mut page = RenderPageResult {
+            session_id: String::new(),
+            generation_id: String::new(),
+            branch_mode: "head".into(),
+            window: 0..events.len(),
+            loaded: events,
+            total: 200,
+            ..Default::default()
+        };
+        keep_newest(&mut page, 82);
+        assert_eq!(page.next_cursor.as_deref(), Some("118"));
+        assert!(page.has_more);
+        assert_eq!(page.events().len(), 82);
+        assert_eq!(
+            opening_count(&vec![json!({"role":"user","content_text":"a"}); 200]),
+            50
+        );
     }
 }

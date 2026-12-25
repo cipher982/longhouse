@@ -2130,25 +2130,6 @@ pub(crate) async fn list_recent_input_summaries_at(
     Ok((rows, commit_seq))
 }
 
-/// A fingerprint of a session's recent receipts as `list_recent_input_summaries_at`
-/// serves them, which every input row is drawn from. Reads stamp it
-/// (`inputs_sig`) and the workspace stream sends it when it attaches, so a
-/// client can tell whether the receipts changed between its read and the
-/// stream's start, a gap no stream event covers.
-///
-/// Every field counts, `turn.is_fresh` included: it turns false with the clock
-/// alone and no frame announces it, but an input row shows it (a turn with no
-/// recent signal from its machine), so a page holding the fresh copy must not
-/// match.
-pub(crate) fn receipts_signature(rows: &[Value]) -> String {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    serde_json::to_string(rows)
-        .unwrap_or_default()
-        .hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
-}
-
 /// Where each Longhouse send among `events` came from, keyed by the transcript
 /// event it became. Read for the user rows on the page, not from the recent
 /// list: that one lets a delivered send go after five minutes, while the row it
