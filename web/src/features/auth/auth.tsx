@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Navigate, useLocation } from 'react-router';
 import { toast } from 'react-hot-toast';
 import { AUTH_REQUEST_TIMEOUT_MS } from '@/shared/auth/authFetch';
+import { closeTranscripts } from '@/shared/transcript/sync';
 import { buildLoginUrl } from '@/shared/auth/loginRedirect';
 import { requestNativeAuth, supportsNativeAuthBridge } from '@/shared/auth/nativeAuthBridge';
 
@@ -282,6 +283,7 @@ function AuthProviderInner({ children }: AuthProviderProps) {
   const queryClient = useQueryClient();
   const clearLocalAuth = useCallback(async () => {
     await queryClient.cancelQueries({ queryKey: CURRENT_USER_QUERY_KEY });
+    closeTranscripts(queryClient);
     queryClient.removeQueries({
       predicate: (query) => query.queryKey[0] !== CURRENT_USER_QUERY_KEY[0],
     });

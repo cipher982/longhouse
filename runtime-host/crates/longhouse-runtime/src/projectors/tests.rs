@@ -3189,6 +3189,15 @@ async fn a_session_of_many_small_objects_is_read_to_both_ends() {
     rebuilt.render_generation = Uuid::new_v4();
     let rebuilt = crate::transcript_render::render_detail_cursor_token(&rebuilt).unwrap();
     assert_eq!(texts(&transcript(json!({"start": rebuilt})).await), expected(ROWS - 1));
+    // Where the rebuild moved the place held, the reader keeps the length of
+    // chat they had, no more than the most they asked for, and what they
+    // asked for beyond it.
+    let have = "other---".repeat(100);
+    for (ask, rows) in [(json!({}), 100), (json!({"limit": 60}), 60), (json!({"extend": 20}), 120)] {
+        let mut body = json!({"start": rebuilt, "have": have});
+        body.as_object_mut().unwrap().extend(ask.as_object().unwrap().clone());
+        assert_eq!(texts(&transcript(body).await), expected(ROWS - rows), "{ask}");
+    }
     for cursor in [last, &rebuilt] {
         let uri = format!("/api/timeline/sessions/{id}/event-bodies?cursor={cursor}");
         let bodies = send(Request::get(uri).body(Body::empty()).unwrap()).await;

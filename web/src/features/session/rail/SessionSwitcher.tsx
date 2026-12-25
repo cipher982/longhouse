@@ -28,7 +28,7 @@ import type {
   TimelineSessionCard,
 } from "@/shared/api/agents";
 import { useAgentSessions } from "@/shared/api/useAgentSessions";
-import { heldTranscript, transcriptQuery } from "@/shared/transcript/sync";
+import { heldTranscript, syncTranscript, transcriptQuery } from "@/shared/transcript/sync";
 import type { TranscriptWindow } from "@/shared/transcript/window";
 import { useDebouncedValue } from "@/shared/hooks/useDebouncedValue";
 import { useEscapeKey } from "@/shared/hooks/useEscapeKey";
@@ -123,7 +123,12 @@ function useSwitcherPreview(sessionId: string) {
   const queryClient = useQueryClient();
   const settledId = useDebouncedValue(sessionId, 250);
   const options = transcriptQuery(queryClient, sessionId);
-  const query = useQuery({ ...options, enabled: settledId === sessionId });
+  const settled = settledId === sessionId;
+  const query = useQuery({ ...options, enabled: settled });
+  // What is held may be from the last time it was open.
+  useEffect(() => {
+    if (settled) syncTranscript(queryClient, sessionId).catch(() => undefined);
+  }, [settled, sessionId, queryClient]);
   const cached = heldTranscript(queryClient, sessionId);
   return { data: query.data ?? cached, loading: !cached && query.data == null };
 }

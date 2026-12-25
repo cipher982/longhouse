@@ -243,13 +243,7 @@ export function useSessionWorkspace(
       return WORKSPACE_FALLBACK_REFRESH_MS;
     },
   });
-  const transcript = useQuery({
-    ...transcriptQuery(queryClient, sessionId, branchMode),
-    // An opening read that failed is asked again; once rows are held, the
-    // follower below asks.
-    refetchInterval: (query) =>
-      documentVisible && query.state.error && query.state.data === undefined ? WORKSPACE_FALLBACK_REFRESH_MS : false,
-  });
+  const transcript = useQuery(transcriptQuery(queryClient, sessionId, branchMode));
   const transcriptWindow = transcript.data;
   const transcriptError = transcriptWindow ? null : transcript.error;
   useReadJourney("read", sessionId, transcript.isFetching, transcriptWindow !== undefined, transcriptError);
@@ -269,8 +263,9 @@ export function useSessionWorkspace(
     if (!sessionId || !documentVisible) return;
     const follower = followTranscript(queryClient, sessionId, branchMode);
     followerRef.current = follower;
-    // Held rows may be old; with none held, the opening read is on its way.
-    if (heldTranscript(queryClient, sessionId, branchMode)) follower.changed();
+    // Held rows may be old. With none held this joins the opening read, and
+    // keeps asking if that one fails.
+    follower.changed();
     return () => {
       follower.stop();
       if (followerRef.current === follower) followerRef.current = null;
@@ -506,7 +501,7 @@ export function useSessionWorkspace(
             }
             base.run();
           }
-          followerRef.current?.changed(retireReplyPreview);
+          followerRef.current?.changed({ revision: data.transcript_revision, shown: retireReplyPreview });
         },
         onStateDelta: (data) => {
           armFreshnessDeadline();
@@ -597,7 +592,9 @@ export function useSessionWorkspace(
   const serverRevision = workspaceData?.transcript_revision ?? null;
   const heldRevision = transcriptWindow?.revision ?? null;
   useEffect(() => {
-    if (serverRevision !== null && heldRevision !== null && serverRevision > heldRevision) followerRef.current?.changed();
+    if (serverRevision !== null && heldRevision !== null && serverRevision > heldRevision) {
+      followerRef.current?.changed({ revision: serverRevision });
+    }
   }, [serverRevision, heldRevision]);
   const rawSession = workspaceData?.session ?? null;
   const session = useMemo(
@@ -920,8 +917,18 @@ export function useSessionWorkspace(
   const windowHeld = transcriptWindow !== undefined;
   useEffect(() => {
     if (highlightEventId == null || hasHighlightEvent || !windowHeld) return;
-    void reachEvent(highlightEventId).catch(() => undefined);
-    // Asked once per link: a row the session does not have stays unlinked.
+    let retry: number | undefined;
+    let left = false;
+    // Answered once per link: a row the session does not have stays unlinked.
+    const reach = (failures: number) =>
+      reachEvent(highlightEventId).catch(() => {
+        if (!left) retry = window.setTimeout(() => void reach(failures + 1), Math.min(1_000 * 2 ** failures, 15_000));
+      });
+    void reach(0);
+    return () => {
+      left = true;
+      window.clearTimeout(retry);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [highlightEventId, windowHeld, reachEvent]);
 

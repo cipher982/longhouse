@@ -149,7 +149,7 @@ describe("transcript persistence", () => {
     release();
     await synced;
 
-    expect(api.fetchSessionTranscript).toHaveBeenLastCalledWith(SESSION, expect.objectContaining({ start: expect.any(String), have: expect.any(String) }));
+    expect(api.fetchSessionTranscript.mock.lastCall?.[1]).toMatchObject({ start: expect.any(String), have: expect.any(String) });
     expect(heldTranscript(client, SESSION)?.saved).toBeUndefined();
     expect(ids(heldTranscript(client, SESSION)).at(-1)).toBe("e101");
     // And the answer is what gets written back.

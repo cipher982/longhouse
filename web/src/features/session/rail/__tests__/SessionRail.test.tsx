@@ -517,6 +517,26 @@ describe("session switcher preview fetching", () => {
     expect(previewed).not.toContain("b");
     expect(previewed).not.toContain("c");
   });
+
+  it("asks again for a session it already holds, which may be from last week", async () => {
+    Object.defineProperty(window.navigator, "connection", { value: { saveData: true }, configurable: true });
+    onTestFinished(() => {
+      delete (window.navigator as { connection?: unknown }).connection;
+    });
+    fetchTranscriptMock.mockResolvedValue(answer(["user", "old ask"]));
+    renderRail("a");
+    await screen.findAllByTestId("session-rail-row");
+    const rest = async () => {
+      fireEvent.keyDown(window, { key: "k", metaKey: true });
+      await act(() => new Promise((resolve) => setTimeout(resolve, 400)));
+    };
+    await rest();
+    expect(await screen.findByText("old ask")).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByLabelText("Filter sessions"), { key: "Escape" });
+    fetchTranscriptMock.mockResolvedValue(answer(["user", "new ask"]));
+    await rest();
+    expect(await screen.findByText("new ask")).toBeInTheDocument();
+  });
 });
 
 describe("session switcher focus", () => {

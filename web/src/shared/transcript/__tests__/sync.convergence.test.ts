@@ -5,7 +5,7 @@ import type { TranscriptAnswer, TranscriptAsk } from "../window";
 
 const fetchSessionTranscript = vi.hoisted(() => vi.fn());
 vi.mock("@/shared/api/agents", () => ({ fetchSessionTranscript }));
-import { followTranscript, heldTranscript, holdTranscript, syncTranscript, transcriptQuery } from "../sync";
+import { closeTranscripts, followTranscript, heldTranscript, holdTranscript, syncTranscript, transcriptQuery } from "../sync";
 
 /**
  * A server with one changing transcript, answering as the Runtime Host does:
@@ -116,7 +116,7 @@ describe("transcript sync", () => {
     for (let n = 0; n < 10; n += 1) {
       server.append();
       const newest = server.hash(server.rows.at(-1)!);
-      follower.changed(() => covered.push(shown(client)!.includes(newest)));
+      follower.changed({ shown: () => covered.push(shown(client)!.includes(newest)) });
       await vi.advanceTimersByTimeAsync(10);
     }
     await vi.advanceTimersByTimeAsync(5_000);
@@ -142,5 +142,90 @@ describe("transcript sync", () => {
     await vi.advanceTimersByTimeAsync(16_000);
     expect(shown(client)).toEqual(server.window(0));
     follower.stop();
+  });
+
+  it("asks again when an answer is from before a revision already reported", async () => {
+    const server = new Server();
+    server.append(3);
+    let revision = 10;
+    const client = new QueryClient();
+    fetchSessionTranscript.mockImplementation(async (_id: string, ask: TranscriptAsk) => ({ ...server.answer(ask), transcript_revision: revision }));
+    const follower = followTranscript(client, "s");
+    follower.changed();
+    await vi.advanceTimersByTimeAsync(1_000);
+    // The turn's last reply is reported, but the read still lands behind it. Nothing else will change.
+    const seen = vi.fn();
+    follower.changed({ revision: 11, shown: seen });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(seen).not.toHaveBeenCalled();
+    server.append();
+    revision = 11;
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(shown(client)).toEqual(server.window(0));
+    expect(seen).toHaveBeenCalledTimes(1);
+    // A revision no read ever reaches is let go of.
+    follower.changed({ revision: 99, shown: seen });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(seen).toHaveBeenCalledTimes(2);
+    const asks = fetchSessionTranscript.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(fetchSessionTranscript).toHaveBeenCalledTimes(asks);
+    follower.stop();
+  });
+
+  it("answers a mounting page's query and follower with one ask", async () => {
+    const server = new Server();
+    server.append(3);
+    fetchSessionTranscript.mockImplementation(async (_id: string, ask: TranscriptAsk) => server.answer(ask));
+    const client = new QueryClient();
+    const opening = client.fetchQuery(transcriptQuery(client, "s"));
+    const follower = followTranscript(client, "s");
+    follower.changed();
+    await opening;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fetchSessionTranscript).toHaveBeenCalledTimes(1);
+    follower.stop();
+  });
+
+  it("confirms a disk copy that landed while the opening read was failing", async () => {
+    const server = new Server();
+    server.append(3);
+    const client = new QueryClient();
+    fetchSessionTranscript.mockRejectedValue(new Error("503"));
+    const opening = client.fetchQuery(transcriptQuery(client, "s")).catch(() => undefined);
+    const follower = followTranscript(client, "s");
+    follower.changed();
+    const { rows, start } = server.answer({});
+    holdTranscript(client, "s", "head", {
+      sessionId: "s", rows: rows as { hash: string; item: AgentSessionProjectionItem }[], start: start ?? null,
+      hasOlder: false, total: 3, abandonedEvents: 0, revision: 1, expanded: false, saved: true,
+    });
+    await opening;
+    fetchSessionTranscript.mockImplementation(async (_id: string, ask: TranscriptAsk) => server.answer(ask));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(heldTranscript(client, "s")?.saved).toBeUndefined();
+    follower.stop();
+  });
+
+  it("drops an answer that arrives after sign-out, and whatever waited behind it", async () => {
+    const server = new Server();
+    server.append(3);
+    const client = new QueryClient();
+    let answered!: () => void;
+    fetchSessionTranscript.mockImplementationOnce(async (_id: string, ask: TranscriptAsk) => {
+      await new Promise<void>((done) => (answered = done));
+      return server.answer(ask);
+    });
+    const reading = syncTranscript(client, "s");
+    await vi.advanceTimersByTimeAsync(1);
+    const waiting = syncTranscript(client, "s");
+    closeTranscripts(client);
+    client.clear();
+    answered();
+    await expect(reading).rejects.toThrow("signed out");
+    void vi.advanceTimersByTimeAsync(1_000);
+    await expect(waiting).rejects.toThrow("signed out");
+    expect(heldTranscript(client, "s")).toBeUndefined();
+    expect(fetchSessionTranscript).toHaveBeenCalledTimes(1);
   });
 });

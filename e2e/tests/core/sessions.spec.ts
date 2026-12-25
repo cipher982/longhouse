@@ -1091,8 +1091,8 @@ test.describe("Sessions Page", () => {
     // A read the switch starts is issued by the render that painted A or its
     // effects; both have run, and their requests have arrived, after two frames.
     await settleFrames();
-    // Opening asks what changed, naming the rows held: nothing is read again.
-    expect(asksAfterSwitch.length).toBeLessThanOrEqual(1);
+    // Opening and attaching ask what changed, naming the rows held: nothing is read again.
+    expect(asksAfterSwitch.length).toBeLessThanOrEqual(2);
     for (const ask of asksAfterSwitch) expect(ask.have).not.toBeFalsy();
   });
 });

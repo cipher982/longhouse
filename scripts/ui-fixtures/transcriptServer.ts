@@ -8,7 +8,7 @@ export interface ScriptedTranscript {
   /** Every row, in the order the server serves them. */
   items: readonly AgentSessionProjectionItem[];
   transcript_revision?: number;
-  /** Rows an ask with no window opens with. */
+  /** The most rows an ask with no window opens with, when a check wants a short window. */
   opening?: number;
 }
 
@@ -23,16 +23,16 @@ const place = (cursor: string | null) => cursor?.replace(/^c\d+-/, "") ?? null;
  * for the browser checks that play a scripted server against the real page.
  */
 export function answerTranscript(
-  { session_id, items, transcript_revision = 1, opening = 200 }: ScriptedTranscript,
+  { session_id, items, transcript_revision = 1, opening = Infinity }: ScriptedTranscript,
   ask: TranscriptAsk,
 ): TranscriptAnswer & { tool_presentations: Record<string, unknown> } {
   const held = (ask.have ?? "").match(/.{8}/g) ?? [];
-  let from = Math.max(0, items.length - (ask.limit ?? opening));
+  let from = Math.max(0, items.length - Math.min(ask.limit ?? 200, opening));
   if (ask.start) {
     const at = items.findIndex((item) => cursorOf(item) !== null && place(cursorOf(item)) === place(ask.start!));
     // The row it named is no longer served: the window keeps its length.
     const start = at >= 0 ? at : Math.max(0, items.length - held.length);
-    from = ask.limit ? Math.max(start, from) : start;
+    from = ask.limit ? Math.max(start, items.length - ask.limit) : start;
   }
   from = Math.max(0, from - (ask.extend ?? 0));
   if (ask.reach) {

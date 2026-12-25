@@ -174,14 +174,16 @@ async fn session_transcript(
     let mut loaded =
         read_transcript_window(&state, id, owner_id, &window, &branch_mode, &anchor_requests).await?;
     // A rebuild can renumber rows, so the place held may now be past them.
-    // The reader keeps at least the length of chat they had.
+    // The reader keeps at least the length of chat they had, and gets what
+    // they asked for beyond it.
     let rebuilt = start.as_ref().is_some_and(|cursor| {
         loaded.generation_id.as_deref() != Some(cursor.render_generation.to_string().as_str())
     });
-    let short = loaded.page.window.len() < held.min(MAX_ROWS_PER_READ);
+    let kept = held.min(window.at_most.unwrap_or(usize::MAX));
+    let short = loaded.page.window.len() < kept;
     if start.is_some() && loaded.page.has_more && (loaded.page.window.is_empty() || (rebuilt && short)) {
         (window.from, window.at_most) = (None, None);
-        window.rows = held.clamp(OPENING_FLOOR, MAX_ROWS_PER_READ);
+        window.rows = (kept + window.rows).max(OPENING_FLOOR);
         loaded = read_transcript_window(&state, id, owner_id, &window, &branch_mode, &anchor_requests)
             .await?;
     }

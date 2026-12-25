@@ -66,6 +66,9 @@ export interface TranscriptWants {
  */
 export const FOLLOWED_ROWS = 600;
 
+/** Rows a window opens with: a few desktop screens, so a first scroll up meets text. */
+const OPENING_ROWS = 200;
+
 export function askFor(
   held: TranscriptWindow | undefined,
   { extend = 0, reach = null }: TranscriptWants,
@@ -73,7 +76,7 @@ export function askFor(
 ): TranscriptAsk {
   const ask: TranscriptAsk = { branch_mode };
   if (reach) ask.reach = reach;
-  if (!held) return ask;
+  if (!held) return { ...ask, limit: OPENING_ROWS };
   ask.have = held.rows.map((row) => row.hash).join("");
   if (held.start === null) return ask;
   ask.start = held.start;

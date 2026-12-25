@@ -86,6 +86,7 @@ class Lane {
   private next: Waiting | null = null;
   private running = false;
   private lastStart = Number.NEGATIVE_INFINITY;
+  private readonly signedOut = new AbortController();
 
   constructor(
     private readonly queryClient: QueryClient,
@@ -102,8 +103,15 @@ class Lane {
     return promise;
   }
 
+  close(): void {
+    this.signedOut.abort(new Error("signed out"));
+  }
+
   private async run(): Promise<void> {
     this.running = true;
+    // A page that mounts wants its rows twice in one pass (its query and its
+    // follower): one ask answers both.
+    await Promise.resolve();
     while (this.next) {
       const wait = this.lastStart + ASK_MIN_GAP_MS - Date.now();
       // A reader waiting for rows is not held back.
@@ -124,8 +132,14 @@ class Lane {
 
   private async ask(wants: TranscriptWants): Promise<TranscriptWindow> {
     for (;;) {
+      this.signedOut.signal.throwIfAborted();
       const held = heldTranscript(this.queryClient, this.sessionId, this.branchMode);
-      const answer = await fetchSessionTranscript(this.sessionId, askFor(held, wants, this.branchMode));
+      const answer = await fetchSessionTranscript(
+        this.sessionId,
+        askFor(held, wants, this.branchMode),
+        this.signedOut.signal,
+      );
+      this.signedOut.signal.throwIfAborted();
       // The answer names rows of the window it was asked from. If that one was
       // replaced (the cache cleared), ask from the new one. An ask from nothing
       // names none, and replaces a disk copy painted meanwhile.
@@ -138,6 +152,12 @@ class Lane {
 }
 
 const lanes = new WeakMap<QueryClient, Map<string, Lane>>();
+
+/** Drops every ask under way, on sign-out: an answer must not land in the next account's cache. */
+export function closeTranscripts(queryClient: QueryClient): void {
+  for (const lane of lanes.get(queryClient)?.values() ?? []) lane.close();
+  lanes.delete(queryClient);
+}
 
 /**
  * Asks for the window as it is now, and for what the reader wants beyond it.
@@ -161,18 +181,26 @@ export function syncTranscript(
 const RETRY_BASE_MS = 1_000;
 const RETRY_MAX_MS = 15_000;
 
+/** Asks answered from behind the newest revision reported, before that answer is taken. */
+const BEHIND_TRIES = 6;
+
+export interface TranscriptChange {
+  /** The transcript revision the server said it is at. */
+  revision?: number | null;
+  /** Runs once the window holds this change. */
+  shown?: () => void;
+}
+
 export interface TranscriptFollower {
-  /**
-   * Something about the session changed, or may have while nobody watched.
-   * `shown` runs once the window holds that change.
-   */
-  changed: (shown?: () => void) => void;
+  /** Something about the session changed, or may have while nobody watched. */
+  changed: (change?: TranscriptChange) => void;
   stop: () => void;
 }
 
 /**
- * Syncs a window on every change, and again after a failure until one lands:
- * a turn's last reply can be the last change for a long while.
+ * Syncs a window on every change, and again until one lands: a turn's last
+ * reply can be the last change for a long while. An ask that failed did not
+ * land, and neither did one answered from before a revision already reported.
  */
 export function followTranscript(
   queryClient: QueryClient,
@@ -182,29 +210,31 @@ export function followTranscript(
   let failures = 0;
   let retry: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
+  let reported = Number.NEGATIVE_INFINITY;
   let waitingToShow: (() => void)[] = [];
   const sync = () => {
     if (retry !== null) clearTimeout(retry);
     retry = null;
     const covered = waitingToShow;
-    syncTranscript(queryClient, sessionId, branchMode).then(
-      () => {
-        failures = 0;
-        if (stopped) return;
-        const due = covered.filter((shown) => waitingToShow.includes(shown));
-        waitingToShow = waitingToShow.filter((shown) => !due.includes(shown));
-        for (const shown of due) shown();
-      },
-      () => {
-        if (stopped || retry !== null) return;
-        retry = setTimeout(sync, Math.min(RETRY_BASE_MS * 2 ** failures, RETRY_MAX_MS));
-        failures += 1;
-      },
-    );
+    const again = () => {
+      if (stopped || retry !== null) return;
+      retry = setTimeout(sync, Math.min(RETRY_BASE_MS * 2 ** failures, RETRY_MAX_MS));
+      failures += 1;
+    };
+    syncTranscript(queryClient, sessionId, branchMode).then((window) => {
+      if (stopped) return;
+      if (window.revision < reported && failures < BEHIND_TRIES) return again();
+      failures = 0;
+      reported = window.revision;
+      const due = covered.filter((shown) => waitingToShow.includes(shown));
+      waitingToShow = waitingToShow.filter((shown) => !due.includes(shown));
+      for (const shown of due) shown();
+    }, again);
   };
   return {
-    changed: (shown) => {
+    changed: ({ revision, shown } = {}) => {
       if (stopped) return;
+      if (revision != null) reported = Math.max(reported, revision);
       if (shown) waitingToShow = [...waitingToShow, shown];
       sync();
     },

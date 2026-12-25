@@ -7,7 +7,7 @@ const agentSessionMocks = vi.hoisted(() => ({
   useAgentSessionWorkspace: vi.fn(),
 }));
 const syncMocks = vi.hoisted(() => {
-  const follower = { changed: vi.fn<(shown?: () => void) => void>(), stop: vi.fn() };
+  const follower = { changed: vi.fn<(change?: { revision?: number | null; shown?: () => void }) => void>(), stop: vi.fn() };
   return {
     follower,
     /** What useQuery returns for the transcript, and what is held. */
@@ -678,10 +678,10 @@ describe("useSessionWorkspace", () => {
       expect(syncMocks.follower.changed).toHaveBeenCalledTimes(1);
     });
 
-    it("leaves a page holding nothing to its opening read", () => {
+    it("asks with nothing held too, so a failed opening read is asked again", () => {
       syncMocks.heldTranscript.mockReturnValue(undefined);
       renderHook(() => useSessionWorkspace(baseSession.id));
-      expect(syncMocks.follower.changed).not.toHaveBeenCalled();
+      expect(syncMocks.follower.changed).toHaveBeenCalledTimes(1);
     });
 
     it.each(["ingest", "runtime", "console_turn", "interaction", "session", undefined])(
@@ -711,7 +711,7 @@ describe("useSessionWorkspace", () => {
       const read = agentSessionMocks.useAgentSessionWorkspace.mock.results.at(-1)?.value;
       agentSessionMocks.useAgentSessionWorkspace.mockReturnValue({ ...read, data: { ...read.data, transcript_revision: 11 } });
       rerender();
-      expect(syncMocks.follower.changed).toHaveBeenCalledTimes(1);
+      expect(syncMocks.follower.changed.mock.calls).toEqual([[{ revision: 11 }]]);
     });
 
     it("counts rows as read only when they are the server's and as new as the header", () => {
@@ -728,6 +728,18 @@ describe("useSessionWorkspace", () => {
       await act(async () => undefined);
       rerender();
       expect(syncMocks.syncTranscript.mock.calls.map((call) => call.slice(1))).toEqual([[baseSession.id, "head", { reach: "far-away" }]]);
+    });
+
+    it("asks for a linked row again after a failure", async () => {
+      vi.useFakeTimers();
+      try {
+        syncMocks.syncTranscript.mockReset().mockRejectedValueOnce(new Error("offline")).mockResolvedValue({ rows: [] });
+        renderHook(() => useSessionWorkspace(baseSession.id, { highlightEventId: "far-away" }));
+        await act(() => vi.advanceTimersByTimeAsync(20_000));
+        expect(syncMocks.syncTranscript).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("opens farther back when the reader scrolls up, one request at a time", async () => {

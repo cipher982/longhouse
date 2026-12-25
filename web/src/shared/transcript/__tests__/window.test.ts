@@ -26,7 +26,7 @@ describe("a transcript window", () => {
   });
 
   it("asks from where it starts, bounded until the reader opens it farther", () => {
-    expect(askFor(undefined, {}, "head")).toEqual({ branch_mode: "head" });
+    expect(askFor(undefined, {}, "head")).toEqual({ branch_mode: "head", limit: 200 });
     const base = { branch_mode: "head", have: "a_______b_______c_______", start: "c-a" };
     expect(askFor(held, {}, "head")).toEqual({ ...base, limit: FOLLOWED_ROWS });
     expect(askFor(held, { extend: 200 }, "head")).toEqual({ ...base, extend: 200 });
