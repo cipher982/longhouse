@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-TvToQ+hsk4BhCg5udc4MEuLEdn9mmxNMcBwybC8qrF0='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-OML42TbrSP2Ks1VMeeFZ4tTgX8vCajDXWbctGTN1A5g='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -1855,6 +1855,11 @@ summary:has(> .run-dot) {
   color: #fff;
   font-size: 24px;
   line-height: 1;
+}
+
+/* A sideways scroller away from the viewport (sideScrollers.ts). */
+.parked-scroller {
+  overflow: hidden !important;
 }
 
 /* Math rendering shared by the web transcript and the iOS transcript document.
@@ -7087,6 +7092,26 @@ summary:has(> .run-dot) {
 			settle("layout");
 			observedHeight = rootElement.getBoundingClientRect().height;
 		}).observe(rootElement);
+	}
+	// src/embeds/ios-transcript/sideScrollers.ts
+	var SIDE_SCROLLERS = "pre, .table-wrap, .diff, .failure-preview";
+	/** Clips a block (transcript.css). A block nothing observes never gets it. */
+	var PARKED = "parked-scroller";
+	/** Far enough ahead that a flick does not outrun the observer. */
+	var NEAR = "800px 0px";
+	var observer = null;
+	function moved(entries) {
+		for (const { target, isIntersecting } of entries) if (!target.isConnected) observer?.unobserve(target);
+		else target.classList.toggle(PARKED, !isIntersecting);
+	}
+	/** Park every block in newly built rows until it comes near the viewport. */
+	function parkSideScrollers(scope) {
+		if (typeof IntersectionObserver === "undefined") return;
+		observer ??= new IntersectionObserver(moved, { rootMargin: NEAR });
+		for (const block of scope.querySelectorAll(SIDE_SCROLLERS)) {
+			block.classList.add(PARKED);
+			observer.observe(block);
+		}
 	}
 	// src/embeds/ios-transcript/stackSteps.ts
 	function isStep(row) {
@@ -13025,6 +13050,7 @@ summary:has(> .run-dot) {
 		return item ? item.fullBody ?? item.body ?? null : null;
 	}
 	function attachExpandHandlers(scope = document) {
+		parkSideScrollers(scope);
 		attachCopyHandlers(scope, messageText);
 		attachSubagentHandlers(scope);
 		attachSubmittedInputHandlers(scope);

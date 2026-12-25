@@ -13,6 +13,7 @@ import {
   showRowAt,
 } from "./scroll";
 import { stampTimes, type ReaderClock } from "./rowTimes";
+import { parkSideScrollers } from "./sideScrollers";
 import { stackSteps, type StepLayout } from "./stackSteps";
 import { holdLive, unsavedLive, withLive, withLiveOutput } from "../../shared/session/model/liveItems";
 import { isLivePreviewEvent } from "../../shared/session/model/timelineModel";
@@ -244,6 +245,7 @@ function messageText(id: string): string | null {
 }
 
 function attachExpandHandlers(scope: ParentNode = document): void {
+  parkSideScrollers(scope);
   attachCopyHandlers(scope, messageText);
   attachSubagentHandlers(scope);
   attachSubmittedInputHandlers(scope);

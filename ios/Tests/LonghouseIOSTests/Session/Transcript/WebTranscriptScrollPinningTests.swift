@@ -92,6 +92,33 @@ final class WebTranscriptScrollPinningTests: XCTestCase, WKNavigationDelegate {
         try await assertNativePinnedToBottom("after root content grew")
     }
 
+    /// Every sideways scroller WebKit composites is a native UIScrollView the
+    /// main thread pays for on each frame, so their number must follow the
+    /// viewport and not the length of the chat (sideScrollers.ts).
+    func testOnlyCodeNearTheViewportHasANativeScrollView() async throws {
+        let line = String(repeating: "a_very_long_name_that_overflows ", count: 8)
+        try await render(rowCount: 300, stick: true, content: { "Row \($0)\n\n```\n\(line)\n```" })
+        try await waitUntil("code at the bottom scrolls sideways") { self.sideScrollers().count > 0 }
+        XCTAssertLessThan(sideScrollers().count, 40)
+
+        try await setStickToBottom(false)
+        webView.scrollView.setContentOffset(.zero, animated: false)
+        try await waitUntil("code at the top scrolls sideways") {
+            self.sideScrollers().contains { scroller in
+                scroller.contentSize.width > scroller.bounds.width
+                    && self.webView.bounds.intersects(scroller.convert(scroller.bounds, to: self.webView))
+            }
+        }
+        XCTAssertLessThan(sideScrollers().count, 40)
+    }
+
+    private func sideScrollers() -> [UIScrollView] {
+        func all(_ view: UIView) -> [UIScrollView] {
+            view.subviews.flatMap { (($0 as? UIScrollView).map { [$0] } ?? []) + all($0) }
+        }
+        return all(webView.scrollView)
+    }
+
     /// A retained append can update WebKit's native content size after the
     /// JavaScript frame callback. Native observation must still clamp a sticky
     /// scroll view when the DOM deliberately does not do that work.
@@ -380,13 +407,14 @@ final class WebTranscriptScrollPinningTests: XCTestCase, WKNavigationDelegate {
         rowCount: Int,
         stick: Bool,
         mode: String = "snapshot",
-        sequence: Int = 1
+        sequence: Int = 1,
+        content: ((Int) -> String)? = nil
     ) async throws -> [String: Any] {
         let items: [SessionProjectionItem] = (0..<rowCount).map { index in
             let event = makeAssistantEvent(
                 id: index + 1,
                 // Long enough that the document overflows any test viewport.
-                content: "Assistant row \(index + 1) with enough body text to wrap across several lines and give the transcript real height to scroll through."
+                content: content?(index + 1) ?? "Assistant row \(index + 1) with enough body text to wrap across several lines and give the transcript real height to scroll through."
             )
             return SessionProjectionItem(
                 kind: "event", sessionId: "session-1", timestamp: event.timestamp, event: event,

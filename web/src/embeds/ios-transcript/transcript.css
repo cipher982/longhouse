@@ -1849,3 +1849,8 @@ summary:has(> .run-dot) {
   font-size: 24px;
   line-height: 1;
 }
+
+/* A sideways scroller away from the viewport (sideScrollers.ts). */
+.parked-scroller {
+  overflow: hidden !important;
+}
