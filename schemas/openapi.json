@@ -3469,6 +3469,62 @@
         "title": "MachineDirectoryEntry",
         "type": "object"
       },
+      "AppInstall": {
+        "properties": {
+          "app_build_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The build's version and commit, as the app shows it in Settings.",
+            "title": "App Build Id"
+          },
+          "delivery": {
+            "enum": [
+              "testflight",
+              "direct"
+            ],
+            "title": "Delivery",
+            "type": "string"
+          },
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Seen At"
+          }
+        },
+        "required": [
+          "delivery"
+        ],
+        "title": "AppInstall",
+        "type": "object"
+      },
+      "AppInstallsResponse": {
+        "properties": {
+          "installs": {
+            "items": {
+              "$ref": "#/components/schemas/AppInstall"
+            },
+            "title": "Installs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "installs"
+        ],
+        "title": "AppInstallsResponse",
+        "type": "object"
+      },
       "MachineDirectoryResponse": {
         "properties": {
           "machines": {
@@ -20774,6 +20830,28 @@
           }
         },
         "summary": "Record Machine Sleeps",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/api/agents/app-installs": {
+      "get": {
+        "description": "The build each of the owner's phones last reported running, newest first.",
+        "operationId": "list_app_installs_agents_app_installs_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppInstallsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List App Installs",
         "tags": [
           "agents"
         ]

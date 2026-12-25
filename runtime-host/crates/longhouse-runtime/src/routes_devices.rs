@@ -26,6 +26,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::agent_auth::{verify_agents_caller, AgentAuthError};
 use crate::routes_auth::{
     authenticate_user, constant_time_eq, random_urlsafe_token, rate_limited_response,
     refuse_device_credential, require_recent_login, sha256_hex,
@@ -827,6 +828,36 @@ pub async fn register_apns_device_handler(
         })),
     )
         .into_response()
+}
+
+/// `GET /api/agents/app-installs`
+///
+/// Which build each of the owner's phones last reported running. It is the only
+/// proof that a build reached a phone: TestFlight says a build is available,
+/// not that anyone has it (`scripts/ops/ios_ship.py`).
+pub async fn agents_app_installs_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let principal = match verify_agents_caller(&headers, &state).await {
+        Ok(p) => p,
+        Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
+    };
+    match state
+        .catalog
+        .call(
+            "notification.apns.device.list.v2",
+            json!({"owner_id": principal.owner_id}),
+        )
+        .await
+    {
+        Ok(body) => Json(body).into_response(),
+        Err(_) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"detail": "App installs are unavailable"})),
+        )
+            .into_response(),
+    }
 }
 
 /// `POST /api/devices/apns-live-activity/register`
@@ -1631,6 +1662,7 @@ pub fn router() -> Router<AppState> {
             "/api/devices/apns-live-activity/end",
             post(end_apns_live_activity_handler),
         )
+        .route("/api/agents/app-installs", get(agents_app_installs_handler))
         .route(
             "/api/agents/device-token",
             delete(revoke_own_device_token_handler),

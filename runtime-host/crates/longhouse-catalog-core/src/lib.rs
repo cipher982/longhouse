@@ -70,6 +70,7 @@ pub const READER_METHODS: &[&str] = &[
     "machine.models.list.v2",
     "machine.sleeps.read.v2",
     "machine.workspace.list.v2",
+    "notification.apns.device.list.v2",
     "notification.presence.visible.read.v2",
     "projector.coverage.read.v2",
     "projector.state.list_lag.v2",
@@ -169,7 +170,7 @@ mod tests {
 
     #[test]
     fn reader_methods_are_sorted_and_complete() {
-        assert_eq!(READER_METHODS.len(), 67);
+        assert_eq!(READER_METHODS.len(), 68);
         for window in READER_METHODS.windows(2) {
             assert!(
                 window[0] < window[1],

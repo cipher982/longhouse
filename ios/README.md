@@ -13,9 +13,9 @@ The SwiftUI iOS app, its widget and Live Activity. Where things live:
 - `Sources/Shared/Generated/` is written by generators; never edit it.
 
 Test: `make test-ios`. Previews: `make ios-previews`. Renderer benchmark:
-`make benchmark-ios-transcript`. Install on the paired iPhone:
-`make phone-deploy`. Ship a build to testers on TestFlight: `make testflight`
-(`make testflight-status` shows builds and the public link; see
+`make benchmark-ios-transcript`. Ship: `make ios-ship`
+(`make ios-status` says how far a commit got). Install on the paired iPhone for
+debugging: `make phone-deploy`. Public TestFlight beta: `make testflight` (see
 [`RELEASE.md`](../RELEASE.md)).
 For a focused bench run, `make ios-unit TEST=LonghouseIOSTests/SessionModelsTests`
 selects a suite; append `/testName` to select one case. The merge gate's schemes

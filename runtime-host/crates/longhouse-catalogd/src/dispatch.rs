@@ -2115,6 +2115,27 @@ pub fn dispatch_reader_request(
             store.list_recent_launches(owner_id, deadline_mono_ns)
         }
 
+        "notification.apns.device.list.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["owner_id"],
+                "notification.apns.device.list.v2 requires owner_id",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let owner_id = match bounded_int(
+                &map["owner_id"],
+                1,
+                i64::MAX,
+                "owner_id must be a positive integer",
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            store.list_app_installs(owner_id, deadline_mono_ns)
+        }
+
         "machine.models.list.v2" => {
             let map = match require_exact_keys(
                 &request.params,

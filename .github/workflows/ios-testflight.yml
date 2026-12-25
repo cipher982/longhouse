@@ -3,7 +3,8 @@
 # exact revision that is already on main and nothing else. Credential-free native
 # fixtures live in native-test-isolation.yml and must never gain these secrets.
 name: iOS TestFlight
-run-name: TestFlight ${{ inputs.source_sha }}
+# scripts/ops/ios_ship.py reads this title: a dry run must not look published.
+run-name: ${{ inputs.dry_run && 'Dry run' || 'TestFlight' }} ${{ inputs.source_sha }}
 
 on:
   workflow_dispatch:

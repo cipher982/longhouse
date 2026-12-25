@@ -235,6 +235,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agents/app-installs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List App Installs
+         * @description The build each of the owner's phones last reported running, newest first.
+         */
+        get: operations["list_app_installs_agents_app_installs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agents/machines": {
         parameters: {
             query?: never;
@@ -4982,6 +5002,26 @@ export interface components {
              * @description Capabilities announced by the Machine Agent on its last hello frame. Empty when offline.
              */
             supports?: string[];
+        };
+        /** AppInstall */
+        AppInstall: {
+            /**
+             * App Build Id
+             * @description The build's version and commit, as the app shows it in Settings.
+             */
+            app_build_id?: string | null;
+            /**
+             * Delivery
+             * @enum {string}
+             */
+            delivery: "testflight" | "direct";
+            /** Last Seen At */
+            last_seen_at?: string | null;
+        };
+        /** AppInstallsResponse */
+        AppInstallsResponse: {
+            /** Installs */
+            installs: components["schemas"]["AppInstall"][];
         };
         /** MachineDirectoryResponse */
         MachineDirectoryResponse: {
@@ -12111,6 +12151,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_app_installs_agents_app_installs_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppInstallsResponse"];
                 };
             };
         };

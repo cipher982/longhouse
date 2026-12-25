@@ -135,6 +135,38 @@ impl CatalogReadStore {
         })
     }
 
+    /// The builds the owner's phones said they were running, newest report
+    /// first. The app registers again whenever its build changes. Push tokens
+    /// stay in the table.
+    pub fn list_app_installs(
+        &self,
+        owner_id: i64,
+        deadline: Option<u128>,
+    ) -> Result<Value, StoreError> {
+        self.with_snapshot(deadline, |conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT push_environment, app_build_id, last_seen_at \
+                 FROM apns_device_registrations \
+                 WHERE owner_id = ?1 AND platform = 'ios' AND revoked_at IS NULL \
+                 ORDER BY last_seen_at DESC LIMIT 20",
+            )?;
+            let installs = stmt
+                .query_map(params![owner_id], |row| {
+                    let environment: String = row.get(0)?;
+                    let last_seen: Option<String> = row.get(2)?;
+                    Ok(json!({
+                        // Apple gives TestFlight and App Store builds the production
+                        // push service, and a build installed from Xcode the sandbox.
+                        "delivery": if environment == "production" { "testflight" } else { "direct" },
+                        "app_build_id": row.get::<_, Option<String>>(1)?,
+                        "last_seen_at": encode_sqlite_datetime(last_seen.as_deref()),
+                    }))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(json!({ "installs": installs }))
+        })
+    }
+
     // -------------------------------------------------------------------------
     // 31. machine.enrollment.list.v2
     // -------------------------------------------------------------------------

@@ -66,7 +66,7 @@ PERF_PROOF_OUTPUT ?= artifacts/perf-proof/perf-proof.json
 .PHONY: test-antigravity-conversation-reset test-claude-conversation-reset test-codex-conversation-reset test-cursor-conversation-reset test-opencode-conversation-reset
 .PHONY: provider-fidelity-coverage test-provider-fidelity-coverage fidelity-coverage-gate fidelity-matrix
 .PHONY: validate-dogfood-runtime validate-actions-storage validate-workflow-fork-guard validate-release-signing-key validate-terminal-truth-ci test-storage-v2-b2 test-shipper-synthetic-live-bench
-.PHONY: phone-shot phone-deploy phone-logs sim-deploy sim-shot sim-logs simlab-run ios-ui-shot ios-previews
+.PHONY: ios-ship ios-status phone-shot phone-deploy phone-logs sim-deploy sim-shot sim-logs simlab-run ios-ui-shot ios-previews
 .PHONY: validate-playwright-install validate-public-docs-cli validate-release-install-contract
 .PHONY: validate-deploy-window-probe
 .PHONY: test-engine-single test-engine-omp-helm build-health build-clean
@@ -287,7 +287,7 @@ ios-marketing: ## @internal Capture iOS marketing screenshots to /tmp/lh-shots/ 
 phone-shot: ## Screenshot the paired iPhone into artifacts/phone/ (LABEL=name)
 	@scripts/ops/phone.sh shot $(or $(LABEL),screen)
 
-phone-deploy: ## Ship an iOS change: build and install it on David's iPhone, from any host (SHA=<rev>, default origin/main)
+phone-deploy: ## Install on the paired iPhone right now, for on-device debugging; needs the Mac it is paired with awake (SHA=<rev>, default origin/main). Shipping is make ios-ship
 	@PHONE_SHA=$(SHA) scripts/ops/phone.sh deploy
 
 phone-logs: ## The phone's own diagnostics from the hosted tenant log (SINCE=30m SESSION=<id>)
@@ -387,7 +387,13 @@ test-ios-helper: ## @internal iOS simulator and native-dispatch helper script te
 	@python3 scripts/tests/native-test-isolation.test.py
 	@python3 scripts/tests/ios-test-lanes.test.py
 
-testflight: ## Publish a main revision to testers on TestFlight; David's own phone is make phone-deploy (SHA=<sha>, default HEAD; INTERNAL_ONLY=1 skips the public beta and Apple review; WHATS_NEW="tester note"; DRY_RUN=1 archives and exports only)
+ios-ship: ## Ship an iOS change to David's phone through TestFlight, from any host, then say whether it is tested, available, installed and running (SHA=<sha>, default origin/main)
+	@scripts/ops/ios_ship.py ship $(SHA)
+
+ios-status: ## Whether an iOS commit is tested, available, installed and running on David's phone (SHA=<sha>, default origin/main)
+	@scripts/ops/ios_ship.py status $(SHA)
+
+testflight: ## Publish a main revision to the public TestFlight beta, only when David asks; his own phone is make ios-ship (SHA=<sha>, default HEAD; INTERNAL_ONLY=1 skips the public beta and Apple review; WHATS_NEW="tester note"; DRY_RUN=1 archives and exports only)
 	@scripts/ops/testflight-ship.sh $(SHA)
 
 testflight-status: ## TestFlight builds, review state and public link (needs ASC_API_* in the environment)
@@ -1005,6 +1011,7 @@ validate-ops-scripts: ## @internal Ops script contracts
 	@python3 scripts/tests/canary-tenant.test.py
 	@cd server && uv run python ../scripts/tests/testflight.test.py
 	@python3 scripts/tests/ios-upload-preconditions.test.py
+	@python3 scripts/tests/ios-ship.test.py
 	@python3 scripts/tests/ci-profile.test.py
 	@python3 scripts/tests/bench-prune.test.py
 	@python3 scripts/tests/provider-tool-smoke.test.py

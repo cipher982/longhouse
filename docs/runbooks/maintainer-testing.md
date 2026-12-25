@@ -48,7 +48,7 @@ SSH, including uncommitted app changes. The runner comes from local HEAD. Result
 return to `artifacts/test-isolation/<request>/`. Never nest this command in
 `bench.sh`, which takes the same simulator lock. Automatic iOS CI is a separate
 Wisp job. Other native dispatches still use Actions with an exact pushed SHA.
-Cinder handles paired iPhone installs. Hosted Macs handle signing and TestFlight.
+Hosted Macs sign and publish to TestFlight. No laptop is part of shipping.
 
 - CI calls `python3 scripts/qa/native-test-bootstrap.py --target TARGET` with
   explicit `NATIVE_OPTIONS_JSON`; it refuses any other self-hosted Mac and

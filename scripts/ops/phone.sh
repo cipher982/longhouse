@@ -24,6 +24,10 @@
 #                          dylib, the way it ships; 0 for a plain -Onone build
 #   PHONE_LOG_SSH_TARGET   ssh alias of the host running the server (default: cube)
 #   PHONE_LOG_CONTAINER    server container name (default: longhouse-server-dogfood)
+#
+# This is for debugging on the device. Shipping is `make ios-ship`, which needs
+# no Mac of David's. The paired Mac is a laptop and is usually asleep.
+#
 #   PHONE_MAC_HOST         off a Mac: ssh alias of the Mac the phone is paired with (default: cinder)
 #   PHONE_SHA              off a Mac: the commit deploy builds (default: origin/main)
 #
@@ -339,6 +343,8 @@ run_on_mac() {
   local cmd="$1"
   shift
   local host="${PHONE_MAC_HOST:-cinder}"
+  ssh -o BatchMode=yes -o ConnectTimeout=8 -o ControlMaster=no -o ControlPath=none "$host" true 2>/dev/null \
+    || die "the Mac the phone is paired with is asleep, which is normal. Do not wait for it or ask for it: make ios-ship delivers without it"
   case "$cmd" in
     launch)
       # shellcheck disable=SC2029

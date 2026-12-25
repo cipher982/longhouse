@@ -1356,3 +1356,56 @@ def test_new_session_defaults_come_from_the_sessions_people_started(tmp_path: Pa
             proc.kill()
             proc.wait(timeout=2.0)
         log.close()
+
+
+def test_app_installs_are_the_builds_the_phones_reported(tmp_path: Path):
+    """`make ios-status` calls a build Running only from this route, so it must repeat the phone and nothing else."""
+    server_bin = _server_bin()
+    if not server_bin.exists():
+        pytest.skip(f"longhouse-server binary missing at {server_bin}")
+    live_db = tmp_path / "installs.db"
+    _init_catalog_db(live_db)
+    port = _free_port()
+    log = (tmp_path / "server.log").open("w+")
+    proc = subprocess.Popen(
+        [str(server_bin), "serve", "--host", "127.0.0.1", "--port", str(port), "--database", str(live_db), "--auth-disabled"],
+        stdout=log,
+        stderr=log,
+    )
+    try:
+        with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=5.0) as client:
+            deadline = time.monotonic() + 10.0
+            while True:
+                try:
+                    if client.get("/api/readyz").status_code == 200:
+                        break
+                except httpx.HTTPError:
+                    pass
+                assert proc.poll() is None and time.monotonic() < deadline, (tmp_path / "server.log").read_text()
+                time.sleep(0.05)
+
+            assert client.get("/api/agents/app-installs").json() == {"installs": []}
+
+            def register(token: str, environment: str, build: str, platform: str = "ios") -> None:
+                body = {"device_token": token, "platform": platform, "push_environment": environment, "app_build_id": build}
+                res = client.post("/api/devices/apns-register", json=body)
+                assert res.status_code == 200, res.text
+
+            register("a1" * 32, "sandbox", "0.1.117-dev+9e4dd3fa")
+            register("b2" * 32, "production", "0.1.117 (9e4dd3fa)")
+            register("c3" * 32, "production", "0.1.117 (9e4dd3fa)", platform="ios_widget")
+            # An update registers again under the same push token.
+            register("b2" * 32, "production", "0.1.118 (1f6d5c51)")
+
+            res = client.get("/api/agents/app-installs")
+            assert res.status_code == 200, res.text
+            assert [(row["delivery"], row["app_build_id"]) for row in res.json()["installs"]] == [
+                ("testflight", "0.1.118 (1f6d5c51)"),
+                ("direct", "0.1.117-dev+9e4dd3fa"),
+            ]
+            assert all(row["last_seen_at"] for row in res.json()["installs"])
+            assert "b2b2b2" not in res.text
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
+        log.close()

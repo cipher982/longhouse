@@ -74,8 +74,8 @@ before pushing a provider change. Cell syntax: header of `scripts/ops/prove.py`.
 - Automatic iOS CI uses Wisp separately. A queued Actions job says nothing about the
   result of a direct run. Report the actual host and receipt for each. Other dispatched
   native lanes still require a clean, pushed revision.
-- Cinder builds and installs the landed app on David's paired iPhone via
-  `make phone-deploy SHA=<landed-sha>` (`zerg-ship`). Test on simulators.
+- Test on simulators, never on David's phone. Landed work reaches it with `make ios-ship`
+  (`zerg-ship`).
   Signing and TestFlight stay on hosted Macs.
 
 ## Recovery and terminal fidelity

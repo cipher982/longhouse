@@ -1,6 +1,6 @@
 ---
 name: zerg-ship
-description: Land and ship a Longhouse change (the `cowbell` flow) - push an exact SHA, watch the Release workflow, read Hosted Live QA, install an iOS change on David's iPhone, decide whether a CLI release or local dogfood refresh is also needed. Use when pushing to main, answering "is it deployed", main is red, rolling back, or promoting or releasing by hand.
+description: Land and ship a Longhouse change (the `cowbell` flow) - push an exact SHA, watch the Release workflow, read Hosted Live QA, ship an iOS change to David's iPhone, decide whether a CLI release or local dogfood refresh is also needed. Use when pushing to main, answering "is it deployed", main is red, rolling back, or promoting or releasing by hand.
 ---
 
 # Ship a change
@@ -15,7 +15,7 @@ procedure is [RELEASE.md](../../../RELEASE.md).
 |---|---|
 | `server/`, `web/`, `engine/`, `config/`, runtime Dockerfile | The push. Release deploys the `canary` server and David's `dogfood` server. |
 | CLI, hooks, installer, engine, Desktop App | Development machines follow dogfood (`make dogfood-autorefresh STATUS=1`), or `make dogfood-refresh`. Packages come from the nightly Cut Release. |
-| `ios/`, including the generated `transcript.html` | `make phone-deploy SHA=<full sha>` after landing |
+| `ios/`, including the generated `transcript.html` | `make ios-ship SHA=<full sha>` after landing |
 | Public site | `make public-site` |
 | Control plane | `~/git/zerg/control-plane` README |
 
@@ -74,19 +74,25 @@ Every agent shares one GitHub request budget, and watchers have exhausted it. Us
 
 ## iOS
 
-David's iPhone is the only phone that matters until Longhouse has users. An `ios/` change is
-shipped when it is installed there, so every one ends with
-`make phone-deploy SHA=<full sha on main>`, from any host. It builds on the Mac the phone is
-paired with and installs directly; nobody opens Xcode or TestFlight. The app restarts. A
-locked phone takes the install and runs it the next time the app is opened.
+Every `ios/` change ends with `make ios-ship SHA=<full sha on main>`, from any host. It publishes
+to David's internal TestFlight group from hosted Macs and prints four facts, each read from the
+system that knows it. `make ios-status SHA=<full sha>` prints them again.
 
-Start the report with "On your iPhone" or "Not on your iPhone", then the SHA. If the Mac is
-asleep or the phone is unreachable, say that, and offer the same command again or an internal
-TestFlight build (`make testflight INTERNAL_ONLY=1 SHA=<full sha>`). A TestFlight build being
-available is not the change being on the phone: David still has to install it.
+- **Tested:** the commit's iOS job in CI.
+- **Available:** a published TestFlight build contains it. Your work ends here.
+- **Installed** and **Running:** the phone reported the build to the Runtime Host. Never claim
+  either from anything else, and never call Available "on your phone".
 
-TestFlight is for testers: ship it only when David asks. Without `INTERNAL_ONLY=1` it goes to
-the public beta.
+TestFlight installs the build by itself, so do not wait for Installed or Running, and do not ask
+David to do anything. The exception is the line saying the TestFlight invitation was never
+accepted: relay it once. Several commits in a row need one `ios-ship`, for the last.
+
+No laptop is involved. `make phone-deploy` installs a development build at once through the Mac
+the phone is paired with, for debugging on the device or when David asks for it. That Mac being
+asleep is normal: never a blocker, never a reason to retry, wait or ask. A development build
+replaces the TestFlight one, so do not use both for the same change.
+
+`make testflight` without `INTERNAL_ONLY=1` goes to the public beta: only when David asks.
 Apple reviews one public build at a time: a 422 "already in beta review" means the upload
 worked and the internal group has it. Signing and build-number traps are in the header of
 `ios/scripts/testflight-build.sh`; tester text is in `ios/testflight/beta.toml`.
@@ -112,4 +118,4 @@ State the full SHA and the commits it sweeps in.
 ## Report
 
 The landed SHA, what was deployed (or that nothing was), the Release run URL, the QA verdict
-if it ran, whether an iOS change is on David's iPhone, and any local refresh or package that was needed.
+if it ran, the four `make ios-status` lines for an iOS change, and any local refresh or package that was needed.

@@ -248,7 +248,7 @@ def cmd_status(_: argparse.Namespace) -> None:
             available = [b["attributes"]["version"] for b in call_all(f"/v1/betaGroups/{g['id']}/builds" + q(limit="200"))]
             print(
                 f"group {a['name']!r}: internal all_builds={a.get('hasAccessToAllBuilds')} "
-                f"testers={len(testers)} builds={sorted(available, key=int, reverse=True)}"
+                f"testers={sorted(t['attributes'].get('state') or 'UNKNOWN' for t in testers)} builds={sorted(available, key=int, reverse=True)}"
             )
             continue
         link = a.get("publicLink") if a.get("publicLinkEnabled") else "(public link off)"

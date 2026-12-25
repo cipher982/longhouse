@@ -262,6 +262,7 @@ pub fn native_rust_routes() -> RouteInventory {
         .with_route("GET", "/api/timeline/sessions/{session_id}/preview")
         .with_route("GET", "/api/timeline/file-sandbox")
         .with_route("GET", "/api/timeline/machines")
+        .with_route("GET", "/api/agents/app-installs")
         .with_route("GET", "/api/agents/machines")
         .with_route("GET", "/api/agents/machines/health")
         .with_route("GET", "/api/timeline/machines/summary")

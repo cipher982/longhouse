@@ -34,6 +34,17 @@
       "path": "/api/admin/test/sessions/{session_id}/runtime"
     },
     {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "GET"
+      ],
+      "names": [
+        "list_app_installs"
+      ],
+      "path": "/api/agents/app-installs"
+    },
+    {
       "include_in_schema": false,
       "kind": "websocket",
       "methods": [
@@ -2222,9 +2233,9 @@
   ],
   "schema_version": 1,
   "summary": {
-    "api_endpoint_count": 203,
+    "api_endpoint_count": 204,
     "api_hidden_path_count": 22,
-    "api_path_count": 189,
+    "api_path_count": 190,
     "root_endpoint_count": 11,
     "root_path_count": 8
   }
