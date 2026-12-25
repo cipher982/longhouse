@@ -84,7 +84,7 @@ use crate::routes_auth::{authenticate_user, constant_time_eq};
 use crate::shape_canary::{observe_envelope, ShapeCanary};
 use crate::transcript_render::{
     call_text, decode_raw_export_cursor_token, decode_render_detail_cursor_token, is_tool_start,
-    project_render_events_page, raw_export_cursor_token, read_raw_object, read_render_object,
+    project_render_events_page, raw_export_cursor_token, PageCut, read_raw_object, read_render_object,
     semantic_event_included, sha256_hex_bytes, DecodedRenderObject,
     ObjectReadError, RawExportCursor, RenderDetailCursor, RenderObjectSpec, RenderRecord,
 };
@@ -3905,14 +3905,18 @@ pub async fn read_storage_v2_session_events_handler(
         session_id,
         gen_uuid,
         &decoded_objects,
-        anchor,
         branch_mode,
-        decoded_cursor.as_ref(),
-        limit,
+        PageCut {
+            anchor,
+            cursor: decoded_cursor.as_ref(),
+            limit,
+            older_unloaded: objects_truncated && anchor == "tail",
+            newer_unloaded: objects_truncated && anchor != "tail",
+            context: false,
+        },
         total_i64 as usize,
         abandoned_i64 as usize,
         first_order_key.as_ref(),
-        objects_truncated,
     );
 
     (
@@ -3922,7 +3926,7 @@ pub async fn read_storage_v2_session_events_handler(
             "session_id": session_id.to_string(),
             "generation_id": gen_uuid.to_string(),
             "branch_mode": branch_mode,
-            "events": page.events,
+            "events": page.events(),
             "next_cursor": page.next_cursor,
             "has_more": page.has_more,
             "total": page.total,

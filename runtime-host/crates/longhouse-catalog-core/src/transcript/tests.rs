@@ -236,22 +236,13 @@ fn a_codex_page_names_each_script_by_what_ran_in_it() {
             "raw_locator": {"source_position": second, "event_subordinal": 0}
         })
     };
-    let page = RenderPageResult {
-        session_id: "s".to_string(),
-        generation_id: "g".to_string(),
-        branch_mode: "head".to_string(),
-        events: vec![
+    let page = RenderPageResult::whole(vec![
             row("assistant", "a", 1),
             row("tool", "a", 3),
             row("assistant", "b", 4),
             row("tool", "b", 5),
             row("assistant", "c", 6),
-        ],
-        total: 5,
-        has_more: false,
-        next_cursor: None,
-        abandoned_events: 0,
-    };
+        ]);
     let base = 1_797_768_000_000;
     let (items, _) = project_page_items(
         Uuid::nil(),
@@ -259,8 +250,6 @@ fn a_codex_page_names_each_script_by_what_ran_in_it() {
         false,
         false,
         Some(&page),
-        "tail",
-        None,
         &[ran("make test", base + 2_000, base + 2_900, 7)],
         &[],
         &[],
@@ -438,25 +427,31 @@ fn branch_filtering_pagination_and_cursor_roundtrip() {
 
     // head mode drops superseded u1
     let head_page = project_render_events_page(
-        sid, gid, &decoded, "start", "head", None, 10, 3, 0, None, false,
+        sid, gid, &decoded, "head",
+        PageCut { anchor: "start", cursor: None, limit: 10, older_unloaded: false, newer_unloaded: false, context: true },
+        3, 0, None,
     );
-    assert_eq!(head_page.events.len(), 2);
-    assert_eq!(head_page.events[0]["event_id"], "u2");
-    assert_eq!(head_page.events[1]["event_id"], "a1");
+    assert_eq!(head_page.events().len(), 2);
+    assert_eq!(head_page.events()[0]["event_id"], "u2");
+    assert_eq!(head_page.events()[1]["event_id"], "a1");
     assert_eq!(head_page.abandoned_events, 1);
 
     // all mode includes u1 marked abandoned
     let all_page = project_render_events_page(
-        sid, gid, &decoded, "start", "all", None, 10, 3, 0, None, false,
+        sid, gid, &decoded, "all",
+        PageCut { anchor: "start", cursor: None, limit: 10, older_unloaded: false, newer_unloaded: false, context: true },
+        3, 0, None,
     );
-    assert_eq!(all_page.events.len(), 3);
-    assert_eq!(all_page.events[0]["branch_kind"], "abandoned");
+    assert_eq!(all_page.events().len(), 3);
+    assert_eq!(all_page.events()[0]["branch_kind"], "abandoned");
 
     // Pagination with limit=1 + cursor roundtrip
     let p1 = project_render_events_page(
-        sid, gid, &decoded, "start", "head", None, 1, 3, 0, None, false,
+        sid, gid, &decoded, "head",
+        PageCut { anchor: "start", cursor: None, limit: 1, older_unloaded: false, newer_unloaded: false, context: true },
+        3, 0, None,
     );
-    assert_eq!(p1.events.len(), 1);
+    assert_eq!(p1.events().len(), 1);
     assert!(p1.has_more);
     let tok = p1.next_cursor.as_deref().unwrap();
     let parsed_cur = decode_render_detail_cursor_token(tok).expect("cursor decodes");
@@ -464,20 +459,12 @@ fn branch_filtering_pagination_and_cursor_roundtrip() {
     assert_eq!(parsed_cur.render_generation, gid);
 
     let p2 = project_render_events_page(
-        sid,
-        gid,
-        &decoded,
-        "start",
-        "head",
-        Some(&parsed_cur),
-        1,
-        3,
-        0,
-        None,
-        false,
+        sid, gid, &decoded, "head",
+        PageCut { anchor: "start", cursor: Some(&parsed_cur), limit: 1, older_unloaded: false, newer_unloaded: false, context: true },
+        3, 0, None,
     );
-    assert_eq!(p2.events.len(), 1);
-    assert_eq!(p2.events[0]["event_id"], "a1");
+    assert_eq!(p2.events().len(), 1);
+    assert_eq!(p2.events()[0]["event_id"], "a1");
     assert!(!p2.has_more);
 }
 
@@ -565,11 +552,7 @@ fn archive_gzip_compresses_repeated_jsonl_and_preserves_raw_digest() {
 #[test]
 fn project_page_items_preserves_compaction_task_notif_pending_turn_end_and_api_error() {
     let sid = Uuid::new_v4();
-    let page = RenderPageResult {
-        session_id: sid.to_string(),
-        generation_id: Uuid::new_v4().to_string(),
-        branch_mode: "head".to_string(),
-        events: vec![
+    let page = RenderPageResult::whole(vec![
             json!({
                 "event_id": "e-user",
                 "served_id": "e-user",
@@ -609,12 +592,7 @@ fn project_page_items_preserves_compaction_task_notif_pending_turn_end_and_api_e
                 "content_text": "All checked.",
                 "raw_locator": {"source_position": 30, "event_subordinal": 0}
             }),
-        ],
-        total: 4,
-        has_more: false,
-        next_cursor: None,
-        abandoned_events: 0,
-    };
+        ]);
     let facts = vec![
         json!({
             "kind": "step.api_error",
@@ -670,8 +648,6 @@ fn project_page_items_preserves_compaction_task_notif_pending_turn_end_and_api_e
         false,
         false,
         Some(&page),
-        "tail",
-        None,
         &facts,
         &[],
         &[],
@@ -748,21 +724,12 @@ fn project_page_items_names_the_background_task_a_call_became() {
             "raw_locator": {"source_position": position, "event_subordinal": 0}
         })
     };
-    let page = RenderPageResult {
-        session_id: sid.to_string(),
-        generation_id: Uuid::new_v4().to_string(),
-        branch_mode: "head".to_string(),
-        events: vec![
+    let page = RenderPageResult::whole(vec![
             call("assistant", "moved", 0),
             call("tool", "moved", 10),
             call("assistant", "done", 20),
             call("tool", "done", 30),
-        ],
-        total: 4,
-        has_more: false,
-        next_cursor: None,
-        abandoned_events: 0,
-    };
+        ]);
     let facts = [json!({
         "kind": "delegation.background",
         "at": "2026-12-22T10:00:00Z",
@@ -775,8 +742,6 @@ fn project_page_items_names_the_background_task_a_call_became() {
         false,
         false,
         Some(&page),
-        "tail",
-        None,
         &facts,
         &[],
         &[],
@@ -795,11 +760,7 @@ fn project_page_items_names_the_background_task_a_call_became() {
 #[test]
 fn project_page_items_stamps_linked_send_request_id_on_its_user_row() {
     let sid = Uuid::new_v4();
-    let page = RenderPageResult {
-        session_id: sid.to_string(),
-        generation_id: Uuid::new_v4().to_string(),
-        branch_mode: "head".to_string(),
-        events: vec![
+    let page = RenderPageResult::whole(vec![
             json!({
                 "event_id": "e-sent",
                 "served_id": "e-sent",
@@ -818,12 +779,7 @@ fn project_page_items_stamps_linked_send_request_id_on_its_user_row() {
                 "content_text": "typed in the terminal",
                 "raw_locator": {"source_position": 10, "event_subordinal": 0}
             }),
-        ],
-        total: 2,
-        has_more: false,
-        next_cursor: None,
-        abandoned_events: 0,
-    };
+        ]);
     let receipts = vec![
         json!({"client_request_id": "req-1", "durable_event_id": "e-sent", "origin": "user", "attachments": []}),
         json!({"client_request_id": "req-unlinked", "durable_event_id": null, "origin": "user", "attachments": []}),
@@ -836,8 +792,6 @@ fn project_page_items_stamps_linked_send_request_id_on_its_user_row() {
         false,
         false,
         Some(&page),
-        "tail",
-        None,
         &[],
         &[],
         &[],
@@ -866,11 +820,7 @@ fn omp_multi_block_cursor_usage_limit_splices_after_tool_results_never_on_thinki
     // source_position=1810924 containing [thinking, toolCall, toolCall, toolCall]
     // with stopReason="error", errorStatus=429, errorId=659456, followed by 3 toolResults.
     let sid = Uuid::new_v4();
-    let page = RenderPageResult {
-        session_id: sid.to_string(),
-        generation_id: Uuid::new_v4().to_string(),
-        branch_mode: "head".to_string(),
-        events: vec![
+    let page = RenderPageResult::whole(vec![
             json!({
                 "event_id": "e-user",
                 "served_id": "e-user",
@@ -912,12 +862,7 @@ fn omp_multi_block_cursor_usage_limit_splices_after_tool_results_never_on_thinki
                 "tool_output_text": "file contents",
                 "raw_locator": {"source_position": 1820000, "event_subordinal": 0}
             }),
-        ],
-        total: 4,
-        has_more: false,
-        next_cursor: None,
-        abandoned_events: 0,
-    };
+        ]);
     let facts = vec![json!({
         "kind": "step.api_error",
         "source_position": 1810924,
@@ -938,8 +883,6 @@ fn omp_multi_block_cursor_usage_limit_splices_after_tool_results_never_on_thinki
         false,
         false,
         Some(&page),
-        "tail",
-        None,
         &facts,
         &[],
         &[],
@@ -975,16 +918,7 @@ fn omp_multi_block_cursor_usage_limit_splices_after_tool_results_never_on_thinki
 #[test]
 fn turn_1_failure_with_zero_events_still_renders_spliced_notice() {
     let sid = Uuid::new_v4();
-    let page = RenderPageResult {
-        session_id: sid.to_string(),
-        generation_id: Uuid::new_v4().to_string(),
-        branch_mode: "head".to_string(),
-        events: vec![],
-        total: 0,
-        has_more: false,
-        next_cursor: None,
-        abandoned_events: 0,
-    };
+    let page = RenderPageResult::whole(vec![]);
     let facts = vec![json!({
         "kind": "step.api_error",
         "source_position": null,
@@ -1002,8 +936,6 @@ fn turn_1_failure_with_zero_events_still_renders_spliced_notice() {
         false,
         false,
         Some(&page),
-        "tail",
-        None,
         &facts,
         &[],
         &[],
@@ -1028,11 +960,7 @@ fn turn_1_failure_with_zero_events_still_renders_spliced_notice() {
 #[test]
 fn hook_runtime_failure_dedups_against_transcript_error_within_window_but_keeps_distinct_errors() {
     let sid = Uuid::new_v4();
-    let page = RenderPageResult {
-        session_id: sid.to_string(),
-        generation_id: Uuid::new_v4().to_string(),
-        branch_mode: "head".to_string(),
-        events: vec![json!({
+    let page = RenderPageResult::whole(vec![json!({
             "event_id": "e-user",
             "served_id": "e-user",
             "cursor": "c1",
@@ -1040,12 +968,7 @@ fn hook_runtime_failure_dedups_against_transcript_error_within_window_but_keeps_
             "role": "user",
             "content_text": "hi",
             "raw_locator": {"source_position": 100, "event_subordinal": 0}
-        })],
-        total: 1,
-        has_more: false,
-        next_cursor: None,
-        abandoned_events: 0,
-    };
+        })]);
     let facts = vec![
         // Transcript error at pos 200
         json!({
@@ -1088,8 +1011,6 @@ fn hook_runtime_failure_dedups_against_transcript_error_within_window_but_keeps_
         false,
         false,
         Some(&page),
-        "tail",
-        None,
         &facts,
         &[],
         &[],
@@ -1114,11 +1035,7 @@ fn hook_runtime_failure_dedups_against_transcript_error_within_window_but_keeps_
 #[test]
 fn claude_is_api_error_message_promotes_in_place_to_provider_notification_with_sleep_cutoff() {
     let sid = Uuid::new_v4();
-    let page = RenderPageResult {
-        session_id: sid.to_string(),
-        generation_id: Uuid::new_v4().to_string(),
-        branch_mode: "head".to_string(),
-        events: vec![
+    let page = RenderPageResult::whole(vec![
             json!({
                 "event_id": "e-user",
                 "served_id": "e-user",
@@ -1138,12 +1055,7 @@ fn claude_is_api_error_message_promotes_in_place_to_provider_notification_with_s
                 "raw_locator": {"source_position": 20, "event_subordinal": 0},
                 "raw_json": {"isApiErrorMessage": true}
             }),
-        ],
-        total: 2,
-        has_more: false,
-        next_cursor: None,
-        abandoned_events: 0,
-    };
+        ]);
     let facts = vec![json!({
         "kind": "step.api_error",
         "source_position": 20,
@@ -1167,8 +1079,6 @@ fn claude_is_api_error_message_promotes_in_place_to_provider_notification_with_s
         false,
         false,
         Some(&page),
-        "tail",
-        None,
         &facts,
         &[],
         &sleeps,
@@ -1197,11 +1107,7 @@ fn claude_is_api_error_message_promotes_in_place_to_provider_notification_with_s
 #[test]
 fn deterministic_no_reply_turn_end_flags_only_unexplained_real_turns() {
     let sid = Uuid::new_v4();
-    let page = RenderPageResult {
-        session_id: sid.to_string(),
-        generation_id: Uuid::new_v4().to_string(),
-        branch_mode: "head".to_string(),
-        events: vec![
+    let page = RenderPageResult::whole(vec![
             // Turn 1: real user prompt + tool call + positive turn.end -> NO assistant reply -> no_reply
             json!({
                 "event_id": "u1",
@@ -1252,12 +1158,7 @@ fn deterministic_no_reply_turn_end_flags_only_unexplained_real_turns() {
                 "content_text": "[Request interrupted by user]",
                 "raw_locator": {"source_position": 45, "event_subordinal": 0}
             }),
-        ],
-        total: 5,
-        has_more: false,
-        next_cursor: None,
-        abandoned_events: 0,
-    };
+        ]);
     let facts = vec![
         json!({"kind": "turn.end", "source_position": 25, "at": "2026-12-17T22:00:06Z", "payload": {"reason": "completed"}}),
         json!({"kind": "turn.end", "source_position": 35, "at": "2026-12-17T22:01:02Z", "payload": {"reason": "completed"}}),
@@ -1269,8 +1170,6 @@ fn deterministic_no_reply_turn_end_flags_only_unexplained_real_turns() {
         false,
         false,
         Some(&page),
-        "tail",
-        None,
         &facts,
         &[],
         &[],
@@ -1406,100 +1305,243 @@ fn sealed_wait_retains_count_and_resolves_a_later_task_only_notice() {
     assert_eq!(details(&facts).1, ["Completed · task-168"]);
 }
 
-/// A read of what follows a row (`anchor=start` with a cursor) carries only the
-/// spliced rows after that row. On 2026-12-24 every such read opened with all
-/// the session's earlier connection errors, which pulled in the sleeps around
-/// them, so the phone showed a laptop that had been awake for two hours as
-/// "asleep" just above its newest reply, again after each new reply.
-#[test]
-fn a_read_after_a_cursor_carries_only_the_errors_and_sleeps_after_it() {
-    let sid = Uuid::new_v4();
-    let at = |text: &str| {
-        chrono::DateTime::parse_from_rfc3339(text)
-            .unwrap()
-            .with_timezone(&chrono::Utc)
+/// A small repeatable generator: the test names the seed that failed.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % sides as u64) as usize
+    }
+    fn one_in(&mut self, sides: usize) -> bool {
+        self.roll(sides) == 0
+    }
+}
+
+/// A session with everything that puts a row between transcript rows or draws
+/// one row from another: calls whose results come late (after a steer, at the
+/// session's end, or never), errors, sleeps, turn ends with usage, turns with
+/// no end, stop notices, queued and anchored inputs, rows that share a time.
+struct RandomSession {
+    objects: Vec<DecodedRenderObject>,
+    facts: Vec<Value>,
+    sleeps: Vec<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)>,
+    inputs: Vec<InputRow>,
+    anchors: Vec<Value>,
+}
+
+const BASE_US: i64 = 1_797_000_000_000_000;
+
+fn at_us(us: i64) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::from_timestamp_micros(us).unwrap()
+}
+
+fn random_session(dice: &mut Dice, sid: Uuid, provider: &str) -> RandomSession {
+    let epoch = Uuid::from_u128(7);
+    let mut records: Vec<RenderRecord> = Vec::new();
+    let mut facts: Vec<Value> = Vec::new();
+    let mut sleeps = Vec::new();
+    let mut now = BASE_US;
+    let mut pending: Vec<String> = Vec::new();
+    let mut position = 0_i64;
+    let push = |records: &mut Vec<RenderRecord>, now: i64, position: &mut i64, role: &str, text: Option<&str>, call: Option<&str>, kind: Option<&str>, item: Option<Value>| {
+        *position += 10;
+        records.push(RenderRecord {
+            event_id: format!("e{position}"),
+            order_time_us: now,
+            source_position: *position as u64,
+            event_subordinal: 0,
+            role: role.into(),
+            content_text: text.map(Into::into),
+            tool_name: call.map(|_| "exec".into()),
+            tool_input_json: call.filter(|_| role == "assistant").map(|c| json!(format!("run({c})"))),
+            tool_output_text: call.filter(|_| role == "tool").map(|_| "ok".into()),
+            tool_call_id: call.map(Into::into),
+            thread_id: None,
+            branch_kind: None,
+            parent_uuid: None,
+            raw_record_ordinal: 0,
+            interaction_kind: kind.map(Into::into),
+            item,
+        });
     };
-    let after = render_detail_cursor_token(&RenderDetailCursor {
-        session_id: sid,
-        render_generation: Uuid::new_v4(),
-        order_time_us: at("2026-12-25T00:30:11Z").timestamp_micros(),
-        machine_id: "cinder".to_string(),
-        provider: "claude".to_string(),
-        opaque_source_id: "/tmp/session.jsonl".to_string(),
-        source_epoch: Uuid::new_v4(),
-        source_position: 500,
-        event_subordinal: 0,
-        event_tag: None,
-    })
-    .unwrap();
-    let error = |position: i64, at: &str| {
-        json!({
-            "kind": "step.api_error",
-            "source_position": position,
-            "at": at,
-            "payload": {"error": "Connection error.", "terminal": false}
-        })
-    };
-    let facts = vec![
-        error(100, "2026-12-24T22:11:15Z"),
-        error(600, "2026-12-25T00:30:20Z"),
-    ];
-    let sleeps = vec![
-        (at("2026-12-24T22:07:55Z"), at("2026-12-24T22:11:18Z")),
-        (at("2026-12-25T00:32:00Z"), at("2026-12-25T00:36:00Z")),
-    ];
-    let read = |events: Vec<Value>| -> Vec<String> {
-        let page = RenderPageResult {
-            session_id: sid.to_string(),
-            generation_id: Uuid::new_v4().to_string(),
-            branch_mode: "head".to_string(),
-            events,
-            total: 40,
-            has_more: false,
-            next_cursor: None,
-            abandoned_events: 0,
+    let turns = dice.roll(7);
+    for turn in 0..turns {
+        now += 1_000_000 * (1 + dice.roll(900) as i64);
+        push(&mut records, now, &mut position, "user", Some("do it"), None, None, None);
+        for step in 0..dice.roll(9) {
+            now += if dice.one_in(6) { 0 } else { 1_000_000 * (1 + dice.roll(40) as i64) };
+            match dice.roll(11) {
+                0..=3 => {
+                    let id = format!("call-{turn}-{step}");
+                    push(&mut records, now, &mut position, "assistant", None, Some(&id), None, None);
+                    facts.push(json!({"kind": "tool.executed", "source_position": position, "at": at_us(now).to_rfc3339(),
+                        "payload": {"command": format!("cmd {id}"), "started_at_ms": now / 1000 + 100,
+                                    "completed_at_ms": now / 1000 + 200 + dice.roll(60_000) as i64, "process_id": position}}));
+                    if dice.one_in(4) {
+                        pending.push(id);
+                    } else {
+                        now += 500_000;
+                        let outcome = dice.one_in(4).then(|| json!({"outcome": "failed"}));
+                        push(&mut records, now, &mut position, "tool", None, Some(&id), None, outcome);
+                    }
+                }
+                4 | 5 => push(&mut records, now, &mut position, "assistant", Some("words"), None, None, None),
+                6 => push(&mut records, now, &mut position, "assistant", Some("hm"), None, Some("provider_reasoning"), None),
+                7 => {
+                    let at = now + 200_000;
+                    let source = dice.one_in(2).then_some(position);
+                    facts.push(json!({"kind": "step.api_error", "source_position": source, "at": at_us(at).to_rfc3339(),
+                        "payload": {"error": format!("Connection error {position}."), "retry_attempt": 1, "max_retries": 10}}));
+                }
+                8 => {
+                    let slept = now + 300_000;
+                    now = slept + 1_000_000 * (20 + dice.roll(400) as i64);
+                    sleeps.push((at_us(slept), at_us(now)));
+                }
+                9 => {
+                    // A steer read mid-turn, with calls still out.
+                    push(&mut records, now, &mut position, "user", Some("also this"), None, None, None);
+                }
+                _ => {
+                    push(&mut records, now, &mut position, "user", Some("All tasks stopped"), None, Some("provider_notification"), None);
+                    facts.push(json!({"kind": "delegation.task_notification", "source_position": position, "at": at_us(now).to_rfc3339(),
+                        "payload": {"source": "antigravity_all_tasks_stopped"}}));
+                }
+            }
+            facts.push(json!({"kind": "step.usage", "source_position": position, "at": at_us(now).to_rfc3339(),
+                "payload": {"input_tokens": 1, "output_tokens": 10, "model": "m"}}));
+        }
+        if !dice.one_in(3) {
+            for id in std::mem::take(&mut pending) {
+                now += 100_000;
+                push(&mut records, now, &mut position, "tool", None, Some(&id), None, None);
+            }
+        }
+        if !dice.one_in(3) {
+            now += 100_000;
+            facts.push(json!({"kind": "turn.duration", "source_position": position, "at": at_us(now).to_rfc3339(),
+                "payload": {"duration_ms": 1000 + turn}}));
+        }
+    }
+    let mut anchors = Vec::new();
+    let mut receipts = Vec::new();
+    for n in 0..dice.roll(4) {
+        let queued = dice.one_in(3);
+        let key = match dice.roll(records.len() + 2) {
+            0 => Value::Null,
+            at if at > records.len() => json!(ANCHOR_AFTER_ALL),
+            at => {
+                let row = &records[at - 1];
+                json!([row.order_time_us, "cinder", provider, "/tmp/session.jsonl", epoch.to_string(), row.source_position, 0])
+            }
         };
-        let (items, _) = project_page_items(
+        receipts.push(json!({"client_request_id": format!("send-{n}"), "origin": "user", "intent": "auto",
+            "status": if queued { "queued" } else { "delivered" }, "text": "hi",
+            "created_at": format!("2026-12-16T21:04:0{n}Z")}));
+        if !queued {
+            anchors.push(key);
+        }
+    }
+    let mut objects = Vec::new();
+    while !records.is_empty() {
+        let rest = records.split_off((1 + dice.roll(3)).min(records.len()));
+        let mut spec = sample_render_spec(sid, Uuid::nil(), std::mem::replace(&mut records, rest));
+        spec.provider = provider.to_string();
+        spec.source_epoch = epoch;
+        objects.push(DecodedRenderObject {
+            spec,
+            object_hash: format!("{:064}", objects.len()),
+            payload_hash: "d".repeat(64),
+        });
+    }
+    RandomSession { objects, facts, sleeps, inputs: input_rows(&receipts), anchors }
+}
+
+impl RandomSession {
+    fn page(&self, sid: Uuid, provider: &str, anchor: &str, cursor: Option<&str>, limit: usize) -> (Vec<Value>, Option<String>) {
+        let cursor = cursor.map(|token| decode_render_detail_cursor_token(token).unwrap());
+        let page = project_render_events_page(
             sid,
-            Some("claude"),
-            false,
-            false,
-            Some(&page),
-            "start",
-            Some(&after),
-            &facts,
-            &[],
-            &sleeps,
-            Some("cinder"),
-            &HashMap::new(),
+            Uuid::nil(),
+            &self.objects,
+            "head",
+            PageCut { anchor, cursor: cursor.as_ref(), limit, older_unloaded: false, newer_unloaded: false, context: true },
+            0,
+            0,
+            None,
         );
-        items
-            .iter()
-            .map(|i| i["event"]["id"].as_str().unwrap().to_string())
-            .collect()
-    };
-    let reply = json!({
-        "event_id": "e-reply",
-        "served_id": "e-reply",
-        "cursor": "c1",
-        "timestamp": "2026-12-25T00:30:48Z",
-        "role": "assistant",
-        "content_text": "A new production customer was serving in 29 seconds.",
-        "raw_locator": {"source_position": 700, "event_subordinal": 0}
+        let (items, _) = project_page_items(sid, Some(provider), false, false, Some(&page), &self.facts, &[], &self.sleeps, Some("cinder"), &HashMap::new());
+        let items = splice_input_rows(items, &self.inputs, &self.anchors, &sid.to_string(), page.reaches_oldest, page.reaches_newest);
+        (cut_page_items(items, &page), page.next_cursor)
+    }
+}
+
+/// However a session is paged, the pages laid end to end are the session read
+/// whole: every row once, in the same place, showing the same thing. The
+/// clients hold whatever pages they happened to read, so any difference here is
+/// a chat that changes with how it was scrolled. On 2026-12-24 pages disagreed
+/// on 33 of 37 dogfood sessions (finished calls served as running), and a read
+/// after a row opened with the session's old sleeps and errors.
+///
+/// `TRANSCRIPT_SEEDS=5000` reads more random sessions than the default.
+#[test]
+fn every_way_of_paging_reads_the_same_transcript() {
+    let seeds: u64 = std::env::var("TRANSCRIPT_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(500);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8)) as u64;
+    std::thread::scope(|scope| {
+        for first in 1..=threads {
+            scope.spawn(move || {
+                for seed in (first..=seeds).step_by(threads as usize) {
+                    paging_reads_the_same(seed);
+                }
+            });
+        }
     });
-    // The client drops what it held after the cursor's row, so the error
-    // between that row and the first new one must still be here.
-    assert_eq!(
-        read(vec![reply]),
-        [
-            "api_error:600",
-            "e-reply",
-            "sleep:2026-12-25T00:32:00+00:00"
-        ]
-    );
-    // The same holds when no transcript row is new.
-    assert_eq!(
-        read(vec![]),
-        ["api_error:600", "sleep:2026-12-25T00:32:00+00:00"]
-    );
+}
+
+fn paging_reads_the_same(seed: u64) {
+    let sid = Uuid::from_u128(1);
+    let show = |items: &[Value]| -> Vec<String> { items.iter().map(Value::to_string).collect() };
+    let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    for _ in 0..8 {
+        dice.roll(2);
+    }
+    let provider = ["claude", "codex"][dice.roll(2)];
+    let session = random_session(&mut dice, sid, provider);
+    let (whole, _) = session.page(sid, provider, "tail", None, 10_000);
+    let whole = show(&whole);
+    for anchor in ["tail", "start"] {
+        for limit in [1, 2, 3, 5, 8, 13] {
+            let mut pages: Vec<Vec<String>> = Vec::new();
+            let mut cursor: Option<String> = None;
+            loop {
+                let (items, next) = session.page(sid, provider, anchor, cursor.as_deref(), limit);
+                pages.push(show(&items));
+                let Some(next) = next else { break };
+                cursor = Some(next);
+            }
+            if anchor == "tail" {
+                pages.reverse();
+            }
+            let read = pages.concat();
+            if read != whole {
+                let at = read.iter().zip(&whole).position(|(a, b)| a != b).unwrap_or(read.len().min(whole.len()));
+                let ids = |rows: &[String]| -> Vec<String> {
+                    rows.iter()
+                        .map(|row| {
+                            let row: Value = serde_json::from_str(row).unwrap();
+                            row["event"]["id"].as_str().or(row["input"]["client_request_id"].as_str()).unwrap().to_string()
+                        })
+                        .collect()
+                };
+                panic!(
+                    "whole ids {:?}\n page ids {:?}\n seed {seed}, {provider}, {anchor} by {limit}: item {at} of {} (whole {})\n paged {:?}\n whole {:?}",
+                    ids(&whole), pages.iter().map(|page| ids(page)).collect::<Vec<_>>(), read.len(), whole.len(), read.get(at), whole.get(at)
+                );
+            }
+        }
+    }
 }

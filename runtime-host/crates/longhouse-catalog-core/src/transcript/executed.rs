@@ -76,9 +76,9 @@ fn executed_commands(facts: &[Value]) -> Vec<ExecutedCommand> {
     commands
 }
 
-/// Evidence per `exec` call id. `reaches_tail` says no row is missing after the
-/// last one: otherwise a call with no result may have ended on the next page,
-/// and every later command would look like its own.
+/// Evidence per `exec` call id. A call with no result ran at most until the
+/// next prompt. With no prompt after it either, it may still be running, but
+/// only if `reaches_tail`: no row is missing after the last one.
 pub fn codex_script_evidence<'a>(
     rows: impl IntoIterator<Item = ScriptRow<'a>>,
     facts: &[Value],
@@ -90,7 +90,11 @@ pub fn codex_script_evidence<'a>(
     }
     let mut calls: Vec<(i64, &str)> = Vec::new();
     let mut ended: HashMap<&str, i64> = HashMap::new();
+    let mut prompts: Vec<i64> = Vec::new();
     for row in rows {
+        if let ("user", Some(at)) = (row.role, row.at_ms) {
+            prompts.push(at);
+        }
         let (Some(id), Some(at)) = (row.tool_call_id, row.at_ms) else {
             continue;
         };
@@ -104,16 +108,20 @@ pub fn codex_script_evidence<'a>(
         }
     }
     calls.sort_unstable();
+    prompts.sort_unstable();
 
     let mut evidence: HashMap<String, ScriptEvidence> = HashMap::new();
     for ran in &commands {
         let started_by = calls.partition_point(|(at, _)| *at <= ran.started_at_ms + CLOCK_SLACK_MS);
-        let Some((_, id)) = started_by.checked_sub(1).map(|index| calls[index]) else {
+        let Some((called_at, id)) = started_by.checked_sub(1).map(|index| calls[index]) else {
             continue;
         };
         let inside = match ended.get(id) {
             Some(end) => ran.started_at_ms <= end + CLOCK_SLACK_MS,
-            None => reaches_tail,
+            None => match prompts.iter().find(|at| **at > called_at) {
+                Some(next_prompt) => ran.started_at_ms <= *next_prompt,
+                None => reaches_tail,
+            },
         };
         if inside {
             evidence

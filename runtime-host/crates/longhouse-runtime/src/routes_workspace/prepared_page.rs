@@ -89,12 +89,12 @@ fn opening_count(events: &[Value]) -> usize {
 }
 
 fn keep_newest(page: &mut RenderPageResult, count: usize) {
-    if page.events.len() <= count {
+    if page.window.len() <= count {
         return;
     }
-    page.events.drain(..page.events.len() - count);
+    page.window.start = page.window.end - count;
     page.has_more = true;
-    page.next_cursor = page.events[0]["cursor"].as_str().map(str::to_owned);
+    page.next_cursor = page.events()[0]["cursor"].as_str().map(str::to_owned);
 }
 
 pub(super) struct PageRequest<'a> {
@@ -204,7 +204,7 @@ impl PageRequest<'_> {
             state,
             &resolved.effective_session_id,
             owner_id,
-            &page.events,
+            &page.loaded,
         )
         .await
         else {
@@ -217,8 +217,6 @@ impl PageRequest<'_> {
                 closed,
                 false,
                 Some(page),
-                self.anchor,
-                self.cursor,
                 facts,
                 media,
                 sleeps,
@@ -231,9 +229,7 @@ impl PageRequest<'_> {
                 rows.as_deref(),
                 &input_anchors,
                 id,
-                self.anchor,
-                self.cursor,
-                page.has_more,
+                page,
             );
             let changing_elsewhere = rows
                 .as_deref()
@@ -258,19 +254,19 @@ impl PageRequest<'_> {
                 projection,
                 last_turn: project_last_turn(facts, &ends),
                 snapshot_event_id: page
-                    .events
+                    .events()
                     .first()
                     .map(served_event_id)
                     .filter(|s| !s.is_empty()),
                 latest_event_id: page
-                    .events
+                    .events()
                     .last()
                     .map(served_event_id)
                     .filter(|s| !s.is_empty()),
             }
         };
         if self.adaptive {
-            let count = opening_count(&page.events);
+            let count = opening_count(page.events());
             keep_newest(&mut page, count);
         }
         let mut ready = prepare(&page);
@@ -278,7 +274,7 @@ impl PageRequest<'_> {
         // intact, including a single large user message. Reproject on a cut
         // so notices, tool outcomes and the exclusive cursor agree.
         if self.adaptive
-            && page.events.len() > 50
+            && page.window.len() > 50
             && serde_json::to_vec(&ready.projection).is_ok_and(|v| v.len() > 192 * 1024)
         {
             keep_newest(&mut page, 50);
@@ -316,16 +312,15 @@ mod tests {
             session_id: String::new(),
             generation_id: String::new(),
             branch_mode: "head".into(),
-            events,
+            window: 0..events.len(),
+            loaded: events,
             total: 200,
-            has_more: false,
-            next_cursor: None,
-            abandoned_events: 0,
+            ..Default::default()
         };
         keep_newest(&mut page, 82);
         assert_eq!(page.next_cursor.as_deref(), Some("118"));
         assert!(page.has_more);
-        assert_eq!(page.events.len(), 82);
+        assert_eq!(page.events().len(), 82);
         assert_eq!(
             opening_count(&vec![json!({"role":"user","content_text":"a"}); 200]),
             50

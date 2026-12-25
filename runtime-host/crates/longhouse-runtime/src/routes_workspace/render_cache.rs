@@ -14,9 +14,10 @@ use uuid::Uuid;
 
 use crate::http_util::{i64_field, json_err, str_field};
 use crate::transcript_render::{
-    codex_script_evidence, decode_render_detail_cursor_token, project_recorded_tool_presentation,
-    project_render_events_page, read_render_object, render_event_tag, DecodedRenderObject,
-    ObjectReadError, RenderDetailCursor, RenderPageResult, ScriptRow,
+    codex_script_evidence, decode_render_detail_cursor_token, opens_turn,
+    project_recorded_tool_presentation, project_render_events_page, read_render_object,
+    render_event_tag, DecodedRenderObject, ObjectReadError, PageCut, RenderDetailCursor,
+    RenderPageResult, ScriptRow, CONTEXT_PROMPTS,
 };
 use crate::AppState;
 
@@ -164,11 +165,9 @@ pub(super) async fn read_storage_v2_events_page_with_inputs(
                 session_id: session_id.to_string(),
                 generation_id: String::new(),
                 branch_mode: branch_mode.to_string(),
-                events: Vec::new(),
-                total: 0,
-                has_more: false,
-                next_cursor: None,
-                abandoned_events: 0,
+                reaches_oldest: true,
+                reaches_newest: true,
+                ..Default::default()
             },
             generation_id: None,
             abandoned_events: 0,
@@ -204,27 +203,89 @@ pub(super) async fn read_storage_v2_events_page_with_inputs(
         .get("objects_truncated")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let descriptors = manifest
-        .get("objects")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
+    let mut targets = object_targets(&manifest);
+    let mut decoded_objects = load_page_objects(state, &targets).await?;
+    // The rows across the cursor: a call's result, a turn's end or its prompt
+    // may stand there, and the page's rows are drawn from them.
+    let mut across_unloaded = false;
+    if let Some(cur) = decoded_cursor.as_ref() {
+        for limit in [CONTEXT_OBJECTS, RENDER_MANIFEST_PAGE_LIMIT] {
+            let across = across_cursor(state, session_id, owner_id, cur, anchor, limit).await?;
+            across_unloaded = across["objects_truncated"].as_bool().unwrap_or(false);
+            let more: Vec<_> = object_targets(&across)
+                .into_iter()
+                .filter(|target| !targets.contains(target))
+                .collect();
+            decoded_objects.extend(load_page_objects(state, &more).await?);
+            targets.extend(more);
+            if !across_unloaded || holds_context(&decoded_objects, cur, anchor) {
+                break;
+            }
+        }
+    }
 
-    const MAX_AGGREGATE_RENDER_EVENTS: usize = 250_000;
-    const MAX_AGGREGATE_RENDER_BYTES: usize = 64 * 1024 * 1024;
-    let objects_root = resolve_objects_root(state);
-    let targets: Vec<(String, String)> = descriptors
-        .iter()
+    let forward = anchor == "start";
+    let page = project_render_events_page(
+        session_id,
+        generation_uuid,
+        &decoded_objects,
+        branch_mode,
+        PageCut {
+            anchor,
+            cursor: decoded_cursor.as_ref(),
+            limit,
+            older_unloaded: if forward {
+                across_unloaded
+            } else {
+                objects_truncated
+            },
+            newer_unloaded: if forward {
+                objects_truncated
+            } else {
+                across_unloaded
+            },
+            context: true,
+        },
+        catalog_total,
+        abandoned_events.max(0) as usize,
+        first_order_key.as_ref(),
+    );
+
+    Ok(LoadedRenderPage {
+        abandoned_events: abandoned_events.max(page.abandoned_events as i64),
+        page,
+        generation_id: current_gen_str,
+        input_anchors,
+    })
+}
+
+/// Objects read across a cursor first, before a full manifest page: about 500
+/// rows, more than the two turns a page is drawn from on nearly every session.
+const CONTEXT_OBJECTS: usize = 64;
+
+fn object_targets(manifest: &Value) -> Vec<(String, String)> {
+    manifest["objects"]
+        .as_array()
+        .into_iter()
+        .flatten()
         .filter_map(|desc| {
             let obj_path = str_field(desc, "object_path")?;
             let obj_hash = str_field(desc, "object_hash")?;
             Some((obj_path.to_string(), obj_hash.to_string()))
         })
-        .collect();
-    let decoded_objects = load_cached_render_objects(
+        .collect()
+}
+
+async fn load_page_objects(
+    state: &AppState,
+    targets: &[(String, String)],
+) -> Result<Vec<Arc<DecodedRenderObject>>, Response> {
+    const MAX_AGGREGATE_RENDER_EVENTS: usize = 250_000;
+    const MAX_AGGREGATE_RENDER_BYTES: usize = 64 * 1024 * 1024;
+    load_cached_render_objects(
         &state.render_object_cache,
-        objects_root,
-        targets,
+        resolve_objects_root(state),
+        targets.to_vec(),
         Some(MAX_AGGREGATE_RENDER_EVENTS),
         Some(MAX_AGGREGATE_RENDER_BYTES),
         "aggregate render payload exceeds request memory budget",
@@ -235,27 +296,78 @@ pub(super) async fn read_storage_v2_events_page_with_inputs(
             StatusCode::SERVICE_UNAVAILABLE,
             format!("immutable render object unreadable: {e}"),
         )
-    })?;
+    })
+}
 
-    let page = project_render_events_page(
-        session_id,
-        generation_uuid,
-        &decoded_objects,
-        anchor,
-        branch_mode,
-        decoded_cursor.as_ref(),
-        limit,
-        catalog_total,
-        abandoned_events.max(0) as usize,
-        first_order_key.as_ref(),
-        objects_truncated,
-    );
+/// The objects on the other side of a page's cursor, nearest first, with the
+/// cursor row's own object among them.
+async fn across_cursor(
+    state: &AppState,
+    session_id: Uuid,
+    owner_id: i64,
+    cursor: &RenderDetailCursor,
+    anchor: &str,
+    limit: usize,
+) -> Result<Value, Response> {
+    let edge = |us: i64| json!([us, "", "", "", "", 0, 0]).to_string();
+    let (across, after, before) = if anchor == "start" {
+        ("tail", None, Some(edge(cursor.order_time_us + 1)))
+    } else {
+        ("start", Some(edge(cursor.order_time_us)), None)
+    };
+    state
+        .catalog
+        .call(
+            "storage.session.render_manifest.v2",
+            json!({
+                "session_id": session_id.to_string(),
+                "owner_id": owner_id.to_string(),
+                "generation_id": cursor.render_generation.to_string(),
+                "anchor": across,
+                "after_order_key": after,
+                "before_order_key": before,
+                "paths_only": true,
+                "limit": limit,
+            }),
+        )
+        .await
+        .map_err(|err| {
+            json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("catalogd render manifest read failed: {err}"),
+            )
+        })
+}
 
-    Ok(LoadedRenderPage {
-        abandoned_events: abandoned_events.max(page.abandoned_events as i64),
-        page,
-        generation_id: current_gen_str,
-        input_anchors,
+/// The turns around the cursor are loaded: the prompts across it that
+/// `project_render_events_page` reads its context up to.
+fn holds_context(
+    objects: &[Arc<DecodedRenderObject>],
+    cursor: &RenderDetailCursor,
+    anchor: &str,
+) -> bool {
+    let older = anchor == "start";
+    let mut across: Vec<_> = objects
+        .iter()
+        .flat_map(|object| &object.spec.records)
+        .filter(|rec| {
+            if older {
+                rec.order_time_us < cursor.order_time_us
+            } else {
+                rec.order_time_us > cursor.order_time_us
+            }
+        })
+        .collect();
+    across.sort_by_key(|rec| rec.order_time_us);
+    if older {
+        across.reverse();
+    }
+    let mut worked = !older;
+    let mut prompts = 0;
+    across.into_iter().any(|rec| {
+        worked |= matches!(rec.role.as_str(), "assistant" | "tool");
+        prompts += usize::from(opens_turn(rec));
+        worked && prompts >= CONTEXT_PROMPTS && opens_turn(rec)
     })
 }
 

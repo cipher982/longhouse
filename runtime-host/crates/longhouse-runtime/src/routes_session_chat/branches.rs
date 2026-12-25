@@ -17,7 +17,7 @@ use crate::http_util::{json_err, str_field};
 use crate::routes_auth::authenticate_user;
 use crate::routes_workspace::resolve_objects_root;
 use crate::transcript_render::{
-    decode_render_detail_cursor_token, project_render_events_page, redact_secrets, strip_noise,
+    decode_render_detail_cursor_token, project_render_events_page, redact_secrets, strip_noise, PageCut,
     RenderDetailCursor,
 };
 use crate::AppState;
@@ -965,18 +965,22 @@ async fn load_render_events_page_for_brief(
         session_uuid,
         generation_uuid,
         &decoded_objects,
-        anchor,
         "head",
-        decoded_cursor.as_ref(),
-        limit,
+        PageCut {
+            anchor,
+            cursor: decoded_cursor.as_ref(),
+            limit,
+            older_unloaded: objects_truncated && anchor == "tail",
+            newer_unloaded: objects_truncated && anchor != "tail",
+            context: false,
+        },
         catalog_total,
         abandoned_events,
         first_order_key.as_ref(),
-        objects_truncated,
     );
 
     let events = page
-        .events
+        .events()
         .iter()
         .map(|row| {
             let item = row.get("item");

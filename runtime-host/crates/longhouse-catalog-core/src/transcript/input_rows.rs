@@ -208,62 +208,6 @@ pub fn input_may_move(receipt: &Value) -> bool {
     }
 }
 
-/// Which part of the session's rows a page holds.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct PageEdges {
-    /// No newer transcript row exists beyond this page.
-    pub newest: bool,
-    /// No older transcript row exists before this page.
-    pub oldest: bool,
-    /// A forward read after this cursor row: an input standing after it and
-    /// before the page's first row opens the page (a client replaces what it
-    /// holds after that row with the page).
-    pub after: Option<OrderKey>,
-    /// A backward read before this cursor row: an input standing after the
-    /// page's last row and before it closes the page.
-    pub before: Option<OrderKey>,
-}
-
-impl PageEdges {
-    /// From a page read: its anchor (`tail` or `start`), the cursor row it
-    /// continued from, and whether rows remain beyond it.
-    pub fn of(anchor: &str, cursor: Option<OrderKey>, has_more: bool) -> Self {
-        if anchor == "tail" {
-            PageEdges {
-                newest: cursor.is_none(),
-                oldest: !has_more,
-                after: None,
-                before: cursor,
-            }
-        } else {
-            PageEdges {
-                newest: !has_more,
-                oldest: cursor.is_none(),
-                after: cursor,
-                before: None,
-            }
-        }
-    }
-
-    /// An input standing before every row of the page belongs to it.
-    fn opens(&self, anchor: Option<&OrderKey>) -> bool {
-        self.oldest || anchor.is_some_and(|a| self.after.as_ref().is_some_and(|c| a >= c))
-    }
-
-    /// An input standing after every row of the page belongs to it.
-    fn closes(&self, anchor: &OrderKey) -> bool {
-        self.newest || self.before.as_ref().is_some_and(|c| anchor < c)
-    }
-
-    /// A page with no rows holds the inputs between its cursor and the end it
-    /// read toward: after the cursor for a forward read, before it for a
-    /// backward one, every input for a session with no rows.
-    fn holds_without_rows(&self, anchor: &OrderKey) -> bool {
-        self.after.as_ref().is_none_or(|c| anchor >= c)
-            && self.before.as_ref().is_none_or(|c| anchor < c)
-    }
-}
-
 fn parse_anchor_key(value: &Value) -> Option<OrderKey> {
     let a = value.as_array()?;
     if a.len() != 7 {
@@ -306,15 +250,17 @@ fn input_item(session_id: &str, row: &InputRow) -> Value {
 /// input's anchor as catalogd returned it: the key of the newest row committed
 /// by then, `null` (before every row of the session) or `"after"` (after every
 /// row so far). An anchored input stands before the first row newer than its
-/// anchor; a page holds it only if the anchor falls inside the page, or
-/// beyond the page on the side where no more rows exist. Tail inputs end the
-/// newest page.
+/// anchor, if that anchor is among `items` (the loaded rows around a page) or
+/// beyond them on a side where no more rows exist. Tail inputs end the newest
+/// rows. The caller then cuts the page (`cut_page_items`), so an input is on
+/// exactly the page that holds the row before it.
 pub fn splice_input_rows(
     items: Vec<Value>,
     rows: &[InputRow],
     anchors: &[Value],
     session_id: &str,
-    edges: PageEdges,
+    reaches_oldest: bool,
+    reaches_newest: bool,
 ) -> Vec<Value> {
     if rows.is_empty() {
         return items;
@@ -342,14 +288,14 @@ pub fn splice_input_rows(
         }
         match &row.placement {
             InputPlacement::Tail => {
-                if edges.newest {
+                if reaches_newest {
                     tail.push(input_item(session_id, row));
                 }
             }
             InputPlacement::At(at) => {
                 let raw = anchor_iter.next();
                 if raw.and_then(Value::as_str) == Some(ANCHOR_AFTER_ALL) {
-                    if edges.newest {
+                    if reaches_newest {
                         placed.push((items.len(), at.clone(), input_item(session_id, row)));
                     }
                     continue;
@@ -357,16 +303,13 @@ pub fn splice_input_rows(
                 let anchor = raw.and_then(parse_anchor_key);
                 let index = match (&anchor, &first_key, &last_key) {
                     // Before every row of the session.
-                    (None, _, _) => edges.opens(None).then_some(0),
-                    // An empty page: no rows on this side of its cursor.
-                    (Some(a), None, _) | (Some(a), _, None) => {
-                        edges.holds_without_rows(a).then_some(items.len())
-                    }
+                    (None, _, _) => reaches_oldest.then_some(0),
+                    (Some(_), None, _) | (Some(_), _, None) => Some(items.len()),
                     (Some(a), Some(first), Some(last)) => {
                         if a < first {
-                            edges.opens(Some(a)).then_some(0)
+                            reaches_oldest.then_some(0)
                         } else if a > last {
-                            edges.closes(a).then_some(items.len())
+                            reaches_newest.then_some(items.len())
                         } else {
                             Some(
                                 keys.iter()
@@ -488,7 +431,8 @@ mod tests {
             &rows,
             &[Value::Null, json!(ANCHOR_AFTER_ALL)],
             SID,
-            PageEdges::of("tail", None, false),
+            true,
+            true,
         );
         assert_eq!(ids(&page), ["e1", "in:later"]);
     }
@@ -595,7 +539,8 @@ mod tests {
                 &rows,
                 &[],
                 SID,
-                PageEdges::of("tail", None, false),
+                true,
+            true,
             );
             assert_eq!(ids(&page), ["e1", "e2", "e3", "in:steer"], "{origin}");
         }
@@ -619,8 +564,7 @@ mod tests {
         ]);
         assert_eq!(input_anchor_requests(&rows).len(), 2);
         let items = vec![row(1), row(2), row(3)];
-        let tail_page = PageEdges::of("tail", None, true);
-        let out = splice_input_rows(items, &rows, &[key_json(2), key_json(2)], SID, tail_page);
+        let out = splice_input_rows(items, &rows, &[key_json(2), key_json(2)], SID, false, true);
         assert_eq!(ids(&out), ["e1", "e2", "in:a", "in:b", "e3", "in:q"]);
         assert_eq!(out[2]["placement"], "anchored");
         assert_eq!(out[5]["placement"], "tail");
@@ -635,18 +579,15 @@ mod tests {
             receipt("q", json!({"status": "queued"})),
         ]);
         let anchors = [key_json(1), key_json(9)];
-        // An older page (reached with a cursor) holds rows 4..6: neither anchor
-        // is inside it, rows remain on both sides, and tail inputs stay off it.
-        let older = PageEdges::of("tail", Some(key(7)), true);
-        let out = splice_input_rows(vec![row(4), row(5), row(6)], &rows, &anchors, SID, older);
+        // Rows 4..6 with more on both sides: neither anchor is among them, and
+        // tail inputs stay off them.
+        let out = splice_input_rows(vec![row(4), row(5), row(6)], &rows, &anchors, SID, false, false);
         assert_eq!(ids(&out), ["e4", "e5", "e6"]);
-        // The newest page holds the input anchored past its last row.
-        let newest = PageEdges::of("tail", None, true);
-        let out = splice_input_rows(vec![row(7), row(8)], &rows, &anchors, SID, newest);
+        // The newest rows hold the input anchored past their last row.
+        let out = splice_input_rows(vec![row(7), row(8)], &rows, &anchors, SID, false, true);
         assert_eq!(ids(&out), ["e7", "e8", "in:new", "in:q"]);
-        // The oldest page holds the input anchored at its first row.
-        let oldest = PageEdges::of("start", None, true);
-        let out = splice_input_rows(vec![row(1), row(2)], &rows, &anchors, SID, oldest);
+        // The oldest rows hold the input anchored at their first row.
+        let out = splice_input_rows(vec![row(1), row(2)], &rows, &anchors, SID, true, false);
         assert_eq!(ids(&out), ["e1", "in:old", "e2"]);
     }
 
@@ -658,7 +599,8 @@ mod tests {
             &rows,
             &[Value::Null],
             SID,
-            PageEdges::of("tail", None, false),
+            true,
+            true,
         );
         assert_eq!(ids(&out), ["in:first", "e1"]);
         // A session with no transcript yet: its only page holds the input.
@@ -667,7 +609,8 @@ mod tests {
             &rows,
             &[Value::Null],
             SID,
-            PageEdges::of("tail", None, false),
+            true,
+            true,
         );
         assert_eq!(ids(&out), ["in:first"]);
     }
@@ -681,7 +624,8 @@ mod tests {
             &rows,
             &[key_json(1)],
             SID,
-            PageEdges::of("tail", None, false),
+            true,
+            true,
         );
         assert_eq!(ids(&out), ["e1", "sleep:1", "in:a", "e2"]);
     }
@@ -690,51 +634,13 @@ mod tests {
         let rows = input_rows(&[receipt("wake:1", json!({"origin": "wake"}))]);
         let after = [json!(ANCHOR_AFTER_ALL)];
         let items = || vec![row(1), row(2)];
-        let newest = PageEdges {
-            newest: true,
-            oldest: false,
-            ..Default::default()
-        };
-        let middle = PageEdges {
-            newest: false,
-            oldest: false,
-            ..Default::default()
-        };
         assert_eq!(
-            ids(&splice_input_rows(items(), &rows, &after, SID, newest)),
+            ids(&splice_input_rows(items(), &rows, &after, SID, false, true)),
             ["e1", "e2", "in:wake:1"]
         );
         assert_eq!(
-            ids(&splice_input_rows(items(), &rows, &after, SID, middle)),
+            ids(&splice_input_rows(items(), &rows, &after, SID, false, false)),
             ["e1", "e2"]
-        );
-    }
-
-    #[test]
-    fn a_page_with_no_rows_holds_only_the_inputs_on_its_side_of_the_cursor() {
-        let rows = input_rows(&[
-            receipt("old", json!({})),
-            receipt("at-cursor", json!({})),
-            receipt("before-all", json!({})),
-        ]);
-        let anchors = [key_json(1), key_json(9), Value::Null];
-        // Read forward from the last row, position 9: nothing newer.
-        let forward = PageEdges::of("start", Some(key(9)), false);
-        assert_eq!(
-            ids(&splice_input_rows(Vec::new(), &rows, &anchors, SID, forward)),
-            ["in:at-cursor"]
-        );
-        // Read back from the first row, position 1: nothing older.
-        let backward = PageEdges::of("tail", Some(key(1)), false);
-        assert_eq!(
-            ids(&splice_input_rows(Vec::new(), &rows, &anchors, SID, backward)),
-            ["in:before-all"]
-        );
-        // A session with no rows holds them all.
-        let empty = PageEdges::of("tail", None, false);
-        assert_eq!(
-            ids(&splice_input_rows(Vec::new(), &rows, &anchors, SID, empty)).len(),
-            3
         );
     }
 
@@ -766,41 +672,13 @@ mod tests {
             ),
         ]);
         let anchors = [json!(key_json(1)), json!(key_json(1)), json!(key_json(1))];
-        let edges = PageEdges {
-            newest: true,
-            oldest: false,
-            ..Default::default()
-        };
         // Anchored before the page: only the running send can still change.
-        let page = splice_input_rows(vec![row(2), row(3)], &rows, &anchors, SID, edges.clone());
+        let page = splice_input_rows(vec![row(2), row(3)], &rows, &anchors, SID, false, true);
         assert_eq!(ids(&page), ["e2", "e3"]);
         assert_eq!(changing_inputs_off_page(&rows, &page), 1);
         // On the page that holds it, nothing is missing.
-        let page = splice_input_rows(vec![row(1), row(2)], &rows, &anchors, SID, edges.clone());
+        let page = splice_input_rows(vec![row(1), row(2)], &rows, &anchors, SID, false, true);
         assert_eq!(changing_inputs_off_page(&rows, &page), 0);
-    }
-
-    #[test]
-    fn an_input_at_a_cursor_row_stands_on_the_page_read_from_it() {
-        let rows = input_rows(&[receipt("after-2", json!({}))]);
-        let at_two = [key_json(2)];
-        // A client holding rows ..2 reads forward from row 2 and replaces what
-        // it held after row 2: the input after row 2 comes with that read.
-        let forward = PageEdges::of("start", Some(key(2)), false);
-        let out = splice_input_rows(vec![row(3), row(4)], &rows, &at_two, SID, forward.clone());
-        assert_eq!(ids(&out), ["in:after-2", "e3", "e4"]);
-        // Even when nothing new was written after row 2.
-        let out = splice_input_rows(Vec::new(), &rows, &at_two, SID, forward.clone());
-        assert_eq!(ids(&out), ["in:after-2"]);
-        // A backward read before row 7 holds rows 4 and 5; an input after a
-        // row it does not show (row 6) still closes it, and no other page.
-        let at_six = [key_json(6)];
-        let older = PageEdges::of("tail", Some(key(7)), true);
-        let out = splice_input_rows(vec![row(4), row(5)], &rows, &at_six, SID, older.clone());
-        assert_eq!(ids(&out), ["e4", "e5", "in:after-2"]);
-        let newest = PageEdges::of("tail", None, true);
-        let out = splice_input_rows(vec![row(7), row(8)], &rows, &at_six, SID, newest);
-        assert_eq!(ids(&out), ["e7", "e8"]);
     }
 
     #[test]

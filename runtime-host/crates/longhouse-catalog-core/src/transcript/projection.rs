@@ -15,10 +15,7 @@ use crate::turn_index::{
 };
 
 use super::content::{redact_secrets, split_engine_suffixes, strip_noise};
-use super::cursor::{
-    decode_render_detail_cursor_token, render_detail_cursor_token, render_event_tag,
-    RenderDetailCursor,
-};
+use super::cursor::{render_detail_cursor_token, render_event_tag, RenderDetailCursor};
 use super::executed::{codex_script_evidence, ScriptRow};
 use super::tools::{
     is_description_intent_tool, is_final_answer_tool, project_recorded_tool_presentation,
@@ -101,16 +98,82 @@ pub fn render_record_order_key(spec: &RenderObjectSpec, rec: &RenderRecord) -> O
     )
 }
 
-#[derive(Debug, Clone)]
+/// Which rows a page read asks for, and what was loaded to answer it.
+#[derive(Debug, Clone, Copy)]
+pub struct PageCut<'a> {
+    pub anchor: &'a str,
+    pub cursor: Option<&'a RenderDetailCursor>,
+    pub limit: usize,
+    /// Rows older than the loaded objects exist (or may exist).
+    pub older_unloaded: bool,
+    /// Rows newer than the loaded objects exist (or may exist).
+    pub newer_unloaded: bool,
+    /// Keep the turns around the page, for `project_page_items`.
+    pub context: bool,
+}
+
+/// One page of transcript rows and the rows around it.
+///
+/// What a row shows (a finished tool call, a turn's end, its usage, a notice)
+/// comes from other rows near it, so `project_page_items` reads `loaded` and
+/// only then cuts the page out. A row is the same on every page that holds it:
+/// `every_way_of_paging_reads_the_same_transcript`.
+#[derive(Debug, Clone, Default)]
 pub struct RenderPageResult {
     pub session_id: String,
     pub generation_id: String,
     pub branch_mode: String,
-    pub events: Vec<Value>,
+    /// The page's rows and the turns around them, oldest first.
+    pub loaded: Vec<Value>,
+    /// The page's own rows within `loaded`.
+    pub window: std::ops::Range<usize>,
+    /// No row exists before (after) `loaded`.
+    pub reaches_oldest: bool,
+    pub reaches_newest: bool,
+    /// The page continues after a cursor row, so it opens with whatever
+    /// stands between that row and its own first row.
+    pub reads_forward: bool,
     pub next_cursor: Option<String>,
     pub has_more: bool,
     pub total: usize,
     pub abandoned_events: usize,
+}
+
+impl RenderPageResult {
+    /// A page that is the whole session.
+    pub fn whole(events: Vec<Value>) -> Self {
+        RenderPageResult {
+            total: events.len(),
+            window: 0..events.len(),
+            loaded: events,
+            reaches_oldest: true,
+            reaches_newest: true,
+            ..Default::default()
+        }
+    }
+
+    /// The page's own rows.
+    pub fn events(&self) -> &[Value] {
+        &self.loaded[self.window.clone()]
+    }
+
+    pub fn into_events(mut self) -> Vec<Value> {
+        self.loaded.truncate(self.window.end);
+        self.loaded.split_off(self.window.start)
+    }
+}
+
+/// Turns kept on each side of a page: a turn's end, usage and notices are read
+/// from the turn's own rows, the turn before it and the row after it.
+pub const CONTEXT_PROMPTS: usize = 2;
+
+/// A row someone sent, which starts a turn; not a notice written as one.
+pub fn opens_turn(rec: &RenderRecord) -> bool {
+    rec.role == "user"
+        && !matches!(
+            rec.interaction_kind.as_deref(),
+            Some("provider_notification" | "provider_system" | "compaction_boundary")
+        )
 }
 
 /// Pure pagination + branch filtering + deduplication over decoded render objects.
@@ -118,15 +181,20 @@ pub fn project_render_events_page<T: std::borrow::Borrow<DecodedRenderObject>>(
     session_id: Uuid,
     generation_id: Uuid,
     decoded_objects: &[T],
-    anchor: &str,
     branch_mode: &str,
-    cursor: Option<&RenderDetailCursor>,
-    limit: usize,
+    cut: PageCut<'_>,
     catalog_total: usize,
     catalog_abandoned: usize,
     first_order_key: Option<&Value>,
-    more_objects_unloaded: bool,
 ) -> RenderPageResult {
+    let PageCut {
+        anchor,
+        cursor,
+        limit,
+        older_unloaded,
+        newer_unloaded,
+        context,
+    } = cut;
     let primary = first_order_key.and_then(primary_source);
     let cursor_key = cursor.map(RenderDetailCursor::order_key);
     let mut claude_gen = false;
@@ -179,15 +247,6 @@ pub fn project_render_events_page<T: std::borrow::Borrow<DecodedRenderObject>>(
             if branch_mode == "head" && rec.branch_kind.as_deref() == Some("abandoned") {
                 continue;
             }
-            let in_window = match (anchor, &cursor_key) {
-                ("start", Some(ck)) => &key > ck,
-                ("tail", Some(ck)) => &key < ck,
-                _ => true,
-            };
-            if !in_window {
-                continue;
-            }
-
             ordered.push(Candidate {
                 key,
                 spec,
@@ -258,13 +317,79 @@ pub fn project_render_events_page<T: std::borrow::Borrow<DecodedRenderObject>>(
         *count += 1;
     }
 
-    let has_more = ordered.len() > limit || more_objects_unloaded;
-    let start = if anchor == "start" {
-        0
-    } else {
-        ordered.len().saturating_sub(limit)
+    // The rows on the asked side of the cursor, then the page within them.
+    let forward = anchor == "start";
+    let (side_start, side_end) = match (forward, &cursor_key) {
+        (true, Some(ck)) => (ordered.partition_point(|row| &row.key <= ck), ordered.len()),
+        (false, Some(ck)) => (0, ordered.partition_point(|row| &row.key < ck)),
+        (_, None) => (0, ordered.len()),
     };
-    let slice: Vec<Value> = ordered.into_iter().skip(start).take(limit)
+    let (start, end) = if forward {
+        (side_start, side_end.min(side_start.saturating_add(limit)))
+    } else {
+        (side_end.saturating_sub(limit).max(side_start), side_end)
+    };
+    let has_more = if forward {
+        end < ordered.len() || newer_unloaded
+    } else {
+        start > 0 || older_unloaded
+    };
+    let is_prompt = |row: &Candidate<'_>| opens_turn(row.rec);
+    let (context_start, context_end) = if context {
+        let mut from = start.min(ordered.len());
+        let mut prompts = usize::from(ordered.get(from).is_some_and(is_prompt));
+        // Back to a prompt the agent worked on: a stop notice reads how the
+        // last turn that did anything ended, past prompts with no reply.
+        let mut worked = false;
+        while from > 0 {
+            from -= 1;
+            worked |= matches!(ordered[from].rec.role.as_str(), "assistant" | "tool");
+            if is_prompt(&ordered[from]) {
+                prompts += 1;
+                if worked && prompts >= CONTEXT_PROMPTS {
+                    break;
+                }
+            }
+        }
+        let mut to = end;
+        let mut prompts = 0;
+        while to < ordered.len() && prompts < CONTEXT_PROMPTS {
+            prompts += usize::from(is_prompt(&ordered[to]));
+            to += 1;
+        }
+        // A call and its results reach each other however far apart they are.
+        let mut reach: HashMap<&str, (usize, usize)> = HashMap::new();
+        for (at, row) in ordered.iter().enumerate() {
+            if let Some(id) = row.rec.tool_call_id.as_deref().filter(|id| !id.is_empty()) {
+                reach.entry(id).or_insert((at, at)).1 = at;
+            }
+        }
+        let reach_of = |row: &Candidate<'_>| {
+            let id = row.rec.tool_call_id.as_deref()?;
+            reach.get(id).copied()
+        };
+        for (_, last) in ordered[start..end].iter().filter_map(reach_of) {
+            to = to.max(last + 1);
+        }
+        // An error stands after the last result of the call it broke, so a
+        // result just before the page needs its call too.
+        let mut at = end;
+        while at > from {
+            at -= 1;
+            if let Some((first, _)) = reach_of(&ordered[at]) {
+                from = from.min(first);
+            }
+        }
+        (from, to)
+    } else {
+        (start, end)
+    };
+    let reaches_oldest = context_start == 0 && !older_unloaded;
+    let reaches_newest = context_end == ordered.len() && !newer_unloaded;
+    let loaded: Vec<Value> = ordered
+        .into_iter()
+        .skip(context_start)
+        .take(context_end - context_start)
         .map(|Candidate { spec, rec, served_id, abandoned, .. }| {
             let ik = rec.interaction_kind.as_deref();
             let cur_obj = RenderDetailCursor {
@@ -309,6 +434,8 @@ pub fn project_render_events_page<T: std::borrow::Borrow<DecodedRenderObject>>(
             })
         }).collect();
 
+    let window = start - context_start..end - context_start;
+    let slice = &loaded[window.clone()];
     let next_cursor = if has_more {
         if anchor == "start" {
             slice
@@ -337,7 +464,11 @@ pub fn project_render_events_page<T: std::borrow::Borrow<DecodedRenderObject>>(
         session_id: session_id.to_string(),
         generation_id: generation_id.to_string(),
         branch_mode: branch_mode.to_string(),
-        events: slice,
+        loaded,
+        window,
+        reaches_oldest,
+        reaches_newest,
+        reads_forward: forward,
         next_cursor,
         has_more,
         total,
@@ -1195,7 +1326,8 @@ pub fn project_turn_ends_by_event(
     relevant.sort_by_key(|r| (r.0, r.1, r.2));
 
     let mut out: HashMap<String, Value> = HashMap::new();
-    let mut turn_end_positions: HashMap<String, i64> = HashMap::new();
+    let mut ended_on: HashMap<(DateTime<Utc>, i64), String> = HashMap::new();
+    let ends: Vec<(DateTime<Utc>, i64)> = relevant.iter().map(|r| (r.0, r.2)).collect();
     for (fact_at, order, fact_pos, fact) in relevant {
         let before: Vec<_> = ordered_events.iter().filter(|e| e.ts <= fact_at).collect();
         if before.is_empty() || (before.len() == ordered_events.len() && !page_is_tail) {
@@ -1311,10 +1443,7 @@ pub fn project_turn_ends_by_event(
             {
                 obj.insert("pending_background".into(), pb);
             }
-            turn_end_positions
-                .entry(anchor.to_string())
-                .and_modify(|pos| *pos = (*pos).max(fact_pos))
-                .or_insert(fact_pos);
+            ended_on.insert((fact_at, fact_pos), anchor.to_string());
             out.insert(anchor.to_string(), Value::Object(obj));
         } else {
             let duration_ms = payload
@@ -1379,14 +1508,11 @@ pub fn project_turn_ends_by_event(
             {
                 obj.insert("pending_background".into(), pb);
             }
-            turn_end_positions
-                .entry(anchor.to_string())
-                .and_modify(|pos| *pos = (*pos).max(fact_pos))
-                .or_insert(fact_pos);
+            ended_on.insert((fact_at, fact_pos), anchor.to_string());
             out.insert(anchor.to_string(), Value::Object(obj));
         }
     }
-    attach_turn_usage(&mut out, facts, &turn_end_positions, provider);
+    attach_turn_usage(&mut out, facts, &ends, &ended_on, provider);
     out
 }
 
@@ -1487,27 +1613,19 @@ fn aggregate_turn_usage(facts: &[&Value], provider: Option<&str>) -> Option<Valu
     Some(Value::Object(obj))
 }
 
+/// Usage belongs to the first turn end recorded after it, and is shown on the
+/// row that end stands on. An end with no row here (its turn wrote nothing, or
+/// stands outside these rows) keeps its usage: it is never the next turn's.
 fn attach_turn_usage(
     out: &mut HashMap<String, Value>,
     facts: &[Value],
-    turn_end_positions: &HashMap<String, i64>,
+    ends: &[(DateTime<Utc>, i64)],
+    ended_on: &HashMap<(DateTime<Utc>, i64), String>,
     provider: Option<&str>,
 ) {
     if out.is_empty() {
         return;
     }
-    let mut bounds: Vec<(DateTime<Utc>, i64, String)> = out
-        .iter()
-        .filter_map(|(anchor, value)| {
-            let at = parse_iso_utc(value.get("ended_at"))?;
-            let pos = turn_end_positions.get(anchor).copied().unwrap_or(0);
-            Some((at, pos, anchor.clone()))
-        })
-        .collect();
-    if bounds.is_empty() {
-        return;
-    }
-    bounds.sort_by_key(|(at, pos, _)| (*at, *pos));
     let mut usages: Vec<(DateTime<Utc>, i64, &Value)> = facts
         .iter()
         .filter_map(|fact| {
@@ -1522,20 +1640,20 @@ fn attach_turn_usage(
             Some((at, pos, fact))
         })
         .collect();
-    if usages.is_empty() {
-        return;
-    }
     usages.sort_by_key(|(at, pos, _)| (*at, *pos));
     let mut buckets: HashMap<String, Vec<&Value>> = HashMap::new();
     for (at, pos, fact) in usages {
-        let Some(bound) = bounds
+        let after = &ends[ends.partition_point(|(end_at, _)| *end_at < at)..];
+        let Some(end) = after
             .iter()
-            .find(|(b_at, b_pos, _)| *b_at >= at && *b_pos >= pos)
-            .or_else(|| bounds.iter().find(|(b_at, _, _)| *b_at >= at))
+            .find(|(_, end_pos)| *end_pos >= pos)
+            .or_else(|| after.first())
         else {
             continue;
         };
-        buckets.entry(bound.2.clone()).or_default().push(fact);
+        if let Some(anchor) = ended_on.get(end) {
+            buckets.entry(anchor.clone()).or_default().push(fact);
+        }
     }
     for (anchor, facts) in buckets {
         let Some(usage) = aggregate_turn_usage(&facts, provider) else {
@@ -1596,8 +1714,6 @@ pub fn project_page_items(
     closed: bool,
     cursor_run_ended: bool,
     page: Option<&RenderPageResult>,
-    anchor: &str,
-    cursor: Option<&str>,
     facts: &[Value],
     media_refs: &[Value],
     machine_sleeps: &[(DateTime<Utc>, DateTime<Utc>)],
@@ -1605,7 +1721,7 @@ pub fn project_page_items(
     input_origins: &HashMap<String, Value>,
 ) -> (Vec<Value>, HashMap<String, Value>) {
     let empty_vec = Vec::new();
-    let events = page.map(|p| p.events.as_slice()).unwrap_or(&empty_vec);
+    let events = page.map(|p| p.loaded.as_slice()).unwrap_or(&empty_vec);
     let mut completed_tool_call_ids: HashSet<String> = events
         .iter()
         .filter(|e| e.get("role").and_then(Value::as_str) == Some("tool"))
@@ -1647,10 +1763,8 @@ pub fn project_page_items(
         })
         .collect();
 
-    let total = page.map(|p| p.total).unwrap_or(0);
-    let page_is_tail = (anchor == "tail" && cursor.is_none())
-        || (page.is_some() && events.len() >= total)
-        || (anchor == "start" && page.is_some_and(|p| !p.has_more));
+    let page_is_tail = page.is_none_or(|p| p.reaches_newest);
+    let page_is_first = page.is_none_or(|p| p.reaches_oldest);
 
     let turn_ends = project_turn_ends_by_event(facts, events, page_is_tail, provider);
     let facts_by_pos = index_facts_by_pos(facts);
@@ -1724,7 +1838,8 @@ pub fn project_page_items(
     // latest tool-result timestamp for that assistant line, so a multi-block
     // errored assistant message (e.g. OMP Cursor `[thinking, toolCall...]` with
     // `stopReason: "error"` followed by `toolResult`s) places its spliced error
-    // notice AFTER its tool results at the end of the turn.
+    // notice AFTER its tool results at the end of the turn. A result that comes
+    // after the next prompt does not move it: a page need not have read it.
     let mut tool_call_pos_by_id: HashMap<String, i64> = HashMap::new();
     let mut latest_tool_result_ts_by_pos: HashMap<i64, DateTime<Utc>> = HashMap::new();
     for event in events {
@@ -1733,7 +1848,9 @@ pub fn project_page_items(
             .get("tool_call_id")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty());
-        if role == "assistant" && event.get("tool_name").and_then(Value::as_str).is_some() {
+        if role == "user" {
+            tool_call_pos_by_id.clear();
+        } else if role == "assistant" && event.get("tool_name").and_then(Value::as_str).is_some() {
             if let (Some(id), Some(p)) = (
                 tcid,
                 event
@@ -2062,16 +2179,6 @@ pub fn project_page_items(
     // events still surface, deduplicate hook/runtime failures semantically
     // against transcript facts within ±30s, and place multi-block errored
     // assistant notices after their own tool results.
-    let page_is_first = (anchor == "start" && cursor.is_none())
-        || (anchor == "tail" && page.is_some_and(|p| !p.has_more));
-    // A read of what follows a row. The client replaces everything it holds
-    // after that row with this page, so spliced rows start right after the
-    // row, not at the page's first event and never before it.
-    let reads_after = (anchor == "start")
-        .then_some(cursor)
-        .flatten()
-        .and_then(|token| decode_render_detail_cursor_token(token).ok())
-        .and_then(|c| DateTime::<Utc>::from_timestamp_micros(c.order_time_us));
     let min_ts = projected_with_ts.iter().map(|e| e.0).min();
     let max_ts = projected_with_ts.iter().map(|e| e.0).max();
 
@@ -2129,8 +2236,6 @@ pub fn project_page_items(
             }
         }
         let in_window = match (min_ts, max_ts) {
-            _ if reads_after.is_some_and(|after| fact_at <= after) => false,
-            (_, hi) if reads_after.is_some() => page_is_tail || hi.is_some_and(|hi| fact_at <= hi),
             (None, None) => page_is_tail || page_is_first,
             (Some(lo), Some(hi)) => {
                 if page_is_first && page_is_tail {
@@ -2268,7 +2373,7 @@ pub fn project_page_items(
     }
 
     // Splice machine sleep rows covering this page's window
-    let spliced_times = || projected_with_ts.iter().map(|e| e.0).chain(reads_after);
+    let spliced_times = || projected_with_ts.iter().map(|e| e.0);
     if let (Some(first_ts), Some(last_ts)) = (spliced_times().min(), spliced_times().max()) {
         // A sleep row is shown only for a sleep of a minute or more (shorter
         // ones are dark wakes) that came within 15 minutes of the session's own
@@ -2281,9 +2386,7 @@ pub fn project_page_items(
         let name = machine_name.unwrap_or("The machine");
 
         for (slept_at, woke_at) in machine_sleeps {
-            if *woke_at - *slept_at < min_sleep
-                || reads_after.is_some_and(|after| *slept_at <= after)
-            {
+            if *woke_at - *slept_at < min_sleep {
                 continue;
             }
             let in_window = (*slept_at >= first_ts && *slept_at <= last_ts)
@@ -2294,9 +2397,7 @@ pub fn project_page_items(
             }
             let has_recent = projected_with_ts
                 .iter()
-                .map(|(ts, _, _)| *ts)
-                .chain(reads_after)
-                .any(|ts| ts >= *slept_at - recent_work && ts <= *woke_at);
+                .any(|(ts, _, _)| *ts >= *slept_at - recent_work && *ts <= *woke_at);
             if !has_recent {
                 continue;
             }
@@ -2380,6 +2481,40 @@ pub fn project_page_items(
     assign_legacy_compaction_keys(&mut items);
     mark_routine_stop_notices(&mut items);
     (items, turn_ends)
+}
+
+/// The page itself, cut from the items of `page.loaded` once everything that
+/// stands between transcript rows (errors, sleeps, machine moves, inputs) is
+/// in place. A spliced item belongs with the row before it, so pages that meet
+/// at a cursor hold every item once.
+pub fn cut_page_items(mut items: Vec<Value>, page: &RenderPageResult) -> Vec<Value> {
+    let place = |row: &Value| {
+        let cursor = row.get("cursor").and_then(Value::as_str);
+        items
+            .iter()
+            .position(|item| item.pointer("/event/cursor").and_then(Value::as_str) == cursor)
+    };
+    let (first, last) = (page.window.start, page.window.end);
+    let start = if page.reads_forward {
+        first
+            .checked_sub(1)
+            .and_then(|before| place(&page.loaded[before]))
+            .map_or(0, |at| at + 1)
+    } else if first == 0 && page.reaches_oldest {
+        0
+    } else {
+        page.loaded.get(first).and_then(place).unwrap_or(0)
+    };
+    let end = match page.loaded.get(last) {
+        // A forward page leaves what stands after its last row to the next.
+        Some(_) if page.reads_forward && last > first => {
+            place(&page.loaded[last - 1]).map_or(items.len(), |at| at + 1)
+        }
+        Some(next) => place(next).unwrap_or(items.len()),
+        None => items.len(),
+    };
+    items.truncate(end);
+    items.split_off(start.min(end))
 }
 
 /// Antigravity writes "all your subagents and background tasks have been

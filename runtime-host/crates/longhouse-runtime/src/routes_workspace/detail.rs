@@ -22,12 +22,12 @@ use uuid::Uuid;
 use crate::agent_auth::{verify_agents_caller, AgentAuthError};
 use crate::http_util::{bool_field, i64_field, json_err, str_field};
 use crate::transcript_render::{
-    build_projection_value, decode_raw_export_cursor_token, decode_render_detail_cursor_token,
+    build_projection_value, cut_page_items, decode_raw_export_cursor_token,
     encode_jsonl_b64_gzip, format_transcript_json_export, format_transcript_markdown,
     input_anchor_requests, input_rows, is_lower_sha256, lite_workspace, project_goal,
     project_last_turn, project_page_items, project_recap, project_turn_ends_by_event,
     raw_export_cursor_token, read_raw_object, read_verified_compressed, served_event_id,
-    splice_input_rows, strip_noise, InputRow, ObjectReadError, PageEdges, RawExportCursor,
+    splice_input_rows, strip_noise, InputRow, ObjectReadError, RawExportCursor, RenderPageResult,
     DETAIL_LITE,
 };
 use crate::AppState;
@@ -93,31 +93,27 @@ pub(super) fn insert_machine_change(items: &mut Vec<Value>, facts: &Value) {
     }));
 }
 
-/// Splice the requested input rows into a page of items, in commit order.
+/// Splice the requested input rows among the loaded rows, in commit order,
+/// then cut the page out.
 pub(super) fn with_input_rows(
     items: Vec<Value>,
     rows: Option<&[InputRow]>,
     anchors: &[Value],
     session_id: Uuid,
-    anchor: &str,
-    cursor: Option<&str>,
-    has_more: bool,
+    page: &RenderPageResult,
 ) -> Vec<Value> {
-    let Some(rows) = rows else {
-        return items;
+    let items = match rows {
+        Some(rows) => splice_input_rows(
+            items,
+            rows,
+            anchors,
+            &session_id.to_string(),
+            page.reaches_oldest,
+            page.reaches_newest,
+        ),
+        None => items,
     };
-    // The row the read continued from: its boundary on that side.
-    let cursor_key = cursor
-        .filter(|c| !c.trim().is_empty())
-        .and_then(|c| decode_render_detail_cursor_token(c).ok())
-        .map(|c| c.order_key());
-    splice_input_rows(
-        items,
-        rows,
-        anchors,
-        &session_id.to_string(),
-        PageEdges::of(anchor, cursor_key, has_more),
-    )
+    cut_page_items(items, page)
 }
 
 #[derive(Debug, Deserialize)]
@@ -361,7 +357,7 @@ async fn session_workspace_impl(
             &state,
             &resolved.effective_session_id,
             owner_id,
-            &loaded.page.events,
+            &loaded.page.loaded,
         )
         .await
         else {
@@ -373,8 +369,6 @@ async fn session_workspace_impl(
             closed,
             false,
             Some(&loaded.page),
-            &anchor,
-            query.cursor.as_deref(),
             &provider_facts,
             &media_refs,
             &sleeps,
@@ -387,9 +381,7 @@ async fn session_workspace_impl(
             rows.as_deref(),
             &loaded.input_anchors,
             effective_uuid,
-            &anchor,
-            query.cursor.as_deref(),
-            loaded.page.has_more,
+            &loaded.page,
         );
         let mut proj = build_projection_value(
             effective_uuid,
@@ -407,7 +399,7 @@ async fn session_workspace_impl(
         }
         let last_eid = loaded
             .page
-            .events
+            .events()
             .last()
             .map(served_event_id)
             .filter(|s| !s.is_empty());
@@ -765,7 +757,7 @@ async fn session_events_impl(
     };
 
     let filtered = filter_events(
-        loaded.page.events,
+        loaded.page.clone().into_events(),
         query.roles.as_deref(),
         query.tool_name.as_deref(),
         query.query.as_deref(),
@@ -1054,7 +1046,7 @@ pub async fn agents_session_tail_handler(
         Err(resp) => return resp,
     };
 
-    let filtered = filter_events(loaded.page.events, query.roles.as_deref(), None, None);
+    let filtered = filter_events(loaded.page.clone().into_events(), query.roles.as_deref(), None, None);
     let start = filtered.len().saturating_sub(limit);
     let mut events = Vec::with_capacity(filtered.len() - start);
     for mut ev in filtered.into_iter().skip(start) {
@@ -1438,7 +1430,7 @@ async fn session_export_impl(
             Err(resp) => return resp,
         };
         if format == "json" {
-            let payload = format_transcript_json_export(catalog, &loaded.page.events);
+            let payload = format_transcript_json_export(catalog, loaded.page.events());
             let mut resp = (StatusCode::OK, Json(payload)).into_response();
             attach_export_headers(
                 &mut resp,
@@ -1449,7 +1441,7 @@ async fn session_export_impl(
             );
             return resp;
         }
-        let md = format_transcript_markdown(catalog, &loaded.page.events);
+        let md = format_transcript_markdown(catalog, loaded.page.events());
         let mut resp = Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, "text/markdown; charset=utf-8")
@@ -2104,7 +2096,7 @@ pub async fn timeline_session_preview_handler(
     };
 
     let mut msgs: Vec<Value> = Vec::new();
-    for ev in &loaded.page.events {
+    for ev in loaded.page.events() {
         let role = ev.get("role").and_then(Value::as_str).unwrap_or("");
         if role != "user" && role != "assistant" {
             continue;
