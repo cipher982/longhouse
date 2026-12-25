@@ -192,8 +192,7 @@ class Client:
         )
         workspace["projection"] = self.request(
             "GET",
-            f"/api/timeline/sessions/{session_id}/projection?anchor=start&limit=1000",
-            browser=True,
+            f"/api/agents/sessions/{session_id}/projection?anchor=start&limit=1000",
         )
         return workspace
 
