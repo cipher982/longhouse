@@ -25,7 +25,10 @@ describe("PricingSection", () => {
       "https://longhouse.ai/dashboard?manage=1",
     );
     expect(card("Hosted").getByText(/Pay \$20 at checkout/)).toBeInTheDocument();
-    expect(card("Hosted").queryByText(/free|alpha|switch to paid/i)).not.toBeInTheDocument();
+    expect(card("Hosted").getByText(/Free for beta testers while seats last/)).toHaveTextContent(
+      "Enter code LONGHOUSEBETA at checkout. You won’t need a card.",
+    );
+    expect(card("Hosted").queryByText(/alpha|switch to paid/i)).not.toBeInTheDocument();
     expect(card("Hosted").getByText(/access ends after the paid month/)).toBeInTheDocument();
     expect(card("Hosted").getByText(/6.25 GiB of storage/)).toBeInTheDocument();
     // The Mac app is a client; it cannot run the server the Self-Hosted card sells.

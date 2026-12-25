@@ -1,12 +1,13 @@
 import type { ReactNode } from "react";
 import { CheckCircleIcon } from "@/shared/ui/icons";
 import { trackAcquisitionEvent } from "../analytics";
-import { BILLING_URL, SELF_HOST_GUIDE_PATH, SIGNUP_URL } from "./links";
+import { BETA_CODE, BILLING_URL, SELF_HOST_GUIDE_PATH, SIGNUP_URL } from "./links";
 
 interface PricingTier {
   name: string;
   callout: string;
   description: string;
+  offer?: ReactNode;
   features: string[];
   note?: ReactNode;
   ctaText: string;
@@ -24,6 +25,12 @@ export function PricingSection({ standalone = false }: { standalone?: boolean })
       callout: "$20/month",
       description:
         "Choose your address at yourname.longhouse.ai. Pay $20 at checkout and we’ll set up your workspace. Your subscription renews monthly.",
+      offer: (
+        <>
+          Free for beta testers while seats last. Enter code <strong>{BETA_CODE}</strong> at checkout. You
+          won’t need a card.
+        </>
+      ),
       features: [
         "Connect any Apple silicon Mac with macOS 14 or later",
         "Choose which projects sync. The rest never leave your Mac",
@@ -87,6 +94,7 @@ export function PricingSection({ standalone = false }: { standalone?: boolean })
                 <p className="landing-pricing-description">
                   {tier.description}
                 </p>
+                {tier.offer ? <p className="landing-pricing-offer">{tier.offer}</p> : null}
               </div>
 
               <ul className="landing-pricing-features">

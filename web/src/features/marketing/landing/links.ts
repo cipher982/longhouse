@@ -12,6 +12,9 @@ export const MAC_DOWNLOAD_URL =
 // pages also render on self-hosted servers, which have no account pages.
 export const SIGNUP_URL = "https://longhouse.ai/signup";
 export const BILLING_URL = "https://longhouse.ai/dashboard?manage=1";
+// The Stripe promotion code that makes Hosted free for beta testers. Stripe holds
+// its seat limit; when the seats are gone, remove the copy that names it.
+export const BETA_CODE = "LONGHOUSEBETA";
 export const SIGN_IN_URL = "https://longhouse.ai/login";
 
 // The legal pages are the control plane's too, for the same reason.

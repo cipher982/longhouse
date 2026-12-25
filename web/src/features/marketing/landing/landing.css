@@ -299,6 +299,7 @@
     max-width: 40ch;
     text-wrap: pretty;
   }
+  .hero-pitch .hero-beta { margin-top: 14px; font-size: 15px; }
   .landing-page .field-actions a:not(.field-action), .field-step-links a {
     display: inline-flex;
     align-items: center;
@@ -511,6 +512,7 @@
   .landing-pricing-features { list-style: none; padding: 0; margin: 12px 0 16px; }
   .landing-pricing-features li { display: flex; align-items: baseline; gap: 10px; padding: 3px 0; }
   .landing-pricing-check { flex-shrink: 0; transform: translateY(3px); }
+  .landing-pricing-card .landing-pricing-offer { margin-top: 12px; }
   .landing-pricing-card .landing-pricing-note { font-size: 14px; margin-bottom: 24px; color: var(--quiet); }
   .landing-pricing-cta { margin-top: auto; font-weight: 600; }
   .landing-footer-cta { border-top: 1px solid var(--ink); text-align: center; }

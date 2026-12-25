@@ -26,6 +26,9 @@ export function HeroSection() {
             </a>
             <a href="#execution">How it works</a>
           </div>
+          <p className="hero-beta">
+            <a href="#pricing">Free for beta testers</a>, no card needed.
+          </p>
         </div>
         <Cabin />
       </div>
