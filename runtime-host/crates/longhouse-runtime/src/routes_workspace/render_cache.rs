@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::http_util::{i64_field, json_err, str_field};
+use longhouse_catalog_core::turn_index::OrderKey;
 use crate::transcript_render::{
     codex_script_evidence, decode_render_detail_cursor_token, opens_turn,
     project_recorded_tool_presentation, project_render_events_page, read_render_object,
@@ -273,6 +274,7 @@ async fn read_page(
                 across_unloaded
             },
             context,
+            ..Default::default()
         },
         catalog_total,
         abandoned_events.max(0) as usize,
@@ -285,6 +287,133 @@ async fn read_page(
         generation_id: current_gen_str,
         input_anchors,
     })
+}
+
+/// A window of the newest rows: from a place, or the newest `rows`, to the end.
+#[derive(Debug, Clone, Default)]
+pub(super) struct TranscriptWindow {
+    pub(super) from: Option<OrderKey>,
+    /// Rows before `from`, or all the rows when there is no `from`.
+    pub(super) rows: usize,
+    pub(super) reach: Option<String>,
+}
+
+/// Objects listed first for a window, and then for every step farther back.
+const WINDOW_OBJECTS: usize = 200;
+const WINDOW_STEP_OBJECTS: usize = 1000;
+
+/// Reads back from the newest row until the window and the turns before it are
+/// loaded. A window too big for the memory budget comes back shorter, with
+/// `has_more` set.
+pub(super) async fn read_transcript_window(
+    state: &AppState,
+    session_id: Uuid,
+    owner_id: i64,
+    window: &TranscriptWindow,
+    branch_mode: &str,
+    input_anchor_requests: &[Value],
+) -> Result<LoadedRenderPage, Response> {
+    let mut objects: Vec<Arc<DecodedRenderObject>> = Vec::new();
+    let mut first: Option<Value> = None;
+    let mut object_cursor: Option<String> = None;
+    loop {
+        let step = state
+            .catalog
+            .call(
+                "storage.session.render_manifest.v2",
+                json!({
+                    "session_id": session_id.to_string(),
+                    "owner_id": owner_id.to_string(),
+                    "generation_id": first.as_ref().map(|m| m["current_generation_id"].clone()),
+                    "anchor": "tail",
+                    "after_order_key": Value::Null,
+                    "before_order_key": Value::Null,
+                    "object_cursor": object_cursor,
+                    "paths_only": true,
+                    "limit": if first.is_none() { WINDOW_OBJECTS } else { WINDOW_STEP_OBJECTS },
+                    "input_anchor_requests": if first.is_none() { input_anchor_requests } else { &[] },
+                }),
+            )
+            .await
+            .map_err(|err| {
+                json_err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    format!("catalogd render manifest read failed: {err}"),
+                )
+            })?;
+        if step["stale_generation"] == true {
+            return Err(json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "transcript was rebuilt during the read; read again",
+            ));
+        }
+        let next = (step["objects_truncated"] == true)
+            .then(|| step["objects"].as_array()?.last()?["object_cursor"].as_str())
+            .flatten()
+            .map(str::to_owned);
+        let targets = object_targets(&step);
+        let found = first.get_or_insert(step);
+        let mut full = false;
+        if found["found"] == true {
+            match load_page_objects_within_budget(state, &targets, &objects).await {
+                Ok(more) => objects.extend(more),
+                Err(ObjectReadError::SizeExceeded(_)) if !objects.is_empty() => full = true,
+                Err(e) => return Err(object_unreadable(e)),
+            }
+        }
+        // Everything newer than the last object listed is loaded. When the
+        // budget refused this step, that is still the one listed before it.
+        let edge = if full { object_cursor.as_deref() } else { next.as_deref() }.and_then(object_cursor_key);
+        let generation = found["current_generation_id"].as_str().map(str::to_owned);
+        let abandoned = i64_field(found, "abandoned_events").unwrap_or(0).max(0);
+        let page = project_render_events_page(
+            session_id,
+            generation.as_deref().and_then(|id| Uuid::parse_str(id).ok()).unwrap_or(Uuid::nil()),
+            &objects,
+            branch_mode,
+            PageCut {
+                anchor: "tail",
+                limit: window.rows,
+                older_unloaded: edge.is_some(),
+                context: true,
+                from: window.from.as_ref(),
+                reach: window.reach.as_deref(),
+                incomplete_to: edge.as_ref(),
+                ..Default::default()
+            },
+            found["generation"]["event_count"].as_u64().unwrap_or(0) as usize,
+            abandoned as usize,
+            found["generation"].get("first_order_key"),
+        );
+        if page.wants_older && !full {
+            object_cursor = next;
+            continue;
+        }
+        return Ok(LoadedRenderPage {
+            abandoned_events: page.abandoned_events as i64,
+            page,
+            generation_id: generation,
+            input_anchors: found["input_anchors"]
+                .as_array()
+                .cloned()
+                .unwrap_or_else(|| vec![Value::Null; input_anchor_requests.len()]),
+        });
+    }
+}
+
+/// The order key at the front of a manifest's `object_cursor`.
+fn object_cursor_key(cursor: &str) -> Option<OrderKey> {
+    let (us, machine, provider, source, epoch, position, subordinal, _): (
+        i64,
+        String,
+        String,
+        String,
+        String,
+        i64,
+        i64,
+        String,
+    ) = serde_json::from_str(cursor).ok()?;
+    Some((us, machine, provider, source, epoch, position, subordinal))
 }
 
 /// Objects read across a cursor first, before a full manifest page: about 500
@@ -304,12 +433,29 @@ fn object_targets(manifest: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
-/// One budget covers everything a request holds, `held` included.
 async fn load_page_objects(
     state: &AppState,
     targets: &[(String, String)],
     held: &[Arc<DecodedRenderObject>],
 ) -> Result<Vec<Arc<DecodedRenderObject>>, Response> {
+    load_page_objects_within_budget(state, targets, held)
+        .await
+        .map_err(object_unreadable)
+}
+
+fn object_unreadable(e: ObjectReadError) -> Response {
+    json_err(
+        StatusCode::SERVICE_UNAVAILABLE,
+        format!("immutable render object unreadable: {e}"),
+    )
+}
+
+/// One budget covers everything a request holds, `held` included.
+async fn load_page_objects_within_budget(
+    state: &AppState,
+    targets: &[(String, String)],
+    held: &[Arc<DecodedRenderObject>],
+) -> Result<Vec<Arc<DecodedRenderObject>>, ObjectReadError> {
     const MAX_AGGREGATE_RENDER_EVENTS: usize = 250_000;
     const MAX_AGGREGATE_RENDER_BYTES: usize = 64 * 1024 * 1024;
     let events: usize = held.iter().map(|object| object.spec.records.len()).sum();
@@ -323,12 +469,6 @@ async fn load_page_objects(
         "aggregate render payload exceeds request memory budget",
     )
     .await
-    .map_err(|e| {
-        json_err(
-            StatusCode::SERVICE_UNAVAILABLE,
-            format!("immutable render object unreadable: {e}"),
-        )
-    })
 }
 
 /// The objects on the other side of a page's cursor, nearest first, with the
@@ -454,7 +594,6 @@ pub(super) async fn read_storage_v2_event_bodies(
     }
 
     let mut parsed: Vec<(String, RenderDetailCursor)> = Vec::with_capacity(raw_cursors.len());
-    let mut gen_id: Option<Uuid> = None;
     for tok in raw_cursors {
         let cur = decode_render_detail_cursor_token(tok)
             .map_err(|e| json_err(StatusCode::UNPROCESSABLE_ENTITY, e))?;
@@ -464,91 +603,57 @@ pub(super) async fn read_storage_v2_event_bodies(
                 "Cursor belongs to a different session",
             ));
         }
-        if let Some(prev) = gen_id {
-            if prev != cur.render_generation {
-                return Err(json_err(
-                    StatusCode::CONFLICT,
-                    "All cursors in one event-bodies request must belong to the same generation",
-                ));
-            }
-        } else {
-            gen_id = Some(cur.render_generation);
-        }
         parsed.push((tok.clone(), cur));
     }
 
-    let manifest = state
-        .catalog
-        .call(
-            "storage.session.render_manifest.v2",
-            json!({
-                "session_id": session_id.to_string(),
-                "owner_id": owner_id.to_string(),
-                "generation_id": gen_id.map(|g| g.to_string()),
-                "anchor": "start",
-                "after_order_key": Value::Null,
-                "before_order_key": Value::Null,
-                "limit": RENDER_MANIFEST_PAGE_LIMIT,
-            }),
-        )
-        .await
-        .map_err(|err| {
-            json_err(
-                StatusCode::SERVICE_UNAVAILABLE,
-                format!("catalogd render manifest read failed: {err}"),
+    // Load the objects from each row on, oldest row first: rows asked for
+    // together usually stand in one run of objects. A row keeps its time and
+    // source place through a rebuild, so the generation it was read in does
+    // not matter.
+    let mut oldest_first: Vec<&RenderDetailCursor> = parsed.iter().map(|(_, cur)| cur).collect();
+    oldest_first.sort_by_key(|cur| cur.order_time_us);
+    let mut targets: Vec<(String, String)> = Vec::new();
+    let mut decoded_objects: Vec<Arc<DecodedRenderObject>> = Vec::new();
+    for cur in oldest_first {
+        let loaded = decoded_objects.iter().any(|object| {
+            object.spec.source_epoch == cur.source_epoch
+                && object.spec.records.iter().any(|rec| {
+                    (rec.source_position, rec.event_subordinal)
+                        == (cur.source_position, cur.event_subordinal)
+                })
+        });
+        if loaded {
+            continue;
+        }
+        let manifest = state
+            .catalog
+            .call(
+                "storage.session.render_manifest.v2",
+                json!({
+                    "session_id": session_id.to_string(),
+                    "owner_id": owner_id.to_string(),
+                    "generation_id": Value::Null,
+                    "anchor": "start",
+                    "after_order_key": json!([cur.order_time_us, "", "", "", "", 0, 0]).to_string(),
+                    "before_order_key": Value::Null,
+                    "paths_only": true,
+                    "limit": CONTEXT_OBJECTS,
+                }),
             )
-        })?;
-
-    if manifest
-        .get("stale_generation")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        return Ok(json!({
-            "events": [],
-            "missing": raw_cursors,
-        }));
+            .await
+            .map_err(|err| {
+                json_err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    format!("catalogd render manifest read failed: {err}"),
+                )
+            })?;
+        let more: Vec<_> = object_targets(&manifest)
+            .into_iter()
+            .filter(|target| !targets.contains(target))
+            .collect();
+        decoded_objects.extend(load_page_objects(state, &more, &decoded_objects).await?);
+        targets.extend(more);
     }
-
-    let descriptors = manifest
-        .get("objects")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-
-    const MAX_AGGREGATE_EVENT_BODY_BYTES: usize = 64 * 1024 * 1024;
-    let objects_root = resolve_objects_root(state);
-    let wanted_epochs: HashSet<Uuid> = parsed.iter().map(|(_, c)| c.source_epoch).collect();
-    let targets: Vec<(String, String)> = descriptors
-        .iter()
-        .filter_map(|desc| {
-            if let Some(epoch_str) = str_field(desc, "source_epoch") {
-                if let Ok(ep) = Uuid::parse_str(epoch_str) {
-                    if !wanted_epochs.is_empty() && !wanted_epochs.contains(&ep) {
-                        return None;
-                    }
-                }
-            }
-            let obj_path = str_field(desc, "object_path")?;
-            let obj_hash = str_field(desc, "object_hash")?;
-            Some((obj_path.to_string(), obj_hash.to_string()))
-        })
-        .collect();
-    let decoded_objects = load_cached_render_objects(
-        &state.render_object_cache,
-        objects_root,
-        targets,
-        None,
-        Some(MAX_AGGREGATE_EVENT_BODY_BYTES),
-        "aggregate event-body payload exceeds request memory budget",
-    )
-    .await
-    .map_err(|e| {
-        json_err(
-            StatusCode::SERVICE_UNAVAILABLE,
-            format!("render object unreadable: {e}"),
-        )
-    })?;
 
     // What Codex recorded while each script ran, so a loaded body keeps the
     // commands its row was drawn with.

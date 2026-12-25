@@ -99,7 +99,7 @@ pub fn render_record_order_key(spec: &RenderObjectSpec, rec: &RenderRecord) -> O
 }
 
 /// Which rows a page read asks for, and what was loaded to answer it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct PageCut<'a> {
     pub anchor: &'a str,
     pub cursor: Option<&'a RenderDetailCursor>,
@@ -110,7 +110,17 @@ pub struct PageCut<'a> {
     pub newer_unloaded: bool,
     /// Keep the turns around the page, for `project_page_items`.
     pub context: bool,
+    /// A window: the rows from this place to the newest, and `limit` before it.
+    pub from: Option<&'a OrderKey>,
+    /// A window that opens far enough back to hold this row, if it exists.
+    pub reach: Option<&'a str>,
+    /// Objects not loaded may hold rows up to this place, so rows at or before
+    /// it are not served from here.
+    pub incomplete_to: Option<&'a OrderKey>,
 }
+
+/// Rows kept before the row a window was asked to reach.
+const REACH_LEAD: usize = 20;
 
 /// One page of transcript rows and the rows around it.
 ///
@@ -137,6 +147,9 @@ pub struct RenderPageResult {
     pub has_more: bool,
     pub total: usize,
     pub abandoned_events: usize,
+    /// More objects must be loaded: the rows asked for, or the turns before
+    /// them, are not all here.
+    pub wants_older: bool,
 }
 
 impl RenderPageResult {
@@ -194,6 +207,9 @@ pub fn project_render_events_page<T: std::borrow::Borrow<DecodedRenderObject>>(
         older_unloaded,
         newer_unloaded,
         context,
+        from,
+        reach: reach_row,
+        incomplete_to,
     } = cut;
     let primary = first_order_key.and_then(primary_source);
     let cursor_key = cursor.map(RenderDetailCursor::order_key);
@@ -255,6 +271,9 @@ pub fn project_render_events_page<T: std::borrow::Borrow<DecodedRenderObject>>(
                 abandoned: false,
             });
         }
+    }
+    if let Some(edge) = incomplete_to {
+        ordered.retain(|row| &row.key > edge);
     }
     ordered.sort_by(|a, b| a.key.cmp(&b.key));
 
@@ -319,6 +338,7 @@ pub fn project_render_events_page<T: std::borrow::Borrow<DecodedRenderObject>>(
 
     // The rows on the asked side of the cursor, then the page within them.
     let forward = anchor == "start";
+    let mut wants_older = false;
     let (side_start, side_end) = match (forward, &cursor_key) {
         (true, Some(ck)) => (ordered.partition_point(|row| &row.key <= ck), ordered.len()),
         (false, Some(ck)) => (0, ordered.partition_point(|row| &row.key < ck)),
@@ -327,7 +347,19 @@ pub fn project_render_events_page<T: std::borrow::Borrow<DecodedRenderObject>>(
     let (start, end) = if forward {
         (side_start, side_end.min(side_start.saturating_add(limit)))
     } else {
-        (side_end.saturating_sub(limit).max(side_start), side_end)
+        let mut first = match from {
+            Some(from) => ordered.partition_point(|row| &row.key < from),
+            None => side_end,
+        };
+        wants_older |= first < limit;
+        first = first.saturating_sub(limit);
+        if let Some(id) = reach_row {
+            match ordered.iter().position(|row| row.served_id == id || row.rec.event_id == id) {
+                Some(at) => first = first.min(at.saturating_sub(REACH_LEAD)),
+                None => wants_older = true,
+            }
+        }
+        (first, side_end)
     };
     let has_more = if forward {
         end < ordered.len() || newer_unloaded
@@ -341,7 +373,11 @@ pub fn project_render_events_page<T: std::borrow::Borrow<DecodedRenderObject>>(
         // Back to a prompt the agent worked on: a stop notice reads how the
         // last turn that did anything ended, past prompts with no reply.
         let mut worked = false;
-        while from > 0 {
+        loop {
+            if from == 0 {
+                wants_older = true;
+                break;
+            }
             from -= 1;
             worked |= matches!(ordered[from].rec.role.as_str(), "assistant" | "tool");
             if is_prompt(&ordered[from]) {
@@ -384,6 +420,7 @@ pub fn project_render_events_page<T: std::borrow::Borrow<DecodedRenderObject>>(
     } else {
         (start, end)
     };
+    let wants_older = wants_older && older_unloaded;
     let reaches_oldest = context_start == 0 && !older_unloaded;
     let reaches_newest = context_end == ordered.len() && !newer_unloaded;
     let loaded: Vec<Value> = ordered
@@ -473,6 +510,7 @@ pub fn project_render_events_page<T: std::borrow::Borrow<DecodedRenderObject>>(
         has_more,
         total,
         abandoned_events,
+        wants_older,
     }
 }
 

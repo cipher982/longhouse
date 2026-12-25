@@ -1263,6 +1263,9 @@ mod tests {
         "/api/timeline/sessions/{session_id}/config",
         "/api/agents/sessions/{session_id}/preferences",
         "/api/timeline/sessions/{session_id}/preferences",
+        // Reads the transcript, as the GET projection route does; the body names held rows.
+        "/api/agents/sessions/{session_id}/transcript",
+        "/api/timeline/sessions/{session_id}/transcript",
         // Answers with a command for a person to run.
         "/api/agents/sessions/{session_id}/resume-intent",
         "/api/timeline/sessions/{session_id}/resume-intent",

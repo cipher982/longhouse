@@ -17,6 +17,7 @@ pub(crate) mod projection;
 mod prepared_page;
 mod render_cache;
 mod timeline;
+mod transcript;
 pub(crate) use timeline::build_timeline_card_from_catalog_row;
 
 #[cfg(test)]
@@ -164,6 +165,10 @@ pub fn router() -> Router<AppState> {
             get(timeline_session_projection_handler),
         )
         .route(
+            "/api/timeline/sessions/{session_id}/transcript",
+            post(transcript::timeline_session_transcript_handler),
+        )
+        .route(
             "/api/timeline/sessions/{session_id}/events",
             get(timeline_session_events_handler),
         )
@@ -215,6 +220,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/agents/sessions/{session_id}/projection",
             get(agents_session_projection_handler),
+        )
+        .route(
+            "/api/agents/sessions/{session_id}/transcript",
+            post(transcript::agents_session_transcript_handler),
         )
         .route(
             "/api/agents/sessions/{session_id}/events",

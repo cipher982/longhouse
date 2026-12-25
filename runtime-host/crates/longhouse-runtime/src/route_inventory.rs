@@ -242,6 +242,8 @@ pub fn native_rust_routes() -> RouteInventory {
         .with_route("GET", "/api/agents/sessions/{session_id}/workspace")
         .with_route("GET", "/api/timeline/sessions/{session_id}/projection")
         .with_route("GET", "/api/agents/sessions/{session_id}/projection")
+        .with_route("POST", "/api/timeline/sessions/{session_id}/transcript")
+        .with_route("POST", "/api/agents/sessions/{session_id}/transcript")
         .with_route("GET", "/api/timeline/sessions/{session_id}/events")
         .with_route("GET", "/api/agents/sessions/{session_id}/events")
         .with_route("GET", "/api/timeline/sessions/{session_id}/event-bodies")

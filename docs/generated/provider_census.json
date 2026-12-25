@@ -1454,6 +1454,7 @@
       "path": "runtime-host/crates/longhouse-runtime/src/routes_workspace/projection.rs",
       "providers": [
         "claude",
+        "cursor",
         "omp",
         "pi"
       ]

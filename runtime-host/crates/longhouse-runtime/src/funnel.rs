@@ -50,7 +50,8 @@ fn classify(req: &Request, extended: bool) -> Option<(&'static str, &'static str
             | "/api/timeline/sessions/{session_id}/events"
             | "/api/timeline/sessions/{session_id}/projection"
             | "/api/timeline/sessions/{session_id}/thread",
-        ) => "detail",
+        )
+        | ("POST", "/api/timeline/sessions/{session_id}/transcript") => "detail",
         (
             "POST",
             "/api/sessions/{session_id}/input"

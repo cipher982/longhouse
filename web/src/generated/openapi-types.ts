@@ -1255,6 +1255,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agents/sessions/{session_id}/transcript": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Read Session Transcript */
+        post: operations["read_session_transcript_agents"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agents/sessions/{session_id}/turn-index": {
         parameters: {
             query?: never;
@@ -3196,6 +3213,23 @@ export interface paths {
         get: operations["get_timeline_session_thread_timeline_sessions__session_id__thread_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/sessions/{session_id}/transcript": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Read Session Transcript */
+        post: operations["read_timeline_session_transcript_timeline"];
         delete?: never;
         options?: never;
         head?: never;
@@ -9519,6 +9553,126 @@ export interface components {
             tool_target?: string | null;
         };
         /**
+         * SessionTranscriptRequest
+         * @description One read of a session's transcript: the window of rows a client holds, answered with that window as it reads now.
+         */
+        SessionTranscriptRequest: {
+            /**
+             * Branch Mode
+             * @description head|all
+             * @default head
+             */
+            branch_mode: string;
+            /**
+             * Extend
+             * @description Open the window this many rows farther back
+             * @default 0
+             */
+            extend: number;
+            /**
+             * Have
+             * @description The hashes of the rows held, in order, 8 characters each with nothing between them
+             * @default
+             */
+            have: string;
+            /**
+             * Limit
+             * @description Without start: this many of the newest rows. With neither, the server sizes an opening window
+             */
+            limit?: number | null;
+            /**
+             * Reach
+             * @description Open the window far enough back to hold this event id
+             */
+            reach?: string | null;
+            /**
+             * Session
+             * @description Send the session too
+             * @default false
+             */
+            session: boolean;
+            /**
+             * Start
+             * @description The start of the window held, from the last answer
+             */
+            start?: string | null;
+        };
+        /**
+         * SessionTranscriptResponse
+         * @description The whole window in order. The client replaces the rows it held with these.
+         */
+        SessionTranscriptResponse: {
+            /**
+             * Abandoned Events
+             * @default 0
+             */
+            abandoned_events: number;
+            /** Branch Mode */
+            branch_mode: string;
+            /**
+             * Control Only
+             * @description With session: the session is controlled but has no transcript yet
+             */
+            control_only?: boolean | null;
+            /**
+             * Generation Id
+             * @description The render generation read
+             */
+            generation_id?: string | null;
+            /**
+             * Has Older
+             * @description Rows exist before the window
+             */
+            has_older: boolean;
+            /** Root Session Id */
+            root_session_id: string;
+            /** Rows */
+            rows: components["schemas"]["SessionTranscriptRow"][];
+            /** @description With session: the focused session's metadata */
+            session?: components["schemas"]["SessionResponse"] | null;
+            /**
+             * Session Id
+             * @description The session answered for
+             */
+            session_id: string;
+            /**
+             * Start
+             * @description Where the window starts; send it with the next read
+             */
+            start?: string | null;
+            /**
+             * Tool Presentations
+             * @description Tool presentations the sent rows name
+             */
+            tool_presentations: {
+                [key: string]: unknown;
+            };
+            /** Total */
+            total: number;
+            /** Transcript Revision */
+            transcript_revision: number;
+            /** @description With session: the workspace revision */
+            workspace_revision?: components["schemas"]["SessionWorkspaceRevisionResponse"] | null;
+        };
+        /**
+         * SessionTranscriptRow
+         * @description A run of rows already held (keep), or one row to add (hash and item).
+         */
+        SessionTranscriptRow: {
+            /**
+             * Hash
+             * @description The row's hash, for the next read's have
+             */
+            hash?: string | null;
+            /** @description The row, in the lite shape */
+            item?: components["schemas"]["SessionProjectionItemResponse"] | null;
+            /**
+             * Keep
+             * @description First index in have, and how many rows
+             */
+            keep?: number[] | null;
+        };
+        /**
          * SessionTurn
          * @description One user turn: a user message as the transcript shows it.
          */
@@ -13796,6 +13950,41 @@ export interface operations {
             };
         };
     };
+    read_session_transcript_agents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionTranscriptRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionTranscriptResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_agents_session_turn_index_agents_sessions__session_id__turn_index_get: {
         parameters: {
             query?: {
@@ -17177,6 +17366,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionThreadResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_timeline_session_transcript_timeline: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionTranscriptRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionTranscriptResponse"];
                 };
             };
             /** @description Validation Error */

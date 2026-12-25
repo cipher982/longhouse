@@ -46,7 +46,9 @@ pub async fn same_origin_writes(
 /// A `probe` session may read but never change anything. The `lhp_` prefix carries the kind, so
 /// this check needs no catalog lookup on every request.
 pub async fn probe_read_only(req: Request, next: Next) -> Response {
-    let mutating = !matches!(*req.method(), Method::GET | Method::HEAD);
+    // The transcript read names the rows its caller holds, which takes a body.
+    let mutating = !matches!(*req.method(), Method::GET | Method::HEAD)
+        && !(req.uri().path().starts_with("/api/") && req.uri().path().ends_with("/transcript"));
     if mutating
         && presented_credential(req.headers()).is_some_and(|t| t.starts_with(PROBE_TOKEN_PREFIX))
     {

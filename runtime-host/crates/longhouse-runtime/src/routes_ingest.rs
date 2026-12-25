@@ -3912,7 +3912,7 @@ pub async fn read_storage_v2_session_events_handler(
             limit,
             older_unloaded: objects_truncated && anchor == "tail",
             newer_unloaded: objects_truncated && anchor != "tail",
-            context: false,
+            ..Default::default()
         },
         total_i64 as usize,
         abandoned_i64 as usize,

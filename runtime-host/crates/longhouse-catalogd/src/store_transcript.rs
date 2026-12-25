@@ -91,10 +91,16 @@ impl CatalogReadStore {
 
                     // A page reader needs only two fields per immutable object.
                     // Avoid copying previews and metadata across the catalog socket.
+                    let edge = if anchor == "tail" { "last" } else { "first" };
                     let columns = if paths_only {
-                        "object_hash, object_path"
+                        format!(
+                            "object_hash, object_path, json_array({edge}_order_time_us, \
+                             {edge}_machine_id, {edge}_provider, {edge}_opaque_source_id, \
+                             {edge}_source_epoch, {edge}_source_position, \
+                             {edge}_event_subordinal, object_id)"
+                        )
                     } else {
-                        RENDER_OBJECT_SELECT_COLS
+                        RENDER_OBJECT_SELECT_COLS.to_string()
                     };
                     let mut sql = format!(
                         "SELECT {columns} FROM render_objects \
@@ -191,6 +197,7 @@ impl CatalogReadStore {
                             Ok(json!({
                                 "object_hash": row.get::<_, String>(0)?,
                                 "object_path": row.get::<_, String>(1)?,
+                                "object_cursor": row.get::<_, String>(2)?,
                             }))
                         } else {
                             render_object_manifest_dto(row)

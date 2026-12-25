@@ -2714,6 +2714,46 @@ async fn an_input_row_stands_where_the_server_accepted_it() {
     );
     assert!(mobile_plain.get("inputs_sig").is_none());
 
+    // The transcript read serves the same rows, and then only what changed.
+    let transcript = |ask: Value| {
+        let app = app.clone();
+        async move {
+            let response = app
+                .oneshot(
+                    Request::post(format!("/api/timeline/sessions/{id}/transcript"))
+                        .header("content-type", "application/json")
+                        .body(Body::from(ask.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200);
+            let body = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024).await.unwrap();
+            serde_json::from_slice::<Value>(&body).unwrap()
+        }
+    };
+    let opened = transcript(json!({})).await;
+    let sent = |answer: &Value| -> Value {
+        answer["rows"].as_array().unwrap().iter().filter_map(|row| row.get("item").cloned()).collect()
+    };
+    assert_eq!(order(&json!({"items": sent(&opened)})), rows);
+    assert_eq!(sent(&opened), lite["items"]);
+    assert_eq!(opened["has_older"], false);
+    let have: String = opened["rows"].as_array().unwrap().iter().map(|row| row["hash"].as_str().unwrap()).collect();
+    let again = transcript(json!({"start": opened["start"], "have": have})).await;
+    assert_eq!(again["rows"], json!([{"keep": [0, rows.len()]}]));
+    let newest = transcript(json!({"limit": 1, "session": true})).await;
+    assert_eq!(order(&json!({"items": sent(&newest)})), &rows[4..]);
+    assert_eq!(newest["has_older"], true);
+    assert_eq!(newest["session"]["id"], id.to_string());
+    let wider = transcript(json!({"start": newest["start"], "extend": 1, "have": &have[4 * 8..]})).await;
+    assert_eq!(
+        order(&json!({"items": sent(&wider)})),
+        &rows[2..4],
+        "only the rows before the window are sent"
+    );
+    assert_eq!(wider["rows"].as_array().unwrap().last().unwrap(), &json!({"keep": [0, 4]}));
+
     // Paged: each input stands on the page that holds its place, once.
     let newest = read("&limit=1&inputs=rows".into()).await;
     assert_eq!(
@@ -3039,4 +3079,75 @@ fn speed_rate_uses_every_measured_minute_across_a_restart_free_week() {
         assert_eq!(snap["route_groups"][0]["rate_per_min"], 1.0);
         assert_eq!(snap["exemplars"].as_array().unwrap().len(), 20);
     }
+}
+
+/// A live session is many small objects, more than one manifest read lists.
+/// Its newest rows, a window opened from its first one, and a full body from
+/// its end are all still there.
+#[tokio::test]
+async fn a_session_of_many_small_objects_is_read_to_both_ends() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let tmp = TempDir::new("many-objects");
+    let host = Arc::new(HostContext::from_env().unwrap());
+    let tenant = open_test_tenant(host, &tmp.path, "tenant-many-objects");
+    let state = tenant.app_state();
+    let id = Uuid::new_v4();
+    let (epoch, generation) = (Uuid::new_v4(), Uuid::new_v4());
+    create_console_prompt(&state, id, "claude", "ask", Utc::now() - chrono::Duration::seconds(5), None).await;
+    const ROWS: usize = 520;
+    let mut end = 0;
+    for n in 0..ROWS {
+        let (event, text) = (format!("ev-{n}"), format!("row {n}"));
+        let role = if n % 200 == 0 { "user" } else { "assistant" };
+        end = commit_transcript_rows(&state, id, epoch, generation, end, n as i64, &[(&event, role, &text)]).await;
+    }
+    let app = crate::build_router(state.clone(), false);
+    let send = |request: Request<Body>| {
+        let app = app.clone();
+        async move {
+            let response = app.oneshot(request).await.unwrap();
+            assert_eq!(response.status(), 200);
+            let body = axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024).await.unwrap();
+            serde_json::from_slice::<Value>(&body).unwrap()
+        }
+    };
+    let transcript = |ask: Value| {
+        send(
+            Request::post(format!("/api/timeline/sessions/{id}/transcript"))
+                .header("content-type", "application/json")
+                .body(Body::from(ask.to_string()))
+                .unwrap(),
+        )
+    };
+    let texts = |answer: &Value| -> Vec<String> {
+        let rows = answer["rows"].as_array().unwrap().iter();
+        rows.filter_map(|row| row["item"]["event"]["content_text"].as_str().map(str::to_owned)).collect()
+    };
+    let expected = |from: usize| -> Vec<String> { (from..ROWS).map(|n| format!("row {n}")).collect() };
+
+    let newest = transcript(json!({"limit": 3})).await;
+    assert_eq!(texts(&newest), expected(ROWS - 3));
+    let all = transcript(json!({"start": newest["start"], "extend": 2000})).await;
+    assert_eq!(texts(&all), expected(0));
+    assert_eq!(all["has_older"], false);
+    let reached = transcript(json!({"reach": "ev-30"})).await;
+    assert_eq!(texts(&reached), expected(10));
+    let nowhere = transcript(json!({"reach": "no such row", "limit": 3})).await;
+    assert_eq!(texts(&nowhere), expected(ROWS - 3));
+
+    // A place and a row read before a rebuild still name the same rows.
+    let last = newest["rows"][2]["item"]["event"]["cursor"].as_str().unwrap();
+    let mut rebuilt = crate::transcript_render::decode_render_detail_cursor_token(last).unwrap();
+    rebuilt.render_generation = Uuid::new_v4();
+    let rebuilt = crate::transcript_render::render_detail_cursor_token(&rebuilt).unwrap();
+    assert_eq!(texts(&transcript(json!({"start": rebuilt})).await), expected(ROWS - 1));
+    for cursor in [last, &rebuilt] {
+        let uri = format!("/api/timeline/sessions/{id}/event-bodies?cursor={cursor}");
+        let bodies = send(Request::get(uri).body(Body::empty()).unwrap()).await;
+        assert_eq!(bodies["events"][0]["content_text"], format!("row {}", ROWS - 1), "{bodies}");
+    }
+    state.lifecycle.cancel.cancel();
 }

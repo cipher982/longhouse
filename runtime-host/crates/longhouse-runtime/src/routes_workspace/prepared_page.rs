@@ -67,7 +67,7 @@ pub(super) struct PreparedPage {
 // Keep the normal 50-event window for prose. On a run of collapsed tools
 // walk farther back for roughly a screen and a half of text. WebKit still
 // measures the real height and can ask for another page on a large device.
-fn opening_count(events: &[Value]) -> usize {
+pub(super) fn opening_count(events: &[Value]) -> usize {
     let mut lines = 0;
     for (i, event) in events.iter().rev().enumerate() {
         if matches!(event["role"].as_str(), Some("user" | "assistant"))
@@ -88,7 +88,7 @@ fn opening_count(events: &[Value]) -> usize {
     events.len()
 }
 
-fn keep_newest(page: &mut RenderPageResult, count: usize) {
+pub(super) fn keep_newest(page: &mut RenderPageResult, count: usize) {
     if page.window.len() <= count {
         return;
     }
@@ -125,6 +125,7 @@ impl PageRequest<'_> {
         let catalog = &resolved.legacy_facts["catalog"];
         let provider = catalog["provider"].as_str();
         let closed = resolved.session_state.disposition.state == "closed";
+        let run_ended = super::projection::cursor_run_ended(resolved);
         let machine = catalog["device_name"]
             .as_str()
             .or_else(|| catalog["device_id"].as_str());
@@ -157,7 +158,7 @@ impl PageRequest<'_> {
                     root,
                     provider,
                     machine,
-                    closed,
+                    (closed, run_ended),
                 ),
                 (
                     self.anchor,
@@ -215,7 +216,7 @@ impl PageRequest<'_> {
                 id,
                 provider,
                 closed,
-                false,
+                run_ended,
                 Some(page),
                 facts,
                 media,

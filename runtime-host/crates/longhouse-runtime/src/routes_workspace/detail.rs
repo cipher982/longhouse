@@ -36,7 +36,7 @@ use super::machines::is_known_effort;
 use super::prepared_page::PageRequest;
 use super::projection::{
     attach_session_headers, build_machine_session_response, build_session_response_json,
-    build_workspace_revision, workspace_transcript_revision, load_machine_sleeps, load_session_hud_extras,
+    build_workspace_revision, cursor_run_ended, workspace_transcript_revision, load_machine_sleeps, load_session_hud_extras,
     input_origins_unavailable, input_receipts_unavailable, load_session_input_receipts,
     load_session_input_receipts_at,
     project_session_hud_json,
@@ -367,7 +367,7 @@ async fn session_workspace_impl(
             effective_uuid,
             provider,
             closed,
-            false,
+            cursor_run_ended(&resolved),
             Some(&loaded.page),
             &provider_facts,
             &media_refs,

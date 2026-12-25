@@ -972,7 +972,7 @@ async fn load_render_events_page_for_brief(
             limit,
             older_unloaded: objects_truncated && anchor == "tail",
             newer_unloaded: objects_truncated && anchor != "tail",
-            context: false,
+            ..Default::default()
         },
         catalog_total,
         abandoned_events,

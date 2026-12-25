@@ -1982,12 +1982,23 @@ pub(super) async fn load_machine_sleeps(
     resolved: &ResolvedSession,
     owner_id: i64,
 ) -> Vec<(DateTime<Utc>, DateTime<Utc>)> {
+    read_machine_sleeps(state, resolved, owner_id)
+        .await
+        .unwrap_or_default()
+}
+
+/// The machine's sleeps, or `None` when they could not be read.
+pub(super) async fn read_machine_sleeps(
+    state: &AppState,
+    resolved: &ResolvedSession,
+    owner_id: i64,
+) -> Option<Vec<(DateTime<Utc>, DateTime<Utc>)>> {
     let Some(device_id) = resolved
         .legacy_facts
         .pointer("/catalog/device_id")
         .and_then(Value::as_str)
     else {
-        return Vec::new();
+        return Some(Vec::new());
     };
     let since = resolved
         .legacy_facts
@@ -1995,7 +2006,7 @@ pub(super) async fn load_machine_sleeps(
         .and_then(|v| parse_dt(v, true))
         .map(format_utc)
         .unwrap_or_else(|| format_utc(Utc::now() - ChronoDuration::days(7)));
-    state
+    let sleeps = state
         .catalog
         .call(
             "machine.sleeps.read.v2",
@@ -2007,10 +2018,11 @@ pub(super) async fn load_machine_sleeps(
             }),
         )
         .await
-        .ok()
-        .and_then(|v| v.get("sleeps").and_then(Value::as_array).cloned())
-        .unwrap_or_default()
+        .ok()?;
+    let sleeps = sleeps["sleeps"]
+        .as_array()
         .into_iter()
+        .flatten()
         .filter_map(|s| {
             let start = s
                 .get("slept_at")
@@ -2022,5 +2034,17 @@ pub(super) async fn load_machine_sleeps(
                 .and_then(|v| parse_dt(v, true))?;
             Some((start, end))
         })
-        .collect()
+        .collect();
+    Some(sleeps)
+}
+
+/// A Cursor run writes no result for its last calls, so they are done when it
+/// is.
+pub(super) fn cursor_run_ended(resolved: &ResolvedSession) -> bool {
+    resolved.legacy_facts["catalog"]["provider"] == "cursor"
+        && resolved
+            .session_state
+            .run
+            .as_ref()
+            .is_some_and(|run| run.lifecycle == "ended")
 }

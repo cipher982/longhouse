@@ -428,7 +428,7 @@ fn branch_filtering_pagination_and_cursor_roundtrip() {
     // head mode drops superseded u1
     let head_page = project_render_events_page(
         sid, gid, &decoded, "head",
-        PageCut { anchor: "start", cursor: None, limit: 10, older_unloaded: false, newer_unloaded: false, context: true },
+        PageCut { anchor: "start", cursor: None, limit: 10, context: true, ..Default::default() },
         3, 0, None,
     );
     assert_eq!(head_page.events().len(), 2);
@@ -439,7 +439,7 @@ fn branch_filtering_pagination_and_cursor_roundtrip() {
     // all mode includes u1 marked abandoned
     let all_page = project_render_events_page(
         sid, gid, &decoded, "all",
-        PageCut { anchor: "start", cursor: None, limit: 10, older_unloaded: false, newer_unloaded: false, context: true },
+        PageCut { anchor: "start", cursor: None, limit: 10, context: true, ..Default::default() },
         3, 0, None,
     );
     assert_eq!(all_page.events().len(), 3);
@@ -448,7 +448,7 @@ fn branch_filtering_pagination_and_cursor_roundtrip() {
     // Pagination with limit=1 + cursor roundtrip
     let p1 = project_render_events_page(
         sid, gid, &decoded, "head",
-        PageCut { anchor: "start", cursor: None, limit: 1, older_unloaded: false, newer_unloaded: false, context: true },
+        PageCut { anchor: "start", cursor: None, limit: 1, context: true, ..Default::default() },
         3, 0, None,
     );
     assert_eq!(p1.events().len(), 1);
@@ -460,7 +460,7 @@ fn branch_filtering_pagination_and_cursor_roundtrip() {
 
     let p2 = project_render_events_page(
         sid, gid, &decoded, "head",
-        PageCut { anchor: "start", cursor: Some(&parsed_cur), limit: 1, older_unloaded: false, newer_unloaded: false, context: true },
+        PageCut { anchor: "start", cursor: Some(&parsed_cur), limit: 1, context: true, ..Default::default() },
         3, 0, None,
     );
     assert_eq!(p2.events().len(), 1);
@@ -1468,7 +1468,7 @@ impl RandomSession {
             Uuid::nil(),
             &self.objects,
             "head",
-            PageCut { anchor, cursor: cursor.as_ref(), limit, older_unloaded: false, newer_unloaded: false, context: true },
+            PageCut { anchor, cursor: cursor.as_ref(), limit, context: true, ..Default::default() },
             0,
             0,
             None,
@@ -1489,15 +1489,15 @@ impl RandomSession {
 /// `TRANSCRIPT_SEEDS=5000` reads more random sessions than the default.
 #[test]
 fn every_way_of_paging_reads_the_same_transcript() {
-    let seeds: u64 = std::env::var("TRANSCRIPT_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(500);
+    for_random_sessions(500, paging_reads_the_same);
+}
+
+fn for_random_sessions(seeds: u64, check: fn(u64)) {
+    let seeds: u64 = std::env::var("TRANSCRIPT_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(seeds);
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8)) as u64;
     std::thread::scope(|scope| {
         for first in 1..=threads {
-            scope.spawn(move || {
-                for seed in (first..=seeds).step_by(threads as usize) {
-                    paging_reads_the_same(seed);
-                }
-            });
+            scope.spawn(move || (first..=seeds).step_by(threads as usize).for_each(check));
         }
     });
 }
@@ -1546,11 +1546,62 @@ fn paging_reads_the_same(seed: u64) {
     }
 }
 
+/// A client's window is the end of the whole read, wherever it starts and
+/// however few objects were loaded to answer it.
+#[test]
+fn every_window_is_the_end_of_the_whole_transcript() {
+    for_random_sessions(150, windows_end_the_transcript);
+}
+
+fn windows_end_the_transcript(seed: u64) {
+    let sid = Uuid::from_u128(1);
+    let show = |items: &[Value]| -> Vec<String> { items.iter().map(Value::to_string).collect() };
+    let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    for _ in 0..8 {
+        dice.roll(2);
+    }
+    let provider = ["claude", "codex"][dice.roll(2)];
+    let session = random_session(&mut dice, sid, provider);
+    let (whole, _) = session.page(sid, provider, "tail", None, 10_000);
+    let place = |row: &Value| row.pointer("/event/cursor").and_then(Value::as_str).map(str::to_owned);
+    let starts: Vec<String> = whole.iter().filter_map(place).collect();
+    let last_key = |object: &DecodedRenderObject| object.spec.records.iter().map(|rec| render_record_order_key(&object.spec, rec)).max().unwrap();
+    let mut newest = session.objects.clone();
+    newest.sort_by_key(|object| std::cmp::Reverse(last_key(object)));
+    for (at, start) in starts.iter().enumerate() {
+        let from = decode_render_detail_cursor_token(start).unwrap().order_key();
+        for (from, limit, reach, wanted) in [
+            (Some(&from), 0, None, at),
+            (Some(&from), 3, None, at.saturating_sub(3)),
+            (None, starts.len() - at, None, at),
+        ] {
+            let mut count = 1;
+            let page = loop {
+                let unloaded = count < newest.len();
+                let edge = unloaded.then(|| last_key(&newest[count - 1]));
+                let page = project_render_events_page(sid, Uuid::nil(), &newest[..count], "head", PageCut {
+                    anchor: "tail", limit, older_unloaded: unloaded, context: true, from, reach, incomplete_to: edge.as_ref(), ..Default::default()
+                }, 0, 0, None);
+                if !page.wants_older {
+                    break page;
+                }
+                count += 1;
+            };
+            let (items, _) = project_page_items(sid, Some(provider), false, false, Some(&page), &session.facts, &[], &session.sleeps, Some("cinder"), &HashMap::new());
+            let items = splice_input_rows(items, &session.inputs, &session.anchors, &sid.to_string(), page.reaches_oldest, page.reaches_newest);
+            let items = cut_page_items(items, &page);
+            assert_eq!(page.events()[0]["cursor"], starts[wanted], "seed {seed}: start {at}, limit {limit}");
+            let first = if wanted == 0 { 0 } else { whole.iter().position(|row| place(row).as_ref() == Some(&starts[wanted])).unwrap() };
+            assert_eq!(show(&items), show(&whole[first..]), "seed {seed}: start {at}, limit {limit}, {count} of {} objects", newest.len());
+            assert_eq!(page.has_more, wanted > 0);
+        }
+    }
+}
+
 /// A forward page whose last row is also the last row read cannot say what
 /// follows it: the input standing after that row opens the next page.
 #[test]
 fn a_forward_page_that_ends_where_its_reads_ended_leaves_what_follows_to_the_next() {
-    let sid = Uuid::from_u128(1);
     let row = |id: &str, at: i64| {
         let mut row = json!({"event_id": id, "id": id, "role": "assistant", "content_text": id, "timestamp": at_us(at).to_rfc3339()});
         row["cursor"] = json!(id);

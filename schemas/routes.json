@@ -690,6 +690,17 @@
       "include_in_schema": true,
       "kind": "http",
       "methods": [
+        "POST"
+      ],
+      "names": [
+        "read_session_transcript"
+      ],
+      "path": "/api/agents/sessions/{session_id}/transcript"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
         "GET"
       ],
       "names": [
@@ -1979,6 +1990,17 @@
       "include_in_schema": true,
       "kind": "http",
       "methods": [
+        "POST"
+      ],
+      "names": [
+        "read_timeline_session_transcript"
+      ],
+      "path": "/api/timeline/sessions/{session_id}/transcript"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
         "GET"
       ],
       "names": [
@@ -2222,9 +2244,9 @@
   ],
   "schema_version": 1,
   "summary": {
-    "api_endpoint_count": 201,
+    "api_endpoint_count": 203,
     "api_hidden_path_count": 22,
-    "api_path_count": 187,
+    "api_path_count": 189,
     "root_endpoint_count": 11,
     "root_path_count": 8
   }

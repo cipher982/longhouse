@@ -14898,6 +14898,242 @@
         "title": "SessionTranscriptPreviewResponse",
         "type": "object"
       },
+      "SessionTranscriptRequest": {
+        "additionalProperties": false,
+        "description": "One read of a session's transcript: the window of rows a client holds, answered with that window as it reads now.",
+        "properties": {
+          "branch_mode": {
+            "default": "head",
+            "description": "head|all",
+            "title": "Branch Mode",
+            "type": "string"
+          },
+          "extend": {
+            "default": 0,
+            "description": "Open the window this many rows farther back",
+            "minimum": 0,
+            "title": "Extend",
+            "type": "integer"
+          },
+          "have": {
+            "default": "",
+            "description": "The hashes of the rows held, in order, 8 characters each with nothing between them",
+            "title": "Have",
+            "type": "string"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Without start: this many of the newest rows. With neither, the server sizes an opening window",
+            "title": "Limit"
+          },
+          "reach": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Open the window far enough back to hold this event id",
+            "title": "Reach"
+          },
+          "session": {
+            "default": false,
+            "description": "Send the session too",
+            "title": "Session",
+            "type": "boolean"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The start of the window held, from the last answer",
+            "title": "Start"
+          }
+        },
+        "title": "SessionTranscriptRequest",
+        "type": "object"
+      },
+      "SessionTranscriptResponse": {
+        "description": "The whole window in order. The client replaces the rows it held with these.",
+        "properties": {
+          "abandoned_events": {
+            "default": 0,
+            "title": "Abandoned Events",
+            "type": "integer"
+          },
+          "branch_mode": {
+            "title": "Branch Mode",
+            "type": "string"
+          },
+          "control_only": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With session: the session is controlled but has no transcript yet",
+            "title": "Control Only"
+          },
+          "generation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The render generation read",
+            "title": "Generation Id"
+          },
+          "has_older": {
+            "description": "Rows exist before the window",
+            "title": "Has Older",
+            "type": "boolean"
+          },
+          "root_session_id": {
+            "title": "Root Session Id",
+            "type": "string"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/SessionTranscriptRow"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionResponse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With session: the focused session's metadata"
+          },
+          "session_id": {
+            "description": "The session answered for",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where the window starts; send it with the next read",
+            "title": "Start"
+          },
+          "tool_presentations": {
+            "additionalProperties": true,
+            "description": "Tool presentations the sent rows name",
+            "title": "Tool Presentations",
+            "type": "object"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "transcript_revision": {
+            "title": "Transcript Revision",
+            "type": "integer"
+          },
+          "workspace_revision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionWorkspaceRevisionResponse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With session: the workspace revision"
+          }
+        },
+        "required": [
+          "session_id",
+          "root_session_id",
+          "branch_mode",
+          "rows",
+          "tool_presentations",
+          "has_older",
+          "total",
+          "transcript_revision"
+        ],
+        "title": "SessionTranscriptResponse",
+        "type": "object"
+      },
+      "SessionTranscriptRow": {
+        "description": "A run of rows already held (keep), or one row to add (hash and item).",
+        "properties": {
+          "hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The row's hash, for the next read's have",
+            "title": "Hash"
+          },
+          "item": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionProjectionItemResponse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The row, in the lite shape"
+          },
+          "keep": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "First index in have, and how many rows",
+            "title": "Keep"
+          }
+        },
+        "title": "SessionTranscriptRow",
+        "type": "object"
+      },
       "SessionTurn": {
         "description": "One user turn: a user message as the transcript shows it.",
         "properties": {
@@ -23952,6 +24188,59 @@
         ]
       }
     },
+    "/api/agents/sessions/{session_id}/transcript": {
+      "post": {
+        "operationId": "read_session_transcript_agents",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionTranscriptRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionTranscriptResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Read Session Transcript",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
     "/api/agents/sessions/{session_id}/turn-index": {
       "get": {
         "description": "The newest `limit` user turns of the session, oldest first, from the catalog's turn index.",
@@ -29984,6 +30273,59 @@
           }
         },
         "summary": "Get Timeline Session Thread",
+        "tags": [
+          "timeline"
+        ]
+      }
+    },
+    "/api/timeline/sessions/{session_id}/transcript": {
+      "post": {
+        "operationId": "read_timeline_session_transcript_timeline",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionTranscriptRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionTranscriptResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Read Session Transcript",
         "tags": [
           "timeline"
         ]
