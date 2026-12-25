@@ -160,29 +160,6 @@ def credential_free_environment(*, reject_ambient_credentials: bool) -> dict[str
     return environment
 
 
-def no_token_environment() -> dict[str, str]:
-    return credential_free_environment(reject_ambient_credentials=True)
-
-
-def live_token_environment() -> dict[str, str]:
-    scripted_controls = sorted(
-        name
-        for name, value in os.environ.items()
-        if name.startswith(_SCRIPTED_MODEL_ENV_PREFIX) or (name in PROVIDER_ENDPOINT_ENV_NAMES and str(value).strip())
-    )
-    if scripted_controls:
-        raise RuntimeError("live_token refuses inherited scripted-model controls or endpoint overrides: " + ", ".join(scripted_controls))
-    environment = os.environ.copy()
-    for name in tuple(environment):
-        if (
-            name.startswith(_SCRIPTED_MODEL_ENV_PREFIX)
-            or name in PROVIDER_ENDPOINT_ENV_NAMES
-            or _is_provider_profile_environment_name(name)
-        ):
-            environment.pop(name, None)
-    return environment
-
-
 def scripted_model_environment(provider: str) -> dict[str, str]:
     try:
         api_key_name = SCRIPTED_MODEL_API_KEY_BY_PROVIDER[provider]

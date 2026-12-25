@@ -200,8 +200,7 @@ export function tapeFromCapture(name: string, capture: Capture, limit: number): 
 }
 
 /**
- * Load either a prebuilt tape JSON (e.g. exported by `fidelity_witness.py`)
- * or a `capture-live-status.ts` capture file.
+ * Load either a prebuilt tape JSON or a `capture-live-status.ts` capture file.
  */
 export function tapeFromFile(name: string, raw: any, limit: number): Tape {
   if (raw && Array.isArray(raw.steps) && !raw.workspace) {

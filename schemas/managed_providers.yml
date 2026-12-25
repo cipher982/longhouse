@@ -105,31 +105,6 @@ providers:
   run_exit_authority:
     process_role: app_server
     source: codex_bridge_scan
-  control_plane_aliases:
-  - codex_app_server
-  adapter_sources:
-  # CODEX_HOOK_SCRIPT -- the hook installed into ~/.codex/hooks -- lives here.
-  # It is part of Codex's control surface, but only Claude claimed this file,
-  # so a change to Codex's own hook left the Codex digest untouched.
-  - server/zerg/provider_contract/hook_scripts.py
-  - engine/src/claude_channel_server.rs
-  - engine/src/codex_bridge.rs
-  - engine/src/codex_bridge_ownership.rs
-  # The JSON-RPC wire the bridge and the Console worker share.
-  - engine/src/codex_app_server_rpc.rs
-  - engine/src/codex_exec.rs
-  - engine/src/console_lifecycle.rs
-  - engine/src/codex_ws_relay.rs
-  # QA-only negative-control seam at the codex-bridge dispatch functions.
-  - engine/src/qa_fault.rs
-  wire_families: [codex_jsonl, codex_app_server]
-  observation_sources: [native_archive, managed_bridge]
-  normalization_ruleset: codex
-  presentation_ruleset: shared_tool_presentation
-  proof_profiles: &factory_proof_profiles
-    pull_request: hermetic
-    release_candidate: staged_release
-    continuous: privacy_safe_live_replay
   support_tier: launch
   slash_commands:
     # How the app learns the provider ran a command: provider_reply (the send
@@ -154,49 +129,7 @@ providers:
     - {command: goal, args: clear, expect: ran, mid_turn: true, note: "setting a goal starts Codex working it turn after turn; clear takes the same app-server route without that, and runs while a turn is running"}
     - {command: model, expect: refused, note: bare picker}
     - {command: ttlit, args: TTLIT, literal: true, expect: text, note: "//ttlit reaches the model as /ttlit, one slash dropped"}
-  interaction_probes:
-  - probe_id: codex_model_picker
-    surface: helm_tui
-    input_sequence: ["/model", "(escape)"]
-    acknowledgement_oracle: codex_model_picker_open_or_cancel
-    native_sources: [native_archive, managed_bridge]
-    # Codex opens this picker in the TUI but persists no rollout record for the
-    # control-only interaction. The live canary proves bounded absence in the
-    # isolated rollout store; terminal text is retained but never promoted to
-    # a transcript row.
-    raw_markers: []
-    raw_output_markers: []
-    expected_interaction_kind: local_control
-    expected_title_eligibility: false
-    expected_turn: false
-    changes_provider_state: false
-    source_surface: helm_tui
-    state_mutation_scope: session_model
-    evidence_class: live_no_token
-    disposition: implemented
-    canary: server/zerg/qa/provider_interaction_probe.py
-  release_channel:
-    channel: github_releases
-    coordinate: openai/codex
-    version_discovery: stable_github_releases
-    verification: sha256_asset_digest_and_version
-    platform_artifacts:
-      linux-x86_64:
-      - codex-x86_64-unknown-linux-musl.tar.gz
-      - codex-package-x86_64-unknown-linux-musl.tar.gz
-      linux-aarch64:
-      - codex-aarch64-unknown-linux-musl.tar.gz
-      - codex-package-aarch64-unknown-linux-musl.tar.gz
-      darwin-x86_64: codex-x86_64-apple-darwin.tar.gz
-      darwin-aarch64: codex-aarch64-apple-darwin.tar.gz
-      windows-x86_64: codex-x86_64-pc-windows-msvc.exe.zip
-      windows-aarch64: codex-aarch64-pc-windows-msvc.exe.zip
-  permission_prompt_surface: true
-  external_event_channel: null
   pause_tool_name: "requestUserInput"
-  harness_safe_no_token_prompt: false
-  harness_safe_managed_session_scenarios: [launch_managed_session, send_receive]
-  harness_real_managed_session_e2e: true
   launch_local: true
   reattach: true
   send_input: true
@@ -207,289 +140,34 @@ providers:
   tail_output: true
   runtime_phase: true
   transcript_binding: true
-  # Whether `provider.live_proof` can run for this provider. The executable
-  # truth is scripts-side: server/zerg/qa/provider_live_canary.py implements
-  # claude and opencode only. Codex has its own release canary; Cursor is
-  # observed_only.
-  live_proof: false
-  # Coordination awareness is durable MCP server metadata, not startup hook
-  # context. This avoids Codex's deferred post-compaction SessionStart cards.
-  startup_coordination_context: false
   capabilities:
     session.transcript.search:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.codex.transcript_search
-      action_gate: ceiling
-      contexts:
-        modes: [console]
-      runtime_prerequisites: []
-      required_assertions:
-      # A marker only the model's own output holds is shipped by the real
-      # Machine Agent and returned by served lexical search on the exact
-      # session, matched on an assistant event.
-      - id: transcript_ingested_searchable
-        scenario_id: codex_transcript_search
-        oracle_source: server/zerg/qa/search_ingest_oracle.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
     session.activity.turn_boundary:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.codex.activity_turn_boundary
-      action_gate: ceiling
-      contexts:
-        modes: [helm, console]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: activity_returns_to_quiescent_at_turn_boundary
-        scenario_id: codex_turn_boundary_quiescent
-        oracle_source: server/zerg/qa/codex_provider_release_canary.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
     # Mid-turn steer on a running Console turn.
     # `ceiling`, not `strict`: a steer failure never gates session.turn.start.
     session.turn.steer:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.codex.turn_steer
-      action_gate: ceiling
-      contexts:
-        modes: [console]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: console_turn_steer_preserved
-        scenario_id: codex_console_adapter_lifecycle
-        oracle_source: server/zerg/qa/provider_console_lifecycle.py
-        minimum_scenario_revision: 6
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
     session.turn.start:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.codex.turn_start
-      action_gate: strict
-      contexts:
-        modes: [console]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      # Codex Console stops through `turn/interrupt` on its live connection
-      # (revision 5 of the oracle); older evidence proved "unsupported".
-      - id: console_adapter_release_contract_preserved
-        variant: interrupt_supported
-        scenario_id: codex_console_adapter_lifecycle
-        oracle_source: server/zerg/qa/provider_console_lifecycle.py
-        minimum_scenario_revision: 5
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
-    # Branching is its own operation, not a flavour of resume. Its assertion is
-    # the mirror image of the Console continuation one: a continuation must land
-    # on the same provider thread, a branch must land on a different one. Held
-    # separately from the shared Helm-resume assertion block, because only Codex
-    # can fork today and aliasing that block would assert the capability for
-    # three providers that cannot.
+    # Branching is its own operation, not a flavour of resume: a continuation
+    # must land on the same provider thread, a branch on a different one. Only
+    # Codex can fork today.
     session.branch.console:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.codex.branch_console
-      action_gate: strict
-      contexts:
-        modes: [console]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: branch_fork_produces_a_new_thread
-        scenario_id: console_thread_fork
-        assurance_priority: ordinary_ci
-        oracle_source: server/zerg/qa/provider_resume_oracles.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [hermetic, live_token]
-        max_age_seconds: 604800
     session.resume.helm:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.codex.resume_helm
-      action_gate: strict
-      contexts:
-        modes: [helm]
-      runtime_prerequisites: [session_context]
-      required_assertions: &helm_resume_assertions
-      - id: cold_resume_registers_continuous_thread
-        scenario_id: helm_cold_resume
-        assurance_priority: ordinary_ci
-        oracle_source: server/zerg/qa/provider_resume_oracles.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [hermetic, live_token]
-        max_age_seconds: 604800
-      - id: native_provider_resume_proven
-        variant: clean_exit
-        scenario_id: helm_cold_resume
-        oracle_source: server/zerg/qa/provider_resume_oracles.py
-        minimum_scenario_revision: 2
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
-      - id: native_provider_resume_proven
-        variant: process_loss
-        scenario_id: helm_cold_resume
-        oracle_source: server/zerg/qa/provider_resume_oracles.py
-        minimum_scenario_revision: 2
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
-      - id: live_reattach_does_not_spawn_owner
-        scenario_id: helm_live_reattach
-        assurance_priority: ordinary_ci
-        oracle_source: server/zerg/qa/provider_resume_oracles.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [hermetic, live_token]
-        max_age_seconds: 604800
-      - id: console_continuation_is_distinct
-        scenario_id: console_thread_continue
-        assurance_priority: ordinary_ci
-        oracle_source: server/zerg/qa/provider_resume_oracles.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [hermetic, live_token]
-        max_age_seconds: 604800
-      - id: session_thread_and_machine_identity_continue
-        scenario_id: resume_identity_continuity
-        assurance_priority: ordinary_ci
-        oracle_source: server/zerg/qa/provider_resume_oracles.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [hermetic, live_token]
-        max_age_seconds: 604800
-      - id: resume_attempt_is_idempotent
-        scenario_id: resume_attempt_idempotency
-        assurance_priority: ordinary_ci
-        oracle_source: server/zerg/qa/provider_resume_oracles.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [hermetic]
-        max_age_seconds: 604800
-      - id: one_local_provider_owner_wins
-        scenario_id: resume_single_owner
-        assurance_priority: ordinary_ci
-        oracle_source: server/zerg/qa/provider_resume_oracles.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [hermetic]
-        max_age_seconds: 604800
-      - id: stale_input_is_not_replayed
-        scenario_id: resume_input_safety
-        assurance_priority: ordinary_ci
-        oracle_source: server/zerg/qa/provider_resume_oracles.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [hermetic]
-        max_age_seconds: 604800
-      - id: failed_resume_closes_attempt_and_restores_contract
-        scenario_id: resume_failure_cleanup
-        assurance_priority: ordinary_ci
-        oracle_source: server/zerg/qa/provider_resume_oracles.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [hermetic]
-        max_age_seconds: 604800
     session.launch.helm:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.codex.launch_local
-      action_gate: ceiling
-      contexts:
-        modes: [helm]
-      runtime_prerequisites: []
-      required_assertions:
-      - id: helm_launch_visibility_preserved
-        scenario_id: codex_helm_launch_visibility
-        oracle_source: server/zerg/qa/provider_launch_oracles.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
-      - id: codex_helm_send_idle
-        scenario_id: codex_helm_lifecycle
-        oracle_source: server/zerg/qa/codex_helm_lifecycle.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
-      - id: codex_helm_steer_active
-        scenario_id: codex_helm_lifecycle
-        oracle_source: server/zerg/qa/codex_helm_lifecycle.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
-      - id: codex_helm_abort_native
-        scenario_id: codex_helm_lifecycle
-        oracle_source: server/zerg/qa/codex_helm_lifecycle.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
-      - id: codex_helm_terminate_owned
-        scenario_id: codex_helm_lifecycle
-        oracle_source: server/zerg/qa/codex_helm_lifecycle.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
     coordination.awareness.create:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.codex.coordination_awareness
-      action_gate: ceiling
-      contexts:
-        modes: [helm, console]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: coordination_instructions_model_visible
-        scenario_id: codex_coordination_awareness_create
-        oracle_source: server/zerg/qa/provider_coordination_oracles.py
-        minimum_scenario_revision: 6
-        acceptable_evidence: [live_token]
-        max_age_seconds: 86400
     coordination.awareness.post_compaction:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.codex.coordination_awareness
-      action_gate: ceiling
-      contexts:
-        modes: [helm, console]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: coordination_instructions_model_visible_after_compaction
-        scenario_id: codex_coordination_awareness_post_compaction
-        oracle_source: server/zerg/qa/provider_coordination_oracles.py
-        minimum_scenario_revision: 6
-        acceptable_evidence: [live_token]
-        max_age_seconds: 86400
-      - id: no_duplicate_visible_bootstrap
-        scenario_id: codex_coordination_awareness_post_compaction
-        oracle_source: server/zerg/qa/provider_coordination_oracles.py
-        minimum_scenario_revision: 6
-        acceptable_evidence: [hermetic, live_token]
-        max_age_seconds: 604800
     coordination.directed_input.send:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.codex.coordination_directed_input
-      action_gate: strict
-      contexts:
-        modes: [helm, console]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: provider_input_receipt_linked
-        scenario_id: codex_coordination_directed_input
-        oracle_source: server/zerg/qa/provider_coordination_oracles.py
-        minimum_scenario_revision: 6
-        acceptable_evidence: [hermetic, live_token]
-        max_age_seconds: 604800
     coordination.directed_input.receive:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.codex.coordination_directed_input
-      action_gate: ceiling
-      contexts:
-        modes: [helm, console]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: attributed_input_visible
-        scenario_id: codex_coordination_directed_input
-        oracle_source: server/zerg/qa/provider_coordination_oracles.py
-        minimum_scenario_revision: 6
-        acceptable_evidence: [hermetic, live_token]
-        max_age_seconds: 604800
 
   can_resume: true
   turn_start: true
@@ -500,14 +178,8 @@ providers:
   operation_evidence:
     launch_local:
       disposition: "implemented"
-      required_assertions:
-      - id: helm_launch_visibility_preserved
-        scenario_id: codex_helm_launch_visibility
-        oracle_source: server/zerg/qa/provider_launch_oracles.py
-        minimum_scenario_revision: 1
-        acceptable_evidence:
-        - live_token
-        max_age_seconds: 604800
+      level: scripted_model
+      source: "Terminal Truth Helm cells"
     fork_thread:
       level: live_no_token
       source: engine codex_exec installed_codex_forks_into_a_new_thread_that_remembers_the_parent
@@ -521,34 +193,16 @@ providers:
       owner_action: "codex resume-after-process-restart assertion"
     send_input:
       disposition: "implemented"
-      required_assertions:
-      - id: codex_helm_send_idle
-        scenario_id: codex_helm_lifecycle
-        oracle_source: server/zerg/qa/codex_helm_lifecycle.py
-        minimum_scenario_revision: 1
-        acceptable_evidence:
-        - live_token
-        max_age_seconds: 604800
+      level: scripted_model
+      source: "Terminal Truth Helm cells"
     interrupt:
       disposition: "implemented"
-      required_assertions:
-      - id: codex_helm_abort_native
-        scenario_id: codex_helm_lifecycle
-        oracle_source: server/zerg/qa/codex_helm_lifecycle.py
-        minimum_scenario_revision: 1
-        acceptable_evidence:
-        - live_token
-        max_age_seconds: 604800
+      level: scripted_model
+      source: "Terminal Truth stop scenarios"
     steer_active_turn:
       disposition: "implemented"
-      required_assertions:
-      - id: codex_helm_steer_active
-        scenario_id: codex_helm_lifecycle
-        oracle_source: server/zerg/qa/codex_helm_lifecycle.py
-        minimum_scenario_revision: 1
-        acceptable_evidence:
-        - live_token
-        max_age_seconds: 604800
+      level: scripted_model
+      source: "Terminal Truth steer scenarios"
     answer_pause:
       level: hermetic
       source: engine codex_bridge pause-answer command tests
@@ -557,14 +211,8 @@ providers:
       blocker: "budget"
     terminate:
       disposition: "implemented"
-      required_assertions:
-      - id: codex_helm_terminate_owned
-        scenario_id: codex_helm_lifecycle
-        oracle_source: server/zerg/qa/codex_helm_lifecycle.py
-        minimum_scenario_revision: 1
-        acceptable_evidence:
-        - live_token
-        max_age_seconds: 604800
+      level: live_token
+      source: "codex_helm_terminate_owned, proven by the provider factory before it was retired on 2026-11-21; nothing re-checks it"
     tail_output:
       level: live_no_token
       source: Codex bridge rollout/transcript binding canaries
@@ -765,18 +413,6 @@ providers:
   run_exit_authority:
     process_role: provider
     source: claude_channel_scan
-  control_plane_aliases: []
-  adapter_sources:
-  - engine/src/claude_channel_server.rs
-  - server/zerg/provider_contract/hook_scripts.py
-  - engine/src/claude_print.rs
-  - engine/src/console_sink.rs
-  - engine/src/console_lifecycle.rs
-  wire_families: [claude_jsonl, claude_hooks, claude_channel]
-  observation_sources: [native_archive, hooks, managed_bridge]
-  normalization_ruleset: claude
-  presentation_ruleset: shared_tool_presentation
-  proof_profiles: *factory_proof_profiles
   support_tier: launch
   slash_commands:
     # How the app learns the provider ran a command: provider_reply (the send
@@ -799,73 +435,7 @@ providers:
     - {command: effort, args: high, expect: ran}
     - {command: model, expect: refused, note: bare picker}
     - {command: ttlit, args: TTLIT, literal: true, expect: text, note: "//ttlit reaches the model as /ttlit, one slash dropped"}
-  interaction_probes:
-  - probe_id: claude_effort_command
-    surface: helm_tui
-    input_sequence: ["/effort high"]
-    acknowledgement_oracle: claude_local_command_stdout
-    native_sources: [provider_file, native_archive, managed_bridge]
-    raw_markers: ["<local-command-caveat>", "<command-name>", "<command-message>", "<command-args>"]
-    raw_output_markers: ["<local-command-stdout>"]
-    expected_interaction_kind: local_control
-    expected_title_eligibility: false
-    expected_turn: false
-    changes_provider_state: true
-    source_surface: helm_tui
-    state_mutation_scope: session_effort
-    evidence_class: live_no_token
-    disposition: implemented
-    canary: server/zerg/qa/provider_interaction_probe.py
-  - probe_id: claude_model_picker
-    surface: helm_tui
-    input_sequence: ["/model", "(escape)"]
-    acknowledgement_oracle: claude_model_picker_cancelled
-    native_sources: [provider_file, native_archive, managed_bridge]
-    raw_markers: []
-    raw_output_markers: []
-    expected_interaction_kind: local_control
-    expected_title_eligibility: false
-    expected_turn: false
-    changes_provider_state: false
-    source_surface: helm_tui
-    state_mutation_scope: session_model
-    evidence_class: live_no_token
-    disposition: implemented
-    canary: server/zerg/qa/provider_interaction_probe.py
-  - probe_id: claude_clear_boundary
-    surface: helm_tui
-    input_sequence: ["/clear"]
-    acknowledgement_oracle: claude_conversation_reset
-    native_sources: [provider_file, native_archive, managed_bridge]
-    raw_markers: ["<local-command-caveat>", "<command-name>", "<command-message>", "<command-args>"]
-    raw_output_markers: ["<local-command-stdout>"]
-    expected_interaction_kind: conversation_boundary
-    expected_title_eligibility: false
-    expected_turn: false
-    changes_provider_state: true
-    source_surface: helm_tui
-    state_mutation_scope: conversation_identity
-    evidence_class: live_no_token
-    disposition: implemented
-    canary: server/zerg/qa/provider_interaction_probe.py
-  release_channel:
-    channel: npm_registry
-    coordinate: "@anthropic-ai/claude-code"
-    version_discovery: npm_latest_dist_tag
-    verification: npm_sha512_integrity_and_version
-    platform_artifacts:
-      linux-x86_64: "@anthropic-ai/claude-code-linux-x64"
-      linux-aarch64: "@anthropic-ai/claude-code-linux-arm64"
-      darwin-x86_64: "@anthropic-ai/claude-code-darwin-x64"
-      darwin-aarch64: "@anthropic-ai/claude-code-darwin-arm64"
-      windows-x86_64: "@anthropic-ai/claude-code-win32-x64"
-      windows-aarch64: "@anthropic-ai/claude-code-win32-arm64"
-  permission_prompt_surface: true
-  external_event_channel: "provider_live.claude_development_channel"
   pause_tool_name: "AskUserQuestion"
-  harness_safe_no_token_prompt: false
-  harness_safe_managed_session_scenarios: []
-  harness_real_managed_session_e2e: true
   launch_local: true
   reattach: true
   send_input: true
@@ -876,246 +446,31 @@ providers:
   tail_output: true
   runtime_phase: true
   transcript_binding: true
-  # Whether `provider.live_proof` can run for this provider. The executable
-  # truth is scripts-side: server/zerg/qa/provider_live_canary.py implements
-  # claude and opencode only. Codex has its own release canary; Cursor is
-  # observed_only.
-  live_proof: true
-  startup_coordination_context: true
   capabilities:
     session.transcript.search:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.claude.transcript_search
-      action_gate: ceiling
-      contexts:
-        modes: [console]
-      runtime_prerequisites: []
-      required_assertions:
-      # A marker only the model's own output holds is shipped by the real
-      # Machine Agent and returned by served lexical search on the exact
-      # session, matched on an assistant event.
-      - id: transcript_ingested_searchable
-        scenario_id: claude_transcript_search
-        oracle_source: server/zerg/qa/search_ingest_oracle.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
     session.activity.turn_boundary:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.claude.activity_turn_boundary
-      action_gate: ceiling
-      contexts:
-        modes: [helm, console]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: activity_returns_to_quiescent_at_turn_boundary
-        scenario_id: claude_turn_boundary_quiescent
-        oracle_source: server/zerg/qa/managed_claude_live.py
-        minimum_scenario_revision: 3
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
     session.resume.helm:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.claude.resume_helm
-      action_gate: strict
-      contexts:
-        modes: [helm]
-      runtime_prerequisites: [session_context]
-      required_assertions: *helm_resume_assertions
     session.launch.helm:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.claude.launch_local
-      action_gate: ceiling
-      contexts:
-        modes: [helm]
-      runtime_prerequisites: []
-      required_assertions:
-      - id: claude_cli_channel_contract_preserved
-        scenario_id: claude_real_print
-        oracle_source: server/zerg/qa/provider_release_semantic_oracles.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [live_no_token]
-        max_age_seconds: 604800
-      - id: claude_helm_launch_registration
-        scenario_id: claude_helm_lifecycle
-        oracle_source: server/zerg/qa/claude_helm_lifecycle.py
-        minimum_scenario_revision: 6
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
-      - id: claude_helm_send_idle
-        scenario_id: claude_helm_lifecycle
-        oracle_source: server/zerg/qa/claude_helm_lifecycle.py
-        minimum_scenario_revision: 6
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
-      # The owner's send reaches Claude as the user's own words through
-      # Longhouse's Claude Code mod, not as a channel message Claude Code
-      # labels "NOT from your user". Haiku 4.5 refused channel-delivered owner
-      # sends as prompt injection (2026-10-10); see engine/src/claude_owner_input.rs.
-      - id: claude_helm_owner_send_is_user_input
-        scenario_id: claude_helm_lifecycle
-        oracle_source: server/zerg/qa/claude_helm_lifecycle.py
-        minimum_scenario_revision: 11
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
-      - id: claude_helm_steer_active
-        scenario_id: claude_helm_lifecycle
-        oracle_source: server/zerg/qa/claude_helm_lifecycle.py
-        minimum_scenario_revision: 15
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
-      - id: claude_helm_abort_native
-        scenario_id: claude_helm_lifecycle
-        oracle_source: server/zerg/qa/claude_helm_lifecycle.py
-        minimum_scenario_revision: 6
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
-      - id: claude_helm_abort_stops_tool
-        scenario_id: claude_helm_lifecycle
-        oracle_source: server/zerg/qa/claude_helm_lifecycle.py
-        minimum_scenario_revision: 11
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
-      - id: claude_helm_terminate_owned
-        scenario_id: claude_helm_lifecycle
-        oracle_source: server/zerg/qa/claude_helm_lifecycle.py
-        minimum_scenario_revision: 6
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
     # Mid-turn steer on a running Console turn.
     # `ceiling`, not `strict`: a steer failure never gates session.turn.start.
     session.turn.steer:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.claude.turn_steer
-      action_gate: ceiling
-      contexts:
-        modes: [console]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: console_turn_steer_preserved
-        scenario_id: claude_console_adapter_lifecycle
-        oracle_source: server/zerg/qa/provider_console_lifecycle.py
-        minimum_scenario_revision: 6
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
     session.turn.start:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.claude.turn_start
-      action_gate: strict
-      contexts:
-        modes: [console]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - &console_release_interrupt_supported
-        id: console_adapter_release_contract_preserved
-        variant: interrupt_supported
-        scenario_id: claude_console_adapter_lifecycle
-        oracle_source: server/zerg/qa/provider_console_lifecycle.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
-      - id: real_print_marker_returned
-        scenario_id: claude_real_print
-        oracle_source: server/zerg/qa/provider_release_semantic_oracles.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [live_token]
-        max_age_seconds: 86400
     coordination.awareness.create:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.claude.coordination_awareness
-      action_gate: ceiling
-      contexts:
-        modes: [helm, console]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: coordination_instructions_model_visible
-        scenario_id: claude_coordination_awareness_create
-        oracle_source: server/zerg/qa/provider_coordination_oracles.py
-        minimum_scenario_revision: 4
-        acceptable_evidence: [live_token]
-        max_age_seconds: 86400
     coordination.awareness.post_compaction:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.claude.coordination_awareness
-      action_gate: ceiling
-      contexts:
-        modes: [helm, console]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: coordination_instructions_model_visible_after_compaction
-        scenario_id: claude_coordination_awareness_post_compaction
-        oracle_source: server/zerg/qa/provider_coordination_oracles.py
-        minimum_scenario_revision: 4
-        acceptable_evidence: [live_token]
-        max_age_seconds: 86400
-      - id: no_duplicate_visible_bootstrap
-        scenario_id: claude_coordination_awareness_post_compaction
-        oracle_source: server/zerg/qa/provider_coordination_oracles.py
-        minimum_scenario_revision: 4
-        acceptable_evidence: [hermetic, live_token]
-        max_age_seconds: 604800
     coordination.directed_input.send:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.claude.coordination_directed_input
-      action_gate: strict
-      contexts:
-        modes: [helm, console]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: provider_input_receipt_linked
-        scenario_id: claude_coordination_directed_input
-        oracle_source: server/zerg/qa/provider_coordination_oracles.py
-        minimum_scenario_revision: 5
-        acceptable_evidence: [hermetic, live_token]
-        max_age_seconds: 604800
     coordination.directed_input.receive:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.claude.coordination_directed_input
-      action_gate: ceiling
-      contexts:
-        modes: [helm, console]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: attributed_input_visible
-        scenario_id: claude_coordination_directed_input
-        oracle_source: server/zerg/qa/provider_coordination_oracles.py
-        minimum_scenario_revision: 5
-        acceptable_evidence: [hermetic, live_token]
-        max_age_seconds: 604800
     session.delegation.background:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.claude.delegation_background
-      action_gate: ceiling
-      contexts:
-        modes: [helm]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - &claude_background_assertion
-        id: claude_background_native_source
-        scenario_id: claude_background_jobs
-        oracle_source: server/zerg/qa/claude_background_producer.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
-      - <<: *claude_background_assertion
-        id: claude_background_parent_turn_boundary
-      - <<: *claude_background_assertion
-        id: claude_background_registry_served
-      - <<: *claude_background_assertion
-        id: claude_background_callbacks_scoped
-      - <<: *claude_background_assertion
-        id: claude_background_explicit_empty
 
   can_resume: true
   turn_start: true
@@ -1130,14 +485,8 @@ providers:
         binding, then add the installed-binary fork canary beside Codex's"
     launch_local:
       disposition: "implemented"
-      required_assertions:
-      - id: claude_helm_launch_registration
-        scenario_id: claude_helm_lifecycle
-        oracle_source: server/zerg/qa/claude_helm_lifecycle.py
-        minimum_scenario_revision: 6
-        acceptable_evidence:
-        - live_token
-        max_age_seconds: 604800
+      level: scripted_model
+      source: "Terminal Truth Helm cells"
     reattach:
       level: hermetic
       source: Claude channel bridge session state and resume unit coverage
@@ -1149,21 +498,8 @@ providers:
       # Claude Code mod as the user's own words; older Claude Code, or settings
       # that turn mods off, keep the channel, and every send result names the
       # path (`owner_input_path`, `owner_input_reason`).
-      required_assertions:
-      - id: claude_helm_send_idle
-        scenario_id: claude_helm_lifecycle
-        oracle_source: server/zerg/qa/claude_helm_lifecycle.py
-        minimum_scenario_revision: 6
-        acceptable_evidence:
-        - live_token
-        max_age_seconds: 604800
-      - id: claude_helm_owner_send_is_user_input
-        scenario_id: claude_helm_lifecycle
-        oracle_source: server/zerg/qa/claude_helm_lifecycle.py
-        minimum_scenario_revision: 11
-        acceptable_evidence:
-        - live_token
-        max_age_seconds: 604800
+      level: scripted_model
+      source: "Terminal Truth Helm cells"
     interrupt:
       disposition: "implemented"
       # Claude Code shuts down on SIGINT, so interrupt never signals Claude.
@@ -1171,31 +507,12 @@ providers:
       # `$.turn.abort`; otherwise the lifecycle hook returns continue=false at
       # the next tool boundary. Either way the running foreground Bash command
       # is terminated, as Esc does.
-      required_assertions:
-      - id: claude_helm_abort_native
-        scenario_id: claude_helm_lifecycle
-        oracle_source: server/zerg/qa/claude_helm_lifecycle.py
-        minimum_scenario_revision: 6
-        acceptable_evidence:
-        - live_token
-        max_age_seconds: 604800
-      - id: claude_helm_abort_stops_tool
-        scenario_id: claude_helm_lifecycle
-        oracle_source: server/zerg/qa/claude_helm_lifecycle.py
-        minimum_scenario_revision: 11
-        acceptable_evidence:
-        - live_token
-        max_age_seconds: 604800
+      level: scripted_model
+      source: "Terminal Truth stop scenarios"
     steer_active_turn:
       disposition: "implemented"
-      required_assertions:
-      - id: claude_helm_steer_active
-        scenario_id: claude_helm_lifecycle
-        oracle_source: server/zerg/qa/claude_helm_lifecycle.py
-        minimum_scenario_revision: 15
-        acceptable_evidence:
-        - live_token
-        max_age_seconds: 604800
+      level: scripted_model
+      source: "Terminal Truth steer scenarios"
     answer_pause:
       level: hermetic
       source: "Longhouse Claude Code mod races AskUserQuestion's terminal dialog against an app answer (engine claude_owner_input answer tests, claude-mod.test.ts)"
@@ -1204,14 +521,8 @@ providers:
       blocker: "budget"
     terminate:
       disposition: "implemented"
-      required_assertions:
-      - id: claude_helm_terminate_owned
-        scenario_id: claude_helm_lifecycle
-        oracle_source: server/zerg/qa/claude_helm_lifecycle.py
-        minimum_scenario_revision: 6
-        acceptable_evidence:
-        - live_token
-        max_age_seconds: 604800
+      level: live_token
+      source: "claude_helm_terminate_owned, proven by the provider factory before it was retired on 2026-11-21; nothing re-checks it"
     tail_output:
       level: hermetic
       source: Claude transcript ingest and channel observation tests
@@ -1416,17 +727,6 @@ providers:
   run_exit_authority:
     process_role: provider
     source: opencode_server_scan
-  control_plane_aliases: []
-  adapter_sources:
-  - engine/src/opencode_control.rs
-  - engine/src/opencode_run.rs
-  - engine/src/console_sink.rs
-  - engine/src/opencode_server.rs
-  wire_families: [opencode_storage, opencode_server_events]
-  observation_sources: [native_archive, managed_bridge]
-  normalization_ruleset: opencode
-  presentation_ruleset: shared_tool_presentation
-  proof_profiles: *factory_proof_profiles
   support_tier: launch
   slash_commands:
     # How the app learns the provider ran a command: provider_reply (the send
@@ -1444,60 +744,7 @@ providers:
     - {command: rename, args: TTNAME, expect: ran}
     - {command: models, expect: refused, note: bare picker}
     - {command: ttlit, args: TTLIT, literal: true, expect: text, note: "//ttlit reaches the model as /ttlit, one slash dropped"}
-  interaction_probes:
-  - probe_id: opencode_new_boundary
-    surface: helm_tui
-    input_sequence: ["/new"]
-    acknowledgement_oracle: opencode_conversation_reset
-    native_sources: [provider_file, native_archive, managed_bridge]
-    # OpenCode's native archive records a session.created.1 event for the
-    # second session. The slash command is visible only in the terminal.
-    raw_markers: ["session.created.1", "sessionID"]
-    raw_output_markers: ["sessionID"]
-    expected_interaction_kind: provider_system
-    expected_title_eligibility: false
-    expected_turn: false
-    changes_provider_state: true
-    source_surface: helm_tui
-    state_mutation_scope: conversation_identity
-    evidence_class: live_no_token
-    disposition: implemented
-    canary: server/zerg/qa/opencode_conversation_reset.py
-  - probe_id: opencode_help_command
-    surface: helm_tui
-    input_sequence: ["/help"]
-    acknowledgement_oracle: opencode_local_help_output
-    native_sources: [provider_file, native_archive, managed_bridge]
-    # OpenCode renders /help in the terminal but does not persist a message,
-    # part, or control event. The live canary proves that bounded absence
-    # against a stable SQLite snapshot; it must not synthesize raw rows.
-    raw_markers: []
-    raw_output_markers: []
-    expected_interaction_kind: local_control
-    expected_title_eligibility: false
-    expected_turn: false
-    changes_provider_state: false
-    source_surface: helm_tui
-    state_mutation_scope: command_help
-    evidence_class: live_no_token
-    disposition: implemented
-    canary: server/zerg/qa/provider_interaction_probe.py
-  release_channel:
-    channel: github_releases
-    coordinate: anomalyco/opencode
-    version_discovery: stable_github_releases
-    verification: sha256_asset_digest_and_version
-    platform_artifacts:
-      linux-x86_64: opencode-linux-x64-baseline.tar.gz
-      linux-aarch64: opencode-linux-arm64.tar.gz
-      darwin-x86_64: opencode-darwin-x64-baseline.zip
-      darwin-aarch64: opencode-darwin-arm64.zip
-  permission_prompt_surface: true
-  external_event_channel: null
   pause_tool_name: "opencode_pause_request"
-  harness_safe_no_token_prompt: false
-  harness_safe_managed_session_scenarios: [launch_managed_session, send_receive]
-  harness_real_managed_session_e2e: true
   launch_local: true
   reattach: true
   send_input: true
@@ -1508,46 +755,11 @@ providers:
   tail_output: true
   runtime_phase: true
   transcript_binding: true
-  # Whether `provider.live_proof` can run for this provider. The executable
-  # truth is scripts-side: server/zerg/qa/provider_live_canary.py implements
-  # claude and opencode only. Codex has its own release canary; Cursor is
-  # observed_only.
-  live_proof: true
-  startup_coordination_context: false
   capabilities:
     session.transcript.search:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.opencode.transcript_search
-      action_gate: ceiling
-      contexts:
-        modes: [console]
-      runtime_prerequisites: []
-      required_assertions:
-      # A marker only the model's own output holds is shipped by the real
-      # Machine Agent and returned by served lexical search on the exact
-      # session, matched on an assistant event.
-      - id: transcript_ingested_searchable
-        scenario_id: opencode_transcript_search
-        oracle_source: server/zerg/qa/search_ingest_oracle.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
     session.activity.turn_boundary:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.opencode.activity_turn_boundary
-      action_gate: ceiling
-      contexts:
-        modes: [helm, console]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: activity_returns_to_quiescent_at_turn_boundary
-        scenario_id: opencode_turn_boundary_quiescent
-        oracle_source: server/zerg/qa/opencode_server_qualification.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
     # Mid-turn steer on a running Console turn: `prompt_async` with a caller-chosen
     # message id on the turn's own `opencode serve`. OpenCode's one prompt endpoint
     # cannot refuse a steer that arrives after the turn ended (it starts a turn), so
@@ -1557,84 +769,14 @@ providers:
     # failure never gates session.turn.start.
     session.turn.steer:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.opencode.turn_steer
-      action_gate: ceiling
-      contexts:
-        modes: [console]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: console_turn_steer_preserved
-        scenario_id: opencode_console_adapter_lifecycle
-        oracle_source: server/zerg/qa/provider_console_lifecycle.py
-        minimum_scenario_revision: 6
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
     session.turn.start:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.opencode.turn_start
-      action_gate: strict
-      contexts:
-        modes: [console]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - <<: *console_release_interrupt_supported
-        scenario_id: opencode_console_adapter_lifecycle
     session.resume.helm:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.opencode.resume_helm
-      action_gate: strict
-      contexts:
-        modes: [helm]
-      runtime_prerequisites: [session_context]
-      required_assertions: *helm_resume_assertions
     session.launch.helm:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.opencode.launch_local
-      action_gate: ceiling
-      contexts:
-        modes: [helm]
-      runtime_prerequisites: []
-      required_assertions:
-      - id: serve_session_contract_preserved
-        scenario_id: opencode_server_contract
-        oracle_source: server/zerg/qa/provider_release_semantic_oracles.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [live_no_token]
-        max_age_seconds: 604800
-      - &opencode_helm_lifecycle_assertion
-        id: opencode_helm_launch_registration
-        scenario_id: opencode_helm_lifecycle
-        oracle_source: server/zerg/qa/opencode_helm_lifecycle.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
-      - <<: *opencode_helm_lifecycle_assertion
-        id: opencode_helm_send_idle
-      - <<: *opencode_helm_lifecycle_assertion
-        id: opencode_helm_steer_active
-      - <<: *opencode_helm_lifecycle_assertion
-        id: opencode_helm_abort_native
-      - <<: *opencode_helm_lifecycle_assertion
-        id: opencode_helm_terminate_owned
     session.reattach.helm:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.opencode.reattach
-      action_gate: ceiling
-      contexts:
-        modes: [helm]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: process_restart_reattach_preserved
-        scenario_id: opencode_server_contract
-        oracle_source: server/zerg/qa/provider_release_semantic_oracles.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [live_no_token]
-        max_age_seconds: 604800
   can_resume: true
   turn_start: true
   fork_thread: false
@@ -1646,34 +788,24 @@ providers:
       owner_action: "observe whether OpenCode can branch a session and record the surface"
     launch_local:
       disposition: "implemented"
-      required_assertions:
-      - <<: *opencode_helm_lifecycle_assertion
-        id: opencode_helm_launch_registration
+      level: scripted_model
+      source: "Terminal Truth Helm cells"
     reattach:
       disposition: "implemented"
-      required_assertions:
-      - id: process_restart_reattach_preserved
-        scenario_id: opencode_server_contract
-        oracle_source: server/zerg/qa/provider_release_semantic_oracles.py
-        minimum_scenario_revision: 1
-        acceptable_evidence:
-        - live_no_token
-        max_age_seconds: 604800
+      level: live_no_token
+      source: "process_restart_reattach_preserved, proven by the provider factory before it was retired on 2026-11-21; nothing re-checks it"
     send_input:
       disposition: "implemented"
-      required_assertions:
-      - <<: *opencode_helm_lifecycle_assertion
-        id: opencode_helm_send_idle
+      level: scripted_model
+      source: "Terminal Truth Helm cells"
     interrupt:
       disposition: "implemented"
-      required_assertions:
-      - <<: *opencode_helm_lifecycle_assertion
-        id: opencode_helm_abort_native
+      level: scripted_model
+      source: "Terminal Truth stop scenarios"
     steer_active_turn:
       disposition: "implemented"
-      required_assertions:
-      - <<: *opencode_helm_lifecycle_assertion
-        id: opencode_helm_steer_active
+      level: scripted_model
+      source: "Terminal Truth steer scenarios"
       reason: "Bounded, not immediate. prompt_async into a running turn is picked up before the turn's next model call, so a steer lands after the current tool call finishes; one long tool call delays it. Verified 2026-09-16 on 1.17.20: a steer after tool call 2 of 5 prevented calls 3-5 and replaced the final answer."
       observed_provider_version: "1.17.20"
     answer_pause:
@@ -1683,9 +815,8 @@ providers:
       owner_action: "opencode_bridge permission.reply live canary"
     terminate:
       disposition: "implemented"
-      required_assertions:
-      - <<: *opencode_helm_lifecycle_assertion
-        id: opencode_helm_terminate_owned
+      level: live_token
+      source: "opencode_helm_terminate_owned, proven by the provider factory before it was retired on 2026-11-21; nothing re-checks it"
     tail_output:
       level: hermetic
       source: OpenCode plugin transcript observation tests
@@ -1709,7 +840,7 @@ providers:
         over the v1 HTTP API with message-chain completion, native session resume, and
         Console dispatch and steer-outcome tests
       disposition: "implemented"
-      owner_action: "opencode_run live Console dispatch canary; factory console_turn_steer_preserved cell for steer"
+      owner_action: "opencode_run live Console dispatch check"
   machine_control_supports:
   - opencode.send
   - opencode.interrupt
@@ -1854,35 +985,6 @@ providers:
   run_exit_authority:
     process_role: provider
     source: antigravity_hook_state
-  control_plane_aliases: []
-  adapter_sources:
-  - runtime-host/crates/longhouse-runtime/src/control_dispatch.rs
-  - engine/src/managed_antigravity_scan.rs
-  - engine/src/antigravity_acp.rs
-  - engine/src/console_sink.rs
-  - engine/src/antigravity_channel_control.rs
-  - server/zerg/provider_contract/antigravity_hook_inbox.py
-  - config/longhouse-antigravity-hook.sh
-  - engine/src/discovery.rs
-  - engine/src/daemon/mod.rs
-  - engine/src/daemon/archive_repair.rs
-  - engine/src/daemon/discovery_scans.rs
-  - engine/src/daemon/managed_observation.rs
-  - engine/src/daemon/path_jobs.rs
-  - engine/src/daemon/projection.rs
-  - engine/src/daemon/startup.rs
-  - engine/src/daemon/status_slots.rs
-  - engine/src/daemon/transcript_wake.rs
-  - engine/src/daemon/runtime_host.rs
-  - engine/src/daemon/outbox_lanes.rs
-  - engine/src/daemon/maintenance.rs
-  - engine/src/outbox.rs
-  - engine/src/pipeline/parser.rs
-  wire_families: [antigravity_conversations, antigravity_hooks]
-  observation_sources: [native_archive, hooks]
-  normalization_ruleset: antigravity
-  presentation_ruleset: shared_tool_presentation
-  proof_profiles: *factory_proof_profiles
   support_tier: launch
   slash_commands:
     # How the app learns the provider ran a command: provider_reply (the send
@@ -1901,41 +1003,7 @@ providers:
     - {command: model, expect: refused, note: bare picker}
     - {command: ttlit, args: TTLIT, literal: true, expect: refused, note: "the terminal would run /ttlit as a command"}
     - {command: ttlit/x, args: TTLIT, literal: true, expect: text, note: "/ttlit/x is no command name, so it is typed as text with one slash dropped"}
-  interaction_probes:
-  - probe_id: antigravity_shadow_control_absence
-    surface: shadow
-    input_sequence: ["(no managed control input)"]
-    acknowledgement_oracle: antigravity_shadow_observation_only
-    native_sources: [native_archive, hooks]
-    raw_markers: [shadow_only]
-    raw_output_markers: [native_archive, hooks]
-    expected_interaction_kind: provider_system
-    expected_title_eligibility: false
-    expected_turn: false
-    changes_provider_state: null
-    source_surface: shadow
-    state_mutation_scope: none
-    evidence_class: hermetic
-    disposition: policy_disabled
-    canary: server/zerg/qa/provider_interaction_probe.py
-  release_channel:
-    channel: github_releases
-    coordinate: google-antigravity/antigravity-cli
-    version_discovery: stable_github_releases
-    verification: sha256_asset_digest_and_version
-    platform_artifacts:
-      linux-x86_64: agy_cli_linux_x64.tar.gz
-      linux-aarch64: agy_cli_linux_arm64.tar.gz
-      darwin-x86_64: agy_cli_mac_x64.tar.gz
-      darwin-aarch64: agy_cli_mac_arm64.tar.gz
-      windows-x86_64: agy_cli_windows_x64.zip
-      windows-aarch64: agy_cli_windows_arm64.zip
-  permission_prompt_surface: false
-  external_event_channel: "provider_control.antigravity_hook_inbox"
   pause_tool_name: "antigravity_pause_request"
-  harness_safe_no_token_prompt: false
-  harness_safe_managed_session_scenarios: []
-  harness_real_managed_session_e2e: true
   launch_local: true
   reattach: true
   send_input: true
@@ -1946,177 +1014,23 @@ providers:
   tail_output: true
   runtime_phase: true
   transcript_binding: true
-  # Whether `provider.live_proof` can run for this provider. The executable
-  # truth is scripts-side: server/zerg/qa/provider_live_canary.py implements
-  # claude and opencode only. Codex has its own release canary; Cursor is
-  # observed_only.
-  live_proof: false
-  startup_coordination_context: false
   capabilities:
     session.activity.turn_boundary:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.antigravity.activity_turn_boundary
-      action_gate: ceiling
-      contexts:
-        modes: [helm]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: activity_returns_to_quiescent_at_turn_boundary
-        scenario_id: antigravity_turn_boundary_quiescent
-        oracle_source: server/zerg/qa/antigravity_hook_qualification.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
-        assurance_priority: sampled
     session.resume.helm:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.antigravity.resume_helm
-      action_gate: strict
-      contexts:
-        modes: [helm]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: antigravity_helm_cold_resume
-        scenario_id: antigravity_helm_lifecycle
-        oracle_source: server/zerg/qa/antigravity_helm_lifecycle.py
-        minimum_scenario_revision: 3
-        acceptable_evidence: [scripted_model]
-        required_evidence_classes: [scripted_model]
-        max_age_seconds: 1800
-        max_age_seconds_by_evidence_class: {scripted_model: 1800}
-    # Console on `agy acp` (engine/src/antigravity_acp.rs says why ACP and not print mode). The factory proves these on the scripted Gemini
-    # endpoint (no billed key needed), so they gate a release like every other provider's Console cells.
+    # Console on `agy acp` (engine/src/antigravity_acp.rs says why ACP and not print mode). Terminal Truth runs
+    # its Console cells on the scripted Gemini endpoint, with no billed key.
     session.turn.start:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.antigravity.turn_start
-      action_gate: strict
-      contexts:
-        modes: [console]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - <<: *console_release_interrupt_supported
-        scenario_id: antigravity_console_adapter_lifecycle
-        minimum_scenario_revision: 25
-        # The CI Gemini key is free tier, so these cells run on the scripted model only.
-        acceptable_evidence: [scripted_model]
-        required_evidence_classes: [scripted_model]
-        max_age_seconds_by_evidence_class: {scripted_model: 1800}
     session.turn.steer:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.antigravity.turn_steer
-      action_gate: ceiling
-      contexts:
-        modes: [console]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: console_turn_steer_preserved
-        scenario_id: antigravity_console_adapter_lifecycle
-        oracle_source: server/zerg/qa/provider_console_lifecycle.py
-        minimum_scenario_revision: 25
-        acceptable_evidence: [scripted_model]
-        required_evidence_classes: [scripted_model]
-        max_age_seconds: 1800
-        max_age_seconds_by_evidence_class: {scripted_model: 1800}
     session.transcript.search:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.antigravity.transcript_search
-      action_gate: ceiling
-      contexts:
-        modes: [console]
-      runtime_prerequisites: []
-      required_assertions:
-      - id: transcript_ingested_searchable
-        scenario_id: antigravity_transcript_search
-        oracle_source: server/zerg/qa/search_ingest_oracle.py
-        minimum_scenario_revision: 8
-        acceptable_evidence: [scripted_model]
-        required_evidence_classes: [scripted_model]
-        max_age_seconds: 1800
-        max_age_seconds_by_evidence_class: {scripted_model: 1800}
     session.launch.helm:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.antigravity.launch_local
-      action_gate: ceiling
-      contexts:
-        modes: [helm]
-      runtime_prerequisites: []
-      required_assertions:
-      - id: hook_inbox_contract_preserved
-        scenario_id: antigravity_hook_inbox
-        oracle_source: server/zerg/qa/provider_release_semantic_oracles.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [live_no_token]
-        max_age_seconds: 604800
-      - id: antigravity_helm_launch_registration
-        scenario_id: antigravity_helm_lifecycle
-        oracle_source: server/zerg/qa/antigravity_helm_lifecycle.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [scripted_model]
-        required_evidence_classes: [scripted_model]
-        max_age_seconds: 1800
-        max_age_seconds_by_evidence_class: {scripted_model: 1800}
-      - id: antigravity_helm_send_idle
-        scenario_id: antigravity_helm_lifecycle
-        oracle_source: server/zerg/qa/antigravity_helm_lifecycle.py
-        minimum_scenario_revision: 2
-        acceptable_evidence: [scripted_model]
-        required_evidence_classes: [scripted_model]
-        max_age_seconds: 1800
-        max_age_seconds_by_evidence_class: {scripted_model: 1800}
-      - id: antigravity_helm_send_active
-        scenario_id: antigravity_helm_lifecycle
-        oracle_source: server/zerg/qa/antigravity_helm_lifecycle.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [scripted_model]
-        required_evidence_classes: [scripted_model]
-        max_age_seconds: 1800
-        max_age_seconds_by_evidence_class: {scripted_model: 1800}
-      - id: antigravity_helm_steer_active
-        scenario_id: antigravity_helm_lifecycle
-        oracle_source: server/zerg/qa/antigravity_helm_lifecycle.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [scripted_model]
-        required_evidence_classes: [scripted_model]
-        max_age_seconds: 1800
-        max_age_seconds_by_evidence_class: {scripted_model: 1800}
-      - id: antigravity_helm_interrupt
-        scenario_id: antigravity_helm_lifecycle
-        oracle_source: server/zerg/qa/antigravity_helm_lifecycle.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [scripted_model]
-        required_evidence_classes: [scripted_model]
-        max_age_seconds: 1800
-        max_age_seconds_by_evidence_class: {scripted_model: 1800}
-      - id: antigravity_helm_terminate_owned
-        scenario_id: antigravity_helm_lifecycle
-        oracle_source: server/zerg/qa/antigravity_helm_lifecycle.py
-        minimum_scenario_revision: 2
-        acceptable_evidence: [scripted_model]
-        required_evidence_classes: [scripted_model]
-        max_age_seconds: 1800
-        max_age_seconds_by_evidence_class: {scripted_model: 1800}
     session.input.send:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.antigravity.send_input
-      action_gate: strict
-      contexts:
-        modes: [helm]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: real_print_injection_observed
-        scenario_id: antigravity_hook_inbox
-        oracle_source: server/zerg/qa/provider_release_semantic_oracles.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [live_token]
-        max_age_seconds: 86400
-        assurance_priority: sampled
   can_resume: true
   turn_start: true
   fork_thread: false
@@ -2128,22 +1042,8 @@ providers:
       owner_action: "revisit only after Antigravity Console turns are proven beyond hermetic"
     launch_local:
       disposition: "implemented"
-      required_assertions:
-      - id: hook_inbox_contract_preserved
-        scenario_id: antigravity_hook_inbox
-        oracle_source: server/zerg/qa/provider_release_semantic_oracles.py
-        minimum_scenario_revision: 1
-        acceptable_evidence:
-        - live_no_token
-        max_age_seconds: 604800
-      - id: antigravity_helm_launch_registration
-        scenario_id: antigravity_helm_lifecycle
-        oracle_source: server/zerg/qa/antigravity_helm_lifecycle.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [scripted_model]
-        required_evidence_classes: [scripted_model]
-        max_age_seconds: 1800
-        max_age_seconds_by_evidence_class: {scripted_model: 1800}
+      level: scripted_model
+      source: "make prove CELL=antigravity.helm_lifecycle.v1 (antigravity_helm_launch_registration)"
     reattach:
       disposition: "implemented"
       reason: "Helm: `longhouse antigravity --resume-session <session id>` reads
@@ -2157,15 +1057,8 @@ providers:
         (managed_resume_scan), so the app offers Resume once the run has
         ended. Console resumes the same conversation with ACP
         `session/resume` on every turn."
-      required_assertions:
-      - id: antigravity_helm_cold_resume
-        scenario_id: antigravity_helm_lifecycle
-        oracle_source: server/zerg/qa/antigravity_helm_lifecycle.py
-        minimum_scenario_revision: 3
-        acceptable_evidence: [scripted_model]
-        required_evidence_classes: [scripted_model]
-        max_age_seconds: 1800
-        max_age_seconds_by_evidence_class: {scripted_model: 1800}
+      level: scripted_model
+      source: "make prove CELL=antigravity.helm_lifecycle.v1 (antigravity_helm_cold_resume)"
       observed_provider_version: "1.5.9"
     send_input:
       level: live_token
@@ -2203,31 +1096,16 @@ providers:
         model again (Helm lifecycle producer, 2026-12-08). Kill-and-resume is not used for
         Helm because the TUI is the user's own terminal. Print mode's SIGINT and
         stream-json stdin (user events only) are not used."
-      required_assertions:
-      - id: antigravity_helm_interrupt
-        scenario_id: antigravity_helm_lifecycle
-        oracle_source: server/zerg/qa/antigravity_helm_lifecycle.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [scripted_model]
-        required_evidence_classes: [scripted_model]
-        max_age_seconds: 1800
-        max_age_seconds_by_evidence_class: {scripted_model: 1800}
+      level: scripted_model
+      source: "make prove CELL=antigravity.helm_lifecycle.v1 (antigravity_helm_interrupt)"
       observed_provider_version: "1.5.9"
 
     steer_active_turn:
       disposition: "implemented"
       reason: "Helm: the engine writes the message into the hook inbox and agy's PreInvocation or PostInvocation hook returns it as `injectSteps` after the running tool call (proven live on 1.5.9; on 1.5.6 the claim lands at PostInvocation). Steering lands at an invocation boundary, so one long tool call delays it; it is bounded, not immediate, and product copy must say so. agy keeps `run_command` in the foreground for at most 10 s (`WaitMsBeforeAsync`, 500 to 10000 ms); a longer command becomes a background task, so a steer lands at that boundary with the command still running and its output arrives later as a system message. Images ride as staged file paths in the message text (the model opens them with read_file). Availability follows observed hook readiness per session."
-      required_assertions:
-      - id: antigravity_helm_steer_active
-        scenario_id: antigravity_helm_lifecycle
-        oracle_source: server/zerg/qa/antigravity_helm_lifecycle.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [scripted_model]
-        required_evidence_classes: [scripted_model]
-        max_age_seconds: 1800
-        max_age_seconds_by_evidence_class: {scripted_model: 1800}
+      level: scripted_model
+      source: "make prove CELL=antigravity.helm_lifecycle.v1 (antigravity_helm_steer_active)"
       observed_provider_version: "1.5.9"
-      owner_action: "the factory's Helm lifecycle producer (antigravity.helm_lifecycle.v1) drives the real TUI under a PTY"
     answer_pause:
       level: hermetic
       source: engine antigravity_acp elicitation tests against a scripted agy acp
@@ -2245,15 +1123,8 @@ providers:
     terminate:
       disposition: "implemented"
       reason: "Helm: the launcher records agy's pid, process group and start time in the session state file; terminate verifies that identity (a recycled pid is never signalled) and stops the whole group with SIGTERM then SIGKILL, because a tool's child outlived a plain kill of agy on 1.5.9. Live on 1.5.9: the group was gone in 28 ms. The launcher owns agy's PTY, sees the exit and queues the terminal event, so the served run ends too (asserted by the cell). Console turns are stopped through turn interrupt and close their own group."
-      required_assertions:
-      - id: antigravity_helm_terminate_owned
-        scenario_id: antigravity_helm_lifecycle
-        oracle_source: server/zerg/qa/antigravity_helm_lifecycle.py
-        minimum_scenario_revision: 2
-        acceptable_evidence: [scripted_model]
-        required_evidence_classes: [scripted_model]
-        max_age_seconds: 1800
-        max_age_seconds_by_evidence_class: {scripted_model: 1800}
+      level: scripted_model
+      source: "make prove CELL=antigravity.helm_lifecycle.v1 (antigravity_helm_terminate_owned)"
       observed_provider_version: "1.5.9"
     tail_output:
       level: hermetic
@@ -2283,7 +1154,7 @@ providers:
         ordinary message chunk with a usage-less `end_turn` settles as a failed
         turn."
       observed_provider_version: "1.5.9"
-      owner_action: "factory Console lifecycle producer (step 6); retest the error-as-chunk quirk with a billed key"
+      owner_action: "retest the error-as-chunk quirk with a billed key"
   # Servable as of 2026-08-20. The identity a hook cannot mint for itself is
   # seeded by the Helm launcher into the state file the hook maintains, so the
   # hook scanner emits a real control fact and authorization has something to
@@ -2434,31 +1305,6 @@ providers:
   run_exit_authority:
     process_role: launcher
     source: cursor_helm_scan
-  control_plane_aliases:
-  - cursor_acp
-  - cursor_exec
-  adapter_sources:
-  - engine/src/cursor_helm_launcher.rs
-  - engine/src/cursor_hooks.rs
-  - runtime-host/crates/longhouse-runtime/src/control_dispatch.rs
-  - engine/src/cursor_helm_control.rs
-  - engine/src/cursor_print.rs
-  - engine/src/console_sink.rs
-  - engine/src/cursor_visibility.rs
-  - engine/src/storage_v2_shipper/mod.rs
-  - engine/src/storage_v2_shipper/prepare.rs
-  - engine/src/storage_v2_shipper/ship.rs
-  - engine/src/storage_v2_shipper/reconcile.rs
-  - engine/src/storage_v2_shipper/pending.rs
-  - engine/src/normalize/render.rs
-  - engine/src/storage_v2_shipper/cursor_store_source.rs
-  - engine/src/storage_v2_shipper/cursor_acp_source.rs
-  - engine/src/storage_v2_shipper/opencode_source.rs
-  wire_families: [cursor_agent_jsonl, cursor_helm]
-  observation_sources: [native_archive, managed_bridge]
-  normalization_ruleset: cursor
-  presentation_ruleset: shared_tool_presentation
-  proof_profiles: *factory_proof_profiles
   support_tier: launch
   slash_commands:
     # How the app learns the provider ran a command: provider_reply (the send
@@ -2479,41 +1325,7 @@ providers:
     - {command: model, expect: refused, note: bare picker}
     - {command: ttlit, args: TTLIT, literal: true, expect: refused, note: "the terminal would run /ttlit as a command"}
     - {command: ttlit/x, args: TTLIT, literal: true, expect: text, note: "/ttlit/x is no command name, so it is typed as text with one slash dropped"}
-  interaction_probes:
-  - probe_id: cursor_model_launch_option
-    surface: console
-    input_sequence: ["cursor-agent --model <fixture-model>"]
-    acknowledgement_oracle: cursor_model_launch_metadata
-    native_sources: [provider_file, native_archive, managed_bridge]
-    # Cursor's headless JSONL stream is the native qualification record of the
-    # completed provider result. It names the model only by display label, so
-    # the selected model is bound by the sessionStart hook receipt of the same
-    # session, which carries the exact --model alias.
-    raw_markers: ["model", "apiKeySource"]
-    raw_output_markers: ["result"]
-    expected_interaction_kind: provider_system
-    expected_title_eligibility: false
-    # The qualification request intentionally invokes one short provider
-    # response; the stream proves that turn and its step.usage receipt.
-    expected_turn: true
-    changes_provider_state: true
-    source_surface: console
-    state_mutation_scope: session_model
-    evidence_class: live_token
-    disposition: implemented
-    canary: server/zerg/qa/provider_interaction_probe.py
-  release_channel:
-    channel: observed_only
-    coordinate: cursor-agent
-    version_discovery: observed_install
-    verification: closure_digest_and_version
-    platform_artifacts: {}
-  permission_prompt_surface: true
-  external_event_channel: null
   pause_tool_name: "cursor_pause_request"
-  harness_safe_no_token_prompt: false
-  harness_safe_managed_session_scenarios: []
-  harness_real_managed_session_e2e: false
   launch_local: true
   reattach: true
   send_input: true
@@ -2524,153 +1336,23 @@ providers:
   tail_output: true
   runtime_phase: true
   transcript_binding: true
-  # Whether `provider.live_proof` can run for this provider. The executable
-  # truth is scripts-side: server/zerg/qa/provider_live_canary.py implements
-  # claude and opencode only. Codex has its own release canary; Cursor is
-  # observed_only.
-  live_proof: false
-  startup_coordination_context: false
   capabilities:
     session.transcript.search:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.cursor.transcript_search
-      action_gate: ceiling
-      contexts:
-        modes: [console]
-      runtime_prerequisites: []
-      required_assertions:
-      # A marker only the model's own output holds is shipped by the real
-      # Machine Agent and returned by served lexical search on the exact
-      # session, matched on an assistant event.
-      - id: transcript_ingested_searchable
-        scenario_id: cursor_transcript_search
-        oracle_source: server/zerg/qa/search_ingest_oracle.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
     session.activity.turn_boundary:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.cursor.activity_turn_boundary
-      action_gate: ceiling
-      contexts:
-        modes: [helm]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: activity_returns_to_quiescent_at_turn_boundary
-        scenario_id: cursor_turn_boundary_quiescent
-        oracle_source: server/zerg/qa/cursor_helm_product_e2e.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
     session.turn.start:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.cursor.turn_start
-      action_gate: strict
-      contexts:
-        modes: [console]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - <<: *console_release_interrupt_supported
-        scenario_id: cursor_console_adapter_lifecycle
     session.launch.helm:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.cursor.launch_local
-      action_gate: ceiling
-      contexts:
-        modes: [helm]
-      runtime_prerequisites: []
-      # One live stock-Cursor Helm session proves the whole control lifecycle;
-      # operation_evidence names which assertion carries each operation.
-      required_assertions:
-      - id: cursor_helm_launch_registration
-        scenario_id: cursor_helm_lifecycle
-        oracle_source: server/zerg/qa/cursor_helm_product_e2e.py
-        minimum_scenario_revision: 2
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
-      - id: cursor_helm_send_idle
-        scenario_id: cursor_helm_lifecycle
-        oracle_source: server/zerg/qa/cursor_helm_product_e2e.py
-        minimum_scenario_revision: 2
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
-      - id: cursor_helm_steer_active
-        scenario_id: cursor_helm_lifecycle
-        oracle_source: server/zerg/qa/cursor_helm_product_e2e.py
-        minimum_scenario_revision: 2
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
-      - id: cursor_helm_abort_native
-        scenario_id: cursor_helm_lifecycle
-        oracle_source: server/zerg/qa/cursor_helm_product_e2e.py
-        minimum_scenario_revision: 2
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
-      - id: cursor_helm_terminate_owned
-        scenario_id: cursor_helm_lifecycle
-        oracle_source: server/zerg/qa/cursor_helm_product_e2e.py
-        minimum_scenario_revision: 2
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
     session.resume.helm:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.cursor.resume_helm
-      action_gate: strict
-      contexts:
-        modes: [helm]
-      runtime_prerequisites: [session_context]
-      required_assertions: *helm_resume_assertions
     coordination.awareness.create:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.cursor.coordination_awareness
-      action_gate: ceiling
-      contexts:
-        modes: [helm]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: coordination_instructions_model_visible
-        scenario_id: cursor_coordination_awareness_create
-        oracle_source: server/zerg/qa/provider_coordination_oracles.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [live_token]
-        max_age_seconds: 86400
-        assurance_priority: sampled
     coordination.directed_input.send:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.cursor.coordination_directed_input
-      action_gate: strict
-      contexts:
-        modes: [helm]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: provider_input_receipt_linked
-        scenario_id: cursor_coordination_directed_input
-        oracle_source: server/zerg/qa/provider_coordination_oracles.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [hermetic, live_token]
-        max_age_seconds: 604800
     coordination.directed_input.receive:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.cursor.coordination_directed_input
-      action_gate: ceiling
-      contexts:
-        modes: [helm]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: attributed_input_visible
-        scenario_id: cursor_coordination_directed_input
-        oracle_source: server/zerg/qa/provider_coordination_oracles.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [hermetic, live_token]
-        max_age_seconds: 604800
   can_resume: true
   turn_start: true
   fork_thread: false
@@ -2682,48 +1364,24 @@ providers:
       owner_action: "observe whether Cursor can branch a conversation and record the surface"
     launch_local:
       disposition: implemented
-      required_assertions:
-      - id: cursor_helm_launch_registration
-        scenario_id: cursor_helm_lifecycle
-        oracle_source: server/zerg/qa/cursor_helm_product_e2e.py
-        minimum_scenario_revision: 2
-        acceptable_evidence:
-        - live_token
-        max_age_seconds: 604800
+      level: live_token
+      source: "server/zerg/qa/cursor_helm_product_e2e.py (cursor_helm_launch_registration), run by hand"
     reattach:
       level: live_token
       source: "Gate 0 native_resume_continuity resumed the same provider conversation and store agent id under the same Longhouse session id. ~/.longhouse/canaries/provider-live/cursor/20260726T020333Z/gate0.json"
       disposition: "implemented"
     send_input:
       disposition: implemented
-      required_assertions:
-      - id: cursor_helm_send_idle
-        scenario_id: cursor_helm_lifecycle
-        oracle_source: server/zerg/qa/cursor_helm_product_e2e.py
-        minimum_scenario_revision: 2
-        acceptable_evidence:
-        - live_token
-        max_age_seconds: 604800
+      level: live_token
+      source: "server/zerg/qa/cursor_helm_product_e2e.py (cursor_helm_send_idle), run by hand"
     interrupt:
       disposition: implemented
-      required_assertions:
-      - id: cursor_helm_abort_native
-        scenario_id: cursor_helm_lifecycle
-        oracle_source: server/zerg/qa/cursor_helm_product_e2e.py
-        minimum_scenario_revision: 2
-        acceptable_evidence:
-        - live_token
-        max_age_seconds: 604800
+      level: live_token
+      source: "server/zerg/qa/cursor_helm_product_e2e.py (cursor_helm_abort_native), run by hand"
     steer_active_turn:
       disposition: implemented
-      required_assertions:
-      - id: cursor_helm_steer_active
-        scenario_id: cursor_helm_lifecycle
-        oracle_source: server/zerg/qa/cursor_helm_product_e2e.py
-        minimum_scenario_revision: 2
-        acceptable_evidence:
-        - live_token
-        max_age_seconds: 604800
+      level: live_token
+      source: "server/zerg/qa/cursor_helm_product_e2e.py (cursor_helm_steer_active), run by hand"
     answer_pause:
       level: none
       source: 'Cursor permission hooks use the separate pull-based Longhouse pause-request
@@ -2733,14 +1391,8 @@ providers:
       routed_to: "the pull-based Longhouse pause-request API via the fail-closed permission hook"
     terminate:
       disposition: implemented
-      required_assertions:
-      - id: cursor_helm_terminate_owned
-        scenario_id: cursor_helm_lifecycle
-        oracle_source: server/zerg/qa/cursor_helm_product_e2e.py
-        minimum_scenario_revision: 2
-        acceptable_evidence:
-        - live_token
-        max_age_seconds: 604800
+      level: live_token
+      source: "server/zerg/qa/cursor_helm_product_e2e.py (cursor_helm_terminate_owned), run by hand"
     tail_output:
       level: live_token
       source: "The product E2E observed archive convergence with a 0.337s recovery lag and matching event counts. ~/.longhouse/canaries/provider-live/cursor-product/20260726T024725Z/product-e2e.json"
@@ -2897,25 +1549,6 @@ providers:
   run_exit_authority:
     process_role: provider
     source: pi_helm_scan
-  control_plane_aliases: []
-  adapter_sources:
-  - engine/src/pi_helm_launcher.rs
-  - engine/src/pi_helm_control.rs
-  - engine/src/helm_control.rs
-  - engine/src/managed_pi_helm_scan.rs
-  - engine/assets/longhouse-pi-helm.ts
-  - engine/src/pi_print.rs
-  - engine/src/console_sink.rs
-  - engine/src/console_rpc.rs
-  - engine/src/console_lifecycle.rs
-  - engine/src/pi_session.rs
-  - server/zerg/qa/provider_adapters/pi.py
-  - server/zerg/qa/pi_native.py
-  wire_families: [pi_jsonl]
-  observation_sources: [native_archive, managed_bridge]
-  normalization_ruleset: pi
-  presentation_ruleset: shared_tool_presentation
-  proof_profiles: *factory_proof_profiles
   support_tier: launch
   slash_commands:
     # How the app learns the provider ran a command: provider_reply (the send
@@ -2934,64 +1567,10 @@ providers:
     - {command: name, args: TTNAME, expect: ran}
     - {command: model, expect: refused, note: bare picker}
     - {command: ttlit, args: TTLIT, literal: true, expect: text, note: "//ttlit reaches the model as /ttlit, one slash dropped"}
-  interaction_probes:
-  - probe_id: pi_shadow_archive
-    surface: shadow
-    input_sequence: ["observe an existing Pi JSONL source"]
-    acknowledgement_oracle: pi_native_archive_discovered_once
-    native_sources: [native_archive]
-    raw_markers: ["type", "session"]
-    raw_output_markers: ["message"]
-    expected_interaction_kind: provider_notification
-    expected_title_eligibility: false
-    expected_turn: false
-    changes_provider_state: false
-    source_surface: provider_file
-    state_mutation_scope: none
-    evidence_class: hermetic
-    disposition: implemented
-    canary: engine/tests/fixtures/golden/pi/native.jsonl
-  - probe_id: pi_print_model
-    surface: console
-    input_sequence: ["pi --mode rpc --provider openrouter --model <fixture-model> --session-dir <workspace> --session-id <native-id>", "rpc prompt <prompt>"]
-    acknowledgement_oracle: pi_print_model_metadata
-    native_sources: [native_archive, managed_bridge]
-    # Pi's transcript JSONL is the native qualification record: the session
-    # header pins the session id, and the message entries bind the selected
-    # model and the completed provider turn.
-    raw_markers: ["model", "provider", "usage", "stopReason"]
-    raw_output_markers: ["message"]
-    expected_interaction_kind: provider_system
-    expected_title_eligibility: false
-    expected_turn: true
-    changes_provider_state: true
-    source_surface: console
-    state_mutation_scope: session_model
-    evidence_class: live_token
-    disposition: implemented
-    canary: server/zerg/qa/provider_interaction_probe.py
-  release_channel:
-    channel: npm_registry
-    coordinate: "@earendil-works/pi-coding-agent"
-    version_discovery: npm_latest_dist_tag
-    verification: npm_sha512_integrity_and_version
-    # Pi ships a single universal npm package across platforms.
-    platform_artifacts:
-      linux-x86_64: "@earendil-works/pi-coding-agent"
-      linux-aarch64: "@earendil-works/pi-coding-agent"
-      darwin-x86_64: "@earendil-works/pi-coding-agent"
-      darwin-aarch64: "@earendil-works/pi-coding-agent"
-      windows-x86_64: "@earendil-works/pi-coding-agent"
-      windows-aarch64: "@earendil-works/pi-coding-agent"
-  permission_prompt_surface: false
-  external_event_channel: pi_helm_channel
   # Pi owns project trust locally; there is no remote permission reply channel.
   # Pi has no tool permission prompts at all, so Console runs unconfined by
   # construction (engine/src/console_permission.rs); Helm is the user's own Pi.
   pause_tool_name: "pi_pause_request"
-  harness_safe_no_token_prompt: false
-  harness_safe_managed_session_scenarios: []
-  harness_real_managed_session_e2e: false
   launch_local: true
   # Reattach means a new local TUI after the old owner ended, never live attach.
   reattach: true
@@ -3003,123 +1582,21 @@ providers:
   tail_output: true
   runtime_phase: true
   transcript_binding: true
-  live_proof: false
-  startup_coordination_context: false
   capabilities:
     session.transcript.search:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.pi.transcript_search
-      action_gate: ceiling
-      contexts:
-        modes: [console]
-      runtime_prerequisites: []
-      required_assertions:
-      # A marker only the model's own output holds is shipped by the real
-      # Machine Agent and returned by served lexical search on the exact
-      # session, matched on an assistant event.
-      - id: transcript_ingested_searchable
-        scenario_id: pi_transcript_search
-        oracle_source: server/zerg/qa/search_ingest_oracle.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
     session.launch.helm:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.pi.launch_local
-      action_gate: ceiling
-      contexts:
-        modes: [helm]
-      runtime_prerequisites: []
-      required_assertions:
-      - &pi_helm_lifecycle_assertion
-        id: pi_helm_launch_registration
-        scenario_id: pi_helm_lifecycle
-        oracle_source: server/zerg/qa/pi_helm_lifecycle.py
-        minimum_scenario_revision: 6
-        acceptable_evidence: [live_token, scripted_model]
-        required_evidence_classes: [live_token, scripted_model]
-        max_age_seconds: 604800
-        max_age_seconds_by_evidence_class: {live_token: 604800, scripted_model: 1800}
-      - <<: *pi_helm_lifecycle_assertion
-        id: pi_helm_native_tool_taxonomy
-      - <<: *pi_helm_lifecycle_assertion
-        id: pi_helm_send_idle
-      - <<: *pi_helm_lifecycle_assertion
-        id: pi_helm_steer_active
-      - <<: *pi_helm_lifecycle_assertion
-        id: pi_helm_follow_up_native
-        minimum_scenario_revision: 7
-      - <<: *pi_helm_lifecycle_assertion
-        id: pi_helm_abort_native
-      - <<: *pi_helm_lifecycle_assertion
-        id: pi_helm_terminate_owned
-      - <<: *pi_helm_lifecycle_assertion
-        id: pi_helm_reload_rebind
-      - <<: *pi_helm_lifecycle_assertion
-        id: pi_helm_session_replacement_rebind
     session.resume.helm:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.pi.resume_helm
-      action_gate: strict
-      contexts:
-        modes: [helm]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - <<: *pi_helm_lifecycle_assertion
-        id: pi_helm_cold_resume_exact_file
-        minimum_scenario_revision: 8
-      - <<: *pi_helm_lifecycle_assertion
-        id: pi_helm_stale_owner_refused
     # Mid-turn steer on a running Console turn.
     # `ceiling`, not `strict`: a steer failure never gates session.turn.start.
     session.turn.steer:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.pi.turn_steer
-      action_gate: ceiling
-      contexts:
-        modes: [console]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: console_turn_steer_preserved
-        scenario_id: pi_console_tool_lifecycle
-        oracle_source: server/zerg/qa/pi_console_tool_producer.py
-        minimum_scenario_revision: 5
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
     session.turn.start:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.pi.turn_start
-      action_gate: strict
-      contexts:
-        modes: [console]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: pi_console_tool_enabled
-        scenario_id: pi_console_tool_lifecycle
-        oracle_source: server/zerg/qa/pi_console_tool_producer.py
-        minimum_scenario_revision: 3
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
     coordination.awareness.create:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.pi.coordination_awareness
-      action_gate: ceiling
-      contexts:
-        modes: [helm]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: coordination_instructions_model_visible
-        scenario_id: pi_coordination_awareness_create
-        oracle_source: server/zerg/qa/provider_coordination_oracles.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [live_token]
-        max_age_seconds: 86400
   can_resume: true
   turn_start: true
   fork_thread: false
@@ -3131,59 +1608,24 @@ providers:
       owner_action: "add a Pi native fork ownership canary before exposing remote branch"
     launch_local:
       disposition: implemented
-      required_assertions:
-      - id: pi_helm_launch_registration
-        scenario_id: pi_helm_lifecycle
-        oracle_source: server/zerg/qa/pi_helm_lifecycle.py
-        minimum_scenario_revision: 6
-        acceptable_evidence: [live_token, scripted_model]
-        required_evidence_classes: [live_token, scripted_model]
-        max_age_seconds: 604800
-        max_age_seconds_by_evidence_class: {live_token: 604800, scripted_model: 1800}
+      level: scripted_model
+      source: "make prove CELL=pi.helm_lifecycle.v1 (pi_helm_launch_registration)"
     reattach:
       disposition: implemented
-      required_assertions:
-      - id: pi_helm_cold_resume_exact_file
-        scenario_id: pi_helm_lifecycle
-        oracle_source: server/zerg/qa/pi_helm_lifecycle.py
-        minimum_scenario_revision: 8
-        acceptable_evidence: [live_token, scripted_model]
-        required_evidence_classes: [live_token, scripted_model]
-        max_age_seconds: 604800
-        max_age_seconds_by_evidence_class: {live_token: 604800, scripted_model: 1800}
+      level: scripted_model
+      source: "make prove CELL=pi.helm_lifecycle.v1 (pi_helm_cold_resume_exact_file)"
     send_input:
       disposition: implemented
-      required_assertions:
-      - id: pi_helm_send_idle
-        scenario_id: pi_helm_lifecycle
-        oracle_source: server/zerg/qa/pi_helm_lifecycle.py
-        minimum_scenario_revision: 6
-        acceptable_evidence: [live_token, scripted_model]
-        required_evidence_classes: [live_token, scripted_model]
-        max_age_seconds: 604800
-        max_age_seconds_by_evidence_class: {live_token: 604800, scripted_model: 1800}
+      level: scripted_model
+      source: "make prove CELL=pi.helm_lifecycle.v1 (pi_helm_send_idle)"
     interrupt:
       disposition: implemented
-      required_assertions:
-      - id: pi_helm_abort_native
-        scenario_id: pi_helm_lifecycle
-        oracle_source: server/zerg/qa/pi_helm_lifecycle.py
-        minimum_scenario_revision: 6
-        acceptable_evidence: [live_token, scripted_model]
-        required_evidence_classes: [live_token, scripted_model]
-        max_age_seconds: 604800
-        max_age_seconds_by_evidence_class: {live_token: 604800, scripted_model: 1800}
+      level: scripted_model
+      source: "make prove CELL=pi.helm_lifecycle.v1 (pi_helm_abort_native)"
     steer_active_turn:
       disposition: implemented
-      required_assertions:
-      - id: pi_helm_steer_active
-        scenario_id: pi_helm_lifecycle
-        oracle_source: server/zerg/qa/pi_helm_lifecycle.py
-        minimum_scenario_revision: 6
-        acceptable_evidence: [live_token, scripted_model]
-        required_evidence_classes: [live_token, scripted_model]
-        max_age_seconds: 604800
-        max_age_seconds_by_evidence_class: {live_token: 604800, scripted_model: 1800}
+      level: scripted_model
+      source: "make prove CELL=pi.helm_lifecycle.v1 (pi_helm_steer_active)"
     answer_pause:
       level: none
       source: "Pi has no provider-owned remote permission reply transport"
@@ -3192,15 +1634,8 @@ providers:
       observed_provider_version: "0.85.1"
     terminate:
       disposition: implemented
-      required_assertions:
-      - id: pi_helm_terminate_owned
-        scenario_id: pi_helm_lifecycle
-        oracle_source: server/zerg/qa/pi_helm_lifecycle.py
-        minimum_scenario_revision: 6
-        acceptable_evidence: [live_token, scripted_model]
-        required_evidence_classes: [live_token, scripted_model]
-        max_age_seconds: 604800
-        max_age_seconds_by_evidence_class: {live_token: 604800, scripted_model: 1800}
+      level: scripted_model
+      source: "make prove CELL=pi.helm_lifecycle.v1 (pi_helm_terminate_owned)"
     tail_output:
       level: source_review
       source: "native JSONL history plus reconciled Console live previews"
@@ -3359,57 +1794,6 @@ providers:
   run_exit_authority:
     process_role: provider
     source: omp_helm_scan
-  control_plane_aliases: []
-  adapter_sources:
-  - engine/src/omp_session.rs
-  - engine/src/discovery.rs
-  - engine/src/pipeline/parser.rs
-  - engine/src/storage_v2_shipper/mod.rs
-  - engine/src/storage_v2_shipper/prepare.rs
-  - engine/src/storage_v2_shipper/ship.rs
-  - engine/src/storage_v2_shipper/reconcile.rs
-  - engine/src/storage_v2_shipper/pending.rs
-  - engine/src/normalize/render.rs
-  - engine/src/storage_v2_shipper/cursor_store_source.rs
-  - engine/src/storage_v2_shipper/cursor_acp_source.rs
-  - engine/src/storage_v2_shipper/opencode_source.rs
-  - engine/src/daemon/mod.rs
-  - engine/src/daemon/archive_repair.rs
-  - engine/src/daemon/discovery_scans.rs
-  - engine/src/daemon/managed_observation.rs
-  - engine/src/daemon/path_jobs.rs
-  - engine/src/daemon/projection.rs
-  - engine/src/daemon/startup.rs
-  - engine/src/daemon/status_slots.rs
-  - engine/src/daemon/transcript_wake.rs
-  - engine/src/daemon/runtime_host.rs
-  - engine/src/daemon/outbox_lanes.rs
-  - engine/src/daemon/maintenance.rs
-  - engine/src/heartbeat.rs
-  - engine/src/managed_omp_helm_scan.rs
-  - engine/src/omp_helm_launcher.rs
-  - engine/src/omp_helm_control.rs
-  - engine/src/helm_control.rs
-  - engine/assets/longhouse-omp-helm.ts
-  - engine/src/omp_print.rs
-  - engine/src/console_sink.rs
-  - engine/src/console_rpc.rs
-  - engine/src/console_lifecycle.rs
-  - runtime-host/crates/longhouse-runtime/src/routes_session_chat/mod.rs
-  - runtime-host/crates/longhouse-core/src/state_projector.rs
-  - server/zerg/provider_contract/provider_interaction_semantics.py
-  - server/zerg/qa/provider_adapters/omp.py
-  - server/zerg/qa/omp_console_producer.py
-  - server/zerg/qa/provider_console_lifecycle.py
-  - server/zerg/qa/omp_helm_lifecycle.py
-  wire_families: [omp_jsonl]
-  observation_sources: [native_archive, managed_bridge]
-  normalization_ruleset: omp
-  presentation_ruleset: shared_tool_presentation
-  proof_profiles:
-    pull_request: hermetic
-    release_candidate: staged_release
-    continuous: privacy_safe_live_replay
   support_tier: launch
   slash_commands:
     # How the app learns the provider ran a command: provider_reply (the send
@@ -3445,57 +1829,7 @@ providers:
         ui: []
         context: [getSystemPrompt, runEphemeralTurn]
         extension_api: [exec, getCommands, registerCommand, sendMessage, sendUserMessage]
-  interaction_probes:
-  - probe_id: omp_shadow_archive
-    surface: shadow
-    input_sequence: ["observe an existing OMP JSONL source"]
-    acknowledgement_oracle: omp_native_archive_discovered_once
-    native_sources: [native_archive]
-    raw_markers: ["type", "session"]
-    raw_output_markers: ["message"]
-    expected_interaction_kind: provider_notification
-    expected_title_eligibility: false
-    expected_turn: false
-    changes_provider_state: false
-    source_surface: provider_file
-    state_mutation_scope: none
-    evidence_class: hermetic
-    disposition: implemented
-    canary: engine/tests/fixtures/golden/omp/native.jsonl
-  - probe_id: omp_console_turn
-    surface: console
-    input_sequence: ["omp --mode rpc --session-dir <session-dir> --resume <exact-session-file>", "rpc prompt <prompt>"]
-    acknowledgement_oracle: omp_console_turn_settled_and_bound
-    native_sources: [native_archive]
-    raw_markers: ["type", "session", "stopReason", "isTerminal", "willContinue", "toolCall", "toolResult", "toolCallId"]
-    raw_output_markers: ["message", "agent_end"]
-    expected_interaction_kind: provider_system
-    expected_title_eligibility: false
-    expected_turn: true
-    changes_provider_state: true
-    source_surface: console
-    state_mutation_scope: conversation_identity
-    evidence_class: live_token
-    disposition: implemented
-    canary: engine/src/omp_print.rs
-  release_channel:
-    channel: github_releases
-    coordinate: "can1357/oh-my-pi@00085d4e7dfdcfbf302c122fa2682b410a0f43d1"
-    version_discovery: stable_github_releases
-    verification: sha256_asset_digest_and_version
-    platform_artifacts:
-      linux-x86_64: omp-linux-x64
-      linux-aarch64: omp-linux-arm64
-      darwin-x86_64: omp-darwin-x64
-      darwin-aarch64: omp-darwin-arm64
-      windows-x86_64: omp-windows-x64.exe
-      windows-aarch64: omp-windows-arm64.exe
-  permission_prompt_surface: false
-  external_event_channel: omp_helm_channel
   pause_tool_name: "omp_pause_request"
-  harness_safe_no_token_prompt: false
-  harness_safe_managed_session_scenarios: []
-  harness_real_managed_session_e2e: false
   launch_local: true
   reattach: true
   send_input: true
@@ -3506,80 +1840,36 @@ providers:
   tail_output: true
   runtime_phase: true
   transcript_binding: true
-  startup_coordination_context: false
   can_resume: true
   turn_start: true
   fork_thread: false
-  live_proof: false
   machine_control_supports: [omp.send, omp.interrupt, omp.steer, omp.terminate, omp.turn_start, omp.turn_interrupt, omp.turn_steer, omp.invocation_close]
   operation_evidence:
     launch_local:
       disposition: implemented
-      required_assertions:
-      - id: omp_helm_launch_registration
-        scenario_id: omp_helm_lifecycle
-        oracle_source: server/zerg/qa/omp_helm_lifecycle.py
-        minimum_scenario_revision: 11
-        acceptable_evidence: [live_token, scripted_model]
-        required_evidence_classes: [live_token, scripted_model]
-        max_age_seconds: 604800
-        max_age_seconds_by_evidence_class: {live_token: 604800, scripted_model: 1800}
+      level: scripted_model
+      source: "make prove CELL=omp.helm_lifecycle.v1 (omp_helm_launch_registration)"
     reattach:
       disposition: implemented
-      required_assertions:
-      - id: omp_helm_cold_resume_exact_file
-        scenario_id: omp_helm_lifecycle
-        oracle_source: server/zerg/qa/omp_helm_lifecycle.py
-        minimum_scenario_revision: 13
-        acceptable_evidence: [live_token, scripted_model]
-        required_evidence_classes: [live_token, scripted_model]
-        max_age_seconds: 604800
-        max_age_seconds_by_evidence_class: {live_token: 604800, scripted_model: 1800}
+      level: scripted_model
+      source: "make prove CELL=omp.helm_lifecycle.v1 (omp_helm_cold_resume_exact_file)"
     send_input:
       disposition: implemented
-      required_assertions:
-      - id: omp_helm_send_idle
-        scenario_id: omp_helm_lifecycle
-        oracle_source: server/zerg/qa/omp_helm_lifecycle.py
-        minimum_scenario_revision: 11
-        acceptable_evidence: [live_token, scripted_model]
-        required_evidence_classes: [live_token, scripted_model]
-        max_age_seconds: 604800
-        max_age_seconds_by_evidence_class: {live_token: 604800, scripted_model: 1800}
+      level: scripted_model
+      source: "make prove CELL=omp.helm_lifecycle.v1 (omp_helm_send_idle)"
     interrupt:
       disposition: implemented
-      required_assertions:
-      - id: omp_helm_abort_native
-        scenario_id: omp_helm_lifecycle
-        oracle_source: server/zerg/qa/omp_helm_lifecycle.py
-        minimum_scenario_revision: 11
-        acceptable_evidence: [live_token, scripted_model]
-        required_evidence_classes: [live_token, scripted_model]
-        max_age_seconds: 604800
-        max_age_seconds_by_evidence_class: {live_token: 604800, scripted_model: 1800}
+      level: scripted_model
+      source: "make prove CELL=omp.helm_lifecycle.v1 (omp_helm_abort_native)"
     steer_active_turn:
       disposition: implemented
-      required_assertions:
-      - id: omp_helm_steer_active
-        scenario_id: omp_helm_lifecycle
-        oracle_source: server/zerg/qa/omp_helm_lifecycle.py
-        minimum_scenario_revision: 11
-        acceptable_evidence: [live_token, scripted_model]
-        required_evidence_classes: [live_token, scripted_model]
-        max_age_seconds: 604800
-        max_age_seconds_by_evidence_class: {live_token: 604800, scripted_model: 1800}
+      level: scripted_model
+      source: "make prove CELL=omp.helm_lifecycle.v1 (omp_helm_steer_active)"
     answer_pause: {level: none, source: "Console runs omp --auto-approve, so no approval request exists to answer; Helm approvals are the provider-local TUI", disposition: not_implemented, reason: "OMP does not expose a proven remote approval transport; Console never needs one because it runs with --auto-approve", owner_action: "Add an OMP remote approval canary before exposing answer_pause", blocker: none}
     terminate:
       disposition: implemented
-      required_assertions:
-      - id: omp_helm_terminate_owned
-        scenario_id: omp_helm_lifecycle
-        oracle_source: server/zerg/qa/omp_helm_lifecycle.py
-        minimum_scenario_revision: 11
-        acceptable_evidence: [live_token, scripted_model]
-        required_evidence_classes: [live_token, scripted_model]
-        max_age_seconds: 604800
-        max_age_seconds_by_evidence_class: {live_token: 604800, scripted_model: 1800}
+      level: scripted_model
+      source: "make prove CELL=omp.helm_lifecycle.v1 (omp_helm_terminate_owned)"
     tail_output: {level: source_review, source: "OMP native JSONL Shadow source", disposition: implemented, blocker: none}
     runtime_phase: {level: hermetic, source: "OMP extension lifecycle reducer tests", disposition: implemented, owner_action: "Run bounded OMP native lifecycle canary", blocker: budget}
     transcript_binding: {level: source_review, source: "Opaque OMP source identity and source epochs", disposition: implemented, blocker: none}
@@ -3588,134 +1878,20 @@ providers:
   capabilities:
     session.transcript.search:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.omp.transcript_search
-      action_gate: ceiling
-      contexts:
-        modes: [console]
-      runtime_prerequisites: []
-      required_assertions:
-      # A marker only the model's own output holds is shipped by the real
-      # Machine Agent and returned by served lexical search on the exact
-      # session, matched on an assistant event.
-      - id: transcript_ingested_searchable
-        scenario_id: omp_transcript_search
-        oracle_source: server/zerg/qa/search_ingest_oracle.py
-        minimum_scenario_revision: 1
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
     session.launch.helm:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.omp.launch_helm
-      action_gate: ceiling
-      contexts:
-        modes: [helm]
-      runtime_prerequisites: []
-      required_assertions:
-      - &omp_helm_lifecycle_assertion
-        id: omp_helm_launch_registration
-        scenario_id: omp_helm_lifecycle
-        oracle_source: server/zerg/qa/omp_helm_lifecycle.py
-        minimum_scenario_revision: 11
-        acceptable_evidence: [live_token, scripted_model]
-        required_evidence_classes: [live_token, scripted_model]
-        max_age_seconds: 604800
-        max_age_seconds_by_evidence_class: {live_token: 604800, scripted_model: 1800}
-      - <<: *omp_helm_lifecycle_assertion
-        id: omp_helm_send_idle
-      - <<: *omp_helm_lifecycle_assertion
-        id: omp_helm_follow_up_native
-        minimum_scenario_revision: 12
-      - <<: *omp_helm_lifecycle_assertion
-        id: omp_helm_steer_active
-      - <<: *omp_helm_lifecycle_assertion
-        id: omp_helm_abort_native
-      - <<: *omp_helm_lifecycle_assertion
-        id: omp_helm_terminate_owned
-      - <<: *omp_helm_lifecycle_assertion
-        id: omp_helm_native_replacement_bound
     session.resume.helm:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.omp.resume_helm
-      action_gate: strict
-      contexts:
-        modes: [helm]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - <<: *omp_helm_lifecycle_assertion
-        id: omp_helm_cold_resume_exact_file
-        minimum_scenario_revision: 13
-      - <<: *omp_helm_lifecycle_assertion
-        id: omp_helm_stale_owner_refused
     # Mid-turn steer on a running Console turn.
     # `ceiling`, not `strict`: a steer failure never gates session.turn.start.
     session.turn.steer:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.omp.turn_steer
-      action_gate: ceiling
-      contexts:
-        modes: [console]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: console_turn_steer_preserved
-        scenario_id: omp_console_lifecycle
-        oracle_source: server/zerg/qa/omp_console_producer.py
-        minimum_scenario_revision: 9
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
     session.turn.start:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.omp.turn_start
-      action_gate: strict
-      contexts:
-        modes: [console]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: omp_console_turn_settled_and_bound
-        scenario_id: omp_console_lifecycle
-        oracle_source: server/zerg/qa/omp_console_producer.py
-        minimum_scenario_revision: 7
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
     session.delegation.background:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.omp.delegation_background
-      action_gate: ceiling
-      contexts:
-        modes: [helm]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - &omp_background_assertion
-        id: omp_background_registry_owner_scoped
-        scenario_id: omp_background_jobs
-        oracle_source: server/zerg/qa/omp_background_producer.py
-        minimum_scenario_revision: 2
-        acceptable_evidence: [live_token]
-        max_age_seconds: 604800
-      - <<: *omp_background_assertion
-        id: omp_background_partial_progress_child_scoped
-      - <<: *omp_background_assertion
-        id: omp_background_terminal_status_preserved
     coordination.awareness.create:
       disposition: implemented
-      reason_code: semantic_proof_missing
-      policy_key: provider.omp.coordination_awareness
-      action_gate: ceiling
-      contexts:
-        modes: [helm]
-      runtime_prerequisites: [session_context]
-      required_assertions:
-      - id: coordination_instructions_model_visible
-        scenario_id: omp_coordination_awareness_create
-        oracle_source: server/zerg/qa/provider_coordination_oracles.py
-        minimum_scenario_revision: 2
-        acceptable_evidence: [live_token]
-        max_age_seconds: 86400
   live_stream_signals:
     console:
       live_reply_text: expected

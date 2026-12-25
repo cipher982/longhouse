@@ -84,7 +84,7 @@ async def _run_catalog_scenario(provider: str, scenario: str) -> dict[str, Any]:
                 {
                     "launch": _launch_payload(
                         provider=provider,
-                        transport=contract.managed_transport.value,
+                        transport=contract.managed_transport or "",
                         session_id=session_id,
                         provider_thread_id=provider_thread_id,
                         machine_id=machine_id,

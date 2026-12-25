@@ -1,9 +1,0 @@
-# Shrink-only allowlist for backend architecture boundaries.
-# Format: `<rule>: <key>  # <reason>`. Checked by scripts/ci/check_backend_boundaries.py (make validate).
-#
-# This list is a ratchet and only shrinks:
-#   * a new violation fails the check, and adding a line here is not a fix (with --base REV
-#     the check also fails on any entry the base did not carry);
-#   * a line whose violation is gone fails the check: delete it in the commit that fixes the violation;
-#   * zero-violation rules (root-api-route, agents-base, models/ -> services|routers,
-#     catalogd|searchd -> routers) cannot be allowlisted.

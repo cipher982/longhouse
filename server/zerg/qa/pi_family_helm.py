@@ -40,7 +40,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from zerg.provider_contract.provider_interaction_semantics import omp_agent_end_is_terminal
 from zerg.qa import provider_console_lifecycle as lifecycle
 from zerg.qa import scripted_model_profiles
 from zerg.qa import scripted_model_server
@@ -76,11 +75,12 @@ from zerg.qa.pi_family_turn_oracle import steer_turn_verdict
 from zerg.qa.pi_family_turn_oracle import step_task_prompt
 from zerg.qa.pi_family_turn_oracle import task_tool_boundary
 from zerg.qa.pi_family_turn_oracle import task_tool_call_boundary
+from zerg.qa.pi_native import omp_agent_end_is_terminal
 from zerg.qa.pi_native import pi_native_shadow_taxonomy
 from zerg.qa.pi_native import pi_transcript_rows
 from zerg.qa.producer_shell import Run
-from zerg.qa.provider_release_identity import artifact_manifest
-from zerg.qa.provider_release_identity import sha256_file
+from zerg.qa.provider_artifacts import artifact_manifest
+from zerg.qa.provider_artifacts import sha256_file
 from zerg.qa.pty_session import ProviderPtySession
 from zerg.qa.wait_kind import LONGHOUSE_ENGINE
 from zerg.qa.wait_kind import LONGHOUSE_INGEST

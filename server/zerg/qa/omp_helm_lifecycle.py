@@ -9,19 +9,11 @@ its steps, and its cells.
 from __future__ import annotations
 
 import argparse
-import json
-import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from zerg.provider_contract.provider_capability_proof import AssertionOutcome
-from zerg.provider_contract.provider_capability_proof import EvidenceClass
 from zerg.qa import pi_family_helm as helm
-from zerg.qa import provider_release_identity as identity
-from zerg.qa import provider_semantic_qualification as semantic
-from zerg.qa.failed_results import reached_only
-from zerg.qa.omp_console_producer import omp_native_model_evidence
 from zerg.qa.pi_family_helm import Family
 from zerg.qa.pi_family_helm import Lifecycle
 from zerg.qa.producer_shell import Producer
@@ -113,14 +105,6 @@ REGISTRATION = ProducerRegistration(
     required_executables=("longhouse", "longhouse-engine"),
     observation_scope="scenario",
 )
-PROFILE = "omp_helm_v1"
-_PROFILE = identity.IdentityProfile(
-    provider="omp",
-    profile=PROFILE,
-    scenario_id=SCENARIO_ID,
-    version_line=identity.semver_version_line(version_prefix=r"omp/"),
-    oracle_source=Path(__file__),
-)
 
 
 # What proves each assertion's step was reached and its verdict decided. A step
@@ -154,12 +138,6 @@ _HOST_CONTROLS = ("send", "follow_up", "steer", "abort", "replacement", "termina
 
 def _mapping(value: object) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
-
-
-def reached_assertions(observation: Mapping[str, object]) -> dict[str, bool]:
-    """The verdicts of the steps this observation actually reached."""
-
-    return reached_only(omp_helm_lifecycle_assertions(observation), observation, REACHED_MARKERS, DECIDED_FALSE)
 
 
 def omp_helm_lifecycle_assertions(observation: Mapping[str, object]) -> dict[str, bool]:
@@ -411,93 +389,6 @@ def run_omp_helm(args: argparse.Namespace, *, raises: bool = False) -> dict[str,
             raise ProducerFailure("omp_helm_evidence_not_final", "the evidence tree changed after every assertion held")
 
     return PRODUCER.execute(args.evidence_root, body, raises=raises)
-
-
-def _request_args(
-    request_path: Path,
-    output_root: Path,
-    *,
-    request: Mapping[str, Any] | None = None,
-    variant: str | None = None,
-    agents_token: str | None = None,
-) -> argparse.Namespace:
-    request = dict(request) if request is not None else json.loads(request_path.read_text(encoding="utf-8"))
-    runtime_token = agents_token if agents_token is not None else os.environ.get("LONGHOUSE_RUNTIME_AGENTS_TOKEN")
-    return argparse.Namespace(
-        evidence_root=output_root,
-        repo_root=Path(__file__).resolve().parents[3],
-        provider_bin=Path(str(request["provider_bin"])),
-        provider_version=str(request["expected_provider_version"]),
-        engine=Path(os.environ.get("LONGHOUSE_ENGINE_BIN") or ""),
-        longhouse_cli=Path(os.environ.get("LONGHOUSE_CLI_BIN") or "longhouse"),
-        api_url=os.environ.get("LONGHOUSE_RUNTIME_API_URL"),
-        agents_token=runtime_token,
-        model=os.environ.get("LONGHOUSE_OMP_QUALIFICATION_MODEL", ""),
-        evidence_class=str(request.get("evidence_class") or EvidenceClass.LIVE_TOKEN.value),
-        variant=variant,
-    )
-
-
-def run(request_path: Path, output_root: Path) -> dict[str, object]:
-    request = identity.load_request(
-        request_path,
-        provider="omp",
-        profile=PROFILE,
-        version_grammar=_PROFILE.version_grammar,
-    )
-    runtime_token = str(os.environ.get("LONGHOUSE_RUNTIME_AGENTS_TOKEN") or "")
-
-    def execute(binary: Path, evidence_root: Path):
-        # The semantic entrypoint executes every registered cell; selection is
-        # only meaningful for the direct CLI path. The validated request owns
-        # the provider binary/version, while the runtime token remains secret.
-        run_args = _request_args(request_path, evidence_root, request=request, agents_token=runtime_token)
-        run_args.provider_bin = binary
-        result = run_omp_helm(run_args, raises=True)
-        selected_evidence_class = EvidenceClass(helm.evidence_class(run_args))
-        observation = dict(result.get("observation") or {})
-        if selected_evidence_class is not EvidenceClass.SCRIPTED_MODEL:
-            model_evidence = omp_native_model_evidence(
-                evidence_root,
-                source_canary=PROFILE,
-                api_key_configured=bool(str(os.environ.get("OPENROUTER_API_KEY") or "").strip()),
-                qualification_model=run_args.model,
-            )
-            if model_evidence is not None:
-                observation["live_model_evidence"] = model_evidence
-        assertions = omp_helm_lifecycle_assertions(observation)
-        semantic_assertions = tuple(
-            semantic.SemanticAssertion(
-                assertion,
-                AssertionOutcome.PASS if passed else AssertionOutcome.SEMANTIC_FAIL,
-                selected_evidence_class,
-            )
-            for assertion, passed in assertions.items()
-        )
-        return (
-            observation,
-            semantic_assertions,
-            tuple(
-                dict.fromkeys(
-                    value
-                    for value in (
-                        runtime_token,
-                        str(os.environ.get("OPENROUTER_API_KEY") or "").strip(),
-                    )
-                    if value
-                )
-            ),
-        )
-
-    return semantic.run_semantic_profile(
-        request_path,
-        output_root,
-        profile=_PROFILE,
-        assertion_ids=ASSERTIONS,
-        executor=execute,
-        oracle_source=Path(__file__),
-        scenario_revision=REGISTRATION.scenario_revision,
-    )
 
 
 PRODUCER = Producer(

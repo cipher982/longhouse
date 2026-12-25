@@ -3,7 +3,7 @@
 //!
 //! Mirrors:
 //! - `server/zerg/storage_v2/render_objects.py` & `raw_objects.py`
-//! - `server/zerg/provider_contract/storage_envelope_contract.py`
+//! - `schemas/storage-v2-contract-vectors.json`
 //! - `server/zerg/services/tool_presentation.py` & `shell_command_summary.py`
 //! - `server/zerg/services/transcript_content.py`
 //! - `server/zerg/services/transcript_lite.py`

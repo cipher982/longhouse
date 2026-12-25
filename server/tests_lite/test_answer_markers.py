@@ -7,17 +7,12 @@ forbidden marker while explaining, and one that answered with the marker alone.
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
 import pytest
 
 from zerg.qa.answer_markers import marker_answer_count
 from zerg.qa.answer_markers import marker_answered
-from zerg.qa.claude_helm_lifecycle import steer_landed_in_turn
 from zerg.qa.pi_family_turn_oracle import abort_then_send_verdict
 
-FIXTURES = Path(__file__).parent / "fixtures" / "claude_helm_steer"
 MARKER = "LONGHOUSE_CLAUDE_UNSTEERED_abc123"
 
 
@@ -167,50 +162,6 @@ def test_wrapping_punctuation_and_companion_variants(text: str, alongside: tuple
     assert marker_answered(text, MARKER, alongside=alongside) is (count > 0)
 
 
-def _fixture(name: str) -> tuple[list[dict], str]:
-    document = json.loads((FIXTURES / f"{name}.json").read_text())
-    return document["rows"], document["token"]
-
-
-def _steer_verdict(rows: list[dict], token: str) -> dict:
-    step = f"lh_claude_step_{token}"
-    steered = f"LONGHOUSE_CLAUDE_STEERED_{token}"
-    return steer_landed_in_turn(
-        rows,
-        prompt_marker=f"{step}_1",
-        steer_marker=steered,
-        steered_marker=steered,
-        done_marker=f"LONGHOUSE_CLAUDE_UNSTEERED_{token}",
-        later_step_command=f"{step}_3",
-    )
-
-
-@pytest.mark.parametrize("name", ["quoted_in_backticks", "quoted_in_prose", "marker_only"])
-def test_real_obeyed_steers_pass_even_when_the_model_explains(name: str) -> None:
-    rows, token = _fixture(name)
-    verdict = _steer_verdict(rows, token)
-    assert verdict["passed"], verdict
-    assert verdict["original_task_finished"] is False
-
-
-def test_a_model_that_really_finished_the_original_task_still_fails() -> None:
-    rows, token = _fixture("marker_only")
-    done = f"LONGHOUSE_CLAUDE_UNSTEERED_{token}"
-    finished = [
-        row
-        if row.get("type") != "assistant" or "STEERED" not in json.dumps(row)
-        else {
-            "type": "assistant",
-            "message": {"role": "assistant", "content": [{"type": "text", "text": f"All three checks passed.\n\n{done}"}]},
-        }
-        for row in rows
-    ]
-    verdict = _steer_verdict(finished, token)
-    assert not verdict["passed"]
-    assert verdict["original_task_finished"] is True
-    assert verdict["failure_code"] == "steer_did_not_change_course"
-
-
 def test_pi_family_abort_ignores_a_quoted_done_marker_but_not_an_answered_one() -> None:
     def entries(done_text: str) -> list[dict]:
         return [
@@ -244,15 +195,11 @@ def test_pi_family_abort_ignores_a_quoted_done_marker_but_not_an_answered_one() 
 
 
 def test_every_prompt_that_elicits_a_judged_marker_asks_for_it_alone_on_a_line() -> None:
-    from zerg.qa.claude_helm_lifecycle import abort_setup_prompt
-    from zerg.qa.claude_helm_lifecycle import steer_setup_prompt
     from zerg.qa.cursor_helm_product_e2e import abort_task_prompt
     from zerg.qa.cursor_helm_product_e2e import steer_task_prompt as cursor_steer_prompt
     from zerg.qa.pi_family_turn_oracle import step_task_prompt
 
     for prompt, marker in (
-        (steer_setup_prompt("lh_step", "DONE_X"), "DONE_X"),
-        (abort_setup_prompt("lh_abort", "FORBIDDEN_X", 30), "FORBIDDEN_X"),
         (step_task_prompt("TASK_X", "DONE_X"), "DONE_X"),
         (cursor_steer_prompt("STEP_X", "DONE_X"), "DONE_X"),
         (abort_task_prompt("FORBIDDEN_X"), "FORBIDDEN_X"),

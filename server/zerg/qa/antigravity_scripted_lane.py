@@ -29,10 +29,6 @@ from uuid import uuid4
 from zerg.qa import scripted_model_profiles
 from zerg.qa import scripted_model_server
 
-# One of the models `agy acp` offers (session/set_model). The scripted endpoint answers whichever is selected, so
-# the pin only has to be a model agy accepts; it is the qualification model recorded in the proof.
-SCRIPTED_AGY_MODEL = "gemini-4-hydrogen-low"
-
 _PREFIX = "LH_ANTIGRAVITY"
 # Turns the lifecycle must have served; a missing one means the cell did not exercise that step.
 EXPECTED_TURNS = frozenset(

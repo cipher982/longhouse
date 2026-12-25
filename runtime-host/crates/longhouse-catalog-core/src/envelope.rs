@@ -1,6 +1,6 @@
 //! Pure storage-v2 envelope identity, lineage extraction, and path identity helpers.
 //!
-//! Mirrors `zerg/provider_contract/storage_envelope_contract.py`,
+//! Mirrors `schemas/storage-v2-contract-vectors.json`,
 //! `zerg/storage_v2/row_identity.py`, and pure helpers from
 //! `zerg/catalogd/store_mixins/_storage_render.py` & `_provider_facts.py`.
 
@@ -47,7 +47,7 @@ fn push_len_prefixed_u32(buf: &mut Vec<u8>, bytes: &[u8]) -> Result<(), String> 
     Ok(())
 }
 
-/// Byte-exact v2 envelope preimage matching `storage_envelope_contract.encode_envelope_preimage`.
+/// Byte-exact v2 envelope preimage matching `schemas/storage-v2-contract-vectors.json`.
 pub fn encode_envelope_preimage(identity: &EnvelopeIdentity<'_>) -> Result<Vec<u8>, String> {
     if !is_valid_storage_provider(identity.provider) {
         return Err("provider must be canonical lowercase ASCII".to_string());

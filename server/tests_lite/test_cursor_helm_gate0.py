@@ -13,6 +13,8 @@ from typing import cast
 import pytest
 
 from zerg.qa import cursor_helm_gate0 as gate
+from zerg.qa.cursor_helm_gate0 import DEFAULT_HARNESS_PROMPT
+from zerg.qa.cursor_helm_gate0 import HARNESS_REPLY_PHRASE
 from zerg.qa.cursor_helm_gate0 import _auth_report
 from zerg.qa.cursor_helm_gate0 import _cursor_store_agent_id
 from zerg.qa.cursor_helm_gate0 import _cursor_terminal_text
@@ -28,8 +30,6 @@ from zerg.qa.cursor_helm_gate0 import _storage_v2_receipt_payload
 from zerg.qa.cursor_helm_gate0 import find_cursor_store
 from zerg.qa.cursor_helm_gate0 import read_hook_events
 from zerg.qa.cursor_helm_gate0 import write_project_hooks
-from zerg.qa.harness_input import DEFAULT_HARNESS_PROMPT
-from zerg.qa.harness_input import HARNESS_REPLY_PHRASE
 from zerg.qa.pty_session import ProviderPtySession
 
 

@@ -380,7 +380,7 @@ pub async fn interrupt(session_id: &str) -> Result<OpenCodeControlResult> {
     })
 }
 
-/// Negative controls for `zerg.qa.opencode_helm_lifecycle`. Compiled only with
+/// Negative controls for the live QA checks. Compiled only with
 /// the `qa-fault-injection` feature, so the environment variable below has no
 /// meaning in a shipped engine. Each fault substitutes a plausible wrong
 /// behavior at the real dispatch boundary and appends a receipt proving it

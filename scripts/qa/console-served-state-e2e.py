@@ -2,11 +2,7 @@
 """Run the Console served-state proof by hand.
 
 The predicates, the client, the stream watcher and the fault-injection arming all
-live in `server/zerg/qa/console_served_state_core.py`, which the factory producer
-`zerg.qa.console_served_state` also imports. Keeping one implementation is the
-point: a copy here that drifted from what the factory asserts would reproduce the
-exact defect class this whole effort exists to close -- two descriptions of the
-same truth, quietly disagreeing.
+live in `server/zerg/qa/console_served_state_core.py`.
 """
 
 from __future__ import annotations

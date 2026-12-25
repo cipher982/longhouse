@@ -6,8 +6,8 @@ The fake (``_pi_family_helm_fake``) stands at the producers' process boundary: t
 
 from __future__ import annotations
 
-import hashlib
 import copy
+import hashlib
 import importlib
 import json
 import time
@@ -17,7 +17,6 @@ from types import SimpleNamespace
 import pytest
 
 from tests_lite import _pi_family_helm_fake as fake
-from zerg.qa import omp_background_producer
 from zerg.qa.failed_results import reached_only
 from zerg.qa.openrouter_routing import OPENROUTER_QUALIFICATION_ROUTING
 from zerg.qa.pi_family_helm import Lifecycle
@@ -614,8 +613,6 @@ def test_the_background_scope_ends_after_its_first_turn(longhouse, tmp_path, mon
     assert set(result["observation"]["controls"]) == {"launch"}
     assert "error" not in result and result["observation_scope"] == "scenario"
     assert result["observation"]["cleanup"]["status"] == "pass"
-    # What the background producer asks of the lifecycle it rode on: launch, shipper, convergence, archive, cleanup.
-    assert omp_background_producer.background_run_healthy({"provider": "omp", "observation_scope": "scenario", **result})
 
 
 def test_abort_oracle_and_scripted_fixture_handle_pi_abort_error_and_omp_steer_settle() -> None:

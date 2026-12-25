@@ -9,17 +9,11 @@ its steps, and its cells.
 from __future__ import annotations
 
 import argparse
-import json
-import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from zerg.provider_contract.provider_capability_proof import AssertionOutcome
-from zerg.provider_contract.provider_capability_proof import EvidenceClass
 from zerg.qa import pi_family_helm as helm
-from zerg.qa import provider_release_identity as identity
-from zerg.qa import provider_semantic_qualification as semantic
 from zerg.qa.openrouter_routing import prepare_pi_openrouter_routing
 from zerg.qa.pi_family_helm import Family
 from zerg.qa.pi_family_helm import Lifecycle
@@ -30,14 +24,6 @@ from zerg.qa.resume_assurance import ProducerRegistration
 from zerg.qa.resume_assurance import execution_variant_key
 
 SCENARIO_ID = "pi_helm_lifecycle"
-PROFILE = "pi_helm_v1"
-_PROFILE = identity.IdentityProfile(
-    provider="pi",
-    profile=PROFILE,
-    scenario_id=SCENARIO_ID,
-    version_line=identity.semver_version_line(),
-    oracle_source=Path(__file__),
-)
 ASSERTIONS = (
     "pi_helm_launch_registration",
     "pi_helm_native_tool_taxonomy",
@@ -481,69 +467,6 @@ def _reach(run: Run, args: argparse.Namespace) -> None:
 
 def run_pi_helm_lifecycle(args: argparse.Namespace, *, raises: bool = False) -> dict[str, Any]:
     return PRODUCER.execute(args.evidence_root, lambda run: _reach(run, args), raises=raises)
-
-
-def _request_args(
-    request_path: Path,
-    output_root: Path,
-    *,
-    request: dict[str, Any] | None = None,
-) -> argparse.Namespace:
-    request = dict(request) if request is not None else json.loads(request_path.read_text(encoding="utf-8"))
-    return argparse.Namespace(
-        evidence_root=output_root,
-        repo_root=Path(__file__).resolve().parents[3],
-        provider_bin=Path(str(request["provider_bin"])),
-        provider_version=str(request["expected_provider_version"]),
-        engine=Path(os.environ.get("LONGHOUSE_ENGINE_BIN") or ""),
-        longhouse_cli=Path(os.environ.get("LONGHOUSE_CLI_BIN") or "longhouse"),
-        api_url=os.environ.get("LONGHOUSE_RUNTIME_API_URL"),
-        agents_token=os.environ.get("LONGHOUSE_RUNTIME_AGENTS_TOKEN"),
-        model=os.environ.get("LONGHOUSE_PI_QUALIFICATION_MODEL", ""),
-        evidence_class=str(request.get("evidence_class") or EvidenceClass.LIVE_TOKEN.value),
-        variant=None,
-    )
-
-
-def run(request_path: Path, output_root: Path) -> dict[str, object]:
-    request = identity.load_request(
-        request_path,
-        provider="pi",
-        profile=PROFILE,
-        version_grammar=_PROFILE.version_grammar,
-    )
-    runtime_token = str(os.environ.get("LONGHOUSE_RUNTIME_AGENTS_TOKEN") or "")
-
-    def execute(binary: Path, evidence_root: Path):
-        run_args = _request_args(request_path, evidence_root, request=request)
-        run_args.provider_bin = binary
-        result = run_pi_helm_lifecycle(run_args, raises=True)
-        selected_evidence_class = EvidenceClass(helm.evidence_class(run_args))
-        observation = dict(result.get("observation") or result.get("partial_observation") or {})
-        assertions = dict(result.get("assertions") or {})
-        semantic_assertions = tuple(
-            semantic.SemanticAssertion(
-                assertion,
-                AssertionOutcome.PASS if assertions.get(assertion) is True else AssertionOutcome.SEMANTIC_FAIL,
-                selected_evidence_class,
-            )
-            for assertion in ASSERTIONS
-        )
-        return (
-            observation,
-            semantic_assertions,
-            tuple(dict.fromkeys(value for value in (runtime_token, str(os.environ.get("OPENROUTER_API_KEY") or "").strip()) if value)),
-        )
-
-    return semantic.run_semantic_profile(
-        request_path,
-        output_root,
-        profile=_PROFILE,
-        assertion_ids=ASSERTIONS,
-        executor=execute,
-        oracle_source=Path(__file__),
-        scenario_revision=REGISTRATION.scenario_revision,
-    )
 
 
 PRODUCER = Producer(

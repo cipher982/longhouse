@@ -8,7 +8,7 @@
 # OMP mounts extension tools as xd:// devices (setting tools.xdevDocs, default
 # `catalog`): the model reads `xd://peers` for the schema and invokes it as
 # `write xd://peers`, so usage counts must match those calls as well as
-# top-level tool names (zerg.qa.omp_coordination_awareness does both).
+# top-level tool names.
 #
 # This file is the only definition of the coordination tools (names,
 # descriptions, JSON schemas, instruction text, peers line, delivery-facts

@@ -43,7 +43,6 @@ import urllib.request
 from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Mapping
-from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -90,7 +89,6 @@ MARKER_WORDS = (
 # ("Using shell" when a tool is named), so an allowlist of labels silently
 # passes on states it forgot. Assert the structured contract instead.
 WORKING_ACTIVITY = {"thinking", "executing"}
-WORKING_RUN_LIFECYCLE = {"starting", "running"}
 WORKING_PRESENTATION_KEYS = {"starting", "thinking", "executing", "stalled"}
 CONSOLE_CAPABILITY_FIELDS = (
     "input_mode",
@@ -266,21 +264,6 @@ def event_text(event: Mapping[str, object]) -> str:
     return text if isinstance(text, str) else ""
 
 
-def event_time(event: Mapping[str, object]) -> datetime | None:
-    """When the provider's record says the event happened, or None when the served timestamp does not say.
-
-    A timestamp that cannot be parsed says nothing, and neither does one
-    without a zone: read as local time it would order two events by where
-    this process runs. Every time returned names its zone, so any two compare.
-    """
-    try:
-        # A trailing Z is the zone; fromisoformat reads it, and a Z anywhere else is not a time.
-        at = datetime.fromisoformat(str(event.get("timestamp")))
-    except ValueError:
-        return None
-    return at if at.tzinfo is not None and at.utcoffset() is not None else None
-
-
 def _durable_assistant_text(event: object, default_origin: str | None) -> bool:
     return (
         isinstance(event, dict)
@@ -350,20 +333,7 @@ def assistant_marker_mentions(
     ]
 
 
-# A count of replies that no later event can bring back to what was expected.
-# What Longhouse serves is not judged by a count wherever the served events
-# carry the provider's own row ids: a Helm session's page and a Console turn
-# of Pi, OMP or Claude are held to the provider's rows by id
-# (`served_answer_fault`). The count is kept in two places, both in
-# `provider_console_lifecycle`: the provider's own replies to a Console turn
-# whose receipts bind one reply (`_one_marker_reply`), and the served replies
-# of an adapter whose served ids are not the provider's
-# (`_SERVED_IDS_NOT_NATIVE`), where a count is all there is.
-MARKER_ANSWERED_MORE_THAN_ONCE = "marker_answered_more_than_once"
 MARKER_REPLY_SERVED_WITHOUT_ANSWER = "marker_reply_served_without_answer"
-# One served reply of a turn that asked for its marker once says it more than
-# once. Not a count of replies: there is one, and it is not the one asked for.
-MARKER_REPEATED_IN_ONE_REPLY = "marker_repeated_in_one_reply"
 # The Runtime Host serves an answer the provider's own transcript does not
 # hold, or serves one of its answers more often than the provider wrote it.
 SERVED_ANSWER_WITHOUT_NATIVE_ROW = "served_answer_without_native_row"
@@ -642,10 +612,9 @@ class StandingServedAnswerFault:
 def assistant_marker_evidence(workspace: dict, session_id: str, marker: str) -> dict:
     """The served events that answer ``marker``, and whether there is exactly one.
 
-    A count, and deliberately one: the producer that reads this
-    (`console_served_state`) drives stock Codex as its vehicle, and a Codex
+    A count, and deliberately one: a Codex
     rollout line carries no id of its own, so a served event cannot be held
-    to the provider's row by id (`provider_console_lifecycle._SERVED_IDS_NOT_NATIVE`).
+    to the provider's row by id.
     The turn asks for one reply, and one served reply is what settles it.
     """
 

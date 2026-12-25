@@ -225,8 +225,6 @@ videos/
 
 # Generated local artifacts
 artifacts/
-.provider-release-proofs/
-provider-release-proof-evidence/
 desktop/LonghouseMenuBarHarness/XcodeHarness/*.xcodeproj/
 
 # Swift menu bar harness build outputs
@@ -243,7 +241,6 @@ server/.qa-home/
 .qa-home/
 
 # Vibetest results
-vibetest-results/
 
 # Visual compare results
 visual-compare-results/

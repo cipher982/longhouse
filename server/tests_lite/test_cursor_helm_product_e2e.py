@@ -15,7 +15,6 @@ from zerg.qa.cursor_helm_product_e2e import _accept_workspace_trust_if_prompted
 from zerg.qa.cursor_helm_product_e2e import _answered_in
 from zerg.qa.cursor_helm_product_e2e import _assistant_texts
 from zerg.qa.cursor_helm_product_e2e import _can_send_canonical
-from zerg.qa.cursor_helm_product_e2e import _can_send_live
 from zerg.qa.cursor_helm_product_e2e import _canonical_state_from_diagnostics
 from zerg.qa.cursor_helm_product_e2e import _generation_completed
 from zerg.qa.cursor_helm_product_e2e import _hook_rows
@@ -136,9 +135,6 @@ def test_product_e2e_helpers_parse_managed_state_hooks_and_visible_events(tmp_pa
         ).isoformat()
         == "2026-07-17T00:00:01+00:00"
     )
-    assert _can_send_live({"capabilities": {"can_send_input": True}}) is True
-    assert _can_send_live({"capabilities": {"can_send_input": False}}) is False
-    assert _can_send_live({}) is False
     assert _can_send_canonical({"control": {"actions": {"send_input": {"state": "available"}}}}) is True
     assert _can_send_canonical({"control": {"actions": {"send_input": {"state": "unavailable"}}}}) is False
     assert (

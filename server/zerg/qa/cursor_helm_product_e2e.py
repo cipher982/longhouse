@@ -604,11 +604,6 @@ def _restart_machine_agent(status_path: Path, *, timeout: float) -> dict[str, An
     }
 
 
-def _can_send_live(payload: dict[str, Any]) -> bool:
-    capabilities = payload.get("capabilities")
-    return isinstance(capabilities, dict) and capabilities.get("can_send_input") is True
-
-
 def _can_send_canonical(state: dict[str, Any] | None) -> bool:
     control = (state or {}).get("control")
     actions = control.get("actions") if isinstance(control, dict) else None
@@ -1332,7 +1327,7 @@ def run_product_e2e(args: argparse.Namespace) -> dict[str, Any]:
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
     # The workspace path is what keeps this harness out of the user timeline.
-    # `classify_provider_proof_environment` recognises a cwd under
+    # The Runtime Host recognises a cwd under
     # `/canaries/provider-live/…/workspace` and normalises the session to
     # environment=test, which default listings exclude.
     #

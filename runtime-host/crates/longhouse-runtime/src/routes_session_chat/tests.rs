@@ -9,19 +9,17 @@ use super::*;
 
 #[test]
 fn claude_attach_uses_the_managed_launcher_and_its_conversation_lock() {
-    // The hermetic reattach harness reads this same command fixture.
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../server/zerg/qa/provider_adapters/claude_attach.json"
-    ))
-    .unwrap();
     let command = super::console::build_managed_local_attach_command(
         "claude_channel_bridge",
-        fixture["session_id"].as_str().unwrap(),
+        "22222222-2222-4222-8222-222222222222",
         "/project",
     );
-    let exec = fixture["exec"].as_str().unwrap();
-    assert!(command.ends_with(&format!("; {exec}'")), "{command}");
-    assert!(!command.contains(fixture["provider_session_id"].as_str().unwrap()));
+    assert!(
+        command.ends_with(
+            "; exec longhouse claude --resume 22222222-2222-4222-8222-222222222222'"
+        ),
+        "{command}"
+    );
     assert!(!command.contains("LONGHOUSE_"));
 }
 

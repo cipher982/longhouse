@@ -21,7 +21,7 @@ if str(SERVER_DIR) not in sys.path:
 from zerg.provider_contract.managed_provider_contract_manifest import TRANSCRIPT_SIGNAL_IDS  # noqa: E402
 from zerg.provider_contract.managed_provider_contract_manifest import STEP_USAGE_FIELD_NAMES  # noqa: E402
 from zerg.provider_contract.managed_provider_contract_manifest import managed_provider_contract_manifest  # noqa: E402
-from zerg.provider_contract.managed_provider_contracts import outstanding_factory_work  # noqa: E402
+from zerg.provider_contract.managed_provider_contracts import outstanding_provider_work  # noqa: E402
 
 _DISPOSITION_LABEL = {
     "implemented": "impl",
@@ -35,7 +35,7 @@ def build_parity_report() -> dict[str, object]:
     manifest = managed_provider_contract_manifest()
     providers = list(manifest.get("providers") or ())
     surfaces = dict(manifest.get("transcript_signal_surfaces") or {})
-    open_work = [row for row in outstanding_factory_work() if row["operation"].startswith("transcript_signal")]
+    open_work = [row for row in outstanding_provider_work() if row["operation"].startswith("transcript_signal")]
     return {
         "providers": [str(item["provider"]) for item in providers],
         "signals": {

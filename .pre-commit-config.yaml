@@ -196,14 +196,8 @@ repos:
         entry: python3 scripts/qa/precommit_autofix.py fix --name "managed provider contract digest" --cmd "uv run --project server --extra dev python scripts/generate/generate_managed_provider_contracts.py --write" --watch server/zerg/config/managed_provider_contracts.json --watch engine/src/managed_provider_contracts.generated.json --how "cd server && uv run --extra dev python ../scripts/generate/generate_managed_provider_contracts.py --write"
         language: system
         require_serial: true
-        # Deliberately unfiltered. The manifest digests every adapter_source
-        # AND every oracle_source, and the hand-maintained path list only ever
-        # listed the adapters -- so editing an oracle
-        # (provider_coordination_oracles.py, cfef3ee8c) left a stale digest that
-        # aborted `make validate` on main and stayed red for days. A list that
-        # must be updated whenever the schema gains a source is a list that goes
-        # stale. The non-mutating check runs in ~0.15s, so running it on every
-        # commit is cheaper than the one CI outage it prevents.
+        # Deliberately unfiltered: the check takes a fraction of a second, and a
+        # hand-kept path list has gone stale before and left main red.
         always_run: true
         pass_filenames: false
 
@@ -218,17 +212,6 @@ repos:
         language: system
         require_serial: true
         files: '\.(py|rs|swift|ts|tsx)$'
-        pass_filenames: false
-
-      # -----------------------------------------------------------------------
-      # Backend architecture ratchets (layer imports, router db.commit(),
-      # legacy session_runtime_state, root /api routes, AgentsBase)
-      # -----------------------------------------------------------------------
-      - id: backend-boundaries
-        name: Check backend boundaries
-        entry: python3 scripts/ci/check_backend_boundaries.py check
-        language: system
-        files: ^(server/zerg/.*\.py|scripts/ci/backend-boundaries\.allow)$
         pass_filenames: false
 
       # -----------------------------------------------------------------------

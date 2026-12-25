@@ -6,7 +6,7 @@
 //! - `server/zerg/storage_v2/render_objects.py`
 //! - `server/zerg/storage_v2/media_objects.py`
 //! - `server/zerg/storage_v2/object_store.py`
-//! - `server/zerg/provider_contract/storage_envelope_contract.py`
+//! - `schemas/storage-v2-contract-vectors.json`
 //! - `engine/src/storage_v2_wire.rs` & `engine/src/storage_v2_contract.rs`
 //!
 //! Architectural invariants:
@@ -364,7 +364,7 @@ pub fn media_object_relative_path(sha256: &str) -> Result<String, ObjectStoreErr
 }
 
 /// Encode the byte-exact storage-v2 envelope identity preimage matching
-/// `server/zerg/provider_contract/storage_envelope_contract.py::encode_envelope_preimage`
+/// `schemas/storage-v2-contract-vectors.json`
 /// and `engine/src/storage_v2_contract.rs::encode_envelope_preimage`.
 #[allow(clippy::too_many_arguments)]
 pub fn encode_envelope_preimage(

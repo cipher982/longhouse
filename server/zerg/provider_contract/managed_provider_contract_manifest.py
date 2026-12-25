@@ -1,14 +1,13 @@
 from __future__ import annotations
 
-import hashlib
 import json
-import os
 import re
 from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+_REPO_ROOT = Path(__file__).resolve().parents[3]
 _REQUIRED_STRING_FIELDS = (
     "provider",
     "display_name",
@@ -28,50 +27,16 @@ _REQUIRED_BOOL_FIELDS = (
     "tail_output",
     "runtime_phase",
     "transcript_binding",
-    "startup_coordination_context",
     "can_resume",
     "turn_start",
     # Forking a thread is not implied by resuming one: a build can continue a
     # conversation without being able to branch it. Branch availability reads
     # this rather than inferring capability from can_resume.
     "fork_thread",
-    "live_proof",
 )
-_STRING_LIST_FIELDS = (
-    "control_plane_aliases",
-    "machine_control_supports",
-    "adapter_sources",
-    "wire_families",
-    "observation_sources",
-    "harness_safe_managed_session_scenarios",
-)
-_FACTORY_STRING_FIELDS = ("normalization_ruleset", "presentation_ruleset")
-# The provider sets of the release-proof and QA lanes (factory_provider_names) are
-# derived from this field rather than from hand-maintained tuples in each lane. ``launch`` providers run every lane;
-# ``maintenance`` providers keep ingest, archive, and transcript scenarios but
-# are excluded from control-proof lanes.
+_STRING_LIST_FIELDS = ("machine_control_supports",)
+# The engine advertises Console control only for ``launch`` providers.
 _SUPPORT_TIERS = frozenset({"launch", "maintenance"})
-_PROOF_PROFILE_NAMES = frozenset({"pull_request", "release_candidate", "continuous"})
-_PROOF_PROFILE_VALUES = frozenset({"hermetic", "staged_release", "privacy_safe_live_replay"})
-_RELEASE_CHANNELS = frozenset({"github_releases", "npm_registry", "observed_only"})
-_RELEASE_VERSION_DISCOVERY = frozenset({"stable_github_releases", "npm_latest_dist_tag", "observed_install"})
-_RELEASE_VERIFICATION = frozenset({"sha256_asset_digest_and_version", "npm_sha512_integrity_and_version", "closure_digest_and_version"})
-_RELEASE_CHANNEL_POLICY = {
-    "github_releases": ("stable_github_releases", "sha256_asset_digest_and_version"),
-    "npm_registry": ("npm_latest_dist_tag", "npm_sha512_integrity_and_version"),
-    "observed_only": ("observed_install", "closure_digest_and_version"),
-}
-_PLATFORM_ARTIFACT_KEYS = frozenset(
-    {
-        "linux-x86_64",
-        "linux-aarch64",
-        "darwin-x86_64",
-        "darwin-aarch64",
-        "windows-x86_64",
-        "windows-aarch64",
-    }
-)
-_HARNESS_SAFE_MANAGED_SESSION_SCENARIOS = frozenset({"launch_managed_session", "send_receive"})
 _OPERATION_EVIDENCE_FIELDS = (
     "launch_local",
     "reattach",
@@ -136,32 +101,8 @@ _OPERATION_EVIDENCE_KEYS = frozenset(
         "owner_action",
         "blocker",
         "observed_provider_version",
-        "required_assertions",
     }
 )
-_CAPABILITY_ACTION_GATES = frozenset({"ceiling", "warn", "strict"})
-_CAPABILITY_EVIDENCE_CLASSES = frozenset({"hermetic", "live_no_token", "scripted_model", "live_token"})
-_CAPABILITY_REASON_CODES = frozenset(
-    {"semantic_proof_missing", "upstream_unavailable", "upstream_unknown", "longhouse_unimplemented", "policy_disabled"}
-)
-_INTERACTION_PROBE_DISPOSITIONS = frozenset({"implemented", "not_implemented", "upstream_absent", "policy_disabled"})
-_INTERACTION_PROBE_EVIDENCE_CLASSES = frozenset({"hermetic", "live_no_token", "scripted_model", "live_token"})
-_INTERACTION_PROBE_KINDS = frozenset(
-    {
-        "durable_user_message",
-        "local_control",
-        "local_control_output",
-        "provider_system",
-        "provider_notification",
-        "conversation_boundary",
-        "unknown_user_input",
-    }
-)
-_INTERACTION_PROBE_SURFACES = frozenset({"helm_tui", "console", "shadow", "provider_file", "hook"})
-
-
-def _is_sha256_digest(value: object) -> bool:
-    return isinstance(value, str) and len(value) == 64 and all(character in "0123456789abcdef" for character in value)
 
 
 def _validate_string_field(item: dict[str, Any], field: str) -> None:
@@ -200,22 +141,8 @@ def _validate_operation_evidence(item: dict[str, Any]) -> None:
         entry = evidence.get(field)
         if not isinstance(entry, dict):
             raise ValueError(f"managed provider contract {provider}: operation_evidence.{field} must be an object")
-        proof = entry.get("required_assertions")
-        if proof is not None:
-            _validate_required_assertions(f"managed provider contract {provider}: operation_evidence.{field}", proof)
-            if entry.get("disposition") != "implemented":
-                raise ValueError(
-                    f"managed provider contract {provider}: operation_evidence.{field}.required_assertions "
-                    "only prove an implemented operation"
-                )
-            for key, derived in proof_backed_operation_evidence(proof).items():
-                if key in entry and entry[key] != derived:
-                    raise ValueError(
-                        f"managed provider contract {provider}: operation_evidence.{field}.{key} is derived from "
-                        "required_assertions; remove the hand-written value"
-                    )
-        level = entry.get("level") if proof is None else proof_backed_operation_evidence(proof)["level"]
-        source = entry.get("source") if proof is None else proof_backed_operation_evidence(proof)["source"]
+        level = entry.get("level")
+        source = entry.get("source")
         if level not in _OPERATION_EVIDENCE_LEVELS:
             raise ValueError(
                 f"managed provider contract {provider}: operation_evidence.{field}.level must be one of "
@@ -241,27 +168,6 @@ def _validate_operation_evidence(item: dict[str, Any]) -> None:
             entry=evidence[field],
             supported=item.get(field) is True,
         )
-
-
-def proof_backed_operation_evidence(assertions: list[dict[str, Any]]) -> dict[str, str]:
-    """The evidence level and source an assertion-backed operation reports.
-
-    Both are derived rather than written: an operation's proof is the factory
-    assertions that execute it, so a hand-written level or source can only
-    drift from them. The level is the weakest evidence any required assertion
-    accepts, because a chip is only as proven as its weakest edge.
-    """
-
-    # Summary ordering only; proof projections and chip edges remain class-specific.
-    ranks = ("hermetic", "live_no_token", "scripted_model", "live_token")
-    level = min(
-        (max(assertion["acceptable_evidence"], key=ranks.index) for assertion in assertions),
-        key=ranks.index,
-    )
-    cells = ", ".join(
-        f"{assertion['id']}/{assertion['variant']}" if assertion.get("variant") else str(assertion["id"]) for assertion in assertions
-    )
-    return {"level": level, "source": f"factory assertions: {cells}"}
 
 
 def _require_operation_string(*, provider: str, operation: str, entry: dict[str, Any], key: str, because: str) -> None:
@@ -315,7 +221,7 @@ def _validate_operation_disposition(*, provider: str, operation: str, entry: dic
         )
     if disposition == "upstream_absent":
         # A stale absence is re-checked when release identity changes; that is how
-        # the factory learns an upstream gap closed.
+        # Longhouse learns an upstream gap closed.
         _require_operation_string(
             provider=provider,
             operation=operation,
@@ -452,66 +358,6 @@ def _validate_capabilities(item: dict[str, Any]) -> None:
             raise ValueError(f"{prefix} must be an object")
         if declaration.get("disposition") not in _CAPABILITY_DISPOSITIONS:
             raise ValueError(f"{prefix}.disposition must be one of {sorted(_CAPABILITY_DISPOSITIONS)}")
-        if declaration.get("action_gate") not in _CAPABILITY_ACTION_GATES:
-            raise ValueError(f"{prefix}.action_gate must be one of {sorted(_CAPABILITY_ACTION_GATES)}")
-        _validate_capability_string(prefix, declaration, "reason_code")
-        if declaration["reason_code"] not in _CAPABILITY_REASON_CODES:
-            raise ValueError(f"{prefix}.reason_code is unknown")
-        _validate_capability_string(prefix, declaration, "policy_key")
-        contexts = declaration.get("contexts", {})
-        if not isinstance(contexts, dict):
-            raise ValueError(f"{prefix}.contexts must be an object")
-        modes = contexts.get("modes", [])
-        if not isinstance(modes, list) or not all(isinstance(mode, str) and mode for mode in modes):
-            raise ValueError(f"{prefix}.contexts.modes must be a string list")
-        runtime_prerequisites = declaration.get("runtime_prerequisites")
-        if not isinstance(runtime_prerequisites, list) or not all(
-            isinstance(prerequisite, str) and prerequisite for prerequisite in runtime_prerequisites
-        ):
-            raise ValueError(f"{prefix}.runtime_prerequisites must be a string list")
-        _validate_required_assertions(prefix, declaration.get("required_assertions"))
-
-
-def _validate_required_assertions(prefix: str, assertions: Any) -> None:
-    if not isinstance(assertions, list) or not assertions:
-        raise ValueError(f"{prefix}.required_assertions must be a non-empty list")
-    for assertion in assertions:
-        if not isinstance(assertion, dict):
-            raise ValueError(f"{prefix}.required_assertions entries must be objects")
-        for field in ("id", "scenario_id"):
-            _validate_capability_string(f"{prefix}.required_assertions", assertion, field)
-        variant = assertion.get("variant")
-        if variant is not None and (not isinstance(variant, str) or not variant.strip()):
-            raise ValueError(f"{prefix}.required_assertions variant must be a non-empty string when present")
-        _validate_capability_string(f"{prefix}.required_assertions", assertion, "oracle_source")
-        revision = assertion.get("minimum_scenario_revision")
-        if not isinstance(revision, int) or isinstance(revision, bool) or revision < 1:
-            raise ValueError(f"{prefix}.required_assertions minimum_scenario_revision must be positive")
-        evidence = assertion.get("acceptable_evidence")
-        if not isinstance(evidence, list) or not evidence or not set(evidence) <= _CAPABILITY_EVIDENCE_CLASSES:
-            raise ValueError(f"{prefix}.required_assertions acceptable_evidence is invalid")
-        required_classes = assertion.get("required_evidence_classes")
-        if required_classes is not None:
-            if (
-                not isinstance(required_classes, list)
-                or not required_classes
-                or any(not isinstance(item, str) or item not in evidence for item in required_classes)
-                or len(set(required_classes)) != len(required_classes)
-            ):
-                raise ValueError(f"{prefix}.required_assertions required_evidence_classes is invalid")
-            class_ages = assertion.get("max_age_seconds_by_evidence_class")
-            if not isinstance(class_ages, dict) or set(class_ages) != set(required_classes):
-                raise ValueError(f"{prefix}.required_assertions max_age_seconds_by_evidence_class must cover every required class")
-            if any(not isinstance(age, int) or isinstance(age, bool) or age < 1 for age in class_ages.values()):
-                raise ValueError(f"{prefix}.required_assertions per-class max ages must be positive integers")
-        elif "max_age_seconds_by_evidence_class" in assertion:
-            raise ValueError(f"{prefix}.required_assertions per-class max ages require required_evidence_classes")
-        max_age = assertion.get("max_age_seconds")
-        if not isinstance(max_age, int) or isinstance(max_age, bool) or max_age < 1:
-            raise ValueError(f"{prefix}.required_assertions max_age_seconds must be positive")
-        priority = assertion.get("assurance_priority", "release_gate")
-        if priority not in {"release_gate", "sampled", "ordinary_ci"}:
-            raise ValueError(f"{prefix}.required_assertions assurance_priority must be release_gate, sampled, or ordinary_ci")
 
 
 TRANSCRIPT_SIGNAL_IDS = frozenset(
@@ -804,36 +650,10 @@ def _validate_live_stream_signals(item: dict[str, Any]) -> None:
             raise ValueError(f"{prefix} is {state} but names no reason")
 
 
-def _validate_factory_contract(item: dict[str, Any]) -> None:
+def _validate_support_tier(item: dict[str, Any]) -> None:
     provider = str(item.get("provider") or "<unknown>")
-    for field in _FACTORY_STRING_FIELDS:
-        _validate_string_field(item, field)
-    if not isinstance(item.get("permission_prompt_surface"), bool):
-        raise ValueError(f"managed provider contract {provider}: permission_prompt_surface must be a boolean")
-    channel = item.get("external_event_channel")
-    if channel is not None and (not isinstance(channel, str) or not channel.strip()):
-        raise ValueError(f"managed provider contract {provider}: external_event_channel must be a non-empty string or null")
-    _validate_string_field(item, "pause_tool_name")
-    for field in ("harness_safe_no_token_prompt", "harness_real_managed_session_e2e"):
-        _validate_bool_field(item, field)
-    safe_scenarios = set(item.get("harness_safe_managed_session_scenarios") or ())
-    if not safe_scenarios <= _HARNESS_SAFE_MANAGED_SESSION_SCENARIOS:
-        raise ValueError(
-            f"managed provider contract {provider}: harness_safe_managed_session_scenarios must contain only "
-            f"{sorted(_HARNESS_SAFE_MANAGED_SESSION_SCENARIOS)}"
-        )
     if item.get("support_tier") not in _SUPPORT_TIERS:
         raise ValueError(f"managed provider contract {provider}: support_tier must be one of {sorted(_SUPPORT_TIERS)}")
-    proof_profiles = item.get("proof_profiles")
-    if not isinstance(proof_profiles, dict):
-        raise ValueError(f"managed provider contract {provider}: proof_profiles must be an object")
-    if set(proof_profiles) != _PROOF_PROFILE_NAMES:
-        raise ValueError(f"managed provider contract {provider}: proof_profiles must contain exactly {sorted(_PROOF_PROFILE_NAMES)}")
-    for name, value in proof_profiles.items():
-        if value not in _PROOF_PROFILE_VALUES:
-            raise ValueError(f"managed provider contract {provider}: proof_profiles.{name} must be one of {sorted(_PROOF_PROFILE_VALUES)}")
-    _validate_interaction_probes(item)
-    _validate_slash_commands(item)
 
 
 _SLASH_MODE_VALUES = frozenset({"run", "refuse"})
@@ -1007,132 +827,6 @@ def _validate_slash_commands(item: dict[str, Any]) -> None:
                 raise ValueError(f"{prefix}.cases[{index}]: a mid_turn case is a command in runs_mid_turn that runs")
 
 
-def _validate_interaction_probes(item: dict[str, Any]) -> None:
-    provider = str(item.get("provider") or "<unknown>")
-    probes = item.get("interaction_probes")
-    if not isinstance(probes, list) or not probes:
-        raise ValueError(f"managed provider contract {provider}: interaction_probes must be a non-empty list")
-    required_keys = {
-        "probe_id",
-        "surface",
-        "input_sequence",
-        "acknowledgement_oracle",
-        "native_sources",
-        "raw_markers",
-        "raw_output_markers",
-        "expected_interaction_kind",
-        "expected_title_eligibility",
-        "expected_turn",
-        "changes_provider_state",
-        "source_surface",
-        "state_mutation_scope",
-        "evidence_class",
-        "disposition",
-        "canary",
-    }
-    seen: set[str] = set()
-    for probe in probes:
-        if not isinstance(probe, dict):
-            raise ValueError(f"managed provider contract {provider}: interaction_probes entries must be objects")
-        missing = required_keys - set(probe)
-        if missing:
-            raise ValueError(f"managed provider contract {provider}: interaction probe is missing {', '.join(sorted(missing))}")
-        for field in (
-            "probe_id",
-            "surface",
-            "acknowledgement_oracle",
-            "expected_interaction_kind",
-            "source_surface",
-            "state_mutation_scope",
-            "evidence_class",
-            "disposition",
-            "canary",
-        ):
-            if not isinstance(probe[field], str) or not probe[field].strip():
-                raise ValueError(f"managed provider contract {provider}: interaction probe {field} must be a non-empty string")
-        probe_id = str(probe["probe_id"])
-        if probe_id in seen:
-            raise ValueError(f"managed provider contract {provider}: duplicate interaction probe {probe_id!r}")
-        seen.add(probe_id)
-        if probe["surface"] not in _INTERACTION_PROBE_SURFACES:
-            raise ValueError(f"managed provider contract {provider}: interaction probe {probe_id} has unknown surface {probe['surface']!r}")
-        for field in ("input_sequence", "native_sources", "raw_markers", "raw_output_markers"):
-            value = probe[field]
-            if not isinstance(value, list) or not all(isinstance(entry, str) and entry.strip() for entry in value):
-                raise ValueError(
-                    f"managed provider contract {provider}: interaction probe {probe_id}.{field} must be a non-empty string list"
-                )
-        if probe["expected_interaction_kind"] not in _INTERACTION_PROBE_KINDS:
-            raise ValueError(f"managed provider contract {provider}: interaction probe {probe_id} has unknown interaction kind")
-        if probe["source_surface"] not in _INTERACTION_PROBE_SURFACES:
-            raise ValueError(f"managed provider contract {provider}: interaction probe {probe_id} has unknown source surface")
-        if not isinstance(probe["expected_title_eligibility"], bool):
-            raise ValueError(
-                f"managed provider contract {provider}: interaction probe {probe_id}.expected_title_eligibility must be boolean"
-            )
-        for field in ("expected_turn", "changes_provider_state"):
-            if probe[field] is not None and not isinstance(probe[field], bool):
-                raise ValueError(f"managed provider contract {provider}: interaction probe {probe_id}.{field} must be boolean or null")
-        if probe["evidence_class"] not in _INTERACTION_PROBE_EVIDENCE_CLASSES:
-            raise ValueError(f"managed provider contract {provider}: interaction probe {probe_id}.evidence_class is invalid")
-        if probe["disposition"] not in _INTERACTION_PROBE_DISPOSITIONS:
-            raise ValueError(f"managed provider contract {provider}: interaction probe {probe_id}.disposition is invalid")
-    _validate_release_channel(item)
-
-
-def _validate_release_channel(item: dict[str, Any]) -> None:
-    provider = str(item.get("provider") or "<unknown>")
-    release = item.get("release_channel")
-    if not isinstance(release, dict):
-        raise ValueError(f"managed provider contract {provider}: release_channel must be an object")
-    expected_keys = {"channel", "coordinate", "version_discovery", "verification", "platform_artifacts"}
-    if set(release) != expected_keys:
-        raise ValueError(f"managed provider contract {provider}: release_channel must contain exactly {sorted(expected_keys)}")
-    channel = release.get("channel")
-    if channel not in _RELEASE_CHANNELS:
-        raise ValueError(f"managed provider contract {provider}: release_channel.channel must be one of {sorted(_RELEASE_CHANNELS)}")
-    for field in ("coordinate", "version_discovery", "verification"):
-        if not isinstance(release.get(field), str) or not str(release[field]).strip():
-            raise ValueError(f"managed provider contract {provider}: release_channel.{field} must be a non-empty string")
-    if release["version_discovery"] not in _RELEASE_VERSION_DISCOVERY:
-        raise ValueError(
-            f"managed provider contract {provider}: release_channel.version_discovery must be one of {sorted(_RELEASE_VERSION_DISCOVERY)}"
-        )
-    if release["verification"] not in _RELEASE_VERIFICATION:
-        raise ValueError(
-            f"managed provider contract {provider}: release_channel.verification must be one of {sorted(_RELEASE_VERIFICATION)}"
-        )
-    expected_discovery, expected_verification = _RELEASE_CHANNEL_POLICY[channel]
-    if (release["version_discovery"], release["verification"]) != (expected_discovery, expected_verification):
-        raise ValueError(f"managed provider contract {provider}: release_channel policy is internally inconsistent")
-    artifacts = release.get("platform_artifacts")
-    if not isinstance(artifacts, dict):
-        raise ValueError(f"managed provider contract {provider}: release_channel.platform_artifacts must be an object")
-    unknown_platforms = set(artifacts) - _PLATFORM_ARTIFACT_KEYS
-    if unknown_platforms:
-        raise ValueError(
-            f"managed provider contract {provider}: release_channel.platform_artifacts has unknown platforms {sorted(unknown_platforms)}"
-        )
-    if not all(
-        (isinstance(value, str) and value.strip())
-        or (
-            isinstance(value, list)
-            and value
-            and len(value) == len(set(value))
-            and all(isinstance(entry, str) and entry.strip() for entry in value)
-        )
-        for value in artifacts.values()
-    ):
-        raise ValueError(
-            f"managed provider contract {provider}: release_channel.platform_artifacts values must be "
-            "non-empty strings or unique non-empty string lists"
-        )
-    if channel == "observed_only" and artifacts:
-        raise ValueError(f"managed provider contract {provider}: observed_only release channels cannot declare platform artifacts")
-    if channel != "observed_only" and not artifacts:
-        raise ValueError(f"managed provider contract {provider}: staged release channels require platform artifacts")
-
-
 def _validate_capability_string(prefix: str, payload: dict[str, Any], field: str) -> None:
     if not isinstance(payload.get(field), str) or not str(payload[field]).strip():
         raise ValueError(f"{prefix}.{field} must be a non-empty string")
@@ -1142,7 +836,7 @@ def _validate_capability_string(prefix: str, payload: dict[str, Any], field: str
 def managed_provider_contract_manifest() -> dict[str, Any]:
     contract_path = Path(__file__).resolve().parents[1] / "config" / "managed_provider_contracts.json"
     payload = json.loads(contract_path.read_text(encoding="utf-8"))
-    return validate_generated_contract_manifest(payload)
+    return _checked_contract_manifest(payload)
 
 
 def _validated_contract_items(payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1175,73 +869,16 @@ def _validated_contract_items(payload: dict[str, Any]) -> list[dict[str, Any]]:
         _validate_capabilities(item)
         _validate_transcript_signals(item)
         _validate_live_stream_signals(item)
-        _validate_factory_contract(item)
+        _validate_string_field(item, "pause_tool_name")
+        _validate_support_tier(item)
+        _validate_slash_commands(item)
         items.append(deepcopy(item))
     return items
 
 
-def normalize_contract_manifest(
-    payload: dict[str, Any],
-    *,
-    source_root: Path | None = None,
-) -> dict[str, Any]:
-    items: list[dict[str, Any]] = []
-    validated_items = _validated_contract_items(payload)
-    surfaces = _validate_transcript_signal_surfaces(payload, validated_items)
-    if source_root is None:
-        _validate_signal_golden_fixtures(validated_items, surfaces, source_root=contract_source_root())
-    for item in validated_items:
-        normalized_item = deepcopy(item)
-        # A manifest seeded from an older JSON may still carry the stored key.
-        normalized_item.pop("adapter_digest", None)
-        # adapter_digest is computed from adapter_sources when a proof is
-        # produced, never stored: storing it churned this manifest on every
-        # adapter edit. Hashing here still fails on a missing source.
-        _adapter_digest(item, source_root=source_root)
-        for entry in normalized_item.get("operation_evidence", {}).values():
-            proof = entry.get("required_assertions")
-            if proof is None:
-                continue
-            entry.update(proof_backed_operation_evidence(proof))
-            for assertion in proof:
-                assertion["oracle_digest"] = _source_digest(
-                    provider=str(item["provider"]),
-                    raw_path=str(assertion["oracle_source"]),
-                    label="oracle source",
-                    source_root=source_root,
-                )
-        for declaration in normalized_item.get("capabilities", {}).values():
-            for assertion in declaration.get("required_assertions", []):
-                assertion["oracle_digest"] = _source_digest(
-                    provider=str(item["provider"]),
-                    raw_path=str(assertion["oracle_source"]),
-                    label="oracle source",
-                    source_root=source_root,
-                )
-        items.append(normalized_item)
-    result: dict[str, Any] = {"schema_version": 1}
-    if surfaces is not None:
-        result["transcript_signal_surfaces"] = surfaces
-    result["providers"] = items
-    return result
-
-
-def validate_generated_contract_manifest(payload: dict[str, Any]) -> dict[str, Any]:
-    """Validate generated digests without requiring repository source files."""
-
+def _checked_contract_manifest(payload: dict[str, Any]) -> dict[str, Any]:
     items = _validated_contract_items(payload)
     surfaces = _validate_transcript_signal_surfaces(payload, items)
-    for item in items:
-        provider = str(item["provider"])
-        if "adapter_digest" in item:
-            raise ValueError(f"managed provider contract {provider}: adapter_digest is computed from adapter_sources, never stored")
-        proven = [entry.get("required_assertions") or [] for entry in item.get("operation_evidence", {}).values()]
-        declared = [declaration.get("required_assertions", []) for declaration in item.get("capabilities", {}).values()]
-        for assertions in (*proven, *declared):
-            for assertion in assertions:
-                oracle_digest = assertion.get("oracle_digest")
-                if not _is_sha256_digest(oracle_digest):
-                    raise ValueError(f"managed provider contract {provider}: oracle_digest must be a SHA-256 hex digest")
     result: dict[str, Any] = {"schema_version": 1}
     if surfaces is not None:
         result["transcript_signal_surfaces"] = surfaces
@@ -1249,8 +886,10 @@ def validate_generated_contract_manifest(payload: dict[str, Any]) -> dict[str, A
     return result
 
 
-def render_contract_manifest_json(payload: dict[str, Any], *, source_root: Path | None = None) -> str:
-    return json.dumps(normalize_contract_manifest(payload, source_root=source_root), indent=2, ensure_ascii=False) + "\n"
+def render_contract_manifest_json(payload: dict[str, Any]) -> str:
+    manifest = _checked_contract_manifest(payload)
+    _validate_signal_golden_fixtures(manifest["providers"], manifest.get("transcript_signal_surfaces"), source_root=_REPO_ROOT)
+    return json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
 
 
 @lru_cache(maxsize=1)
@@ -1264,56 +903,3 @@ def managed_provider_contract_items() -> tuple[dict[str, Any], ...]:
             raise ValueError("managed provider contract provider entries must be objects")
         items.append(dict(item))
     return tuple(items)
-
-
-def managed_provider_contract_entry_digest(provider: str) -> str:
-    item = next((item for item in managed_provider_contract_items() if item.get("provider") == provider), None)
-    if item is None:
-        raise ValueError(f"unknown managed provider: {provider}")
-    encoded = json.dumps(item, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode()
-    return hashlib.sha256(encoded).hexdigest()
-
-
-def contract_source_root() -> Path:
-    """Where adapter sources are read: ``LONGHOUSE_SOURCE_ROOT`` or this checkout.
-
-    The override existed for the provider factory (retired 2026-11-21), whose
-    verifier bundle held only pinned files; only a test sets it now.
-    """
-
-    override = os.environ.get("LONGHOUSE_SOURCE_ROOT")
-    return Path(override) if override else Path(__file__).resolve().parents[3]
-
-
-def adapter_sources_digest(provider: str, adapter_sources: tuple[str, ...] | list[str]) -> str:
-    """SHA-256 over a provider's adapter sources, read from ``contract_source_root()``."""
-
-    return _adapter_digest({"provider": provider, "adapter_sources": list(adapter_sources)})
-
-
-def _adapter_digest(item: dict[str, Any], *, source_root: Path | None = None) -> str:
-    provider = str(item.get("provider") or "<unknown>")
-    root = source_root or contract_source_root()
-    digest = hashlib.sha256()
-    for raw_path in item.get("adapter_sources") or ():
-        relative = Path(str(raw_path))
-        if relative.is_absolute() or ".." in relative.parts:
-            raise ValueError(f"managed provider contract {provider}: unsafe adapter source {raw_path!r}")
-        path = root / relative
-        if not path.is_file():
-            raise ValueError(f"managed provider contract {provider}: adapter source not found: {raw_path}")
-        digest.update(str(relative).encode())
-        digest.update(b"\0")
-        digest.update(path.read_bytes())
-        digest.update(b"\0")
-    return digest.hexdigest()
-
-
-def _source_digest(*, provider: str, raw_path: str, label: str, source_root: Path | None = None) -> str:
-    relative = Path(raw_path)
-    if relative.is_absolute() or ".." in relative.parts:
-        raise ValueError(f"managed provider contract {provider}: unsafe {label} {raw_path!r}")
-    path = (source_root or contract_source_root()) / relative
-    if not path.is_file():
-        raise ValueError(f"managed provider contract {provider}: {label} not found: {raw_path}")
-    return hashlib.sha256(path.read_bytes()).hexdigest()

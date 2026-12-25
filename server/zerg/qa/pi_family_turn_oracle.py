@@ -316,7 +316,3 @@ def abort_then_send_verdict(
     if not answered:
         return {**verdict, "passed": False, "code": "turn_after_abort_missing"}
     return {**verdict, "passed": True, "code": "abort_stopped_turn_and_session_continued"}
-
-
-def step_tool_calls(entries: list[Mapping[str, Any]], step_token: str) -> int:
-    return sum(step_token in call for entry in entries if _role(entry) == "assistant" for call in _tool_call_texts(entry))

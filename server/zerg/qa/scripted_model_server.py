@@ -865,14 +865,6 @@ def _default_generation_plan(payload: dict) -> GenerationPlan:
     return GenerationPlan(text, None)
 
 
-def _plan(payload: dict) -> tuple[str, str | tuple[str, dict]]:
-    """Compatibility wrapper for the pre-script default planner."""
-    plan = _default_generation_plan(payload)
-    if plan.tool_call:
-        return "tool", plan.tool_call
-    return "text", plan.text or ""
-
-
 def _openai_usage(scripted: dict[str, int] | None = None) -> dict[str, Any]:
     if not scripted:
         return {

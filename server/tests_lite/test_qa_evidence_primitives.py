@@ -3,8 +3,7 @@
 `_now`, `_sha256` and `_artifact_manifest` were re-typed in 17 modules with
 silent divergence -- three spellings of the timestamp, five of the digest, three
 of the manifest -- and two of the spellings produced *different evidence bytes*
-than their neighbours. The identical ones now live once, on the already-pinned
-`provider_release_identity` module. These tests hold that line and record the
+than their neighbours. The identical ones now live once, in `provider_artifacts`. These tests hold that line and record the
 divergences that were deliberately left alone.
 """
 
@@ -20,19 +19,16 @@ from datetime import datetime
 import pytest
 
 import zerg.qa
-from zerg.qa.provider_release_identity import artifact_manifest
-from zerg.qa.provider_release_identity import now
-from zerg.qa.provider_release_identity import sha256_file
+from zerg.qa.provider_artifacts import artifact_manifest
+from zerg.qa.provider_artifacts import now
+from zerg.qa.provider_artifacts import sha256_file
 
 QA_DIR = pathlib.Path(zerg.qa.__file__).parent
 
 # Digest helpers that deliberately emit *bare hex* rather than the `sha256:`
 # prefix the evidence manifests use. Unifying them would rewrite the evidence
-# bytes of the conversation-reset and interaction-probe lanes, so they stay.
-BARE_HEX_SHA256_MODULES = {"claude_conversation_reset.py", "provider_interaction_probe.py"}
-# Digest helpers over a non-Path subject (bytes / str), which is a different
-# function that happens to share a name.
-NON_PATH_SHA256_MODULES = {"cursor_visibility_evidence.py"}
+# bytes of the conversation-reset lane, so it stays.
+BARE_HEX_SHA256_MODULES = {"claude_conversation_reset.py"}
 # Timestamp helpers that emit `+00:00` instead of `Z`. Same instant, different
 # serialized evidence, so migrating them is an evidence-format change.
 OFFSET_SUFFIX_NOW_MODULES = {"cursor_helm_gate0.py", "cursor_helm_product_e2e.py"}
@@ -56,7 +52,7 @@ def test_only_the_documented_divergent_now_helpers_remain() -> None:
 
 
 def test_only_the_documented_divergent_sha256_helpers_remain() -> None:
-    assert set(_top_level_defs("_sha256")) == BARE_HEX_SHA256_MODULES | NON_PATH_SHA256_MODULES
+    assert set(_top_level_defs("_sha256")) == BARE_HEX_SHA256_MODULES
 
 
 def test_shared_now_is_the_z_suffixed_spelling() -> None:

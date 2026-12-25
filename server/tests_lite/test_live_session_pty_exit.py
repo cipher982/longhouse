@@ -12,7 +12,6 @@ import pytest
 
 from zerg.qa import live_session_toolkit
 from zerg.qa.live_session_toolkit import PtyProcess
-from zerg.qa.provider_native_resume import SPECS
 
 
 def test_wait_bounds_reader_join_when_descendant_holds_pty_slave(tmp_path: Path) -> None:
@@ -272,31 +271,3 @@ def test_reader_thread_start_failure_rolls_back_owned_pty_resources(tmp_path: Pa
     assert owner._stream is None
     assert not recording.exists()
     assert len(os.listdir("/dev/fd")) == baseline
-
-
-def test_process_cleanup_records_reader_error_without_raising(tmp_path: Path) -> None:
-    binary = tmp_path / "fake-provider"
-    binary.write_text("#!/usr/bin/env python3\nimport time; time.sleep(30)\n", encoding="utf-8")
-    binary.chmod(0o755)
-    process = PtyProcess(
-        [str(binary)],
-        cwd=tmp_path,
-        env={"PATH": os.defpath},
-        recording=tmp_path / "terminal.tty",
-    )
-    process._reader._reader_error = OSError("injected reader failure")
-    try:
-        receipt = live_session_toolkit.cleanup_processes(SPECS["claude"], (process,), [])
-
-        assert process.process.poll() is not None
-        assert process.reader_error == "OSError: injected reader failure"
-        assert receipt["processes"][0]["reader_error"] == "OSError: injected reader failure"
-    finally:
-        if process.process.poll() is None:
-            process.kill_group(signal.SIGKILL)
-            process.process.wait(timeout=2.0)
-        if not process._closed:
-            try:
-                process.close()
-            except Exception:
-                pass

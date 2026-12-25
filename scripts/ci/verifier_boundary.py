@@ -6,7 +6,7 @@ must not depend on the code it judges, and the subject must not depend on the ve
 The rule came from the retired provider factory; it still guards the release gates.
 
 Sides, by path:
-  verifier   server/zerg/qa/**  and  scripts/qa/provider-control-e2e-canary.py
+  verifier   server/zerg/qa/**
   neutral    server/zerg/provider_contract/**  (shared proof vocabulary and session identity helpers)
   subject    every other module under server/zerg/
 
@@ -46,7 +46,6 @@ ALLOWLIST = "scripts/ci/verifier-boundary.allow"
 
 SOURCE_PREFIX = "server/zerg/"
 VERIFIER_PREFIX = "server/zerg/qa/"
-VERIFIER_FILES = ("scripts/qa/provider-control-e2e-canary.py",)
 NEUTRAL_PREFIX = "server/zerg/provider_contract/"
 
 DIGEST_KIND = "provider_factory_verifier_set"
@@ -60,7 +59,7 @@ Edge = tuple[str, str]
 
 
 def is_verifier_path(path: str) -> bool:
-    return path.startswith(VERIFIER_PREFIX) or path in VERIFIER_FILES
+    return path.startswith(VERIFIER_PREFIX)
 
 
 def side(path: str) -> str:
@@ -93,7 +92,6 @@ def read_sources(root: Path) -> dict[str, str]:
         for path in (root / "server" / "zerg").rglob("*.py")
         if not _ignorable(path.relative_to(root).as_posix())
     ]
-    paths += [name for name in VERIFIER_FILES if (root / name).is_file()]
     return {path: (root / path).read_text(encoding="utf-8") for path in sorted(paths)}
 
 
@@ -395,7 +393,6 @@ def verifier_rule_paths(root: Path) -> list[str]:
         for path in (root / VERIFIER_PREFIX).rglob("*")
         if path.is_file() and not _ignorable(path.relative_to(root).as_posix())
     ]
-    paths += [name for name in VERIFIER_FILES if (root / name).is_file()]
     return sorted(paths)
 
 
@@ -430,7 +427,6 @@ def replay(root: Path, rev: str, since: str, sets: Mapping[str, list[str] | None
         parents[commit] = rest[0] if rest else None
     pathspecs = [
         VERIFIER_PREFIX.rstrip("/"),
-        *VERIFIER_FILES,
         *sorted({p for chosen in sets.values() for p in chosen or []}),
     ]
     blob_digests: dict[str, str] = {}
@@ -490,7 +486,7 @@ def _base_allowlist(root: Path, base: str) -> dict[Edge, str] | None:
 
 def export_tree(root: Path, rev: str, destination: Path) -> None:
     """Materialize the files the check reads, exactly as commit `rev` has them."""
-    wanted = ["server/zerg", *VERIFIER_FILES, ALLOWLIST]
+    wanted = ["server/zerg", ALLOWLIST]
     present = [
         path
         for path in wanted

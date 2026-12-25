@@ -862,7 +862,7 @@ mod tests {
         let stage_script = format!(
             "import json\n\
              from pathlib import Path\n\
-             from zerg.services.antigravity_hook_inbox import _ensure_antigravity_runtime_plugin, _ANTIGRAVITY_HOOK_SCRIPT_NAME\n\
+             from zerg.provider_contract.antigravity_hook_inbox import _ensure_antigravity_runtime_plugin, _ANTIGRAVITY_HOOK_SCRIPT_NAME\n\
              plugin_root = _ensure_antigravity_runtime_plugin(\n\
              \tconfig_dir=Path({home:?}),\n\
              \tantigravity_cli_root=Path({cli:?}),\n\

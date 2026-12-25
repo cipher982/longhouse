@@ -15,7 +15,6 @@ from typing import Mapping
 
 CLOSURE_MANIFEST_VERSION = 2
 LOCK_SCHEMA_VERSION = 1
-GENERATED_FAKE_PROVENANCE = "generated_fake"
 STAGED_RELEASE_PROVENANCE = "staged_release"
 OBSERVED_INSTALL_PROVENANCE = "observed_install"
 _SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -102,15 +101,6 @@ def closure_digest(root: Path, *, granularity: str = "full_installed_tree") -> s
     return hashlib.sha256(_canonical_json(closure_manifest(root, granularity=granularity))).hexdigest()
 
 
-def _single_entrypoint_identity(source: Path, relative_path: str) -> tuple[dict[str, Any], str]:
-    manifest = {
-        "closure_manifest_version": CLOSURE_MANIFEST_VERSION,
-        "closure_granularity": "single_asset",
-        "entries": [_file_entry(source, relative_path)],
-    }
-    return manifest, hashlib.sha256(_canonical_json(manifest)).hexdigest()
-
-
 def _read_lock(lock_path: Path) -> dict[str, Any]:
     if not lock_path.is_file():
         return {"schema_version": LOCK_SCHEMA_VERSION, "builds": {}}
@@ -177,81 +167,6 @@ def _validate_closed_symlinks(root: Path) -> None:
             resolved_target.relative_to(resolved_root)
         except (OSError, ValueError) as exc:
             raise ProviderBuildStoreError(f"staged provider symlink escapes or is dangling: {path}") from exc
-
-
-def materialize_generated_fake_builds(
-    provider_bins: Mapping[str, Path],
-    *,
-    store_root: Path,
-) -> dict[str, ProviderBuildRef]:
-    """Copy generated fakes into the verified, human-readable build store."""
-
-    store_root = store_root.expanduser()
-    lock_path = store_root / "provider-builds.lock"
-    lock = _read_lock(lock_path)
-    builds = lock["builds"]
-    platform_name, architecture = _platform_identity()
-    platform_key = f"{platform_name}-{architecture}"
-    refs: dict[str, ProviderBuildRef] = {}
-
-    for provider, raw_source in sorted(provider_bins.items()):
-        _validate_segment("provider", provider)
-        source = raw_source.expanduser()
-        if source.is_symlink() or not source.is_file():
-            raise ProviderBuildStoreError(f"generated fake entrypoint is not a regular file: {source}")
-        _validate_segment("entrypoint", source.name)
-        relative_entrypoint = f"bin/{source.name}"
-        manifest, expected_digest = _single_entrypoint_identity(source, relative_entrypoint)
-        version = f"fake-{expected_digest[:12]}"
-        build_root = store_root / provider / version / platform_key
-        entrypoint = build_root / relative_entrypoint
-        expected_lock_entry = {
-            "artifact_provenance": GENERATED_FAKE_PROVENANCE,
-            "closure_digest": expected_digest,
-            "closure_manifest": manifest,
-            "closure_manifest_version": CLOSURE_MANIFEST_VERSION,
-            "entrypoint": relative_entrypoint,
-        }
-
-        provider_builds = builds.setdefault(provider, {})
-        version_builds = provider_builds.setdefault(version, {})
-        existing_lock_entry = version_builds.get(platform_key)
-        if existing_lock_entry is not None and not _lock_entry_matches(existing_lock_entry, expected_lock_entry):
-            raise _identity_rewrite_error(provider, version, platform_key, existing_lock_entry, expected_lock_entry)
-
-        if build_root.exists():
-            actual_digest = closure_digest(build_root, granularity="single_asset")
-            if actual_digest != expected_digest:
-                raise ProviderBuildStoreError(
-                    f"provider build store is tampered for {provider}/{version}/{platform_key}: "
-                    f"expected {expected_digest}, got {actual_digest}"
-                )
-        else:
-            entrypoint.parent.mkdir(parents=True, exist_ok=False)
-            shutil.copyfile(source, entrypoint)
-            entrypoint.chmod(0o755 if source.stat().st_mode & 0o111 else 0o644)
-            actual_digest = closure_digest(build_root, granularity="single_asset")
-            if actual_digest != expected_digest:
-                raise ProviderBuildStoreError(
-                    f"materialized provider build digest mismatch for {provider}: expected {expected_digest}, got {actual_digest}"
-                )
-
-        version_builds[platform_key] = existing_lock_entry or {**expected_lock_entry, "first_captured_at": _captured_at()}
-        refs[provider] = ProviderBuildRef(
-            provider=provider,
-            version=version,
-            platform=platform_name,
-            architecture=architecture,
-            artifact_provenance=GENERATED_FAKE_PROVENANCE,
-            closure_manifest_version=CLOSURE_MANIFEST_VERSION,
-            closure_granularity="single_asset",
-            closure_digest=expected_digest,
-            build_root=build_root,
-            entrypoint_relative=relative_entrypoint,
-        )
-
-    _write_lock(lock_path, lock)
-    return refs
 
 
 def materialize_staged_provider_build(
@@ -342,10 +257,3 @@ def materialize_staged_provider_build(
         build_root=build_root,
         entrypoint_relative=relative_entrypoint.as_posix(),
     )
-
-
-def verify_provider_builds(builds: Mapping[str, ProviderBuildRef]) -> None:
-    for provider, build in sorted(builds.items()):
-        actual_digest = closure_digest(build.build_root, granularity=build.closure_granularity)
-        if actual_digest != build.closure_digest:
-            raise ProviderBuildStoreError(f"provider build mutated for {provider}: expected {build.closure_digest}, got {actual_digest}")

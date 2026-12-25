@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import pytest
 
-from zerg.provider_contract.provider_capability_schema import load_capability_assertions
 from zerg.qa.provider_resume_factory import SCENARIOS
 from zerg.qa.provider_resume_factory import run_provider_resume_scenario
 
@@ -36,23 +35,3 @@ def test_antigravity_helm_resume_runs_the_catalog_resume_transaction() -> None:
     assert all(result["assertions"].values())
     unsupported = run_provider_resume_scenario("antigravity", "resume_unsupported")
     assert unsupported["status"] == "not_applicable"
-
-
-def test_source_only_resume_contracts_are_bound_to_ordinary_ci() -> None:
-    source_only = {
-        "branch_fork_produces_a_new_thread",
-        "cold_resume_registers_continuous_thread",
-        "live_reattach_does_not_spawn_owner",
-        "console_continuation_is_distinct",
-        "session_thread_and_machine_identity_continue",
-        "resume_attempt_is_idempotent",
-        "one_local_provider_owner_wins",
-        "stale_input_is_not_replayed",
-        "failed_resume_closes_attempt_and_restores_contract",
-    }
-
-    assertions = [assertion for assertion in load_capability_assertions() if assertion.assertion_id in source_only]
-
-    assert len(assertions) == 33
-    assert {assertion.assertion_id for assertion in assertions} == source_only
-    assert {assertion.assurance_priority for assertion in assertions} == {"ordinary_ci"}

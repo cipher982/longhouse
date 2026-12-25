@@ -4,15 +4,8 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Literal
 
 _PROVIDER_HOME_NAMES = frozenset({".claude", ".codex", ".gemini"})
-LonghouseHomeMode = Literal["stable", "scratch"]
-
-
-def canonical_longhouse_home() -> Path:
-    """Return the default durable Longhouse home for this user."""
-    return (Path.home() / ".longhouse").expanduser().resolve(strict=False)
 
 
 def resolve_longhouse_home(base_dir: Path | None = None) -> Path:
@@ -41,16 +34,6 @@ def resolve_longhouse_home(base_dir: Path | None = None) -> Path:
         return resolve_longhouse_home_from_provider_home(provider_home)
 
     return Path.home() / ".longhouse"
-
-
-def classify_longhouse_home(base_dir: Path | None = None) -> LonghouseHomeMode:
-    """Classify a Longhouse home as the stable default or a scratch override."""
-    resolved = resolve_longhouse_home(base_dir).expanduser().resolve(strict=False)
-    return "stable" if resolved == canonical_longhouse_home() else "scratch"
-
-
-def is_stable_longhouse_home(base_dir: Path | None = None) -> bool:
-    return classify_longhouse_home(base_dir) == "stable"
 
 
 def resolve_longhouse_home_from_provider_home(provider_home: str | Path | None) -> Path:
@@ -89,49 +72,14 @@ def get_machine_state_path(base_dir: Path | None = None) -> Path:
     return get_machine_state_dir(base_dir) / "state.json"
 
 
-def get_machine_state_journal_path(base_dir: Path | None = None) -> Path:
-    """Return the append-only machine state journal path."""
-    return get_machine_state_dir(base_dir) / "state-journal.jsonl"
-
-
 def get_agent_state_dir(base_dir: Path | None = None) -> Path:
     """Return the directory for Longhouse-owned machine agent state."""
     return resolve_longhouse_home(base_dir) / "agent"
 
 
-def get_agent_outbox_dir(base_dir: Path | None = None) -> Path:
-    """Return the agent outbox directory."""
-    return get_agent_state_dir(base_dir) / "outbox"
-
-
-def get_agent_runtime_events_outbox_dir(base_dir: Path | None = None) -> Path:
-    """Return the durable runtime-event outbox directory."""
-    return get_agent_state_dir(base_dir) / "runtime-events-outbox"
-
-
-def get_agent_status_path(base_dir: Path | None = None) -> Path:
-    """Return the local engine status file path."""
-    return get_agent_state_dir(base_dir) / "engine-status.json"
-
-
-def get_agent_db_path(base_dir: Path | None = None) -> Path:
-    """Return the local engine spool/state database path."""
-    return get_agent_state_dir(base_dir) / "longhouse-shipper.db"
-
-
 def get_agent_log_dir(base_dir: Path | None = None) -> Path:
     """Return the local engine log directory."""
     return get_agent_state_dir(base_dir) / "logs"
-
-
-def get_provider_live_proof_dir(base_dir: Path | None = None) -> Path:
-    """Return the local provider live-proof sidecar directory."""
-    return resolve_longhouse_home(base_dir) / "provider-live-proof"
-
-
-def get_runtime_config_path(base_dir: Path | None = None) -> Path:
-    """Return the Longhouse runtime config path."""
-    return resolve_longhouse_home(base_dir) / "config.toml"
 
 
 def get_managed_local_dir(provider: str, *, base_dir: Path | None = None) -> Path:

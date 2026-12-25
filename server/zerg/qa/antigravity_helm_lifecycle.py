@@ -63,7 +63,7 @@ from zerg.qa.live_session_toolkit import wait_process_group_dead
 from zerg.qa.live_session_toolkit import write_json
 from zerg.qa.producer_shell import Producer
 from zerg.qa.producer_shell import Run
-from zerg.qa.provider_release_identity import sha256_file
+from zerg.qa.provider_artifacts import sha256_file
 from zerg.qa.pty_session import ProviderPtySession
 from zerg.qa.resume_assurance import ProducerRegistration
 from zerg.qa.resume_assurance import execution_variant_key

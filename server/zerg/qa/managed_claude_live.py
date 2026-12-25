@@ -117,9 +117,8 @@ def terminal_has_provider_auth_prompt(text: str) -> bool:
 def wait_for_channel_ready(session_id: str, *, timeout_secs: float, home: Path | None = None) -> bool:
     # run_managed_claude_live_session (below) never overrides HOME for the
     # Claude process it spawns, so Path.home() here always agrees with it.
-    # Callers that launch Claude against an isolated, non-ambient HOME (see
-    # claude_live_session_support.start_machine_and_shipper's disposable
-    # per-run home) must pass that same path explicitly, or this polls a
+    # Callers that launch Claude against an isolated, non-ambient HOME
+    # must pass that same path explicitly, or this polls a
     # directory the spawned session never wrote to and times out forever --
     # found registering the 12 non-Resume producers' real end-to-end
     # verification.
@@ -135,31 +134,6 @@ def wait_for_channel_ready(session_id: str, *, timeout_secs: float, home: Path |
             return True
         time.sleep(0.1)
     return False
-
-
-def read_provider_session_id(session_id: str, *, home: Path | None = None) -> str | None:
-    """Read Claude's own native session id off the channel state the lifecycle hook wrote.
-
-    Claude Code names its own ``.claude/projects/**/<id>.jsonl`` transcript
-    files by its native session id, not the Longhouse session id
-    ``find_channel_session_id`` resolves -- the two are unrelated UUIDs. The
-    lifecycle hook attaches the native id to this same state file
-    (``engine/src/claude_lifecycle_hook.rs::attach_provider_session_id``) once
-    it fires, which can lag slightly behind the state file first becoming
-    ``ready``. Transcript lookups that key on the Longhouse session id instead
-    of this one silently poll a file that is never written and time out
-    regardless of whether the model actually replied (found registering the
-    12 non-Resume producers' real end-to-end verification).
-    """
-
-    home = home if home is not None else Path.home()
-    state_path = home / ".claude" / "channels" / "longhouse" / "sessions" / f"{session_id}.json"
-    try:
-        state = json.loads(state_path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
-        return None
-    value = state.get("provider_session_id") if isinstance(state, dict) else None
-    return value if isinstance(value, str) and value else None
 
 
 def find_channel_session_id(cwd: Path, *, provider_session_id: str | None = None, home: Path | None = None) -> str | None:
@@ -309,7 +283,7 @@ def channel_send(
     # The spawned `longhouse-engine claude-channel send` reads channel state
     # relative to its own HOME, inherited from the ambient environment by
     # default. Callers whose Claude session runs under an isolated,
-    # non-ambient HOME (see claude_live_session_support.start_machine_and_shipper)
+    # non-ambient HOME
     # must pass that same environment here, or the engine looks in the
     # sandbox's own HOME and reports the session as never attached.
     return subprocess.run(
@@ -698,7 +672,6 @@ __all__ = [
     "find_channel_session_id",
     "monotonic_ms",
     "read_json_file",
-    "read_provider_session_id",
     "run_id_now",
     "run_managed_claude_live_session",
     "run_probe",

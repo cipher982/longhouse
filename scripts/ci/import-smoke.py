@@ -46,8 +46,6 @@ def import_check():
 
     modules = [
         ("Provider contracts", "zerg.provider_contract.managed_provider_contracts"),
-        ("Provider capability proof", "zerg.provider_contract.provider_capability_proof"),
-        ("Session state vocabulary", "zerg.provider_contract.session_state_vocabulary"),
         ("Generated WS messages", "zerg.generated.ws_messages"),
         ("Generated provider brands", "zerg.generated.provider_brands"),
         ("QA terminal truth", "zerg.qa.terminal_truth"),

@@ -105,7 +105,7 @@ def test_a_slash_command_is_left_for_the_launcher_to_type_at_idle(tmp_path: Path
     response, receipt = _run_hook(tmp_path, event, "send", text="/title proof")
     assert response.get("injectSteps", []) == []
     assert receipt is None
-    assert (tmp_path / "antigravity" / "inbox" / SESSION_ID / "msg-msg1.json").exists() or receipt is None
+    assert (tmp_path / "managed-local" / "antigravity" / "inbox" / SESSION_ID / "msg-msg1.json").exists()
 
 
 def test_a_double_slash_message_is_injected_as_text(tmp_path: Path) -> None:

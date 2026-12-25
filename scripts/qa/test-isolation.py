@@ -102,7 +102,6 @@ LIVE = {
     "test-hooks",
     "test-terminal-fidelity-web",
     "test-terminal-fidelity-gate",
-    "provider-release-proof-universal-live-smoke",
     "hosted-shipper-mixed-bench",
     "render-canary",
     "cohort-journey",

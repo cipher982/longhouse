@@ -28,8 +28,7 @@
 //! multi-message and tool-mediated turns); promoting terminal-shown but
 //! uncommitted text to an assistant message without an upstream event binding
 //! it to a content id (a raw PTY substring does not prove presentation, since
-//! TUIs redraw). `scripts/qa/cursor-visibility-evidence.py` replays a terminal
-//! byte stream against JSONL artifacts and hook digests for investigation.
+//! TUIs redraw).
 
 use std::collections::HashMap;
 use std::fs;

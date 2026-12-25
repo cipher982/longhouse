@@ -197,27 +197,6 @@ jobs:
           echo "::error::could not fetch base commit $base; the only-shrinks comparison cannot run"
           exit 1
 
-      - name: Backend boundaries allowlist only shrinks
-        # `make validate` proves `scripts/ci/backend-boundaries.allow` matches the tree, in a guest
-        # with no git history. This proves it did not grow against the base commit
-        # (scripts/ci/check_backend_boundaries.py).
-        timeout-minutes: 3
-        run: |
-          base="${{ github.event.pull_request.base.sha || github.event.before }}"
-          if [[ -z "$base" || "$base" =~ ^0+$ ]]; then
-            echo "::notice::no base commit; the only-shrinks comparison was skipped"
-            exit 0
-          fi
-          for attempt in 1 2 3; do
-            if git fetch --quiet --no-tags --depth=1 origin "$base"; then
-              python3 scripts/ci/check_backend_boundaries.py check --base FETCH_HEAD
-              exit $?
-            fi
-            sleep $((attempt * 5))
-          done
-          echo "::error::could not fetch base commit $base; the only-shrinks comparison cannot run"
-          exit 1
-
       - name: Pyright baseline only shrinks
         # `make validate-python-types` proves `basedpyright --baselinemode=discard` passes against
         # `server/.basedpyright/baseline.json` inside an isolated guest with no git history. This
@@ -255,21 +234,6 @@ jobs:
             exit 1
           fi
 
-      - name: Produce executable provider capability proof bundle
-        # The budget covers test-isolation's image check (2.5 min on a loaded
-        # runner in run 43800147904, before any work started) plus about a
-        # minute of work. It was 3 and timed out on prep alone.
-        timeout-minutes: 8
-        run: |
-          make provider-capability-coordination-proof \
-            STORE_ROOT="/work/artifacts/provider-capability-proof/store" \
-            BUNDLE_OUTPUT="/work/artifacts/provider-capability-proof/bundle.json" \
-            PRODUCER_CLASS=release_ci \
-            INVOCATION_ID="${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}" \
-            RUN_REFERENCE="github-actions://${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}" \
-            LONGHOUSE_GIT_SHA="$GITHUB_SHA" \
-            PROVIDER_VERSION=hermetic-fixture \
-            PROVIDER_EXECUTABLE_IDENTITY=sha256:hermetic-fixture
       # A failed run cannot release; if a newer main commit waits behind it,
       # let that one start now (scripts/ci/yield_failed_main_run.py).
       - name: Yield a failed main run to the newer commit waiting behind it

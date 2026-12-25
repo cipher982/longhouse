@@ -34,11 +34,12 @@ from zerg.qa.conversation_reset import classify_identity_transition
 from zerg.qa.conversation_reset import evaluate_reset_observation
 from zerg.qa.conversation_reset import longhouse_provider_aliases
 from zerg.qa.conversation_reset import longhouse_source_binding
-from zerg.qa.harness_input import DEFAULT_HARNESS_PROMPT
 from zerg.qa.provider_sqlite import open_readonly
 from zerg.qa.pty_session import ProviderPtySession as CursorPtySession
 
 _DEFAULT_TIMEOUT_SECONDS = 90.0
+HARNESS_REPLY_PHRASE = "LONGHOUSE UNIVERSAL HARNESS"
+DEFAULT_HARNESS_PROMPT = f"Reply with exactly {HARNESS_REPLY_PHRASE} and nothing else."
 _HOOK_EVENTS = (
     "sessionStart",
     "sessionEnd",

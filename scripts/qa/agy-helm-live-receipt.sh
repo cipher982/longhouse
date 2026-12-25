@@ -103,7 +103,7 @@ PY
   PYTHONPATH="$ROOT/server" python3 - "$SCRATCH/lh" "$AGY_BIN" <<'PY'
 import sys
 from pathlib import Path
-from zerg.services.antigravity_hook_inbox import _ensure_antigravity_runtime_plugin
+from zerg.provider_contract.antigravity_hook_inbox import _ensure_antigravity_runtime_plugin
 _ensure_antigravity_runtime_plugin(config_dir=Path(sys.argv[1]), antigravity_bin=sys.argv[2])
 PY
 ) >"$OUT/hook-install.log" 2>&1

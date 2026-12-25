@@ -239,7 +239,6 @@ def main() -> int:
         *assets.glob("longhouse-*.ts"),
         assets / "claude-mod/hooks/register.js",
         ROOT / "config/longhouse-antigravity-hook.sh",
-        ROOT / "server/zerg/provider_contract/hook_scripts.py",
     ]:
         if not path.name.endswith(".test.ts"):
             for key in GUARDED:

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import socket
@@ -12,6 +11,7 @@ from http.server import BaseHTTPRequestHandler
 from http.server import HTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -24,52 +24,85 @@ from zerg.qa.antigravity_hook_fixture import install_hook_resolver
 from zerg.qa.conversation_reset import classify_identity_transition
 from zerg.qa.conversation_reset import evaluate_reset_observation
 from zerg.qa.conversation_reset import execution_summary
-from zerg.qa.conversation_reset import generated_fake_observation
 from zerg.qa.conversation_reset import longhouse_provider_aliases
 from zerg.qa.conversation_reset import longhouse_source_binding
+from zerg.qa.conversation_reset import marker_digest
 from zerg.qa.conversation_reset import observation_exit_code
 from zerg.qa.conversation_reset import observe_longhouse_tail
-from zerg.qa.conversation_reset import produce_live_reset_artifact
-from zerg.qa.conversation_reset import reset_artifact_env
 from zerg.qa.conversation_reset import tail_sequence
-from zerg.qa.conversation_reset_qualification import ASSERTIONS as QUALIFICATION_ASSERTIONS
-from zerg.qa.conversation_reset_qualification import PROFILE_BY_PROVIDER
-from zerg.qa.conversation_reset_qualification import _executor as qualification_executor
-from zerg.qa.provider_adapters.antigravity import AntigravityHarnessAdapter
-from zerg.qa.provider_adapters.claude import ClaudeCodeHarnessAdapter
-from zerg.qa.provider_adapters.codex import CodexOpenAIHarnessAdapter
-from zerg.qa.provider_adapters.cursor import CursorHarnessAdapter
-from zerg.qa.provider_adapters.opencode import OpenCodeHarnessAdapter
-from zerg.qa.provider_build_store import ProviderBuildRef
-from zerg.qa.universal_agent_harness import AdapterConfig
-from zerg.qa.universal_agent_harness import UniversalProviderAdapter
-from zerg.qa.universal_agent_harness import run_scenario
+
+RESET_SCHEMA_VERSION = 1
+RESET_SCENARIO = "conversation_reset"
+IDENTITY_TRANSITIONS = ("rotated", "reused", "unobserved")
+IDENTITY_ALLOCATIONS = ("eager", "lazy", "not_applicable", "unobserved")
 
 
-def _build(provider: str, root: Path, *, provenance: str = "generated_fake") -> ProviderBuildRef:
-    binary = root / provider
-    binary.write_text("fake", encoding="utf-8")
-    return ProviderBuildRef(
-        provider=provider,
-        version="fake-test",
-        platform="darwin",
-        architecture="aarch64",
-        artifact_provenance=provenance,
-        closure_manifest_version=2,
-        closure_granularity="single_asset",
-        closure_digest=f"digest-{provider}",
-        build_root=root,
-        entrypoint_relative=provider,
-    )
+def generated_fake_observation(
+    provider: str,
+    *,
+    allocation: str = "eager",
+    transition: str = "rotated",
+) -> dict[str, Any]:
+    """Build comparable reset evidence for the verified generated-fake lane."""
 
-
-def _adapter(provider: str, root: Path, *, provenance: str = "generated_fake") -> UniversalProviderAdapter:
-    build = _build(provider, root, provenance=provenance)
-    return UniversalProviderAdapter(
-        AdapterConfig(provider=provider, binary_name=provider, binary_env=None),
-        provider_bin=build.entrypoint,
-        provider_build=build,
-    )
+    if allocation not in IDENTITY_ALLOCATIONS:
+        raise ValueError(f"unsupported identity allocation: {allocation}")
+    if transition not in IDENTITY_TRANSITIONS:
+        raise ValueError(f"unsupported identity transition: {transition}")
+    before_id = f"{provider}-conversation-before"
+    after_id = None
+    if transition == "rotated":
+        after_id = f"{provider}-conversation-after"
+    elif transition == "reused":
+        after_id = before_id
+    marker_a = f"LONGHOUSE_RESET_{provider.upper()}_A"
+    marker_b = f"LONGHOUSE_RESET_{provider.upper()}_B"
+    before_source = f"fake://{provider}/{before_id}"
+    after_source = before_source if transition == "reused" else f"fake://{provider}/{after_id or 'unobserved'}"
+    return {
+        "schema_version": RESET_SCHEMA_VERSION,
+        "scenario": RESET_SCENARIO,
+        "provider": provider,
+        "evidence_class": "hermetic",
+        "reset_command": "/new" if provider == "opencode" else "/clear",
+        "reset_command_accepted": True,
+        "identity_transition": transition,
+        "identity_allocation": allocation,
+        "before": {
+            "provider_session_id": before_id,
+            "longhouse_session_id": f"longhouse-{provider}-managed",
+            "provider_process_id": f"fake-{provider}-pid",
+            "run_id": f"fake-{provider}-run",
+            "raw_source_ids": [before_source],
+            "marker_digest": marker_digest(marker_a),
+        },
+        "after": {
+            "provider_session_id": after_id,
+            "longhouse_session_id": f"longhouse-{provider}-managed",
+            "provider_process_id": f"fake-{provider}-pid",
+            "run_id": f"fake-{provider}-run",
+            "raw_source_ids": [after_source],
+            "marker_digest": marker_digest(marker_b),
+        },
+        "provider_transition": {
+            "pre_reset_history_retained": True,
+            "post_reset_turn_bound_to_active_identity": True,
+            "pre_reset_messages_not_copied": True,
+        },
+        "archive": {
+            "pre_reset_raw_preserved": True,
+            "post_reset_raw_preserved": True,
+            "reset_boundary_observable": True,
+            "tail_marker_order": [marker_digest(marker_a), "reset", marker_digest(marker_b)],
+            "source_identity_preserved": True,
+        },
+        "longhouse": {
+            "provider_alias_ids": [after_id or before_id],
+            "timeline_session_ids": [f"longhouse-{provider}-managed"],
+            "provider_alias_matches_before": transition == "reused",
+            "provider_alias_matches_after": True,
+        },
+    }
 
 
 def test_identity_transition_classification() -> None:
@@ -125,50 +158,6 @@ def test_reset_oracle_fails_an_observed_unbound_source() -> None:
 
     assert result["status"] == "fail"
     assert result["failed_assertions"] == ["longhouse_source_bound_to_managed_session"]
-
-
-def test_generated_fake_harness_runs_reset_for_every_provider(tmp_path: Path) -> None:
-    for provider in ("codex", "claude", "opencode", "antigravity", "cursor"):
-        provider_root = tmp_path / "builds" / provider
-        provider_root.mkdir(parents=True)
-        result = run_scenario(
-            _adapter(provider, provider_root),
-            "conversation_reset",
-            evidence_root=tmp_path / "evidence",
-        )
-
-        assert result.status == "pass"
-        assert result.data is not None
-        assert result.data["identity_transition"] == "rotated"
-        assert (tmp_path / "evidence" / provider / "conversation_reset" / "observations" / "conversation_reset.json").is_file()
-
-
-def test_reset_resume_runs_for_antigravity_now_that_it_resumes(tmp_path: Path) -> None:
-    # Antigravity Helm resumes its own conversation (`agy --conversation <full id>`), so the reset-then-resume
-    # scenario applies to it like the other resuming providers.
-    build_root = tmp_path / "builds" / "antigravity"
-    build_root.mkdir(parents=True)
-    result = run_scenario(
-        _adapter("antigravity", build_root),
-        "conversation_reset_resume",
-        evidence_root=tmp_path / "evidence",
-    )
-
-    assert result.status == "pass"
-    assert result.failure_code is None
-
-
-def test_real_reset_resume_fails_closed_until_targeted_live_evidence_exists(tmp_path: Path) -> None:
-    build_root = tmp_path / "builds" / "claude"
-    build_root.mkdir(parents=True)
-    result = run_scenario(
-        _adapter("claude", build_root, provenance="staged_release"),
-        "conversation_reset_resume",
-        evidence_root=tmp_path / "evidence",
-    )
-
-    assert result.status == "blocked"
-    assert result.failure_code == "conversation_reset_resume_live_adapter_missing"
 
 
 def test_tail_sequence_uses_event_order_not_json_metadata() -> None:
@@ -321,152 +310,6 @@ def test_binding_queries_honor_explicit_shipper_database(tmp_path: Path, monkeyp
 
     assert longhouse_source_binding("cursor", "cursor-new", shipper_db=db) == "longhouse-session"
     assert longhouse_provider_aliases("cursor", "longhouse-session", shipper_db=db) == ("cursor-new",)
-
-
-def test_live_producer_does_not_reuse_a_stale_observation(tmp_path: Path, monkeypatch) -> None:
-    stale = tmp_path / "20260731T000000Z" / "conversation-reset-observation.json"
-    stale.parent.mkdir()
-    stale.write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(
-        "zerg.qa.conversation_reset.subprocess.run",
-        lambda *_args, **_kwargs: SimpleNamespace(stdout="failed", stderr="boom", returncode=1),
-    )
-
-    produced = produce_live_reset_artifact("claude", tmp_path / "claude", tmp_path)
-
-    assert produced is None
-
-
-def test_real_build_fails_closed_without_provider_adapter(tmp_path: Path) -> None:
-    build_root = tmp_path / "builds" / "claude"
-    build_root.mkdir(parents=True)
-    result = run_scenario(
-        _adapter("claude", build_root, provenance="staged_release"),
-        "conversation_reset",
-        evidence_root=tmp_path / "evidence",
-    )
-
-    assert result.status == "blocked"
-    assert result.failure_code == "conversation_reset_live_adapter_missing"
-
-
-def test_cursor_adapter_projects_live_reset_observation(tmp_path: Path, monkeypatch) -> None:
-    binary = tmp_path / "cursor-agent"
-    binary.write_text(
-        '#!/bin/sh\nif [ "$1" = --version ]; then echo 2026.07.23-test; exit 0; fi\nexit 2\n',
-        encoding="utf-8",
-    )
-    binary.chmod(0o755)
-    observation = generated_fake_observation("cursor")
-    observation.update(
-        evidence_class="live_token",
-        provider_version="2026.07.23-test",
-        provider_executable_identity=f"sha256:{hashlib.sha256(binary.read_bytes()).hexdigest()}",
-    )
-    artifact = tmp_path / "cursor-reset.json"
-    artifact.write_text(json.dumps(observation), encoding="utf-8")
-    monkeypatch.setenv(reset_artifact_env("cursor"), str(artifact))
-    adapter = CursorHarnessAdapter(
-        AdapterConfig(provider="cursor", binary_name="cursor-agent", binary_env=None),
-        provider_bin=binary,
-    )
-
-    result = run_scenario(adapter, "conversation_reset", evidence_root=tmp_path / "evidence")
-
-    assert result.status == "pass"
-    assert result.data is not None
-    assert result.data["synthetic"] is False
-    assert result.data["operation_evidence"]["conversation_reset"]["level"] == "live_token"
-
-
-@pytest.mark.parametrize(
-    ("provider", "adapter_type"),
-    (
-        ("claude", ClaudeCodeHarnessAdapter),
-        ("codex", CodexOpenAIHarnessAdapter),
-        ("opencode", OpenCodeHarnessAdapter),
-        ("antigravity", AntigravityHarnessAdapter),
-    ),
-)
-def test_provider_adapter_consumes_exact_binary_live_reset_artifact(
-    provider: str,
-    adapter_type: type[UniversalProviderAdapter],
-    tmp_path: Path,
-    monkeypatch,
-) -> None:
-    binary = tmp_path / provider
-    binary.write_text(
-        '#!/bin/sh\nif [ "$1" = --version ]; then echo 1.2.3-test; exit 0; fi\nexit 2\n',
-        encoding="utf-8",
-    )
-    binary.chmod(0o755)
-    observation = generated_fake_observation(provider)
-    observation.update(
-        evidence_class="live_token",
-        provider_version="1.2.3-test",
-        provider_executable_identity=f"sha256:{hashlib.sha256(binary.read_bytes()).hexdigest()}",
-    )
-    artifact = tmp_path / f"{provider}-reset.json"
-    artifact.write_text(json.dumps(observation), encoding="utf-8")
-    monkeypatch.setenv(reset_artifact_env(provider), str(artifact))
-    adapter = adapter_type(
-        AdapterConfig(provider=provider, binary_name=provider, binary_env=None),
-        provider_bin=binary,
-    )
-
-    result = run_scenario(adapter, "conversation_reset", evidence_root=tmp_path / "evidence")
-
-    assert result.status == "pass"
-    assert result.data is not None
-    assert result.data["synthetic"] is False
-    assert result.data["operation_evidence"]["conversation_reset"]["level"] == "live_token"
-
-
-def test_strict_profile_executor_emits_three_independent_live_axes(tmp_path: Path, monkeypatch) -> None:
-    binary = tmp_path / "claude"
-    binary.write_text("exact provider bytes", encoding="utf-8")
-    observation = generated_fake_observation("claude")
-    observation.update(
-        evidence_class="live_token",
-        provider_version="2.1.219",
-        provider_executable_identity=f"sha256:{hashlib.sha256(binary.read_bytes()).hexdigest()}",
-    )
-    artifact = tmp_path / "claude-reset.json"
-    artifact.write_text(json.dumps(observation), encoding="utf-8")
-    monkeypatch.setenv(reset_artifact_env("claude"), str(artifact))
-
-    result, assertions, secrets = qualification_executor("claude", binary, tmp_path / "evidence")
-
-    assert result["status"] == "pass"
-    assert tuple(item.assertion_id for item in assertions) == QUALIFICATION_ASSERTIONS
-    assert {item.outcome.value for item in assertions} == {"pass"}
-    assert {item.evidence_class.value for item in assertions} == {"live_token"}
-    assert secrets == ()
-    assert PROFILE_BY_PROVIDER["claude"] == "claude_conversation_reset_v1"
-
-
-def test_strict_profile_reports_stale_longhouse_alias_independently(tmp_path: Path, monkeypatch) -> None:
-    binary = tmp_path / "claude"
-    binary.write_text("exact provider bytes", encoding="utf-8")
-    observation = generated_fake_observation("claude")
-    observation.update(
-        evidence_class="live_token",
-        provider_version="2.1.219",
-        provider_executable_identity=f"sha256:{hashlib.sha256(binary.read_bytes()).hexdigest()}",
-    )
-    observation["longhouse"].update(
-        provider_alias_ids=[observation["before"]["provider_session_id"]],
-        provider_alias_matches_before=True,
-        provider_alias_matches_after=False,
-    )
-    artifact = tmp_path / "claude-reset-stale-alias.json"
-    artifact.write_text(json.dumps(observation), encoding="utf-8")
-    monkeypatch.setenv(reset_artifact_env("claude"), str(artifact))
-
-    result, assertions, _secrets = qualification_executor("claude", binary, tmp_path / "evidence")
-
-    assert result["status"] == "fail"
-    assert [item.outcome.value for item in assertions] == ["pass", "pass", "semantic_fail"]
 
 
 def test_antigravity_reset_resumes_via_the_launcher_without_inheriting_an_owner(tmp_path: Path, monkeypatch) -> None:

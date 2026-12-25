@@ -1663,35 +1663,6 @@
       ]
     },
     {
-      "path": "scripts/qa/provider-control-e2e-canary.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "opencode"
-      ]
-    },
-    {
-      "path": "scripts/qa/provider-release-proof-universal-smoke.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "cursor",
-        "omp",
-        "opencode",
-        "pi"
-      ]
-    },
-    {
-      "path": "scripts/qa/provider-release-proof.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "opencode"
-      ]
-    },
-    {
       "path": "scripts/qa/session-replay/states.ts",
       "providers": [
         "antigravity",
@@ -1751,44 +1722,6 @@
       "providers": [
         "antigravity",
         "codex"
-      ]
-    },
-    {
-      "path": "scripts/tests/provider-control-e2e-canary.test.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "opencode"
-      ]
-    },
-    {
-      "path": "scripts/tests/provider-live-canary.test.py",
-      "providers": [
-        "antigravity",
-        "opencode"
-      ]
-    },
-    {
-      "path": "scripts/tests/provider-release-proof-baseline.test.py",
-      "providers": [
-        "codex",
-        "opencode"
-      ]
-    },
-    {
-      "path": "scripts/tests/provider-release-proof-make.test.py",
-      "providers": [
-        "codex",
-        "opencode"
-      ]
-    },
-    {
-      "path": "scripts/tests/provider-release-proof.test.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "opencode"
       ]
     },
     {
@@ -1920,14 +1853,6 @@
       ]
     },
     {
-      "path": "server/tests_lite/test_console_producer_failure_conformance.py",
-      "providers": [
-        "codex",
-        "omp",
-        "pi"
-      ]
-    },
-    {
       "path": "server/tests_lite/test_conversation_reset.py",
       "providers": [
         "antigravity",
@@ -1938,22 +1863,7 @@
       ]
     },
     {
-      "path": "server/tests_lite/test_helm_producer_failure_conformance.py",
-      "providers": [
-        "claude",
-        "codex",
-        "opencode"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_judge_contract.py",
-      "providers": [
-        "codex",
-        "pi"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_live_session_toolkit_boundary.py",
+      "path": "server/tests_lite/test_live_session_toolkit.py",
       "providers": [
         "omp",
         "pi"
@@ -1967,95 +1877,9 @@
       ]
     },
     {
-      "path": "server/tests_lite/test_other_provider_failure_conformance.py",
-      "providers": [
-        "cursor",
-        "opencode"
-      ]
-    },
-    {
       "path": "server/tests_lite/test_pi_family_helm_fake_lifecycle.py",
       "providers": [
         "omp",
-        "pi"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_provider_action_coverage.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "opencode",
-        "pi"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_provider_console_lifecycle.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "cursor",
-        "omp",
-        "opencode",
-        "pi"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_provider_control_e2e_canary.py",
-      "providers": [
-        "claude",
-        "opencode"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_provider_interaction_probe.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "cursor",
-        "omp",
-        "opencode",
-        "pi"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_provider_live_proof.py",
-      "providers": [
-        "claude",
-        "opencode"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_provider_native_resume.py",
-      "providers": [
-        "claude",
-        "codex",
-        "cursor",
-        "opencode"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_provider_release_identity.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "cursor",
-        "opencode",
-        "pi"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_provider_release_status.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "cursor",
-        "omp",
-        "opencode",
         "pi"
       ]
     },
@@ -2072,21 +1896,6 @@
       ]
     },
     {
-      "path": "server/tests_lite/test_provider_semantic_qualification.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "opencode"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_resume_assurance.py",
-      "providers": [
-        "cursor",
-        "omp"
-      ]
-    },
-    {
       "path": "server/tests_lite/test_rust_runtime_inprocess.py",
       "providers": [
         "claude",
@@ -2099,21 +1908,6 @@
         "claude",
         "codex",
         "opencode"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_session_title.py",
-      "providers": [
-        "claude",
-        "codex"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_session_visibility_policy.py",
-      "providers": [
-        "claude",
-        "codex",
-        "cursor"
       ]
     },
     {
@@ -2151,70 +1945,11 @@
       ]
     },
     {
-      "path": "server/tests_lite/test_universal_agent_harness.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "cursor",
-        "omp",
-        "opencode",
-        "pi"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_universal_agent_harness_qualification_request.py",
-      "providers": [
-        "claude",
-        "opencode"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_wait_kind.py",
-      "providers": [
-        "claude",
-        "cursor",
-        "opencode"
-      ]
-    },
-    {
-      "path": "server/zerg/provider_contract/hook_scripts.py",
-      "providers": [
-        "claude",
-        "codex"
-      ]
-    },
-    {
       "path": "server/zerg/provider_contract/managed_provider_contract_manifest.py",
       "providers": [
         "claude",
         "codex",
         "omp"
-      ]
-    },
-    {
-      "path": "server/zerg/provider_contract/managed_provider_contracts.py",
-      "providers": [
-        "antigravity",
-        "opencode"
-      ]
-    },
-    {
-      "path": "server/zerg/provider_contract/provider_cli_contract.py",
-      "providers": [
-        "claude",
-        "codex",
-        "opencode"
-      ]
-    },
-    {
-      "path": "server/zerg/provider_contract/provider_interaction_semantics.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "omp",
-        "pi"
       ]
     },
     {
@@ -2226,26 +1961,6 @@
         "omp",
         "opencode",
         "pi"
-      ]
-    },
-    {
-      "path": "server/zerg/qa/conversation_reset.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "cursor",
-        "opencode"
-      ]
-    },
-    {
-      "path": "server/zerg/qa/conversation_reset_qualification.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "cursor",
-        "opencode"
       ]
     },
     {
@@ -2268,62 +1983,9 @@
     {
       "path": "server/zerg/qa/provider_console_lifecycle.py",
       "providers": [
-        "antigravity",
         "claude",
-        "codex",
-        "cursor",
         "omp",
-        "opencode",
         "pi"
-      ]
-    },
-    {
-      "path": "server/zerg/qa/provider_interaction_probe.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "cursor",
-        "opencode",
-        "pi"
-      ]
-    },
-    {
-      "path": "server/zerg/qa/provider_live_canary.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "opencode"
-      ]
-    },
-    {
-      "path": "server/zerg/qa/provider_native_resume.py",
-      "providers": [
-        "claude",
-        "cursor",
-        "opencode"
-      ]
-    },
-    {
-      "path": "server/zerg/qa/provider_qualification.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "cursor",
-        "omp",
-        "opencode",
-        "pi"
-      ]
-    },
-    {
-      "path": "server/zerg/qa/provider_release_semantic_oracles.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "cursor",
-        "opencode"
       ]
     },
     {
@@ -2422,16 +2084,6 @@
         "claude",
         "codex",
         "cursor"
-      ]
-    },
-    {
-      "path": "server/zerg/qa/universal_agent_harness.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "cursor",
-        "opencode"
       ]
     },
     {

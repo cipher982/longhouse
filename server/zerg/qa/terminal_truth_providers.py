@@ -579,6 +579,33 @@ def onboard_claude(binary: Path, *, home: Path, root: Path, penv: dict[str, str]
     return "copied"
 
 
+def _antigravity_hook_config(hook_script: Path) -> dict[str, Any]:
+    command_prefix = shlex.quote(str(hook_script))
+    return {
+        "PreInvocation": [
+            {"type": "command", "command": f"{command_prefix} PreInvocation", "timeout": 5},
+        ],
+        "PreToolUse": [
+            {
+                "matcher": "*",
+                "hooks": [{"type": "command", "command": f"{command_prefix} PreToolUse", "timeout": 5}],
+            },
+        ],
+        "PostToolUse": [
+            {
+                "matcher": "*",
+                "hooks": [{"type": "command", "command": f"{command_prefix} PostToolUse", "timeout": 5}],
+            },
+        ],
+        "PostInvocation": [
+            {"type": "command", "command": f"{command_prefix} PostInvocation", "timeout": 5},
+        ],
+        "Stop": [
+            {"type": "command", "command": f"{command_prefix} Stop", "timeout": 5},
+        ],
+    }
+
+
 def _install_antigravity_hook(home: Path, environment: dict[str, str]) -> None:
     """Put the Longhouse hook where `longhouse antigravity` insists on finding it, inside the isolated ``home`` only.
 
@@ -589,8 +616,6 @@ def _install_antigravity_hook(home: Path, environment: dict[str, str]) -> None:
     ``hooks.json`` entry, both under ``home``. The real script matters: on Stop it wakes the transcript shipper, which
     a no-op stub does not, and that changes the measured ship lag by seconds.
     """
-
-    from zerg.qa.provider_live_canary import _antigravity_hook_config
 
     if Path(environment["HOME"]).resolve() != home.resolve():
         raise RuntimeError("refusing to install the Antigravity hook outside the isolated HOME")

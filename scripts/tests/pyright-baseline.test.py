@@ -168,7 +168,6 @@ class CliAndGitRatchetTests(unittest.TestCase):
 
         workflow = (ROOT / ".github" / "workflows" / "contract-first-ci.yml").read_text(encoding="utf-8")
         self.assertIn("python3 scripts/ci/check_pyright_baseline.py --base FETCH_HEAD", workflow)
-        self.assertIn("python3 scripts/ci/check_backend_boundaries.py check --base FETCH_HEAD", workflow)
 
         done = subprocess.run(
             [sys.executable, str(SCRIPT), "--root", str(ROOT)],

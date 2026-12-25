@@ -23,24 +23,23 @@ spec.loader.exec_module(vb)
 
 QA = "server/zerg/qa/"
 SVC = "server/zerg/services/"
-CANARY = "scripts/qa/provider-control-e2e-canary.py"
+CANARY = "server/zerg/qa/canary.py"
 
 
 def sha(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-# The control-plane provider_factory/verifier.py tests carry this same vector and the same path table.
 GOLDEN_FILES = {
     "server/zerg/qa/alpha.py": sha(b"alpha\n"),
     "server/zerg/qa/provider_adapters/beta.py": sha(b"beta\n"),
-    "scripts/qa/provider-control-e2e-canary.py": sha(b"canary\n"),
+    "server/zerg/qa/canary.py": sha(b"canary\n"),
 }
-GOLDEN_DIGEST = "sha256:3d83f35526ce9fa48b5fa64b10088096615b0d8e8e4f460fc8d32c9c1f419dea"
+GOLDEN_DIGEST = "sha256:f6cf5c098cc4d1f1513fe6c788ab8572580a768e108ccc01306e1b612d460b4b"
 GOLDEN_RULE = {
     "server/zerg/qa/alpha.py": True,
     "server/zerg/qa/provider_adapters/beta.py": True,
-    "scripts/qa/provider-control-e2e-canary.py": True,
+    "server/zerg/qa/canary.py": True,
     "scripts/qa/other.py": False,
     "server/zerg/qa": False,
     "server/zerg/qa_helpers/x.py": False,
@@ -196,7 +195,7 @@ class ImportGraph(unittest.TestCase):
             ):
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_text("", encoding="utf-8")
-            self.assertEqual(sorted(vb.read_sources(root)), [CANARY, "server/zerg/a.py"])
+            self.assertEqual(sorted(vb.read_sources(root)), ["server/zerg/a.py", CANARY])
 
 
 class HiddenReferences(unittest.TestCase):

@@ -168,27 +168,6 @@ def pi_native_shadow_taxonomy(
     }
 
 
-def _pi_session_header(path: Path) -> dict[str, Any] | None:
-    try:
-        with path.open("r", encoding="utf-8") as stream:
-            header = json.loads(stream.readline())
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return None
-    return header if isinstance(header, dict) and header.get("type") == "session" else None
-
-
-def session_file_for_id(session_dir: Path, session_id: str) -> Path | None:
-    """Resolve one exact native session header; never select by mtime."""
-    matches = [
-        path.resolve()
-        for path in session_dir.rglob("*.jsonl")
-        if path.is_file() and not path.is_symlink() and (_pi_session_header(path) or {}).get("id") == session_id
-    ]
-    if len(matches) > 1:
-        raise RuntimeError(f"Pi native session id is ambiguous: {session_id}")
-    return matches[0] if matches else None
-
-
 def pi_transcript_rows(transcript: Path) -> tuple[list[dict[str, Any]], str | None, dict[str, Any]]:
     """Parse a Pi session JSONL into Longhouse raw-event rows.
 
@@ -331,59 +310,22 @@ def pi_transcript_rows(transcript: Path) -> tuple[list[dict[str, Any]], str | No
     return rows, header_id, metadata
 
 
-def pi_native_model_evidence(transcript: Path, *, source_canary: str, api_key_configured: bool) -> dict[str, Any] | None:
-    """Bind qualification accounting to the final reply and its native history."""
-    rows, session_id, _ = pi_transcript_rows(transcript)
-    assistants = [row for row in rows if row.get("role") == "assistant"]
-    if not session_id or not assistants:
-        return None
-    last = assistants[-1]
-    message = last["message"]
-    output_tokens = (message.get("usage") or {}).get("output")
-    if (
-        message.get("stop_reason") not in {"stop", "length"}
-        or message.get("error_message")
-        or not str(last.get("text") or "").strip()
-        or not message.get("model")
-        or type(output_tokens) not in {int, float}
-        or output_tokens <= 0
-    ):
-        return None
-    # Pi reports usage per assistant message, not per print invocation. Include
-    # tool-call rounds and the earlier turns in this qualification-owned file.
-    usage: dict[str, int | float] = {}
-    for assistant in assistants:
-        for key, value in (assistant["message"].get("usage") or {}).items():
-            if type(value) in {int, float}:
-                usage[key] = usage.get(key, 0) + value
-            elif isinstance(value, Mapping):
-                for nested_key, number in value.items():
-                    if type(number) in {int, float}:
-                        name = f"{key}.{nested_key}"
-                        usage[name] = usage.get(name, 0) + number
-    event_digest = last["native_event_sha256"]
-    model = message["model"]
-    return {
-        "source_canary": source_canary,
-        "operation_evidence": {"live_token_behavior": {"status": "pass", "level": "live_token"}},
-        "model": model,
-        "auth": {"credential_mode": "api_key", "api_key_source": "env", "api_key_configured": api_key_configured},
-        "result_event": {
-            "type": "message",
-            "provider": message.get("provider"),
-            "model": model,
-            "model_source": "provider_event",
-            "usage": usage,
-            "total_cost_usd": usage.get("cost.total"),
-            "native_event_sha256": event_digest,
-        },
-        "source_artifacts": [
-            {
-                "path": str(transcript.resolve()),
-                "sha256": hashlib.sha256(transcript.read_bytes()).hexdigest(),
-                "kind": "provider_jsonl_stream",
-                "event_type": "message",
-                "event_sha256": event_digest,
-            }
-        ],
-    }
+def omp_agent_end_is_terminal(event: Mapping[str, Any]) -> bool:
+    """Return OMP's terminal contract for a native ``agent_end`` record.
+
+    OMP may omit both lifecycle flags on ordinary completion. An explicit
+    ``isTerminal`` value is authoritative; otherwise ``willContinue`` controls
+    continuation, with an unmarked event treated as terminal.
+    """
+
+    for field in ("isTerminal", "willContinue"):
+        if field in event and not isinstance(event[field], bool):
+            return False
+
+    is_terminal = event.get("isTerminal")
+    if isinstance(is_terminal, bool):
+        return is_terminal
+    will_continue = event.get("willContinue")
+    if isinstance(will_continue, bool):
+        return not will_continue
+    return True

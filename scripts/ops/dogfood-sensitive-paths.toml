@@ -41,7 +41,6 @@ paths = [
   ".github/CODEOWNERS",
   ".gitleaks.toml",
   ".pre-commit-config.yaml",
-  "scripts/ci/setup-deploy-ssh.sh",
   "scripts/ci/export-hosted-instance-env.sh",
   "scripts/ops/check-push-readiness.sh",
   "scripts/ops/install-precommit-autofix.sh",

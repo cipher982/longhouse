@@ -1,50 +1,18 @@
 from __future__ import annotations
 
 import json
-import os
-import sys
 from pathlib import Path
 
 import pytest
 
-from zerg.qa import pi_console_tool_producer as pi_console
 from zerg.qa import pi_family_helm as helm
-from zerg.qa import provider_console_lifecycle as lifecycle
 from zerg.qa.console_served_state_core import MarkerAnswerCountError
 from zerg.qa.live_kit import RuntimeHostError
-from zerg.qa.pi_console_tool_producer import REGISTRATION as PI_CONSOLE_REGISTRATION
-from zerg.qa.pi_console_tool_producer import pi_console_tool_assertions
 from zerg.qa.pi_family_helm import RuntimeConvergenceTimeout
 from zerg.qa.pi_family_helm import _cleanup_receipt
 from zerg.qa.pi_helm_lifecycle import FAMILY as PI_FAMILY
-from zerg.qa.pi_native import pi_native_model_evidence
 from zerg.qa.pi_native import pi_native_shadow_taxonomy
 from zerg.qa.pi_native import pi_transcript_rows
-from zerg.qa.provider_adapters.pi import _run_pi_with_pty
-from zerg.qa.provider_qualification import _PROFILES
-
-
-def test_pi_qualification_profiles_are_registered_in_both_managed_lanes() -> None:
-    assert {("pi", profile) for profile in ("pi_print_v1", "pi_console_tool_v1", "pi_helm_v1")} <= set(_PROFILES)
-
-
-def test_pi_print_runner_allocates_tty_for_stock_cli(tmp_path) -> None:
-    script = tmp_path / "tty_probe.py"
-    script.write_text(
-        "import os\nprint(f'PI_STDOUT_IS_TTY={os.isatty(1)}')\nprint('PI_TTY_PROOF')\n",
-        encoding="utf-8",
-    )
-    result, timed_out = _run_pi_with_pty(
-        [sys.executable, str(script)],
-        cwd=tmp_path,
-        env={"PATH": os.environ.get("PATH", "")},
-        timeout=10,
-    )
-
-    assert timed_out is False
-    assert result.returncode == 0
-    assert "PI_STDOUT_IS_TTY=True" in result.stdout
-    assert "PI_TTY_PROOF" in result.stdout
 
 
 def test_helm_retained_evidence_excludes_live_channel_authority() -> None:
@@ -334,41 +302,6 @@ def test_pi_wait_native_marker_returns_on_the_answer_and_counts_the_narration_ap
     assert native["native_file"]["present"] is True and native["source_end_offset"] == session_file.stat().st_size
 
 
-def test_pi_console_main_failure_retains_partial_artifact_manifest(monkeypatch, tmp_path, capsys) -> None:
-    def fail(_provider, _variant, _args, root, **_kwargs):
-        (root / "partial-receipt.json").write_text("{}\n", encoding="utf-8")
-        raise RuntimeError("synthetic qualification failure")
-
-    monkeypatch.setattr(pi_console.lifecycle, "_run_live", fail)
-    result = pi_console.main(
-        [
-            "--variant",
-            pi_console._VARIANT,
-            "--evidence-root",
-            str(tmp_path / "evidence"),
-            "--repo-root",
-            str(tmp_path),
-            "--engine",
-            "/bin/true",
-            "--longhouse-cli",
-            "/bin/true",
-            "--provider-bin",
-            "/bin/true",
-            "--provider-version",
-            "0.0.0",
-            "--model",
-            "fixture-model",
-        ]
-    )
-
-    assert result == 1
-    payload = json.loads((tmp_path / "evidence" / "result.json").read_text(encoding="utf-8"))
-    assert payload["failure_code"] == "pi_console_tool_lifecycle_failed"
-    assert payload["error"] == "RuntimeError: synthetic qualification failure"
-    assert [entry["path"] for entry in payload["artifact_manifest"]] == ["partial-receipt.json"]
-    assert "synthetic qualification failure" in capsys.readouterr().out
-
-
 def test_pi_native_taxonomy_pairs_native_tool_call_and_result() -> None:
     rows = [
         {"type": "assistant", "role": "assistant", "tool_call_id": "call-1"},
@@ -416,245 +349,6 @@ def test_pi_native_taxonomy_rejects_reordered_or_mismatched_tool_pairs(rows) -> 
     assert taxonomy["tool_pairs"] == []
     assert taxonomy["tool_calls_without_results"] == ["call-1"]
     assert taxonomy["tool_results_without_calls"] == ["call-1"]
-
-
-def test_pi_console_tool_oracle_requires_complete_generic_lifecycle() -> None:
-    assert pi_console_tool_assertions({"pi_tool_enabled": True})["pi_console_tool_enabled"] is False
-
-
-def test_pi_console_tool_oracle_requires_context_recall() -> None:
-    observation = {
-        "adapter_dispatch_started": True,
-        "qualification_model_bound": True,
-        "stock_provider_response_bound": True,
-        "exact_session_thread_run_binding": True,
-        "transcript_converged_exactly_once": True,
-        "interrupt_contract_preserved": True,
-        "post_interrupt_sendable": True,
-        "no_orphan_provider_processes": True,
-        "pi_tool_enabled": True,
-        "continuation_context_recalled": False,
-    }
-
-    assert pi_console_tool_assertions(observation)["pi_console_tool_enabled"] is False
-    observation["continuation_context_recalled"] = True
-    assert pi_console_tool_assertions(observation)["pi_console_tool_enabled"] is True
-
-
-def test_pi_console_tool_oracle_rejects_unpaired_native_tool_evidence() -> None:
-    observation = {
-        "adapter_dispatch_started": True,
-        "qualification_model_bound": True,
-        "stock_provider_response_bound": True,
-        "exact_session_thread_run_binding": True,
-        "transcript_converged_exactly_once": True,
-        "interrupt_contract_preserved": True,
-        "post_interrupt_sendable": True,
-        "no_orphan_provider_processes": True,
-        "pi_tool_enabled": False,
-    }
-    assert pi_console_tool_assertions(observation)["pi_console_tool_enabled"] is False
-
-
-def _write_native_tool_session(
-    path,
-    *,
-    result_call_id: str | None = "call-1",
-    include_result: bool = True,
-    assistant_final_id: str = "assistant-final-1",
-    narration: str | None = None,
-    later_assistant_rows: tuple[tuple[str, str], ...] = (),
-) -> None:
-    """``narration`` is what the row that calls the tool says first; ``later_assistant_rows`` follow the reply."""
-    events = [
-        {"type": "session", "id": "native-session-1"},
-        {
-            "type": "message",
-            "id": "assistant-tool-1",
-            "message": {
-                "role": "assistant",
-                "model": "fixture-model",
-                "content": [
-                    *([{"type": "text", "text": narration}] if narration else []),
-                    {"type": "toolCall", "id": "call-1", "name": "read", "arguments": {"path": "proof.txt"}},
-                ],
-                "stopReason": "toolUse",
-            },
-        },
-    ]
-    if include_result:
-        events.append(
-            {
-                "type": "message",
-                "id": "tool-result-1",
-                "message": {
-                    "role": "toolResult",
-                    "toolCallId": result_call_id,
-                    "toolName": "read",
-                    "content": [{"type": "text", "text": "PI_CONSOLE_PROOF"}],
-                    "isError": False,
-                },
-            }
-        )
-    events.append(
-        {
-            "type": "message",
-            "id": assistant_final_id,
-            "message": {"role": "assistant", "content": [{"type": "text", "text": "LH_MARKER"}], "stopReason": "stop"},
-        }
-    )
-    events.extend(
-        {"type": "message", "id": row_id, "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
-        for row_id, text in later_assistant_rows
-    )
-    path.write_text("\n".join(json.dumps(event) for event in events) + "\n", encoding="utf-8")
-
-
-def _native_tool_receipt_inputs(native_source):
-    identity = {
-        "provider": "pi",
-        "session_id": "session-1",
-        "thread_id": "thread-1",
-        "run_id": "run-1",
-        "prompt_digest": "sha256:" + "a" * 64,
-        "provider_thread_id": "native-session-1",
-    }
-    return {
-        "native_source": native_source,
-        "provider_response_source": native_source,
-        "inspection": {
-            "linked_tool_call_ids": ["call-1"],
-            "output_marker_observed": True,
-            "native_shapes": {"tool_execution_start": 1, "tool_execution_end": 1},
-        },
-        "dispatch": {"status": "pass", **identity},
-        "binding": {
-            "status": "pass",
-            **identity,
-            "marker": "LH_MARKER",
-            "provider_response_source_kind": "stdout_path",
-            "provider_response_source_sha256": "sha256:" + "b" * 64,
-            "provider_response_marker_count": 1,
-            "bound_assistant_event_id": "event-1",
-            "bound_assistant_event_origin": "durable",
-        },
-        "binary_receipt": {"provider": "pi", "path": "/opt/pi", "sha256": "sha256:" + "c" * 64, "version": "0.85.1"},
-        "cleanup": {
-            "status": "pass",
-            "provider_process_dead": True,
-            "process_group_dead": True,
-            "orphan_count": 0,
-            "process_stop_verified": True,
-            "source_retention_verified": True,
-        },
-        "marker": "LH_MARKER",
-    }
-
-
-def test_pi_native_tool_receipt_binds_actual_call_result_session_and_response(tmp_path) -> None:
-    native_source = tmp_path / "native.jsonl"
-    _write_native_tool_session(native_source)
-
-    receipt = lifecycle._pi_native_tool_receipt(
-        **_native_tool_receipt_inputs(native_source),
-        native_retained_path="native.jsonl",
-        provider_response_retained_path="native.jsonl",
-    )
-
-    assert receipt["status"] == "pass"
-    assert receipt["provider_session_id"] == "native-session-1"
-    assert receipt["native_model"] == "fixture-model"
-    assert receipt["tool_call"]["id"] == "call-1"
-    assert receipt["tool_call"]["name"] == "read"
-    assert receipt["tool_call"]["arguments"] == {"path": "proof.txt"}
-    assert receipt["tool_call"]["native_message_id"] == "assistant-tool-1"
-    assert receipt["tool_result"]["id"] == "tool-result-1"
-    assert receipt["tool_result"]["tool_call_id"] == "call-1"
-    assert receipt["tool_result"]["result"] == [{"type": "text", "text": "PI_CONSOLE_PROOF"}]
-    assert receipt["provider_response"]["native_message_id"] == "assistant-final-1"
-    assert receipt["provider_response"]["retained_source_path"] == str(native_source)
-    assert receipt["provider_response"]["retained_path"] == "native.jsonl"
-    assert receipt["native_source"]["retained_path"] == "native.jsonl"
-    assert receipt["linkage"] == {
-        "live_inspection_confirmed": True,
-        "native_session_matches_provider_thread": True,
-        "native_response_follows_tool_result": True,
-        "provider_response_bound": True,
-        "native_projected_assistant_linkage": True,
-        "native_message_id_preserved": True,
-        "projected_assistant_event_id_preserved": True,
-        "runtime_identity_matches": True,
-        "cleanup_pass": True,
-    }
-
-
-@pytest.mark.parametrize(
-    ("result_call_id", "include_result"),
-    [("call-other", True), (None, False)],
-)
-def test_pi_native_tool_receipt_rejects_missing_or_mismatched_native_pair(tmp_path, result_call_id, include_result) -> None:
-    native_source = tmp_path / "native.jsonl"
-    _write_native_tool_session(native_source, result_call_id=result_call_id, include_result=include_result)
-
-    receipt = lifecycle._pi_native_tool_receipt(**_native_tool_receipt_inputs(native_source))
-
-    assert receipt["status"] == "fail"
-    assert "native_tool_call_result_pair_missing" in receipt["failure_reasons"]
-
-
-def test_pi_native_tool_receipt_binds_the_row_that_answers_when_the_tool_call_row_narrates(tmp_path) -> None:
-    native_source = tmp_path / "native.jsonl"
-    _write_native_tool_session(
-        native_source,
-        narration="I will read proof.txt, then reply with `LH_MARKER`.",
-        # A later row that names the marker in a sentence is a mention too.
-        later_assistant_rows=(("assistant-recap-1", "Earlier I replied with LH_MARKER as asked."),),
-    )
-    inputs = _native_tool_receipt_inputs(native_source)
-    # Every occurrence in the provider's output, the narration's included.
-    inputs["binding"]["provider_response_marker_count"] = 3
-
-    receipt = lifecycle._pi_native_tool_receipt(**inputs)
-
-    assert receipt["status"] == "pass"
-    assert receipt["failure_reasons"] == []
-    assert receipt["provider_response"]["native_message_id"] == "assistant-final-1"
-    assert receipt["provider_response"]["native_marker_count"] == 1
-    observation = lifecycle._pi_native_tool_observation(native_source, "LH_MARKER")
-    assert [row["native_message_id"] for row in observation["marker_responses"]] == ["assistant-final-1"]
-    assert [row["native_message_id"] for row in observation["marker_mentions"]] == ["assistant-tool-1", "assistant-recap-1"]
-
-
-def test_pi_native_tool_receipt_refuses_a_marker_answered_in_two_rows_with_the_typed_reason(tmp_path) -> None:
-    native_source = tmp_path / "native.jsonl"
-    _write_native_tool_session(native_source, later_assistant_rows=(("assistant-final-2", "LH_MARKER"),))
-
-    # Not a failed receipt: that would be a verdict about the subject.
-    with pytest.raises(MarkerAnswerCountError) as raised:
-        lifecycle._pi_native_tool_receipt(**_native_tool_receipt_inputs(native_source))
-
-    assert raised.value.reason == "marker_answered_more_than_once"
-    assert raised.value.answer_event_ids == ["assistant-final-1", "assistant-final-2"]
-    assert "has 2 answering native assistant row(s), expected exactly 1" in str(raised.value)
-
-
-def test_pi_native_tool_receipt_accepts_native_projected_id_equality(tmp_path) -> None:
-    native_source = tmp_path / "native.jsonl"
-    _write_native_tool_session(native_source, assistant_final_id="event-1")
-
-    receipt = lifecycle._pi_native_tool_receipt(**_native_tool_receipt_inputs(native_source))
-
-    assert receipt["status"] == "pass"
-    assert "native_projected_assistant_id_collision" not in receipt["failure_reasons"]
-    assert receipt["linkage"]["native_projected_assistant_linkage"] is True
-
-
-def test_pi_console_contract_revision_advances_with_native_receipt() -> None:
-    registration = PI_CONSOLE_REGISTRATION.to_dict()
-
-    assert registration["producer_revision"] == 5
-    assert registration["scenario_revision"] == 23
-    assert "native_tool_receipt" in registration["required_artifacts"]
 
 
 def test_pi_helm_cleanup_oracle_does_not_accept_missing_process_identity() -> None:
@@ -778,54 +472,6 @@ def test_pi_native_thinking_plus_text_fixture_preserves_both_blocks(tmp_path) ->
     assert assistant["thinking"] == ["reason first"]
     assert metadata["native_shapes"]["message/assistant/text+thinking"] == 1
     assert taxonomy["shadow_classes"]["transcript:assistant_reasoning"] == 1
-
-
-def test_pi_accounting_includes_tool_rounds_but_never_hides_a_failed_tail(tmp_path) -> None:
-    transcript = tmp_path / "native.jsonl"
-    events = [
-        {"type": "session", "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"},
-        {
-            "type": "message",
-            "id": "tool-round",
-            "message": {
-                "role": "assistant",
-                "content": [{"type": "toolCall", "id": "read-1", "name": "read", "arguments": {}}],
-                "stopReason": "toolUse",
-                "model": "fixture-model",
-                "usage": {"input": 8, "output": 2, "cost": {"total": 0.2}},
-            },
-        },
-        {
-            "type": "message",
-            "id": "final-reply",
-            "message": {
-                "role": "assistant",
-                "content": [{"type": "text", "text": "The tool finished."}],
-                "stopReason": "stop",
-                "model": "fixture-model",
-                "usage": {"input": 12, "output": 3, "cost": {"total": 0.3}},
-            },
-        },
-    ]
-    transcript.write_text("\n".join(json.dumps(event) for event in events) + "\n")
-    evidence = pi_native_model_evidence(transcript, source_canary="fixture", api_key_configured=True)
-    assert evidence is not None
-    assert evidence["result_event"]["usage"]["input"] == 20
-    assert evidence["result_event"]["usage"]["output"] == 5
-    assert evidence["result_event"]["total_cost_usd"] == 0.5
-
-    with transcript.open("a") as stream:
-        stream.write(
-            json.dumps(
-                {
-                    "type": "message",
-                    "id": "failed-next-turn",
-                    "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "provider failed"},
-                }
-            )
-            + "\n"
-        )
-    assert pi_native_model_evidence(transcript, source_canary="fixture", api_key_configured=True) is None
 
 
 @pytest.mark.parametrize(("host_fails", "declared"), ((True, "runtime_host"), (False, None)))

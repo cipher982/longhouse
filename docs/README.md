@@ -24,4 +24,3 @@ Operational runbooks live in [`runbooks/`](runbooks/).
 
 - [`runbooks/maintainer-testing.md`](runbooks/maintainer-testing.md) - test isolation, native and live proof lanes, evidence
 - [`runbooks/runtime-data-upgrades.md`](runbooks/runtime-data-upgrades.md) - render-count backfill, indexing convergence checks, catalog repairs
-- [`runbooks/provider-release-proof.md`](runbooks/provider-release-proof.md) - provider release-proof commands and artifact rules

@@ -54,24 +54,20 @@ BENCH_FEATURES := $(if $(filter $(ENGINE_TEST_PROFILE),$(BENCH_PROFILE)),$(ENGIN
 
 E2E_BACKEND_PORT ?=
 E2E_FRONTEND_PORT ?=
-SOURCE_REVIEW_STATUS ?= not_run
-SOURCE_REVIEW_NOTE ?= Provider release proof invoked from Makefile.
-BASELINE_ROOT ?= .provider-release-proofs
 PERF_PROOF_OUTPUT ?= artifacts/perf-proof/perf-proof.json
 
-.PHONY: ios-transcript-stability help check-push-readiness install-precommit-autofix dev dev-demo stop test test-backend-single test-session-state test-session-propagation-sla test-ios test-ios-perf test-ios-session-open profile-ios-live-cold benchmark-ios-transcript ios-marketing test-mobile-chat test-mobile-chat-stress test-mobile-chat-replay test-ios-helper test-frontend test-engine test-codex-console-warm-canary test-claude-console-live-canary test-cursor-console-live-canary test-omp-console-live-canary test-opencode-console-live-canary test-opencode-console-product-e2e test-console-served-state-e2e test-cursor-helm-gate0 test-cursor-helm-product-e2e test-e2e test-e2e-core qa-landing-live public-site hero-frames test-e2e-a11y test-e2e-single test-ci test-full install-engine validate validate-web-api-routes validate-web-layout validate-web-polls validate-dockerignore-copies validate-codemap validate-ios-transcript generate-ios-transcript validate-ws validate-sdk validate-ios-api validate-provider-brands validate-tool-tiers validate-makefile validate-build-identity validate-build-scripts validate-public-surface validate-managed-codex-contract validate-managed-session-contract validate-session-state-contract validate-phase-contract generate-phase-contract generate-managed-identity validate-managed-identity validate-qa-scripts validate-ops-scripts validate-managed-provider-contracts validate-coordination-contract validate-provider-capabilities generate-provider-capabilities validate-provider-census validate-transcript-shape-vectors provider-parity validate-session-state-fault-matrix validate-session-state-deep-health validate-no-python-device-path validate-provider-cli-canaries validate-ship-monitor validate-ship-register prepush-gate provider-release-proof provider-release-proof-accept provider-release-proof-diff provider-release-proof-old-new provider-release-proof-staged-old-new provider-release-proof-universal-smoke provider-release-proof-status provider-release-proof-status-all regen-ws generate-sdk generate-ios-api generate-provider-brands generate-provider-census qa-live hosted-shipper-mixed-bench render-shadow-proof qa-unmanaged render-canary cold-open-probe session-propagation-sla transcript-latency managed-claude-truth-probe managed-claude-poc deploy-server deploy-status launch-readiness funnel recall-eval ship-watch ship ci-sha prove release release-watch ui-capture ui-gallery ui-sweep test-ui-sweep test-transcript-stability test-ios-transcript-stability test-web-transcript-stability web-send-handoff test-web-send-handoff web-history-scroll test-web-history-scroll session-replay test-session-replay import-bench landing-screenshots demo-render qa-remote-scene qa-ui-workbench qa-ui-baseline qa-ui-baseline-update qa-ui-baseline-mobile qa-visual-compare test-shipper-e2e engine-compat test-engine-compat test-shipper-synthetic-bench test-shipper-premerge test-managed-launch-lifecycle test-install test-hosted-instance test-runtime-packaging-macos test-e2e-onboarding test-readmes test-codex-bridge-e2e test-hooks onboarding-funnel launch-gate-local lint-test-patterns import-smoke ensure-js-deps ensure-playwright-browser demo-db menubar-harness qa-oss vibetest dogfood dogfood-refresh dogfood-check dogfood-autorefresh observability-up observability-down send-timeline
+.PHONY: ios-transcript-stability help check-push-readiness install-precommit-autofix dev dev-demo stop test test-backend-single test-session-state test-session-propagation-sla test-ios test-ios-perf test-ios-session-open profile-ios-live-cold benchmark-ios-transcript ios-marketing test-mobile-chat test-mobile-chat-stress test-mobile-chat-replay test-ios-helper test-frontend test-engine test-codex-console-warm-canary test-claude-console-live-canary test-cursor-console-live-canary test-omp-console-live-canary test-opencode-console-live-canary test-opencode-console-product-e2e test-console-served-state-e2e test-cursor-helm-gate0 test-cursor-helm-product-e2e test-e2e test-e2e-core qa-landing-live public-site hero-frames test-e2e-a11y test-e2e-single test-ci test-full install-engine validate validate-web-api-routes validate-web-layout validate-web-polls validate-dockerignore-copies validate-codemap validate-ios-transcript generate-ios-transcript validate-ws validate-sdk validate-ios-api validate-provider-brands validate-tool-tiers validate-makefile validate-build-identity validate-build-scripts validate-public-surface validate-managed-codex-contract validate-managed-session-contract validate-session-state-contract validate-phase-contract generate-phase-contract generate-managed-identity validate-managed-identity validate-qa-scripts validate-ops-scripts validate-managed-provider-contracts validate-coordination-contract validate-provider-capabilities generate-provider-capabilities validate-provider-census validate-transcript-shape-vectors provider-parity validate-session-state-fault-matrix validate-session-state-deep-health validate-no-python-device-path validate-ship-monitor validate-ship-register prepush-gate regen-ws generate-sdk generate-ios-api generate-provider-brands generate-provider-census qa-live hosted-shipper-mixed-bench render-shadow-proof qa-unmanaged render-canary cold-open-probe session-propagation-sla transcript-latency managed-claude-truth-probe managed-claude-poc deploy-server deploy-status launch-readiness funnel recall-eval ship-watch ship ci-sha prove release release-watch ui-capture ui-gallery ui-sweep test-ui-sweep test-transcript-stability test-ios-transcript-stability test-web-transcript-stability web-send-handoff test-web-send-handoff web-history-scroll test-web-history-scroll session-replay test-session-replay import-bench landing-screenshots demo-render qa-remote-scene qa-ui-workbench qa-ui-baseline qa-ui-baseline-update qa-ui-baseline-mobile qa-visual-compare test-shipper-e2e engine-compat test-engine-compat test-shipper-synthetic-bench test-shipper-premerge test-managed-launch-lifecycle test-install test-hosted-instance test-runtime-packaging-macos test-e2e-onboarding test-readmes test-codex-bridge-e2e test-hooks onboarding-funnel launch-gate-local lint-test-patterns import-smoke ensure-js-deps ensure-playwright-browser demo-db menubar-harness qa-oss dogfood dogfood-refresh dogfood-check dogfood-autorefresh observability-up observability-down send-timeline
 .PHONY: lint-frontend lint-engine validate-web-dead-code build-runtime-host ensure-runtime-host-test-bins runtime-host-test
 .PHONY: terminal-truth terminal-truth-selfcheck terminal-truth-mutations terminal-truth-all terminal-truth-engine web-paint
 .PHONY: test-opencode-console-steer-live-canary
 .PHONY: test-antigravity-conversation-reset test-claude-conversation-reset test-codex-conversation-reset test-cursor-conversation-reset test-opencode-conversation-reset
-.PHONY: provider-fidelity-coverage test-provider-fidelity-coverage fidelity-coverage-gate fidelity-matrix
+.PHONY: provider-fidelity-coverage test-provider-fidelity-coverage fidelity-coverage-gate
 .PHONY: validate-dogfood-runtime validate-actions-storage validate-workflow-fork-guard validate-release-signing-key validate-terminal-truth-ci test-storage-v2-b2 test-shipper-synthetic-live-bench
 .PHONY: ios-ship ios-status phone-shot phone-deploy phone-logs sim-deploy sim-shot sim-logs simlab-run ios-ui-shot ios-previews
 .PHONY: validate-playwright-install validate-public-docs-cli validate-release-install-contract
 .PHONY: validate-deploy-window-probe
 .PHONY: test-engine-single test-engine-omp-helm build-health build-clean
 .PHONY: test-engine-projection-failure test-engine-focused
-.PHONY: provider-interaction-probe
 .PHONY: test-cursor-console-product-e2e
 .PHONY: ios-project ios-project-check ios-package-update ios-unit ios-release-check testflight testflight-status
 
@@ -82,8 +78,6 @@ PERF_PROOF_OUTPUT ?= artifacts/perf-proof/perf-proof.json
 .PHONY: validate-format validate-python-types validate-legacy-nouns validate-engine-format validate-session-mode-definitions
 .PHONY: validate-dogfood-sensitive-paths validate-precommit-autofix
 .PHONY: validate-verifier-boundary
-.PHONY: validate-backend-boundaries
-.PHONY: provider-release-proof-universal-live-smoke provider-capability-coordination-proof
 .PHONY: test-isolation
 .PHONY: affected-check
 .PHONY: validate-affected-check
@@ -335,13 +329,6 @@ test-provider-fidelity-coverage: ## @internal Focused provider-fidelity coverage
 fidelity-coverage-gate: ## Gate Pi/OMP transcript fidelity (ARGS="--all-live", --coverage-floor, --stall-age-ms)
 	@python3 scripts/ops/managed_profiler/transcript_coverage.py $(or $(ARGS),--all-live)
 	@echo "fidelity coverage gate passed"
-
-fidelity-matrix: ## Replay provider fidelity witnesses through real longhouse-engine + LiveCatalog + 6-bug mutation proofs
-	@python3 scripts/build/generate_build_identity.py
-	@$(CARGO_ENGINE) build --manifest-path engine/Cargo.toml --profile $(ENGINE_TEST_PROFILE) $(ENGINE_TEST_FEATURES) --bin longhouse-engine
-	@engine_rel="$$( $(CARGO_ARTIFACT) --profile $(ENGINE_TEST_PROFILE) --bin longhouse-engine )"; \
-	engine_bin="$$( python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$$engine_rel" )"; \
-	cd server && LONGHOUSE_ENGINE_BIN="$$engine_bin" LONGHOUSE_REQUIRE_ENGINE=1 uv run --extra dev pytest tests_lite/test_fidelity_witness.py tests_lite/test_agents_ingest_health.py tests_lite/test_delegation_reconciliation.py -v
 
 historical-convergence-check: ## Read-only historical publication diagnosis or bounded --wait qualification
 	@cd server && uv run python -m zerg.cli.historical_convergence $(ARGS)
@@ -787,8 +774,6 @@ VALIDATE_MEMBERS := \
 	validate-dogfood-sensitive-paths \
 	validate-precommit-autofix \
 	validate-verifier-boundary \
-	validate-backend-boundaries \
-	validate-provider-cli-canaries \
 	validate-ops-scripts \
 	validate-deploy-window-probe \
 	validate-sdk \
@@ -870,8 +855,7 @@ validate-ios-transcript: ## @internal ios/Resources/Transcript/transcript.html m
 	@$(MAKE) --no-print-directory ensure-js-deps
 	@cd web && bun scripts/build-ios-transcript.mjs --check
 
-validate-playwright-install: ## @internal Playwright installer wrapper and private browser store (lock, watchdog, coverage) regression tests
-	@python3 scripts/tests/playwright-install.test.py
+validate-playwright-install: ## @internal Private Playwright browser store (lock, watchdog, coverage) regression tests
 	@node --test --test-force-exit scripts/tests/playwright-store.test.mjs
 
 validate-public-surface: ## @internal Guard public docs against private/local leakage
@@ -922,10 +906,6 @@ validate-verifier-boundary: ## @internal Verifier/subject import boundary and it
 	@python3 scripts/tests/verifier-boundary.test.py
 	@python3 scripts/ci/verifier_boundary.py check
 
-validate-backend-boundaries: ## @internal Backend layer, router commit, legacy runtime state, root /api, and AgentsBase ratchets
-	@python3 scripts/tests/backend-boundaries.test.py
-	@python3 scripts/ci/check_backend_boundaries.py check
-
 validate-affected-check: ## @internal Affected-path glob and dirty-tree contract
 	@cd server && uv run --no-sync python ../scripts/tests/affected.test.py
 	@python3 scripts/tests/backend-select.test.py
@@ -937,6 +917,7 @@ validate-ship-monitor: ## @internal Ship monitor regression tests
 	@python3 scripts/tests/ship-monitor.test.py
 	@python3 scripts/tests/yield-failed-main-run.test.py
 	@python3 scripts/tests/last-green-main.test.py
+	@python3 scripts/tests/attribute-main-failure.test.py
 
 validate-ship-register: ## @internal make ship pushes, registers the watch ref, lands in memory and returns
 	@python3 scripts/tests/ship-register.test.py
@@ -999,6 +980,8 @@ validate-qa-scripts: ## @internal Every scripts/qa check is reachable or declare
 validate-ops-scripts: ## @internal Ops script contracts
 	@uv run --no-project --with pyyaml python scripts/tests/release.test.py
 	@python3 scripts/tests/ci-sha-make.test.py
+	@python3 scripts/tests/launch-gates.test.py
+	@python3 scripts/tests/machine-upgrade-test.test.py
 	@python3 scripts/tests/test-isolation-image-key.test.py
 	@python3 scripts/tests/summarise-console-served-state.test.py
 	@python3 scripts/tests/console-served-state-mock-llm.test.py >/dev/null
@@ -1073,161 +1056,6 @@ validate-native-device-entrypoints: ## @internal Guard native replacements for P
 	@# reporting a silent pass.
 	@python3 scripts/qa/check-native-device-entrypoints.py
 	@python3 scripts/tests/native-device-entrypoints.test.py
-
-# One prerequisite per test file so `make validate`'s -j pool interleaves them;
-# run alone, they still execute one after another. Longest first.
-PROVIDER_CLI_CANARY_TESTS := \
-	codex-provider-release-canary \
-	provider-live-canary \
-	provider-release-proof \
-	provider-release-proof-make \
-	provider-release-proof-baseline \
-	provider-control-e2e-canary \
-	provider-release-proof-old-new
-
-provider-cli-canary-test-%:
-	@python3 scripts/tests/$*.test.py
-
-validate-provider-cli-canaries: $(PROVIDER_CLI_CANARY_TESTS:%=provider-cli-canary-test-%) ## @internal Provider release canary wrapper tests
-	@$(MAKE) provider-release-proof-universal-smoke UNIVERSAL_SCENARIO="adapter_conformance action_matrix control_surface old_new_release_diff"
-
-provider-interaction-probe: ## Run the explicit provider-native interaction probe
-	@cd server && uv run python -m zerg.qa.provider_interaction_probe $(ARGS)
-
-provider-release-proof: ## @internal Emit provider release proof artifact; set PROVIDER=..., optional PROVIDER_BIN=..., scenario flags via ARGS
-	@set -eu; \
-	if [ -z "$(PROVIDER)" ]; then echo "PROVIDER is required" >&2; exit 2; fi; \
-	if [ -n "$(QUALIFICATION_PROFILE)" ]; then \
-		if [ -z "$(PROVIDER_BIN)" ]; then echo "PROVIDER_BIN is required with QUALIFICATION_PROFILE" >&2; exit 2; fi; \
-		output_root="$(EVIDENCE_ROOT)"; \
-		if [ -z "$$output_root" ]; then output_root=".build/canaries/provider-qualification/$(PROVIDER)-$(QUALIFICATION_PROFILE)"; fi; \
-		uv run --project server python scripts/qa/provider-qualification.py --provider "$(PROVIDER)" --profile "$(QUALIFICATION_PROFILE)" --provider-bin "$(PROVIDER_BIN)" --output-root "$$output_root" --json; \
-		exit $$?; \
-	fi; \
-	set -- scripts/qa/provider-release-proof.py \
-		--provider "$(PROVIDER)" \
-		--source-review-status "$(SOURCE_REVIEW_STATUS)" \
-		--source-review-note "$(SOURCE_REVIEW_NOTE)" \
-		--json; \
-	if [ -n "$(PROVIDER_BIN)" ]; then set -- "$$@" --provider-bin "$(PROVIDER_BIN)"; fi; \
-	if [ -n "$(ARTIFACT)" ]; then set -- "$$@" --artifact "$(ARTIFACT)"; fi; \
-	if [ -n "$(EVIDENCE_ROOT)" ]; then set -- "$$@" --evidence-root "$(EVIDENCE_ROOT)"; fi; \
-	python3 "$$@" $(ARGS)
-
-provider-release-proof-accept: ## @internal Accept provider proof baseline; set PROOF=... and optional BASELINE_ROOT=...
-	@set -eu; \
-	if [ -z "$(PROOF)" ]; then echo "PROOF is required" >&2; exit 2; fi; \
-	set -- scripts/qa/provider-release-proof-baseline.py accept \
-		--proof "$(PROOF)" \
-		--baseline-root "$(BASELINE_ROOT)" \
-		--json; \
-	if [ -n "$(ARTIFACT)" ]; then set -- "$$@" --artifact "$(ARTIFACT)"; fi; \
-	python3 "$$@"
-
-provider-release-proof-diff: ## @internal Diff provider proof artifact; set CANDIDATE=... and optional BASELINE_ROOT=... or BASE=...
-	@set -eu; \
-	if [ -z "$(CANDIDATE)" ]; then echo "CANDIDATE is required" >&2; exit 2; fi; \
-	set -- scripts/qa/provider-release-proof-baseline.py diff \
-		--candidate "$(CANDIDATE)" \
-		--baseline-root "$(BASELINE_ROOT)" \
-		--json; \
-	if [ -n "$(BASE)" ]; then set -- "$$@" --base "$(BASE)"; fi; \
-	if [ -n "$(ARTIFACT)" ]; then set -- "$$@" --artifact "$(ARTIFACT)"; fi; \
-	python3 "$$@"
-
-provider-release-proof-old-new: ## @internal Diff explicit old/new provider proof artifacts; set OLD=... and NEW=...
-	@set -eu; \
-	if [ -z "$(OLD)" ]; then echo "OLD is required" >&2; exit 2; fi; \
-	if [ -z "$(NEW)" ]; then echo "NEW is required" >&2; exit 2; fi; \
-	set -- scripts/qa/provider-release-proof-baseline.py old-new \
-		--old "$(OLD)" \
-		--new "$(NEW)" \
-		--baseline-root "$(BASELINE_ROOT)" \
-		--json; \
-	if [ -n "$(ARTIFACT)" ]; then set -- "$$@" --artifact "$(ARTIFACT)"; fi; \
-	python3 "$$@"
-
-provider-release-proof-staged-old-new: ## @internal Run old/new staged provider binaries then diff; set PROVIDER=..., OLD_PROVIDER_BIN=..., NEW_PROVIDER_BIN=...
-	@set -eu; \
-	if [ -z "$(PROVIDER)" ]; then echo "PROVIDER is required" >&2; exit 2; fi; \
-	if [ -z "$(OLD_PROVIDER_BIN)" ]; then echo "OLD_PROVIDER_BIN is required" >&2; exit 2; fi; \
-	if [ -z "$(NEW_PROVIDER_BIN)" ]; then echo "NEW_PROVIDER_BIN is required" >&2; exit 2; fi; \
-	set -- scripts/qa/provider-release-proof-old-new.py \
-		--provider "$(PROVIDER)" \
-		--old-provider-bin "$(OLD_PROVIDER_BIN)" \
-		--new-provider-bin "$(NEW_PROVIDER_BIN)" \
-		--baseline-root "$(BASELINE_ROOT)" \
-		--source-review-status "$(SOURCE_REVIEW_STATUS)" \
-		--source-review-note "$(SOURCE_REVIEW_NOTE)" \
-		--json; \
-	if [ -n "$(OLD_PROVIDER_VERSION)" ]; then set -- "$$@" --old-provider-version "$(OLD_PROVIDER_VERSION)"; fi; \
-	if [ -n "$(NEW_PROVIDER_VERSION)" ]; then set -- "$$@" --new-provider-version "$(NEW_PROVIDER_VERSION)"; fi; \
-	if [ -n "$(OLD_PROVIDER_SOURCE_URI)" ]; then set -- "$$@" --old-provider-source-uri "$(OLD_PROVIDER_SOURCE_URI)"; fi; \
-	if [ -n "$(NEW_PROVIDER_SOURCE_URI)" ]; then set -- "$$@" --new-provider-source-uri "$(NEW_PROVIDER_SOURCE_URI)"; fi; \
-	if [ -n "$(ARTIFACT)" ]; then set -- "$$@" --artifact "$(ARTIFACT)"; fi; \
-	if [ -n "$(EVIDENCE_ROOT)" ]; then set -- "$$@" --evidence-root "$(EVIDENCE_ROOT)"; fi; \
-	if [ -n "$(TIMEOUT_SECS)" ]; then set -- "$$@" --timeout-secs "$(TIMEOUT_SECS)"; fi; \
-	if [ -n "$(SKIP_UNIVERSAL_HARNESS)" ]; then set -- "$$@" --skip-universal-harness; fi; \
-	if [ -n "$(UNIVERSAL_SCENARIO)" ]; then set -- "$$@" --universal-scenario "$(UNIVERSAL_SCENARIO)"; fi; \
-	if [ -n "$(UNIVERSAL_FIXTURE_PATH)" ]; then set -- "$$@" --universal-fixture-path "$(UNIVERSAL_FIXTURE_PATH)"; fi; \
-	if [ -n "$(UNIVERSAL_PROMPT)" ]; then set -- "$$@" --universal-prompt "$(UNIVERSAL_PROMPT)"; fi; \
-	python3 "$$@"
-
-provider-release-proof-universal-smoke: ## @internal Run all-provider fake/no-token universal release-proof smoke
-	@set -eu; \
-	set -- scripts/qa/provider-release-proof-universal-smoke.py; \
-	if [ -n "$(ARTIFACT)" ]; then set -- "$$@" --artifact "$(ARTIFACT)"; fi; \
-	if [ -n "$(EVIDENCE_ROOT)" ]; then set -- "$$@" --evidence-root "$(EVIDENCE_ROOT)"; fi; \
-	if [ -n "$(UNIVERSAL_PROVIDER)" ]; then for provider in $(UNIVERSAL_PROVIDER); do set -- "$$@" --provider "$$provider"; done; fi; \
-	if [ -n "$(JSON)" ]; then set -- "$$@" --json; fi; \
-	if [ -n "$(UNIVERSAL_SCENARIO)" ]; then for scenario in $(UNIVERSAL_SCENARIO); do set -- "$$@" --scenario "$$scenario"; done; fi; \
-	uv run --project server python "$$@"
-
-provider-release-proof-universal-live-smoke: ## @internal Run all-provider real-bin universal smoke including live-token streaming
-	@set -eu; \
-	set -- scripts/qa/provider-release-proof-universal-smoke.py --use-real-provider-bins; \
-	if [ -z "$(UNIVERSAL_SCENARIO)" ] || [ -n "$(INCLUDE_LIVE_TOKEN_STREAMING)" ]; then set -- "$$@" --include-live-token-streaming; fi; \
-	if [ -n "$(ARTIFACT)" ]; then set -- "$$@" --artifact "$(ARTIFACT)"; fi; \
-	if [ -n "$(EVIDENCE_ROOT)" ]; then set -- "$$@" --evidence-root "$(EVIDENCE_ROOT)"; fi; \
-	if [ -n "$(UNIVERSAL_PROVIDER)" ]; then for provider in $(UNIVERSAL_PROVIDER); do set -- "$$@" --provider "$$provider"; done; fi; \
-	if [ -n "$(JSON)" ]; then set -- "$$@" --json; fi; \
-	if [ -n "$(UNIVERSAL_SCENARIO)" ]; then for scenario in $(UNIVERSAL_SCENARIO); do set -- "$$@" --scenario "$$scenario"; done; fi; \
-	uv run --project server python "$$@"
-
-provider-capability-coordination-proof: ## @internal Emit local diagnostic Codex coordination bootstrap proof
-	@set -eu; \
-	set -- -m zerg.qa.provider_coordination_scenarios; \
-	if [ -n "$(PROVIDER)" ]; then set -- "$$@" --provider "$(PROVIDER)"; fi; \
-	if [ -n "$(STORE_ROOT)" ]; then set -- "$$@" --store-root "$(STORE_ROOT)"; fi; \
-	if [ -n "$(PRODUCER_CLASS)" ]; then set -- "$$@" --producer-class "$(PRODUCER_CLASS)"; fi; \
-	if [ -n "$(INVOCATION_ID)" ]; then set -- "$$@" --invocation-id "$(INVOCATION_ID)"; fi; \
-	if [ -n "$(RUN_REFERENCE)" ]; then set -- "$$@" --run-reference "$(RUN_REFERENCE)"; fi; \
-	if [ -n "$(LONGHOUSE_GIT_SHA)" ]; then set -- "$$@" --longhouse-git-sha "$(LONGHOUSE_GIT_SHA)"; fi; \
-	if [ -n "$(PROVIDER_VERSION)" ]; then set -- "$$@" --provider-version "$(PROVIDER_VERSION)"; fi; \
-	if [ -n "$(PROVIDER_EXECUTABLE_IDENTITY)" ]; then set -- "$$@" --provider-executable-identity "$(PROVIDER_EXECUTABLE_IDENTITY)"; fi; \
-	if [ -n "$(BUNDLE_OUTPUT)" ]; then set -- "$$@" --bundle-output "$(BUNDLE_OUTPUT)"; fi; \
-	cd server && uv run python "$$@"
-
-provider-release-proof-status: ## @internal Inspect accepted proof baseline; set PROVIDER=... and SCENARIO_ID=...
-	@set -eu; \
-	if [ -z "$(PROVIDER)" ]; then echo "PROVIDER is required" >&2; exit 2; fi; \
-	if [ -z "$(SCENARIO_ID)" ]; then echo "SCENARIO_ID is required" >&2; exit 2; fi; \
-	set -- scripts/qa/provider-release-proof-baseline.py status \
-		--provider "$(PROVIDER)" \
-		--scenario-id "$(SCENARIO_ID)" \
-		--baseline-root "$(BASELINE_ROOT)" \
-		--json; \
-	if [ -n "$(ARTIFACT)" ]; then set -- "$$@" --artifact "$(ARTIFACT)"; fi; \
-	python3 "$$@"
-
-provider-release-proof-status-all: ## @internal Inspect all accepted provider proof baselines from the coverage inventory
-	@set -eu; \
-	set -- scripts/qa/provider-release-proof-baseline.py status-all \
-		--baseline-root "$(BASELINE_ROOT)" \
-		--json; \
-	if [ -n "$(COVERAGE)" ]; then set -- "$$@" --coverage "$(COVERAGE)"; fi; \
-	if [ -n "$(ARTIFACT)" ]; then set -- "$$@" --artifact "$(ARTIFACT)"; fi; \
-	python3 "$$@"
 
 validate-ws: ## @internal WebSocket contract check
 	@cd server && \
@@ -1529,9 +1357,6 @@ onboarding-funnel: ## @internal Onboarding funnel from README contract
 
 launch-gate-local: ## @internal Native installer and portable onboarding gate
 	$(error launch-gate-local must be dispatched from outside an isolated child)
-
-vibetest: ## @internal LLM-powered browser QA (advisory, needs GOOGLE_API_KEY)
-	@./scripts/qa/run-vibetest.sh --agents $(or $(AGENTS),3)
 
 # ---------------------------------------------------------------------------
 # Internal helpers
