@@ -195,11 +195,19 @@ def _depth_at(scope: _Scope, position: int) -> int:
     return scope.code[:position].count("{") - scope.code[:position].count("}")
 
 
+def _check_launch_folder(source: str) -> bool:
+    """An explicit choice is kept only for a rooted or home-relative folder."""
+
+    scope = _scope(source, "func isLaunchFolder(")
+    expected = 'path.hasPrefix("/") || path == "~" || path.hasPrefix("~/")'
+    return " ".join(scope.lexical.split()) == expected
+
+
 def _check_selection_policy(source: str) -> dict[str, bool]:
     scope = _scope(source, "func resolveFreshWorkspaceSelection(")
     explicit_guard = _one(
         scope,
-        r'if\s+source\s*==\s*\.explicitUserChoice\s*,\s*normalized\.starts\(with:\s*"/"\)\s*\{',
+        r"if\s+source\s*==\s*\.explicitUserChoice\s*,\s*isLaunchFolder\(normalized\)\s*\{",
         "explicit-choice guard",
     )
     explicit_return = _one(
@@ -215,6 +223,7 @@ def _check_selection_policy(source: str) -> dict[str, bool]:
     ordered = explicit_guard.start() < explicit_return.start() < implicit_return.start()
     return {
         "explicit_absolute_choice_preserved": ordered
+        and _check_launch_folder(source)
         and _depth_at(scope, explicit_guard.start()) == 0
         and _depth_at(scope, explicit_return.start()) == 1,
         "implicit_policy_uses_fresh_first_or_empty": ordered and _depth_at(scope, implicit_return.start()) == 0,

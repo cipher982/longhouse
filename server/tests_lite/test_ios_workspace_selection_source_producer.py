@@ -96,6 +96,17 @@ def test_source_oracle_rejects_picker_that_does_not_mark_explicit_choice() -> No
     assert observation["picker_marks_explicit_choice"] is False
 
 
+def test_source_oracle_rejects_a_launch_folder_rule_that_keeps_any_text() -> None:
+    source = _production_source()
+    rule = 'path.hasPrefix("/") || path == "~" || path.hasPrefix("~/")'
+    assert source.count(rule) == 1
+
+    observation = evaluate_launch_workspace_selection_source(source.replace(rule, "!path.isEmpty"))
+
+    assert observation["passed"] is False
+    assert observation["explicit_absolute_choice_preserved"] is False
+
+
 def test_product_producer_retains_source_bound_evidence(tmp_path: Path) -> None:
     result = run(tmp_path / "evidence", repo_root=ROOT)
 
