@@ -678,7 +678,7 @@ test("scheduled isolated synthetic canary cohort journey", async ({
           );
           await runAndWaitForSuccessfulResponse(
             page!,
-            "session_projection",
+            "session_transcript",
             25_000,
             () => list.evaluate((element) => element.scrollTo({ top: 0 })),
           );
