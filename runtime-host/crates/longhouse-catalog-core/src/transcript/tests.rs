@@ -1405,3 +1405,101 @@ fn sealed_wait_retains_count_and_resolves_a_later_task_only_notice() {
     facts.retain(|fact| fact["source_position"] != 167 && fact["source_position"] != 174);
     assert_eq!(details(&facts).1, ["Completed · task-168"]);
 }
+
+/// A read of what follows a row (`anchor=start` with a cursor) carries only the
+/// spliced rows after that row. On 2026-12-24 every such read opened with all
+/// the session's earlier connection errors, which pulled in the sleeps around
+/// them, so the phone showed a laptop that had been awake for two hours as
+/// "asleep" just above its newest reply, again after each new reply.
+#[test]
+fn a_read_after_a_cursor_carries_only_the_errors_and_sleeps_after_it() {
+    let sid = Uuid::new_v4();
+    let at = |text: &str| {
+        chrono::DateTime::parse_from_rfc3339(text)
+            .unwrap()
+            .with_timezone(&chrono::Utc)
+    };
+    let after = render_detail_cursor_token(&RenderDetailCursor {
+        session_id: sid,
+        render_generation: Uuid::new_v4(),
+        order_time_us: at("2026-12-25T00:30:11Z").timestamp_micros(),
+        machine_id: "cinder".to_string(),
+        provider: "claude".to_string(),
+        opaque_source_id: "/tmp/session.jsonl".to_string(),
+        source_epoch: Uuid::new_v4(),
+        source_position: 500,
+        event_subordinal: 0,
+        event_tag: None,
+    })
+    .unwrap();
+    let error = |position: i64, at: &str| {
+        json!({
+            "kind": "step.api_error",
+            "source_position": position,
+            "at": at,
+            "payload": {"error": "Connection error.", "terminal": false}
+        })
+    };
+    let facts = vec![
+        error(100, "2026-12-24T22:11:15Z"),
+        error(600, "2026-12-25T00:30:20Z"),
+    ];
+    let sleeps = vec![
+        (at("2026-12-24T22:07:55Z"), at("2026-12-24T22:11:18Z")),
+        (at("2026-12-25T00:32:00Z"), at("2026-12-25T00:36:00Z")),
+    ];
+    let read = |events: Vec<Value>| -> Vec<String> {
+        let page = RenderPageResult {
+            session_id: sid.to_string(),
+            generation_id: Uuid::new_v4().to_string(),
+            branch_mode: "head".to_string(),
+            events,
+            total: 40,
+            has_more: false,
+            next_cursor: None,
+            abandoned_events: 0,
+        };
+        let (items, _) = project_page_items(
+            sid,
+            Some("claude"),
+            false,
+            false,
+            Some(&page),
+            "start",
+            Some(&after),
+            &facts,
+            &[],
+            &sleeps,
+            Some("cinder"),
+            &HashMap::new(),
+        );
+        items
+            .iter()
+            .map(|i| i["event"]["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let reply = json!({
+        "event_id": "e-reply",
+        "served_id": "e-reply",
+        "cursor": "c1",
+        "timestamp": "2026-12-25T00:30:48Z",
+        "role": "assistant",
+        "content_text": "A new production customer was serving in 29 seconds.",
+        "raw_locator": {"source_position": 700, "event_subordinal": 0}
+    });
+    // The client drops what it held after the cursor's row, so the error
+    // between that row and the first new one must still be here.
+    assert_eq!(
+        read(vec![reply]),
+        [
+            "api_error:600",
+            "e-reply",
+            "sleep:2026-12-25T00:32:00+00:00"
+        ]
+    );
+    // The same holds when no transcript row is new.
+    assert_eq!(
+        read(vec![]),
+        ["api_error:600", "sleep:2026-12-25T00:32:00+00:00"]
+    );
+}

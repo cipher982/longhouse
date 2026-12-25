@@ -15,7 +15,10 @@ use crate::turn_index::{
 };
 
 use super::content::{redact_secrets, split_engine_suffixes, strip_noise};
-use super::cursor::{render_detail_cursor_token, render_event_tag, RenderDetailCursor};
+use super::cursor::{
+    decode_render_detail_cursor_token, render_detail_cursor_token, render_event_tag,
+    RenderDetailCursor,
+};
 use super::executed::{codex_script_evidence, ScriptRow};
 use super::tools::{
     is_description_intent_tool, is_final_answer_tool, project_recorded_tool_presentation,
@@ -2059,8 +2062,16 @@ pub fn project_page_items(
     // events still surface, deduplicate hook/runtime failures semantically
     // against transcript facts within ±30s, and place multi-block errored
     // assistant notices after their own tool results.
-    let page_is_first =
-        anchor == "start" || (anchor == "tail" && page.is_some_and(|p| !p.has_more));
+    let page_is_first = (anchor == "start" && cursor.is_none())
+        || (anchor == "tail" && page.is_some_and(|p| !p.has_more));
+    // A read of what follows a row. The client replaces everything it holds
+    // after that row with this page, so spliced rows start right after the
+    // row, not at the page's first event and never before it.
+    let reads_after = (anchor == "start")
+        .then_some(cursor)
+        .flatten()
+        .and_then(|token| decode_render_detail_cursor_token(token).ok())
+        .and_then(|c| DateTime::<Utc>::from_timestamp_micros(c.order_time_us));
     let min_ts = projected_with_ts.iter().map(|e| e.0).min();
     let max_ts = projected_with_ts.iter().map(|e| e.0).max();
 
@@ -2118,6 +2129,8 @@ pub fn project_page_items(
             }
         }
         let in_window = match (min_ts, max_ts) {
+            _ if reads_after.is_some_and(|after| fact_at <= after) => false,
+            (_, hi) if reads_after.is_some() => page_is_tail || hi.is_some_and(|hi| fact_at <= hi),
             (None, None) => page_is_tail || page_is_first,
             (Some(lo), Some(hi)) => {
                 if page_is_first && page_is_tail {
@@ -2255,9 +2268,8 @@ pub fn project_page_items(
     }
 
     // Splice machine sleep rows covering this page's window
-    if !projected_with_ts.is_empty() && !machine_sleeps.is_empty() {
-        let first_ts = projected_with_ts.iter().map(|e| e.0).min().unwrap();
-        let last_ts = projected_with_ts.iter().map(|e| e.0).max().unwrap();
+    let spliced_times = || projected_with_ts.iter().map(|e| e.0).chain(reads_after);
+    if let (Some(first_ts), Some(last_ts)) = (spliced_times().min(), spliced_times().max()) {
         // A sleep row is shown only for a sleep of a minute or more (shorter
         // ones are dark wakes) that came within 15 minutes of the session's own
         // activity. It is placed once across pages: on the page the sleep began
@@ -2269,7 +2281,9 @@ pub fn project_page_items(
         let name = machine_name.unwrap_or("The machine");
 
         for (slept_at, woke_at) in machine_sleeps {
-            if *woke_at - *slept_at < min_sleep {
+            if *woke_at - *slept_at < min_sleep
+                || reads_after.is_some_and(|after| *slept_at <= after)
+            {
                 continue;
             }
             let in_window = (*slept_at >= first_ts && *slept_at <= last_ts)
@@ -2280,7 +2294,9 @@ pub fn project_page_items(
             }
             let has_recent = projected_with_ts
                 .iter()
-                .any(|(ts, _, _)| *ts >= *slept_at - recent_work && *ts <= *woke_at);
+                .map(|(ts, _, _)| *ts)
+                .chain(reads_after)
+                .any(|ts| ts >= *slept_at - recent_work && ts <= *woke_at);
             if !has_recent {
                 continue;
             }
