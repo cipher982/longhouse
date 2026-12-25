@@ -153,10 +153,15 @@ describe("transcript sync", () => {
     const follower = followTranscript(client, "s");
     follower.changed();
     await vi.advanceTimersByTimeAsync(1_000);
-    // The turn's last reply is reported, but the read still lands behind it. Nothing else will change.
+    // The turn's last reply is reported, but reads fail for a while and then
+    // still land behind it. Nothing else will change.
     const seen = vi.fn();
+    const answer = fetchSessionTranscript.getMockImplementation()!;
+    fetchSessionTranscript.mockRejectedValue(new Error("503"));
     follower.changed({ revision: 11, shown: seen });
-    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(90_000);
+    fetchSessionTranscript.mockImplementation(answer);
+    await vi.advanceTimersByTimeAsync(15_100);
     expect(seen).not.toHaveBeenCalled();
     server.append();
     revision = 11;

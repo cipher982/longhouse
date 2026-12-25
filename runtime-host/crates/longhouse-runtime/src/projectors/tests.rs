@@ -3193,11 +3193,17 @@ async fn a_session_of_many_small_objects_is_read_to_both_ends() {
     // chat they had, no more than the most they asked for, and what they
     // asked for beyond it.
     let have = "other---".repeat(100);
-    for (ask, rows) in [(json!({}), 100), (json!({"limit": 60}), 60), (json!({"extend": 20}), 120)] {
+    for (ask, rows) in [(json!({}), 100), (json!({"limit": 60}), 60), (json!({"limit": 20}), 20), (json!({"extend": 20}), 120)] {
         let mut body = json!({"start": rebuilt, "have": have});
         body.as_object_mut().unwrap().extend(ask.as_object().unwrap().clone());
         assert_eq!(texts(&transcript(body).await), expected(ROWS - rows), "{ask}");
     }
+    // Also where the place still leaves some of it: 90 rows from here on.
+    let mut near = crate::transcript_render::decode_render_detail_cursor_token(all["rows"][ROWS - 90]["item"]["event"]["cursor"].as_str().unwrap()).unwrap();
+    near.render_generation = Uuid::new_v4();
+    let near = crate::transcript_render::render_detail_cursor_token(&near).unwrap();
+    let extended = transcript(json!({"start": near, "have": have, "extend": 20})).await;
+    assert_eq!(texts(&extended), expected(ROWS - 120));
     for cursor in [last, &rebuilt] {
         let uri = format!("/api/timeline/sessions/{id}/event-bodies?cursor={cursor}");
         let bodies = send(Request::get(uri).body(Body::empty()).unwrap()).await;

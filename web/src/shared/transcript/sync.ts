@@ -208,6 +208,7 @@ export function followTranscript(
   branchMode: BranchMode = "head",
 ): TranscriptFollower {
   let failures = 0;
+  let behind = 0;
   let retry: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
   let reported = Number.NEGATIVE_INFINITY;
@@ -216,20 +217,19 @@ export function followTranscript(
     if (retry !== null) clearTimeout(retry);
     retry = null;
     const covered = waitingToShow;
-    const again = () => {
-      if (stopped || retry !== null) return;
-      retry = setTimeout(sync, Math.min(RETRY_BASE_MS * 2 ** failures, RETRY_MAX_MS));
-      failures += 1;
+    const again = (tries: number) => {
+      if (!stopped && retry === null) retry = setTimeout(sync, Math.min(RETRY_BASE_MS * 2 ** tries, RETRY_MAX_MS));
     };
     syncTranscript(queryClient, sessionId, branchMode).then((window) => {
       if (stopped) return;
-      if (window.revision < reported && failures < BEHIND_TRIES) return again();
       failures = 0;
+      if (window.revision < reported && behind < BEHIND_TRIES) return again(behind++);
+      behind = 0;
       reported = window.revision;
       const due = covered.filter((shown) => waitingToShow.includes(shown));
       waitingToShow = waitingToShow.filter((shown) => !due.includes(shown));
       for (const shown of due) shown();
-    }, again);
+    }, () => again(failures++));
   };
   return {
     changed: ({ revision, shown } = {}) => {

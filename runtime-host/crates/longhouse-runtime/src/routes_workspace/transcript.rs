@@ -60,7 +60,8 @@ pub struct TranscriptRequest {
     /// The `start` of the window held, from the last answer.
     pub start: Option<String>,
     /// The most rows to answer with, newest kept. A window whose start is
-    /// older opens later instead. With neither `start` nor `limit`, an opening.
+    /// older opens later instead. It bounds a window the reader only follows:
+    /// `extend` and `reach` open past it. With neither `start` nor `limit`, an opening.
     pub limit: Option<usize>,
     /// Open the window this many rows farther back.
     #[serde(default)]
@@ -179,11 +180,12 @@ async fn session_transcript(
     let rebuilt = start.as_ref().is_some_and(|cursor| {
         loaded.generation_id.as_deref() != Some(cursor.render_generation.to_string().as_str())
     });
-    let kept = held.min(window.at_most.unwrap_or(usize::MAX));
-    let short = loaded.page.window.len() < kept;
+    let most = window.at_most.unwrap_or(usize::MAX);
+    let wanted = held.min(most) + window.rows;
+    let short = loaded.page.window.len() < wanted;
     if start.is_some() && loaded.page.has_more && (loaded.page.window.is_empty() || (rebuilt && short)) {
         (window.from, window.at_most) = (None, None);
-        window.rows = (kept + window.rows).max(OPENING_FLOOR);
+        window.rows = wanted.max(OPENING_FLOOR.min(most));
         loaded = read_transcript_window(&state, id, owner_id, &window, &branch_mode, &anchor_requests)
             .await?;
     }

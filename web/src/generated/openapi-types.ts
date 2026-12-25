@@ -9577,7 +9577,7 @@ export interface components {
             have: string;
             /**
              * Limit
-             * @description The most rows to answer with, newest kept: a window whose start is older opens later. With neither start nor limit, the server sizes an opening window
+             * @description The most rows to answer with, newest kept: a window whose start is older opens later. Extend and reach open past it. With neither start nor limit, the server sizes an opening window
              */
             limit?: number | null;
             /**
