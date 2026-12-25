@@ -706,6 +706,20 @@ describe("useSessionWorkspace", () => {
       expect(syncMocks.follower.changed).not.toHaveBeenCalled();
     });
 
+    // The server folds live text into the frame of whatever changed with it.
+    it.each([
+      ["a reply", "ingest", {}, {}],
+      ["thinking", "ingest", { kind: "thinking" }, {}],
+      ["a reply after a missed change", "transcript_preview", {}, { transcript_revision: 1_000_000 }],
+    ])("asks when the frame of a saved change also carries %s", (_name, kind, preview, over) => {
+      const { handlers } = open();
+      act(() => handlers.onWorkspaceChanged(frame(kind, {
+        transcript_preview: { event_id: 1, text: "hi", event_origin: "live_provisional", timestamp: "2026-03-14T12:01:21.000Z", is_provisional: true, is_stale: false, ...preview },
+        ...over,
+      })));
+      expect(syncMocks.follower.changed).toHaveBeenCalledTimes(1);
+    });
+
     it("asks when the polled header is ahead of the rows, as while the stream is down", () => {
       const { rerender } = open();
       const read = agentSessionMocks.useAgentSessionWorkspace.mock.results.at(-1)?.value;

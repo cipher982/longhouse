@@ -319,11 +319,15 @@ extension SessionViewModel {
                     "seq=\(change.pubsub_seq ?? 0) provisional=\(transcriptPreview.isProvisional)"
                 )
             }
-            // Live text moves no saved row. Its end may mean one landed, and the
-            // text stays until that answer so the reply does not blink.
+            // Live text moves no saved row, unless its frame also reports one.
+            // Its end may mean one landed, and the text stays until that answer
+            // so the reply does not blink.
             if change.change_kind == "transcript_preview" {
-                if change.transcript_preview != nil { return }
-                askLane.previewWithdrawn = true
+                if change.transcript_preview == nil {
+                    askLane.previewWithdrawn = true
+                } else if (change.transcript_revision ?? 0) <= window.transcriptRevision {
+                    return
+                }
             }
             // The first frame of a stream names no change, and attaching asked.
             if change.change_kind == nil, (change.pubsub_seq ?? 0) == 0 { return }

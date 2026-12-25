@@ -45,7 +45,8 @@ struct TranscriptAskLane {
     var reportedRevision = 0
     var behind = 0
     var retry: Task<Void, Never>?
-    /// The stream said the live text is gone: the next answer without one clears it.
+    /// The stream said the live text is gone: the answer to an ask that started
+    /// after that clears it, unless it carries newer text.
     var previewWithdrawn = false
     var nextToken = 0
 
@@ -208,6 +209,7 @@ extension SessionViewModel {
             let replacements = windowReplacements
             let startedAt = ContinuousClock.now
             askLane.lastStart = startedAt
+            let withdrawn = askLane.previewWithdrawn
             openWaterfall?.mark("request_start", "held=\(submitted.rows.count) extend=\(extend)")
             let ask = startRefused ? submitted.askWithoutStart(extend: extend) : submitted.ask(extend: extend)
             let answer: TranscriptAnswer
@@ -233,7 +235,7 @@ extension SessionViewModel {
                 "request_finished",
                 "elapsed_ms=\(Int(startedAt.duration(to: .now) / .milliseconds(1))) rows=\(next.rows.count) total=\(next.total)"
             )
-            show(next, session: answer.session)
+            show(next, session: answer.session, afterWithdrawal: withdrawn)
             return
         }
     }
@@ -258,9 +260,9 @@ extension SessionViewModel {
     }
 
     /// Makes an answered window the one on screen.
-    private func show(_ next: TranscriptWindow, session: SessionDetail?) {
+    private func show(_ next: TranscriptWindow, session: SessionDetail?, afterWithdrawal: Bool) {
         if let session { acceptAnswerDetail(session) }
-        if askLane.previewWithdrawn {
+        if afterWithdrawal, askLane.previewWithdrawn {
             askLane.previewWithdrawn = false
             if session?.transcriptPreview == nil { detail = detail?.replacingTranscriptPreview(nil) }
         }

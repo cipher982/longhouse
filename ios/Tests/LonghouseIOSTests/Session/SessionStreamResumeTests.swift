@@ -404,6 +404,75 @@ struct SessionStreamResumeTests {
         model.stop()
     }
 
+    /// An answer read before the withdrawal still carries the text. It must not
+    /// use the withdrawal up: the next answer is the one that knows.
+    @Test
+    func aWithdrawalOutlivesAnAnswerReadBeforeIt() async throws {
+        let saved = try TestWorkspaceFactory.make(eventId: 10, content: "Before")
+        let api = FakeStreamResumeClient(workspaces: [saved])
+        let recorder = StreamFactoryRecorder()
+        let appState = AppState()
+        appState.serverURL = serverURL
+        let model = SessionViewModel(
+            apiFactory: { _ in api },
+            streamFactory: { _, _, sinceSeq in
+                recorder.make(sinceSeq: sinceSeq)
+            },
+            enableRealtime: true,
+            snapshotStore: Self.isolatedSnapshotStore()
+        )
+
+        await model.start(sessionId: "session-1", appState: appState)
+        await waitForStartCount(recorder, atLeast: 1)
+        recorder.emitConnected()
+        await waitForTailRequests(api, atLeast: 2)
+        await waitForTailHandleRelease(model)
+        recorder.emitPreview(text: "Half a reply", pubsubSeq: 780)
+        for _ in 0..<200 where model.items.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        let withText = saved.replacingSession(saved.session.replacingTranscriptPreview(model.detail?.transcriptPreview))
+        await api.serve([withText, saved])
+        await api.holdTailResponses()
+        let asked = await api.tailRequestCount()
+        recorder.emitChanged(latestEventId: 10, pubsubSeq: 781, changeKind: "runtime")
+        await waitForTailRequests(api, atLeast: asked + 1)
+        recorder.emitChanged(latestEventId: 0, pubsubSeq: 782, changeKind: "transcript_preview")
+        await waitForPubsubSeq(model, 782)
+        await api.releaseTailResponses()
+        await waitForItemIds(model, ["event:10"])
+        #expect(model.items.map(\.id) == ["event:10"])
+        model.stop()
+    }
+
+    /// The server folds live text into the frame of whatever it noticed late.
+    @Test
+    func livePreviewThatReportsANewerRevisionAsks() async throws {
+        let before = try TestWorkspaceFactory.make(eventId: 10, content: "Before")
+        let after = try TestWorkspaceFactory.make(eventId: 11, content: "Saved meanwhile")
+        let api = FakeStreamResumeClient(workspaces: [before])
+        let recorder = StreamFactoryRecorder()
+        let appState = AppState()
+        appState.serverURL = serverURL
+        let model = SessionViewModel(
+            apiFactory: { _ in api },
+            streamFactory: { _, _, sinceSeq in
+                recorder.make(sinceSeq: sinceSeq)
+            },
+            enableRealtime: true,
+            snapshotStore: Self.isolatedSnapshotStore()
+        )
+
+        await model.start(sessionId: "session-1", appState: appState)
+        await waitForStartCount(recorder, atLeast: 1)
+        recorder.emitConnected()
+        await waitForTailRequests(api, atLeast: 2)
+        await waitForTailHandleRelease(model)
+        await api.serve([after])
+        recorder.emitPreview(text: "Next reply", pubsubSeq: 780, revision: 11)
+        for _ in 0..<200 where model.window.transcriptRevision < 11 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.window.items.map(\.id) == ["event:11"])
+        model.stop()
+    }
+
     @Test
     func pausingDuringRealtimeTailDoesNotPublishRetryOrRestartWork() async throws {
         let before = try TestWorkspaceFactory.make(eventId: 10, content: "Before stream wake")
@@ -945,7 +1014,7 @@ private final class StreamFactoryRecorder: Sendable {
         )))
     }
 
-    func emitPreview(text: String, pubsubSeq: Int, changeKind: String = "transcript_preview") {
+    func emitPreview(text: String, pubsubSeq: Int, changeKind: String = "transcript_preview", revision: Int? = nil) {
         let provisional = changeKind == "transcript_preview"
         let c = state.withLock { $0.continuation }
         c?.yield(.changed(SessionWorkspaceStream.WorkspaceChanged(
@@ -957,6 +1026,7 @@ private final class StreamFactoryRecorder: Sendable {
             server_fanout_at_ms: Int64(Date().timeIntervalSince1970 * 1000),
             server_now_ms: nil,
             pubsub_seq: pubsubSeq,
+            transcript_revision: revision,
             transcript_preview: SessionWorkspaceStream.WorkspaceChanged.TranscriptPreview(
                 event_id: pubsubSeq,
                 text: text,
@@ -1074,4 +1144,10 @@ private actor FakeStreamResumeClient: SessionWorkspaceClient {
     }
 
     func postRenderBeacon(_ payload: RenderBeaconReporter.Payload) async {}
+}
+
+private extension SessionWorkspaceResponse {
+    func replacingSession(_ session: SessionDetail) -> SessionWorkspaceResponse {
+        SessionWorkspaceResponse(session: session, thread: thread, projection: projection, workspaceRevision: workspaceRevision)
+    }
 }

@@ -420,10 +420,18 @@ export function useSessionWorkspace(
             };
             setPendingStateRenderBeaconVersion((value) => value + 1);
           }
-          if (
+          // A live preview is provisional text ahead of its durable write: alone
+          // it says nothing about the transcript, so it neither reads it nor
+          // re-reads the snapshot. The server may put one in the frame of a
+          // saved change, and that frame has to be read for. The first frame of a
+          // stream names no change, and attaching asked.
+          const previewOnly =
+            (!data.change_kind || data.change_kind === "transcript_preview") &&
+            !((data.transcript_revision ?? 0) > (heldTranscript(queryClient, sessionId)?.revision ?? 0));
+          const isThinking =
             data.transcript_preview?.kind === "thinking" &&
-            shouldRenderTranscriptPreview(data.transcript_preview)
-          ) {
+            shouldRenderTranscriptPreview(data.transcript_preview);
+          if (isThinking && data.transcript_preview) {
             setStreamThinkingAt(data.transcript_preview.timestamp ?? null);
             observeLive(data.transcript_preview);
             pendingRenderBeaconRef.current = {
@@ -435,7 +443,7 @@ export function useSessionWorkspace(
               pubsubSeq: data.pubsub_seq ?? null,
             };
             setPendingRenderBeaconVersion((version) => version + 1);
-            return;
+            if (previewOnly) return;
           }
           // An ingest does not clear the live thinking row: the user's own
           // prompt is ingested a moment after thinking starts, and clearing it
@@ -456,7 +464,7 @@ export function useSessionWorkspace(
             !data.change_kind ||
             data.change_kind === "ingest" ||
             data.change_kind === "transcript_preview";
-          if (hasTranscriptPreview && (speaksForPreview || isFreshTranscriptPreview)) {
+          if (!isThinking && hasTranscriptPreview && (speaksForPreview || isFreshTranscriptPreview)) {
             if (transcriptPreview === null && data.change_kind === "ingest") {
               // The durable rows that replace the preview are not on the page
               // until the transcript round lands; clearing it now blanked the
@@ -478,10 +486,7 @@ export function useSessionWorkspace(
           };
           setPendingRenderBeaconVersion((version) => version + 1);
 
-          // A live preview is provisional text ahead of its durable write: it
-          // says nothing about the transcript, so it neither reads it nor
-          // re-reads the snapshot.
-          if (isFreshTranscriptPreview) return;
+          if (isFreshTranscriptPreview && previewOnly) return;
           // The parent's own transcript is often silent while it waits on its
           // workers, so their commits read the subagent list too.
           if (!data.change_kind || data.change_kind.startsWith("ingest")) workers.run();
