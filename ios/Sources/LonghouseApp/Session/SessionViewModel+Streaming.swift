@@ -319,8 +319,12 @@ extension SessionViewModel {
                     "seq=\(change.pubsub_seq ?? 0) provisional=\(transcriptPreview.isProvisional)"
                 )
             }
-            // Live text moves no saved row. Its end may mean one landed.
-            if change.change_kind == "transcript_preview", change.transcript_preview != nil { return }
+            // Live text moves no saved row. Its end may mean one landed, and the
+            // text stays until that answer so the reply does not blink.
+            if change.change_kind == "transcript_preview" {
+                if change.transcript_preview != nil { return }
+                askLane.previewWithdrawn = true
+            }
             // The first frame of a stream names no change, and attaching asked.
             if change.change_kind == nil, (change.pubsub_seq ?? 0) == 0 { return }
             wakeTranscript(
@@ -396,6 +400,7 @@ extension SessionViewModel {
     /// them publishes once, with whatever is newest by then.
     private func applyRealtimeTranscriptPreview(_ preview: SessionTranscriptPreview, sessionId: String) {
         guard activeSessionId == sessionId, !realtimePaused else { return }
+        askLane.previewWithdrawn = false
         detail = detail?.replacingTranscriptPreview(preview)
         guard previewPublishTask == nil else { return }
         previewPublishTask = Task { [weak self] in

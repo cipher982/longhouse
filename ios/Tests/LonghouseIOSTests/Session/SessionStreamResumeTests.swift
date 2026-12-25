@@ -372,6 +372,38 @@ struct SessionStreamResumeTests {
         model.stop()
     }
 
+    /// No saved row replaces it here, so only the answer can take it down.
+    @Test
+    func aWithdrawnPreviewLeavesTheScreen() async throws {
+        let saved = try TestWorkspaceFactory.make(eventId: 10, content: "Before")
+        let api = FakeStreamResumeClient(workspaces: [saved])
+        let recorder = StreamFactoryRecorder()
+        let appState = AppState()
+        appState.serverURL = serverURL
+        let model = SessionViewModel(
+            apiFactory: { _ in api },
+            streamFactory: { _, _, sinceSeq in
+                recorder.make(sinceSeq: sinceSeq)
+            },
+            enableRealtime: true,
+            snapshotStore: Self.isolatedSnapshotStore()
+        )
+
+        await model.start(sessionId: "session-1", appState: appState)
+        await waitForStartCount(recorder, atLeast: 1)
+        recorder.emitConnected()
+        await waitForTailRequests(api, atLeast: 2)
+        await waitForTailHandleRelease(model)
+        recorder.emitPreview(text: "Half a reply", pubsubSeq: 780)
+        for _ in 0..<200 where model.items.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.items.count == 2)
+        recorder.emitChanged(latestEventId: 0, pubsubSeq: 781, changeKind: "transcript_preview")
+        await waitForItemIds(model, ["event:10"])
+        #expect(model.items.map(\.id) == ["event:10"])
+        #expect(model.detail?.transcriptPreview == nil)
+        model.stop()
+    }
+
     @Test
     func pausingDuringRealtimeTailDoesNotPublishRetryOrRestartWork() async throws {
         let before = try TestWorkspaceFactory.make(eventId: 10, content: "Before stream wake")

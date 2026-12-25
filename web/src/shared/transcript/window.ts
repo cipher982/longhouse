@@ -111,7 +111,8 @@ export function applyAnswer(
     total: answer.total,
     abandonedEvents: answer.abandoned_events,
     revision: answer.transcript_revision,
-    expanded: Boolean(held?.expanded && held.sessionId === answer.session_id) || extend > 0 || Boolean(reach),
+    // Rows opened farther back belonged to the session asked about.
+    expanded: Boolean(reach) || (held?.sessionId === answer.session_id && (held.expanded || extend > 0)),
   };
 }
 

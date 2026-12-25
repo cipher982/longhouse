@@ -45,6 +45,8 @@ struct TranscriptAskLane {
     var reportedRevision = 0
     var behind = 0
     var retry: Task<Void, Never>?
+    /// The stream said the live text is gone: the next answer without one clears it.
+    var previewWithdrawn = false
     var nextToken = 0
 
     static func retryDelay(afterFailures failures: Int, base: Duration = retryBase) -> Duration {
@@ -258,6 +260,10 @@ extension SessionViewModel {
     /// Makes an answered window the one on screen.
     private func show(_ next: TranscriptWindow, session: SessionDetail?) {
         if let session { acceptAnswerDetail(session) }
+        if askLane.previewWithdrawn {
+            askLane.previewWithdrawn = false
+            if session?.transcriptPreview == nil { detail = detail?.replacingTranscriptPreview(nil) }
+        }
         let readThrough = session.map(acceptedTranscriptReadThrough(for:)) ?? transcriptReadThrough
         // An ask that found nothing new must not render the transcript again
         // or rewrite its disk copy.

@@ -72,7 +72,8 @@ struct TranscriptWindow: Codable, Sendable {
             total: answer.total,
             transcriptRevision: answer.transcriptRevision,
             branchMode: answer.branchMode,
-            expanded: (expanded && sessionId == answer.sessionId) || extended
+            // Rows opened farther back belonged to the session asked about.
+            expanded: sessionId == answer.sessionId && (expanded || extended)
         )
     }
 

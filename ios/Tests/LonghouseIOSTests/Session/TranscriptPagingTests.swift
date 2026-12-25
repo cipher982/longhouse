@@ -275,6 +275,16 @@ struct TranscriptPagingTests {
         #expect(await server.asks.last?.limit == TranscriptWindow.followedRows)
     }
 
+    /// The same while the reader is scrolling up in the old one.
+    @Test
+    func aNewHeadFoundWhileScrollingUpIsFollowedNotExpanded() async throws {
+        let server = try TranscriptServer(rows: 400)
+        let model = await openReaderHoldingOlderRows(server)
+        await server.answerFor("session-2")
+        await model.loadOlder(sessionId: "session-1", appState: appState)
+        #expect(!model.window.expanded)
+    }
+
     @Test
     func aFinishedLiveCallShowsItsCallAndItsResult() async throws {
         let server = try TranscriptServer(rows: 20)

@@ -31,6 +31,8 @@ describe("a transcript window", () => {
     expect(askFor(held, {}, "head")).toEqual({ ...base, limit: FOLLOWED_ROWS });
     expect(askFor(held, { extend: 200 }, "head")).toEqual({ ...base, extend: 200 });
     const opened = applyAnswer(held, answer([{ keep: [0, 3] }]), { extend: 200 });
+    // Rows opened farther back in a session that has continued elsewhere.
+    expect(applyAnswer(held, { ...answer([{ keep: [0, 3] }]), session_id: "new-head" }, { extend: 200 }).expanded).toBe(false);
     expect(askFor(opened, {}, "head")).toEqual(base);
   });
 
