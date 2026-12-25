@@ -7,7 +7,7 @@
 
 Read-only. Authenticates with this machine's device token
 (~/.longhouse/machine/device-token) against the tenant in
-~/.longhouse/machine/target-url unless --base-url is given.
+~/.longhouse/machine/state.json unless --base-url is given.
 
 Two phases:
 - sequential: N reads of each endpoint per session, one at a time;
@@ -218,7 +218,7 @@ def main() -> int:
     if not args.session:
         parser.error("--session is required")
     machine = pathlib.Path("~/.longhouse/machine").expanduser()
-    base_url = args.base_url or (machine / "target-url").read_text().strip()
+    base_url = args.base_url or json.loads((machine / "state.json").read_text())["runtime_url"]
     token_path = machine / "device-token"
     token = token_path.read_text().strip() if token_path.exists() else None
     result = profile(base_url, token, args.session, args.label, args.n, args.waves)

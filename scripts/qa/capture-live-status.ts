@@ -27,11 +27,8 @@ if (!Number.isFinite(seconds) || seconds < 0 || seconds > 120)
 const output = resolve(
   option("--output", `artifacts/live-status-lab/${sessionId}.json`),
 );
-const host = (
-  await readFile(`${homedir()}/.longhouse/machine/target-url`, "utf8")
-)
-  .trim()
-  .replace(/\/$/, "");
+const machine = JSON.parse(await readFile(`${homedir()}/.longhouse/machine/state.json`, "utf8"));
+const host = String(machine.runtime_url ?? "").replace(/\/$/, "");
 const token = (
   await readFile(`${homedir()}/.longhouse/machine/device-token`, "utf8")
 ).trim();
