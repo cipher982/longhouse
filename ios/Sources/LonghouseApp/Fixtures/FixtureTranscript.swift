@@ -7,6 +7,7 @@ import Foundation
 struct FixtureTranscript: Sendable {
     /// The whole session in order.
     var items: [SessionProjectionItem]
+    var sessionId = "session-1"
     /// Rows of a window opened with no size.
     var openingRows = 50
     var revision = 0
@@ -41,6 +42,7 @@ struct FixtureTranscript: Sendable {
             }
         }
         return TranscriptAnswer(
+            sessionId: sessionId,
             rows: parts,
             start: saved.indices.contains(first) ? items[saved[first]].id : nil,
             hasOlder: first > 0,

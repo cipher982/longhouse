@@ -250,8 +250,8 @@ struct SessionInputReconciliationTests {
          "waiting_for_machine": true, "created_at": "2026-12-16T02:36:46Z", "attachments": [],
          "turn": {"turn_id": "t-2", "receipt_id": "r-2", "run_id": "run-2", "state": "starting", "origin": "user", "is_fresh": true}}
         """#.utf8)
-        // Session detail decodes through the generated type; workspace and
-        // mobile-tail decode the receipt directly. Both read the same receipt.
+        // Session detail decodes through the generated type; the disk copy
+        // decodes the receipt directly. Both read the same receipt.
         let linked = try JSONDecoder.snakeCase.decode(APIQueuedInputSummary.self, from: linkedJSON).sessionInputReceipt
         #expect(try JSONDecoder.snakeCase.decode(SessionInputReceipt.self, from: linkedJSON) == linked)
         #expect(linked.eventId == "user-11")

@@ -442,6 +442,9 @@ struct LonghouseAPI: Sendable {
             if let structured = Self.parseStructuredError(statusCode: httpResponse.statusCode, data: data) {
                 throw structured
             }
+            if httpResponse.statusCode == 422 {
+                throw LonghouseAPIError.httpRejected(status: 422, message: "transcript ask refused")
+            }
             throw LonghouseAPIError.from(statusCode: httpResponse.statusCode)
         }
         let decodeStartedAt = Date()

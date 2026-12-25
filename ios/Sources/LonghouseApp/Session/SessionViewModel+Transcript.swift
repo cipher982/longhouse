@@ -116,6 +116,8 @@ extension SessionViewModel {
     /// failed, which keeps the rows and is retried.
     func askTranscript(api: SessionWorkspaceClient, sessionId: String, extend: Int = 0) async throws {
         guard activeSessionId == sessionId else { return }
+        // Coming back to the front asks for itself.
+        guard !realtimePaused else { throw CancellationError() }
         try await queueAsk(api: api, sessionId: sessionId, wants: TranscriptWants(extend: extend)).value
     }
 
@@ -137,6 +139,14 @@ extension SessionViewModel {
     }
 
     private func runAsk(token: Int, api: SessionWorkspaceClient, sessionId: String, generation: Int) async throws {
+        // However this ends, later asks must not join it.
+        defer {
+            if askLane.waiting?.token == token { askLane.waiting = nil }
+            if askLane.running?.token == token {
+                askLane.running = nil
+                askLane.runningWants = TranscriptWants()
+            }
+        }
         // A reader waiting for older rows is not held back.
         if askLane.wants.extend == 0, let last = askLane.lastStart {
             try await Task.sleep(until: last + askMinGap, clock: .continuous)
@@ -151,12 +161,6 @@ extension SessionViewModel {
         let wants = askLane.wants
         askLane.runningWants = wants
         askLane.wants = TranscriptWants()
-        defer {
-            if askLane.running?.token == token {
-                askLane.running = nil
-                askLane.runningWants = TranscriptWants()
-            }
-        }
         do {
             try await askUntilAnswered(api: api, sessionId: sessionId, generation: generation, extend: wants.extend)
         } catch {
@@ -196,17 +200,25 @@ extension SessionViewModel {
         generation: Int,
         extend: Int
     ) async throws {
+        var startRefused = false
         while true {
             let submitted = window
             let replacements = windowReplacements
             let startedAt = ContinuousClock.now
             askLane.lastStart = startedAt
             openWaterfall?.mark("request_start", "held=\(submitted.rows.count) extend=\(extend)")
-            let answer = try await api.sessionTranscript(
-                id: sessionId,
-                ask: submitted.ask(extend: extend),
-                speculative: false
-            )
+            let ask = startRefused ? submitted.askWithoutStart(extend: extend) : submitted.ask(extend: extend)
+            let answer: TranscriptAnswer
+            do {
+                answer = try await api.sessionTranscript(id: sessionId, ask: ask, speculative: false)
+            } catch LonghouseAPIError.httpRejected(status: 422, _) where ask.start != nil {
+                guard isCurrentRoute(sessionId: sessionId, generation: generation) else { throw CancellationError() }
+                // The server no longer reads the place this window starts at,
+                // and never will: every retry would be refused too.
+                openWaterfall?.mark("start_refused")
+                startRefused = true
+                continue
+            }
             guard isCurrentRoute(sessionId: sessionId, generation: generation) else { throw CancellationError() }
             // The answer names rows of the window it was asked from. If that
             // one was replaced meanwhile, ask from the new one.
@@ -349,7 +361,8 @@ extension SessionViewModel {
         let events = window.events
         let visible = TranscriptPreviewProjection.visibleEvents(durableEvents: events, preview: preview)
         var next = window.items
-        if visible.count != events.count, let live = visible.last, live.isSynthetic {
+        // A finished live call is two events: the call and its result.
+        for live in visible.dropFirst(events.count) {
             next.append(SessionProjectionItem(
                 kind: "event",
                 sessionId: activeSessionId ?? detail?.id ?? "",

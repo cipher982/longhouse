@@ -246,6 +246,52 @@ struct TranscriptPagingTests {
         await waitFor("the retry lands") { model.items.map(\.id) == ids(151...400) }
     }
 
+    /// A place the server can no longer read is refused every time. The window
+    /// is asked for without it and keeps its length.
+    @Test
+    func aRefusedStartIsAskedWithoutIt() async throws {
+        let server = try TranscriptServer(rows: 400)
+        let model = await openReaderHoldingOlderRows(server)
+        await server.refuseStarts()
+        await server.append(1)
+        await model.reload(sessionId: "session-1", appState: appState)
+        #expect(model.items.map(\.id) == ids(152...401))
+        #expect(await server.asks.last?.start == nil)
+        #expect(await server.rowsSent.last == 1)
+        #expect(model.refreshErrorMessage == nil)
+    }
+
+    /// The session continued under a new head: how far back the reader went in
+    /// the old one says nothing about this one.
+    @Test
+    func aNewHeadIsFollowedNotExpanded() async throws {
+        let server = try TranscriptServer(rows: 400)
+        let model = await openReaderHoldingOlderRows(server)
+        #expect(model.window.expanded)
+        await server.answerFor("session-2")
+        await model.reload(sessionId: "session-1", appState: appState)
+        #expect(!model.window.expanded)
+        await model.reload(sessionId: "session-1", appState: appState)
+        #expect(await server.asks.last?.limit == TranscriptWindow.followedRows)
+    }
+
+    @Test
+    func aFinishedLiveCallShowsItsCallAndItsResult() async throws {
+        let server = try TranscriptServer(rows: 20)
+        let model = makeModel(server)
+        await model.start(sessionId: "session-1", appState: appState)
+        model.detail = model.detail?.replacingTranscriptPreview(SessionTranscriptPreview(
+            eventId: 7, text: "pwd", role: "assistant", toolName: "exec",
+            toolInputJSON: ["command": .string("pwd")], toolOutputText: "/tmp", toolCallId: "exec-1",
+            toolCallState: .completed, eventOrigin: "live_provisional", timestamp: "2026-05-03T10:00:00Z",
+            isProvisional: true, isComplete: true, contentCursor: "live", isStale: false, staleReason: nil
+        ))
+        model.publishItems()
+        #expect(model.items.dropFirst(20).map(\.event?.toolCallId) == ["exec-1", "exec-1"])
+        #expect(model.items.dropFirst(20).first?.event?.toolInputJSON?["command"] == .string("pwd"))
+        #expect(model.items.last?.event?.toolOutputText == "/tmp")
+    }
+
     @Test
     func retriesBackOffToFifteenSeconds() {
         let delays = (0..<6).map { TranscriptAskLane.retryDelay(afterFailures: $0) }
@@ -446,6 +492,7 @@ private actor TranscriptServer: SessionWorkspaceClient {
     private var nextRow: Int
     private var failures = 0
     private var refusesExtend = false
+    private var refusesStart = false
     private var holds = false
     private var held: [CheckedContinuation<Void, Never>] = []
     private let base: SessionWorkspaceResponse
@@ -518,6 +565,10 @@ private actor TranscriptServer: SessionWorkspaceClient {
 
     func refuseToOpenFartherBack() { refusesExtend = true }
 
+    func refuseStarts() { refusesStart = true }
+
+    func answerFor(_ sessionId: String) { transcript.sessionId = sessionId }
+
     func hold() { holds = true }
 
     func release() {
@@ -529,6 +580,9 @@ private actor TranscriptServer: SessionWorkspaceClient {
 
     func sessionTranscript(id: String, ask: TranscriptAsk, speculative: Bool) async throws -> TranscriptAnswer {
         asks.append(ask)
+        if refusesStart, ask.start != nil {
+            throw LonghouseAPIError.httpRejected(status: 422, message: "invalid cursor")
+        }
         reads.append(transcript.items.map(FixtureTranscript.hash))
         var read = ask
         if refusesExtend { read.extend = nil }

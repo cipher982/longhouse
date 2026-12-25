@@ -713,6 +713,7 @@ extension APISessionWorkspaceResponse {
 extension APISessionTranscriptResponse {
     func transcriptAnswer() throws -> TranscriptAnswer {
         TranscriptAnswer(
+            sessionId: sessionId,
             rows: try rows.map { row in
                 if let keep = row.keep, keep.count == 2 { return .keep(from: keep[0], count: keep[1]) }
                 guard let hash = row.hash, let item = row.item else { throw TranscriptAnswerMismatch() }

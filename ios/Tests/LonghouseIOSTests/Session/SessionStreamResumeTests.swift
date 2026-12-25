@@ -294,6 +294,84 @@ struct SessionStreamResumeTests {
         model.stop()
     }
 
+    /// A send or a history callback can finish after the screen went to the
+    /// background. It must not leave a dead ask that every later one joins.
+    @Test
+    func anAskMadeWhilePausedDoesNotStopLaterOnes() async throws {
+        let before = try TestWorkspaceFactory.make(eventId: 10, content: "Before")
+        let during = try TestWorkspaceFactory.make(eventId: 11, content: "While away")
+        let after = try TestWorkspaceFactory.make(eventId: 12, content: "After")
+        let api = FakeStreamResumeClient(workspaces: [before])
+        let recorder = StreamFactoryRecorder()
+        let appState = AppState()
+        appState.serverURL = serverURL
+        let model = SessionViewModel(
+            apiFactory: { _ in api },
+            streamFactory: { _, _, sinceSeq in
+                recorder.make(sinceSeq: sinceSeq)
+            },
+            enableRealtime: true,
+            snapshotStore: Self.isolatedSnapshotStore()
+        )
+
+        await model.start(sessionId: "session-1", appState: appState)
+        await waitForStartCount(recorder, atLeast: 1)
+        model.pauseRealtime()
+        let asked = await api.tailRequestCount()
+        await #expect(throws: CancellationError.self) {
+            try await model.askTranscript(api: api, sessionId: "session-1", extend: 200)
+        }
+        // Past the refusal too: one that got into the lane clears itself.
+        await #expect(throws: CancellationError.self) {
+            let stale = model.queueAsk(api: api, sessionId: "session-1", wants: TranscriptWants())
+            model.routeLoadGeneration += 1
+            try await stale.value
+        }
+        #expect(!model.hasPendingAsk)
+        #expect(await api.tailRequestCount() == asked)
+
+        await api.serve([during])
+        await model.start(sessionId: "session-1", appState: appState)
+        await waitForItemIds(model, ["event:11"])
+        await waitForStartCount(recorder, atLeast: 2)
+        await api.serve([after])
+        recorder.emitChanged(latestEventId: 12, pubsubSeq: 780, changeKind: "ingest")
+        await waitForItemIds(model, ["event:12"])
+        #expect(model.items.map(\.id) == ["event:12"])
+        model.stop()
+    }
+
+    /// Live text asks for nothing; its end may mean its saved row landed.
+    @Test
+    func aWithdrawnPreviewAsksForTheTranscript() async throws {
+        let before = try TestWorkspaceFactory.make(eventId: 10, content: "Before")
+        let after = try TestWorkspaceFactory.make(eventId: 11, content: "After")
+        let api = FakeStreamResumeClient(workspaces: [before])
+        let recorder = StreamFactoryRecorder()
+        let appState = AppState()
+        appState.serverURL = serverURL
+        let model = SessionViewModel(
+            apiFactory: { _ in api },
+            streamFactory: { _, _, sinceSeq in
+                recorder.make(sinceSeq: sinceSeq)
+            },
+            enableRealtime: true,
+            snapshotStore: Self.isolatedSnapshotStore()
+        )
+
+        await model.start(sessionId: "session-1", appState: appState)
+        await waitForStartCount(recorder, atLeast: 1)
+        // A connected stream stops the poll, which would hide a missing ask.
+        recorder.emitConnected()
+        await waitForTailRequests(api, atLeast: 2)
+        await waitForTailHandleRelease(model)
+        await api.serve([after])
+        recorder.emitChanged(latestEventId: 0, pubsubSeq: 781, changeKind: "transcript_preview")
+        await waitForItemIds(model, ["event:11"])
+        #expect(model.items.map(\.id) == ["event:11"])
+        model.stop()
+    }
+
     @Test
     func pausingDuringRealtimeTailDoesNotPublishRetryOrRestartWork() async throws {
         let before = try TestWorkspaceFactory.make(eventId: 10, content: "Before stream wake")

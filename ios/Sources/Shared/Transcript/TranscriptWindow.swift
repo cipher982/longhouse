@@ -13,6 +13,8 @@ struct TranscriptRow: Codable, Sendable {
 /// the server with what is held and replace the window with the answer. The
 /// web holds the same thing (`web/src/shared/transcript/window.ts`).
 struct TranscriptWindow: Codable, Sendable {
+    /// The session the rows are from: a continuation answers for its new head.
+    private(set) var sessionId: String?
     private(set) var rows: [TranscriptRow] = []
     /// Where the window starts, for the next ask. Nil while no row is saved.
     private(set) var start: String?
@@ -44,6 +46,11 @@ struct TranscriptWindow: Codable, Sendable {
         return ask
     }
 
+    /// For a server that refuses `start`: as many of the newest rows as held.
+    func askWithoutStart(extend: Int = 0) -> TranscriptAsk {
+        TranscriptAsk(limit: max(1, rows.count + extend), have: have, branchMode: branchMode)
+    }
+
     /// The window the server answered with. `self` must be the window the ask
     /// was made from: the answer names its rows by position.
     func applying(_ answer: TranscriptAnswer, extended: Bool = false) throws -> TranscriptWindow {
@@ -58,13 +65,14 @@ struct TranscriptWindow: Codable, Sendable {
             }
         }
         return TranscriptWindow(
+            sessionId: answer.sessionId,
             rows: next,
             start: answer.start,
             hasOlder: answer.hasOlder,
             total: answer.total,
             transcriptRevision: answer.transcriptRevision,
             branchMode: answer.branchMode,
-            expanded: expanded || extended
+            expanded: (expanded && sessionId == answer.sessionId) || extended
         )
     }
 
@@ -123,6 +131,7 @@ struct TranscriptAnswer: Sendable {
         case row(TranscriptRow)
     }
 
+    let sessionId: String
     let rows: [Part]
     let start: String?
     let hasOlder: Bool

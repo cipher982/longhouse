@@ -319,8 +319,8 @@ extension SessionViewModel {
                     "seq=\(change.pubsub_seq ?? 0) provisional=\(transcriptPreview.isProvisional)"
                 )
             }
-            // Live text moves no saved row.
-            if change.change_kind == "transcript_preview" { return }
+            // Live text moves no saved row. Its end may mean one landed.
+            if change.change_kind == "transcript_preview", change.transcript_preview != nil { return }
             // The first frame of a stream names no change, and attaching asked.
             if change.change_kind == nil, (change.pubsub_seq ?? 0) == 0 { return }
             wakeTranscript(
