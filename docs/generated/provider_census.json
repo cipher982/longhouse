@@ -1430,6 +1430,15 @@
       ]
     },
     {
+      "path": "runtime-host/crates/longhouse-runtime/src/routes_workspace/launch_defaults.rs",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "omp"
+      ]
+    },
+    {
       "path": "runtime-host/crates/longhouse-runtime/src/routes_workspace/machines.rs",
       "providers": [
         "antigravity",
@@ -2075,6 +2084,13 @@
       "providers": [
         "cursor",
         "omp"
+      ]
+    },
+    {
+      "path": "server/tests_lite/test_rust_runtime_inprocess.py",
+      "providers": [
+        "claude",
+        "codex"
       ]
     },
     {

@@ -480,6 +480,7 @@ fn machine_directory_entry_reflects_connected_and_disconnected_status() {
         "cinder",
         Some(&json!({"device_id": "cinder", "machine_name": "Cinder"})),
         None,
+        &Default::default(),
     );
     assert_eq!(
         disconnected["control_channel_status"],

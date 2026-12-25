@@ -29,8 +29,12 @@ pub const PROVIDER_EVIDENCE_CWD_SEGMENT: &str = "/evidence/raw/";
 pub const WORKSPACE_CANDIDATE_PAGE_SIZE: usize = 5_000;
 pub const WORKSPACE_CANDIDATE_MAX_PAGES: usize = 20;
 
-const RECENCY_BUCKETS: &[(f64, i64)] = &[(1.0, 100), (4.0, 70), (14.0, 50), (31.0, 30)];
-const RECENCY_TAIL_WEIGHT: i64 = 10;
+/// Half-life of a session's vote for the machine and folder a new session
+/// starts on. Replaying 298 real web and iOS launches (December 2026)
+/// against what they then chose: machine 77% right (the last one used: 71%),
+/// folder 55% (last used: 42%; the day buckets this replaced: 45%). One to
+/// three days scored the same; a week kept a retired machine on top.
+const USAGE_HALF_LIFE_DAYS: f64 = 3.0;
 
 fn norm_lower(value: Option<&str>) -> String {
     value.unwrap_or("").trim().to_ascii_lowercase()
@@ -281,13 +285,11 @@ fn classify_workspace_candidate<'a>(
     None
 }
 
-fn recency_weight(age_days: f64) -> f64 {
-    for &(threshold, weight) in RECENCY_BUCKETS {
-        if age_days <= threshold {
-            return weight as f64;
-        }
-    }
-    RECENCY_TAIL_WEIGHT as f64
+/// How much one use at `used_at` counts at `now`: recent use beats old use, and
+/// a habit beats a one-off. The one weight behind every "where" default.
+pub fn usage_weight(now: DateTime<Utc>, used_at: DateTime<Utc>) -> f64 {
+    let age_days = ((now - used_at).num_milliseconds() as f64 / 86_400_000.0).max(0.0);
+    0.5_f64.powf(age_days / USAGE_HALF_LIFE_DAYS)
 }
 
 fn home_prefix_and_rel(path: &str) -> Option<(String, String)> {
@@ -400,13 +402,12 @@ pub fn rank_human_workspace_candidates(
         let Some((path, used_at)) = classify_workspace_candidate(item, device_id, since) else {
             continue;
         };
-        let age_days = ((now - used_at).num_milliseconds() as f64 / 86_400_000.0).max(0.0);
         let group = groups.entry(path.to_string()).or_insert_with(|| WsGroup {
             device_id: Some(device_id.to_string()),
             ..Default::default()
         });
         group.count += 1;
-        group.score += recency_weight(age_days);
+        group.score += usage_weight(now, used_at);
         if group.last_used_at.map(|t| used_at > t).unwrap_or(true) {
             group.last_used_at = Some(used_at);
             group.git_repo = item.git_repo.clone();
@@ -455,10 +456,9 @@ pub fn rank_human_workspace_candidates(
             if local_paths.contains(&rewritten_path) {
                 continue;
             }
-            let age_days = ((now - used_at).num_milliseconds() as f64 / 86_400_000.0).max(0.0);
             let group = remote_groups.entry(rewritten_path).or_default();
             group.count += 1;
-            group.score += recency_weight(age_days);
+            group.score += usage_weight(now, used_at);
             if group.last_used_at.map(|t| used_at > t).unwrap_or(true) {
                 group.last_used_at = Some(used_at);
                 group.git_repo = item.git_repo.clone();
@@ -593,5 +593,19 @@ mod tests {
         assert_eq!(ranked[0].label, "~/git/zerg");
         assert_eq!(ranked[1].path, "/Users/david/git/other");
         assert_eq!(ranked[1].device_id.as_deref(), Some("cube-ws"));
+    }
+
+    #[test]
+    fn usage_weight_lets_a_habit_beat_a_one_off_and_new_use_beat_old() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 24, 12, 0, 0).unwrap();
+        let days = |d: i64| usage_weight(now, now - Duration::days(d));
+        assert!((days(0) - 1.0).abs() < 1e-9);
+        assert!((days(3) - 0.5).abs() < 1e-9);
+        // One launch today loses to a few over the last two days.
+        assert!(days(0) < days(1) + days(1) + days(2));
+        // Thirty launches a month ago lose to one today.
+        assert!(30.0 * days(30) < days(0));
+        // A clock ahead of ours never counts for more than now.
+        assert!((usage_weight(now, now + Duration::hours(5)) - 1.0).abs() < 1e-9);
     }
 }

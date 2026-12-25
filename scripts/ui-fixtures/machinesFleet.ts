@@ -43,6 +43,7 @@ const ready = (providers: string[], defaultProvider: string) => ({
   blocked_by: null,
   providers: providers.map((provider) => ({ provider })),
   default_provider: defaultProvider,
+  is_default: false,
   unavailable_providers: [] as Array<{ provider: string; reason: string; remediation: string | null }>,
 });
 

@@ -8,6 +8,7 @@
 mod detail;
 pub(crate) use detail::read_session_projection;
 mod import;
+mod launch_defaults;
 mod machines;
 #[cfg(test)]
 pub(crate) use machines::build_machine_directory_entry;

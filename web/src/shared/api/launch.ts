@@ -132,6 +132,7 @@ export type MachineProviderModels = {
   catalog_fetched_at?: string | null;
   supports_refresh?: boolean;
   supports_probe?: boolean;
+  /** The model a new session starts on; null leaves it to the CLI (`default`). */
   recommended_model?: string | null;
   recommended_effort?: string | null;
   pinned_models?: string[];
@@ -176,12 +177,7 @@ export type MachineModelProbeResponse = {
 
 export type ModelPreferencesUpdateRequest = {
   provider: string;
-  pinned?: string[] | null;
-  last_selected?: {
-    device_id: string;
-    model: string;
-    effort?: string | null;
-  } | null;
+  pinned: string[];
 };
 
 export type ModelPreferencesUpdateResponse = {

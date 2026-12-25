@@ -2797,7 +2797,7 @@ export interface paths {
         get?: never;
         /**
          * Update Browser Model Preferences
-         * @description Update user pinned models or remembered last selection per machine and provider.
+         * @description Replace the models the user pinned for one provider.
          */
         put: operations["update_browser_model_preferences_timeline_model_preferences_put"];
         post?: never;
@@ -5173,8 +5173,17 @@ export interface components {
              * @description Reason no Console launch option is available; null when providers is non-empty.
              */
             blocked_by?: ("control_down" | "no_launch_support" | "engine_too_old" | "auth_failed" | "runtime_unreachable" | "providers_not_ready") | null;
-            /** Default Provider */
+            /**
+             * Default Provider
+             * @description The agent a new session on this machine starts on: the one the owner started last, on any machine, that this machine offers.
+             */
             default_provider?: string | null;
+            /**
+             * Is Default
+             * @description True on the one machine a new session starts on: the launchable machine used most lately. A single launch elsewhere does not move it.
+             * @default false
+             */
+            is_default: boolean;
             /** Providers */
             providers: components["schemas"]["MachineLaunchProviderOption"][];
             /**
@@ -5373,20 +5382,10 @@ export interface components {
             /** Refreshed Providers */
             refreshed_providers?: string[];
         };
-        /** ModelPreferencesLastSelected */
-        ModelPreferencesLastSelected: {
-            /** Device Id */
-            device_id: string;
-            /** Effort */
-            effort?: string | null;
-            /** Model */
-            model: string;
-        };
         /** ModelPreferencesUpdateRequest */
         ModelPreferencesUpdateRequest: {
-            last_selected?: components["schemas"]["ModelPreferencesLastSelected"] | null;
             /** Pinned */
-            pinned?: string[] | null;
+            pinned: string[];
             /** Provider */
             provider: string;
         };
@@ -5517,12 +5516,12 @@ export interface components {
             provider: string;
             /**
              * Recommended Effort
-             * @description Remembered reasoning effort paired with recommended_model when set.
+             * @description The reasoning effort last started with recommended_model, when it was set.
              */
             recommended_effort?: string | null;
             /**
              * Recommended Model
-             * @description Preferred starting model for this machine and provider, derived from last selection, recent history, pins, and primary catalog.
+             * @description The model a new session starts on: the one the owner last started with this provider that this machine can run. Null leaves the choice to the CLI, whose default is in `default`.
              */
             recommended_model?: string | null;
             /**

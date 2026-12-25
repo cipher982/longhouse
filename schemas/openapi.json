@@ -4111,7 +4111,14 @@
                 "type": "null"
               }
             ],
+            "description": "The agent a new session on this machine starts on: the one the owner started last, on any machine, that this machine offers.",
             "title": "Default Provider"
+          },
+          "is_default": {
+            "default": false,
+            "description": "True on the one machine a new session starts on: the launchable machine used most lately. A single launch elsewhere does not move it.",
+            "title": "Is Default",
+            "type": "boolean"
           },
           "providers": {
             "items": {
@@ -4574,60 +4581,14 @@
         "title": "MachineModelsRefreshResponse",
         "type": "object"
       },
-      "ModelPreferencesLastSelected": {
-        "properties": {
-          "device_id": {
-            "title": "Device Id",
-            "type": "string"
-          },
-          "effort": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Effort"
-          },
-          "model": {
-            "title": "Model",
-            "type": "string"
-          }
-        },
-        "required": [
-          "device_id",
-          "model"
-        ],
-        "title": "ModelPreferencesLastSelected",
-        "type": "object"
-      },
       "ModelPreferencesUpdateRequest": {
         "properties": {
-          "last_selected": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ModelPreferencesLastSelected"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "pinned": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Pinned"
+            "items": {
+              "type": "string"
+            },
+            "title": "Pinned",
+            "type": "array"
           },
           "provider": {
             "title": "Provider",
@@ -4635,7 +4596,8 @@
           }
         },
         "required": [
-          "provider"
+          "provider",
+          "pinned"
         ],
         "title": "ModelPreferencesUpdateRequest",
         "type": "object"
@@ -4923,7 +4885,7 @@
                 "type": "null"
               }
             ],
-            "description": "Remembered reasoning effort paired with recommended_model when set.",
+            "description": "The reasoning effort last started with recommended_model, when it was set.",
             "title": "Recommended Effort"
           },
           "recommended_model": {
@@ -4935,7 +4897,7 @@
                 "type": "null"
               }
             ],
-            "description": "Preferred starting model for this machine and provider, derived from last selection, recent history, pins, and primary catalog.",
+            "description": "The model a new session starts on: the one the owner last started with this provider that this machine can run. Null leaves the choice to the CLI, whose default is in `default`.",
             "title": "Recommended Model"
           },
           "supports_probe": {
@@ -27687,7 +27649,7 @@
     },
     "/api/timeline/model-preferences": {
       "put": {
-        "description": "Update user pinned models or remembered last selection per machine and provider.",
+        "description": "Replace the models the user pinned for one provider.",
         "operationId": "update_browser_model_preferences_timeline_model_preferences_put",
         "requestBody": {
           "content": {

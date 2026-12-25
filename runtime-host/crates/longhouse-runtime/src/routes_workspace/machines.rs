@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
 use longhouse_core::state_projector::{format_utc, parse_dt, project_catalog_session_facts};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use crate::agent_auth::{verify_agents_caller, AgentAuthError};
@@ -18,6 +18,7 @@ use crate::http_util::{bool_field, i64_field, json_err, str_field};
 use crate::routes_auth::authenticate_user;
 use crate::AppState;
 
+use super::launch_defaults::{starting_model, LaunchHistory};
 use super::{authorize_browser, normalize_iso_dt, DEFAULT_HEARTBEAT_STALE_SECS};
 
 #[derive(Debug, Deserialize)]
@@ -56,34 +57,10 @@ pub struct ProbeMachineModelRequest {
 #[derive(Debug, Deserialize)]
 pub struct UpdateModelPreferencesRequest {
     pub provider: String,
-    pub pinned: Option<Vec<String>>,
-    pub last_selected: Option<UpdateLastSelectedModel>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct UpdateLastSelectedModel {
-    pub device_id: String,
-    pub model: String,
-    pub effort: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct StoredLastSelectedModel {
-    model: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    effort: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    updated_at: Option<String>,
-}
-
-#[derive(Debug, Clone, Default)]
-struct ParsedModelPrefs {
-    pinned: HashMap<String, Vec<String>>,
-    last_selected: HashMap<String, StoredLastSelectedModel>,
+    pub pinned: Vec<String>,
 }
 
 const MAX_PINNED_PER_PROVIDER: usize = 30;
-const MAX_LAST_SELECTED_SLOTS: usize = 100;
 const NEW_MODEL_BADGE_DAYS: i64 = 14;
 const MODEL_REFRESH_TIMEOUT: Duration = Duration::from_secs(20);
 const MODEL_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -499,9 +476,10 @@ pub(super) fn derive_operations_by_provider(supports: &[String]) -> BTreeMap<Str
 ///   must not come back. The `blocked_by` vocabulary is `control_down`,
 ///   `providers_not_ready`, `no_launch_support`, `engine_too_old`,
 ///   `auth_failed` and `runtime_unreachable`; do not add speculative variants.
-///   `blocked_by` is null exactly when `providers` is non-empty, and
-///   `default_provider` is Codex when offered, otherwise the first offered
-///   provider (product policy, not model judgment).
+///   `blocked_by` is null exactly when `providers` is non-empty.
+/// - `default_provider` and `is_default` answer "what would the owner start
+///   next", from the launches in `history` (see `launch_defaults`). Clients
+///   render them and keep no memory of their own.
 /// - An offline entry never claims last-known capability or readiness: current
 ///   capability is live truth, and there is no last-known capability cache.
 /// - `device_id` is an opaque routing identity. Clients never humanize or strip
@@ -519,6 +497,7 @@ pub(crate) fn build_machine_directory_entry(
     device_id: &str,
     enrollment: Option<&Value>,
     connected: Option<&ConnectedMachine>,
+    history: &LaunchHistory,
 ) -> Value {
     let machine_name = connected
         .map(|c| c.machine_name.as_str())
@@ -564,11 +543,11 @@ pub(crate) fn build_machine_directory_entry(
                 launch_providers.push(json!({"provider": provider}));
             }
         }
-        let default_provider = launch_providers
+        let offered: Vec<&str> = launch_providers
             .iter()
-            .find(|p| p["provider"] == "codex")
-            .or_else(|| launch_providers.first())
-            .and_then(|p| p["provider"].as_str());
+            .filter_map(|p: &Value| p["provider"].as_str())
+            .collect();
+        let default_provider = history.default_provider(&offered);
         let (blocked_by, status_tone, status_label) = if !launch_providers.is_empty() {
             (Value::Null, "live", "Ready")
         } else if !unavailable.is_empty() {
@@ -601,6 +580,7 @@ pub(crate) fn build_machine_directory_entry(
                 "blocked_by": blocked_by,
                 "providers": launch_providers,
                 "default_provider": default_provider,
+                "is_default": false,
                 "unavailable_providers": unavailable,
             },
             "status": {
@@ -626,6 +606,7 @@ pub(crate) fn build_machine_directory_entry(
                 "blocked_by": "control_down",
                 "providers": [],
                 "default_provider": Value::Null,
+                "is_default": false,
                 "unavailable_providers": [],
             },
             "status": {
@@ -667,6 +648,7 @@ pub(crate) async fn fetch_machines_directory_body(
         .map(std::mem::take)
         .unwrap_or_default();
 
+    let history = LaunchHistory::load(state, owner_id).await;
     let connected_list = state.control_registry.list_for_owner(owner_id).await;
     let mut connected_by_id: HashMap<String, ConnectedMachine> = HashMap::new();
     for c in connected_list {
@@ -688,13 +670,18 @@ pub(crate) async fn fetch_machines_directory_body(
     let mut machines: Vec<Value> = all_ids
         .into_iter()
         .map(|did| {
-            build_machine_directory_entry(&did, enrolled_by_id.get(&did), connected_by_id.get(&did))
+            build_machine_directory_entry(
+                &did,
+                enrolled_by_id.get(&did),
+                connected_by_id.get(&did),
+                &history,
+            )
         })
         .collect();
     // Launchable, then connected but blocked, then offline; within a group by
     // case-insensitive name, then device id. Never by last-seen recency, so a
-    // picker does not reshuffle when one machine reconnects. Clients may
-    // preselect the last-used ready machine but must not reorder the list.
+    // picker does not reshuffle when one machine reconnects. The order says
+    // nothing about which one to start on: that is `launch.is_default`.
     machines.sort_by(|a, b| {
         let rank = |entry: &Value| -> u8 {
             let has_launch = entry
@@ -730,6 +717,7 @@ pub(crate) async fn fetch_machines_directory_body(
                 ad.cmp(bd)
             })
     });
+    history.mark_default_machine(&mut machines, Utc::now());
     Ok((json!({ "machines": machines }), commit_seq))
 }
 
@@ -978,6 +966,7 @@ async fn machines_summary_impl(
         })
         .collect();
 
+    let history = LaunchHistory::load(&state, owner_id).await;
     let connected_list = state.control_registry.list_for_owner(owner_id).await;
     let connected_by_id: HashMap<String, ConnectedMachine> = connected_list
         .into_iter()
@@ -987,7 +976,12 @@ async fn machines_summary_impl(
     let mut summaries = Vec::with_capacity(enrollments.len());
     for enr in &enrollments {
         let enr_did = str_field(enr, "device_id").unwrap_or("unknown");
-        let dir = build_machine_directory_entry(enr_did, Some(enr), connected_by_id.get(enr_did));
+        let dir = build_machine_directory_entry(
+            enr_did,
+            Some(enr),
+            connected_by_id.get(enr_did),
+            &history,
+        );
         let did = str_field(&dir, "device_id").unwrap_or("unknown");
         let raw_act = activity_by_device.get(did);
         let mut by_day: HashMap<String, Map<String, Value>> = HashMap::new();
@@ -1584,40 +1578,27 @@ pub(super) fn cli_version_below(installed: &str, required: &str) -> bool {
     }
 }
 
-fn extract_model_prefs(user: &Value) -> ParsedModelPrefs {
-    let mut out = ParsedModelPrefs::default();
-    let Some(mp) = user
-        .get("prefs")
-        .and_then(|p| p.get("model_prefs"))
+fn pinned_models(user: &Value) -> HashMap<String, Vec<String>> {
+    let mut out = HashMap::new();
+    let Some(pinned) = user
+        .pointer("/prefs/model_prefs/pinned")
         .and_then(Value::as_object)
     else {
         return out;
     };
-    if let Some(pinned_obj) = mp.get("pinned").and_then(Value::as_object) {
-        for (prov, arr) in pinned_obj {
-            if let Some(items) = arr.as_array() {
-                let mut list = Vec::new();
-                let mut seen = HashSet::new();
-                for item in items {
-                    if let Some(id) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                        if seen.insert(id.to_ascii_lowercase()) {
-                            list.push(id.to_string());
-                        }
-                    }
-                }
-                if !list.is_empty() {
-                    out.pinned.insert(prov.to_ascii_lowercase(), list);
-                }
-            }
-        }
-    }
-    if let Some(last_obj) = mp.get("last_selected").and_then(Value::as_object) {
-        for (key, val) in last_obj {
-            if let Ok(parsed) = serde_json::from_value::<StoredLastSelectedModel>(val.clone()) {
-                if !parsed.model.trim().is_empty() {
-                    out.last_selected.insert(key.clone(), parsed);
-                }
-            }
+    for (prov, items) in pinned {
+        let mut seen = HashSet::new();
+        let list: Vec<String> = items
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty() && seen.insert(id.to_ascii_lowercase()))
+            .map(String::from)
+            .collect();
+        if !list.is_empty() {
+            out.insert(prov.to_ascii_lowercase(), list);
         }
     }
     out
@@ -1897,7 +1878,8 @@ async fn build_machine_models_payload(
         .and_then(|v| v.get("providers").and_then(Value::as_object).cloned())
         .unwrap_or_default();
 
-    let model_prefs = extract_model_prefs(user);
+    let pinned = pinned_models(user);
+    let launches = LaunchHistory::load(state, owner_id).await;
     let now = Utc::now();
 
     let own_info = state
@@ -2237,8 +2219,7 @@ async fn build_machine_models_payload(
 
         let mut grouped =
             group_variant_model_rows(&provider, raw_rows, default_effort_opt.as_deref());
-        let provider_pins: Vec<String> = model_prefs
-            .pinned
+        let provider_pins: Vec<String> = pinned
             .get(&provider.to_ascii_lowercase())
             .cloned()
             .unwrap_or_default();
@@ -2284,80 +2265,15 @@ async fn build_machine_models_payload(
             }
         }
 
-        // Compute one authoritative starting model for this (device_id, provider)
-        // so both web and iOS open on what the user actually uses instead of
-        // snapping back to a stale CLI config default (e.g. Codex config.toml).
-        let slot_key = format!("{device_id}:{}", provider.to_ascii_lowercase());
-        let (recommended_model, recommended_effort) =
-            if let Some(saved) = model_prefs.last_selected.get(&slot_key) {
-                (Some(saved.model.clone()), saved.effort.clone())
-            } else {
-                // Most recently used model that is still on this machine's live list
-                // (or newest history row if the machine has no live list yet).
-                let latest_live = grouped
-                    .iter()
-                    .filter(|r| {
-                        r.get("source").and_then(Value::as_str) == Some("machine")
-                            && r.get("last_used_at").and_then(Value::as_str).is_some()
-                    })
-                    .max_by(|a, b| {
-                        let ta = a.get("last_used_at").and_then(Value::as_str).unwrap_or("");
-                        let tb = b.get("last_used_at").and_then(Value::as_str).unwrap_or("");
-                        ta.cmp(tb)
-                    });
-                let first_pinned = grouped.iter().find(|r| {
-                    r.get("pinned").and_then(Value::as_bool) == Some(true)
-                        && r.get("source").and_then(Value::as_str) == Some("machine")
-                });
-                let first_primary = grouped.iter().find(|r| {
-                    r.get("tier").and_then(Value::as_str) == Some("primary")
-                        && r.get("source").and_then(Value::as_str) == Some("machine")
-                });
-                let latest_any = grouped
-                    .iter()
-                    .filter(|r| r.get("last_used_at").and_then(Value::as_str).is_some())
-                    .max_by(|a, b| {
-                        let ta = a.get("last_used_at").and_then(Value::as_str).unwrap_or("");
-                        let tb = b.get("last_used_at").and_then(Value::as_str).unwrap_or("");
-                        ta.cmp(tb)
-                    });
-                if let Some(row) = latest_live.or(first_pinned) {
-                    (
-                        row.get("model").and_then(Value::as_str).map(String::from),
-                        None,
-                    )
-                } else if !default_val.is_null() {
-                    // Only prefer CLI config default when it is not retired/deprecated.
-                    let def_model = default_val.get("model").and_then(Value::as_str);
-                    let def_is_deprecated = def_model.is_some_and(|dm| {
-                        grouped.iter().any(|r| {
-                            r.get("model")
-                                .and_then(Value::as_str)
-                                .is_some_and(|m| m.eq_ignore_ascii_case(dm))
-                                && r.get("tier").and_then(Value::as_str) == Some("deprecated")
-                        })
-                    });
-                    if def_is_deprecated {
-                        (
-                            first_primary
-                                .or(grouped.first())
-                                .and_then(|r| r.get("model"))
-                                .and_then(Value::as_str)
-                                .map(String::from),
-                            None,
-                        )
-                    } else {
-                        (None, None)
-                    }
-                } else if let Some(row) = latest_any.or(first_primary).or(grouped.first()) {
-                    (
-                        row.get("model").and_then(Value::as_str).map(String::from),
-                        None,
-                    )
-                } else {
-                    (None, None)
-                }
-            };
+        let (recommended_model, recommended_effort) = starting_model(
+            &launches,
+            device_id,
+            &provider,
+            multi_provider,
+            &grouped,
+            &default_val,
+        )
+        .map_or((None, None), |start| (Some(start.model), start.effort));
 
         let provider_default_effort = default_effort_opt
             .as_ref()
@@ -2631,76 +2547,18 @@ pub async fn timeline_update_model_preferences_handler(
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
-    if let Some(raw_pins) = body.pinned {
-        let mut deduped = Vec::new();
-        let mut seen = HashSet::new();
-        for item in raw_pins {
-            let trimmed = item.trim();
-            if trimmed.is_empty() || trimmed.len() > 200 {
-                continue;
-            }
-            if seen.insert(trimmed.to_ascii_lowercase()) {
-                deduped.push(Value::String(trimmed.to_string()));
-                if deduped.len() >= MAX_PINNED_PER_PROVIDER {
-                    break;
-                }
-            }
-        }
-        pinned_map.insert(provider.clone(), Value::Array(deduped));
-    }
-
-    let mut last_map: Map<String, Value> = model_prefs
-        .get("last_selected")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    if let Some(sel) = body.last_selected {
-        let dev = sel.device_id.trim();
-        let model = sel.model.trim();
-        if !dev.is_empty() {
-            let slot_key = format!("{dev}:{provider}");
-            if model.is_empty() {
-                last_map.remove(&slot_key);
-            } else {
-                let effort = sel
-                    .effort
-                    .as_deref()
-                    .map(|e| e.trim().to_ascii_lowercase())
-                    .filter(|e| !e.is_empty());
-                last_map.insert(
-                    slot_key,
-                    json!({
-                        "model": model,
-                        "effort": effort,
-                        "updated_at": Utc::now().to_rfc3339(),
-                    }),
-                );
-                // Keep bounded by trimming oldest entries if > MAX_LAST_SELECTED_SLOTS.
-                if last_map.len() > MAX_LAST_SELECTED_SLOTS {
-                    let mut entries: Vec<(String, String)> = last_map
-                        .iter()
-                        .map(|(k, v)| {
-                            (
-                                k.clone(),
-                                v.get("updated_at")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .to_string(),
-                            )
-                        })
-                        .collect();
-                    entries.sort_by(|a, b| a.1.cmp(&b.1));
-                    let remove_count = last_map.len() - MAX_LAST_SELECTED_SLOTS;
-                    for (old_k, _) in entries.into_iter().take(remove_count) {
-                        last_map.remove(&old_k);
-                    }
-                }
-            }
-        }
-    }
+    let mut seen = HashSet::new();
+    let pins: Vec<Value> = body
+        .pinned
+        .iter()
+        .map(|item| item.trim())
+        .filter(|id| !id.is_empty() && id.len() <= 200 && seen.insert(id.to_ascii_lowercase()))
+        .take(MAX_PINNED_PER_PROVIDER)
+        .map(|id| json!(id))
+        .collect();
+    pinned_map.insert(provider.clone(), Value::Array(pins));
 
     model_prefs.insert("pinned".into(), Value::Object(pinned_map.clone()));
-    model_prefs.insert("last_selected".into(), Value::Object(last_map.clone()));
     prefs.insert("model_prefs".into(), Value::Object(model_prefs));
 
     let result = match state

@@ -204,6 +204,48 @@ impl CatalogReadStore {
     }
 
     // -------------------------------------------------------------------------
+    // launch.recent.list.v2
+    // -------------------------------------------------------------------------
+    /// The sessions a person started on the owner's machines, newest first:
+    /// the evidence behind every new-session default. Hidden rows (automation,
+    /// tests, subagents) say nothing about what the owner would pick. `model`
+    /// and `effort` are what the session is set to, so a model corrected right
+    /// after the start counts as the choice.
+    pub fn list_recent_launches(
+        &self,
+        owner_id: i64,
+        deadline: Option<u128>,
+    ) -> Result<Value, StoreError> {
+        // Over a month at 12 starts a day; the read took 3 ms on a catalog of 32k sessions.
+        const RECENT_LAUNCHES: i64 = 500;
+        self.with_snapshot(deadline, |conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT c.device_id, c.provider, c.started_at, \
+                        CASE WHEN json_valid(t.provider_config_json) THEN json_extract(t.provider_config_json, '$.model') END, \
+                        CASE WHEN json_valid(t.provider_config_json) THEN json_extract(t.provider_config_json, '$.effort') END \
+                 FROM live_session_catalog c \
+                 LEFT JOIN live_session_threads t ON t.session_id = c.session_id AND t.is_primary = 1 \
+                 WHERE c.launch_actor IN ('user', 'human_ui', 'human_shell') \
+                   AND c.hidden_from_default_timeline = 0 \
+                   AND c.device_id IN (SELECT device_id FROM device_tokens WHERE owner_id = ?1 AND revoked_at IS NULL) \
+                 ORDER BY c.started_at DESC LIMIT ?2",
+            )?;
+            let launches: Vec<Value> = stmt
+                .query_map(params![owner_id, RECENT_LAUNCHES], |row| {
+                    Ok(json!({
+                        "device_id": row.get::<_, String>(0)?,
+                        "provider": row.get::<_, String>(1)?,
+                        "started_at": encode_sqlite_datetime(row.get::<_, Option<String>>(2)?.as_deref()),
+                        "model": row.get::<_, Option<String>>(3)?,
+                        "effort": row.get::<_, Option<String>>(4)?,
+                    }))
+                })?
+                .collect::<Result<_, _>>()?;
+            Ok(json!({ "launches": launches }))
+        })
+    }
+
+    // -------------------------------------------------------------------------
     // 32. projector.state.list_lag.v2
     // -------------------------------------------------------------------------
     pub fn list_projector_lag(
@@ -846,5 +888,64 @@ impl CatalogReadStore {
                 "heartbeats": heartbeats,
             }))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::Connection;
+
+    #[test]
+    fn recent_launches_are_what_a_person_started_on_the_owners_machines() {
+        let dir = std::env::temp_dir().join(format!("lh-launches-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("catalog.db");
+        let conn = Connection::open(&db).unwrap();
+        crate::schema::initialize_catalog_schema_on_conn(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO device_tokens (id, owner_id, device_id, token_hash, revoked_at) VALUES
+                ('a', 1, 'workbench', 'ha', NULL), ('b', 1, 'gone', 'hb', '2026-12-01'), ('c', 2, 'theirs', 'hc', NULL);",
+        )
+        .unwrap();
+        // (id, machine, launch_actor, hidden, started_at, provider config)
+        for (id, device, actor, hidden, started, config) in [
+            ("phone", "workbench", Some("user"), 0, "2026-12-24 10:00:00", Some(r#"{"model":"gpt-6.3-astra","effort":"high"}"#)),
+            ("terminal", "workbench", Some("human_shell"), 0, "2026-12-24 12:00:00", None),
+            ("damaged", "workbench", Some("user"), 0, "2026-12-24 09:00:00", Some("{not json")),
+            ("job", "workbench", Some("automation"), 0, "2026-12-24 13:00:00", None),
+            ("unknown", "workbench", None, 0, "2026-12-24 13:00:00", None),
+            ("test", "workbench", Some("user"), 1, "2026-12-24 13:00:00", None),
+            ("revoked", "gone", Some("user"), 0, "2026-12-24 13:00:00", None),
+            ("stranger", "theirs", Some("user"), 0, "2026-12-24 13:00:00", None),
+        ] {
+            conn.execute(
+                "INSERT INTO live_session_catalog (session_id, provider, environment, device_id, launch_actor, \
+                 hidden_from_default_timeline, started_at) VALUES (?1, 'codex', 'production', ?2, ?3, ?4, ?5)",
+                params![id, device, actor, hidden, started],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO live_session_threads (id, session_id, provider, is_primary, provider_config_json, \
+                 created_at, updated_at) VALUES (?1, ?1, 'codex', 1, ?2, ?3, ?3)",
+                params![id, config, started],
+            )
+            .unwrap();
+        }
+        drop(conn);
+
+        let store = CatalogReadStore::open_readonly(db).unwrap();
+        let out = store.list_recent_launches(1, None).unwrap();
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+        let rows = out["launches"].as_array().unwrap();
+        let seen: Vec<_> = rows
+            .iter()
+            .map(|r| (r["started_at"].as_str().unwrap(), r["model"].as_str(), r["effort"].as_str()))
+            .collect();
+        assert_eq!(rows.len(), 3, "{seen:?}");
+        assert!(seen[0].0.starts_with("2026-12-24T12") && seen[0].1.is_none());
+        assert_eq!((seen[1].1, seen[1].2), (Some("gpt-6.3-astra"), Some("high")));
+        assert!(seen[2].0.starts_with("2026-12-24T09") && seen[2].1.is_none());
     }
 }

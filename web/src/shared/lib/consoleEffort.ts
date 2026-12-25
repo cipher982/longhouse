@@ -1,6 +1,6 @@
 /**
- * Reasoning effort levels and per-model effort memory for Console launches and
- * mid-session updates. Matches `server/zerg/services/model_identity.py`.
+ * Reasoning effort levels, and the level last picked per model in this browser
+ * (what the picker offers when you switch models). Matches `server/zerg/services/model_identity.py`.
  */
 export const CONSOLE_EFFORT_LEVELS: Readonly<Record<string, readonly string[]>> = {
   claude: ["low", "medium", "high", "xhigh", "max"],
@@ -9,10 +9,6 @@ export const CONSOLE_EFFORT_LEVELS: Readonly<Record<string, readonly string[]>> 
   pi: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
 };
 
-// All harnesses preserve their own CLI config default unless the user picks one.
-export const CONSOLE_EFFORT_DEFAULT: Readonly<Record<string, string>> = {};
-
-const LAST_EFFORT_KEY = "longhouse:launch:effort";
 const MODEL_EFFORT_KEY = "longhouse:model:effort:v1";
 
 export function formatEffortLabel(level: string | null | undefined): string {
@@ -49,29 +45,6 @@ export function effortSignalBars(level: string | null | undefined): number {
       return 4;
     default:
       return 2;
-  }
-}
-
-/** The level this browser last launched an agent with, else the default. */
-export function initialConsoleEffort(provider: string): string | null {
-  const levels = CONSOLE_EFFORT_LEVELS[provider];
-  if (!levels) return null;
-  try {
-    const stored = JSON.parse(window.localStorage.getItem(LAST_EFFORT_KEY) ?? "{}") as Record<string, unknown>;
-    const last = stored[provider];
-    if (typeof last === "string" && levels.includes(last)) return last;
-  } catch {
-    // Storage is a convenience: fall through to the default.
-  }
-  return CONSOLE_EFFORT_DEFAULT[provider] ?? null;
-}
-
-export function rememberConsoleEffort(provider: string, effort: string): void {
-  try {
-    const stored = JSON.parse(window.localStorage.getItem(LAST_EFFORT_KEY) ?? "{}") as Record<string, unknown>;
-    window.localStorage.setItem(LAST_EFFORT_KEY, JSON.stringify({ ...stored, [provider]: effort }));
-  } catch {
-    // Storage is a convenience: a launch never fails over it.
   }
 }
 

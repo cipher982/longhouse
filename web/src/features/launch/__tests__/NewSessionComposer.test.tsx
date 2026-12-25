@@ -20,7 +20,6 @@ const apiMocks = vi.hoisted(() => ({
   fetchMachineModels: vi.fn(),
   refreshMachineModels: vi.fn(),
   probeMachineModel: vi.fn(),
-  updateModelPreferences: vi.fn(async () => ({ provider: "codex", pinned: [] })),
   listMachines: vi.fn(),
   startProviderSignIn: vi.fn(),
   submitProviderSignInCode: vi.fn(),
@@ -99,21 +98,29 @@ function machine(overrides: Partial<MachineDirectoryEntry> = {}): MachineDirecto
 }
 
 const MODEL_PROVIDERS = ["claude", "codex", "opencode", "cursor", "antigravity", "pi", "omp"];
-type ModelsEntry = { device_id: string; provider?: string; default?: unknown; models: unknown[] };
+type ModelsEntry = {
+  device_id: string;
+  provider?: string;
+  default?: unknown;
+  recommended_model?: string;
+  recommended_effort?: string;
+  models: unknown[];
+};
+function providerModels(provider: string, entry: ModelsEntry) {
+  const { default: cliDefault = null, recommended_model = null, recommended_effort = null, models } = entry;
+  return { provider, default: cliDefault, recommended_model, recommended_effort, models };
+}
 /** Every provider gets this entry, as the old per-provider mock answered any provider. */
 function modelsResponse(entry: ModelsEntry) {
   return {
     device_id: entry.device_id,
-    providers: MODEL_PROVIDERS.map((provider) => ({ provider, default: entry.default ?? null, models: entry.models })),
+    providers: MODEL_PROVIDERS.map((provider) => providerModels(provider, entry)),
   };
 }
 function modelsByProvider(deviceId: string, perProvider: (provider: string) => ModelsEntry) {
   return {
     device_id: deviceId,
-    providers: MODEL_PROVIDERS.map((provider) => {
-      const entry = perProvider(provider);
-      return { provider, default: entry.default ?? null, models: entry.models };
-    }),
+    providers: MODEL_PROVIDERS.map((provider) => providerModels(provider, perProvider(provider))),
   };
 }
 
@@ -624,7 +631,7 @@ describe("NewSessionComposer", () => {
     expect(onLaunched).not.toHaveBeenCalled();
   });
 
-  it("shows Claude's reasoning effort before Start, sends the chosen level and remembers it", async () => {
+  it("shows Claude's reasoning effort before Start, sends the chosen level and starts there next time", async () => {
     const claudeMachine = machine({
       control_operations_by_provider: { claude: ["turn_start"] },
       supports: ["claude.turn_start"],
@@ -650,7 +657,13 @@ describe("NewSessionComposer", () => {
       expect.objectContaining({ provider: "claude", effort: "xhigh" }),
     );
 
+    // The browser remembers nothing: the server saw the launch and answers with it.
     first.unmount();
+    expect(window.localStorage.getItem("longhouse:launch:effort")).toBeNull();
+    window.localStorage.clear();
+    apiMocks.fetchMachineModels.mockResolvedValue(modelsResponse({
+      device_id: "cinder", recommended_model: "claude-opus-5-6", recommended_effort: "xhigh", models: [],
+    }));
     renderModal();
     const reopened = (await screen.findByTestId("launch-model-select")) as HTMLDetailsElement;
     await waitFor(() => expect(reopened.querySelector("summary")).toHaveTextContent("xhigh"));
@@ -785,70 +798,91 @@ describe("NewSessionComposer", () => {
     expect(screen.queryByTestId("launch-first-input-error")).toBeNull();
   });
 
-  it("starts on the last launch's machine and folder, with the agent and model used most recently", async () => {
-    // An old browser record still names an agent and model; the server's
-    // recency default and the recent-models list win over it.
-    window.localStorage.setItem(
-      "longhouse:launch:last",
-      JSON.stringify({ deviceId: "cube", provider: "codex", model: "gpt-5.5", cwd: "/Users/me/git/me" }),
-    );
-    const providers = {
+  describe("starting choices", () => {
+    const both = (defaultProvider: string, isDefault = false) => ({
       control_operations_by_provider: { codex: ["turn_start"], opencode: ["turn_start"] },
       launch: {
         blocked_by: null,
         providers: [{ provider: "codex" }, { provider: "opencode" }],
-        default_provider: "opencode",
+        default_provider: defaultProvider,
+        is_default: isDefault,
       },
-    };
-    apiMocks.fetchMachineModels.mockImplementation(async (dev: string) => modelsByProvider(dev, (prov) => ({
-      device_id: dev,
-      provider: prov,
-      models:
-        prov === "opencode"
-          ? [
-              { source: "history", model: "glm-5.3", last_used_at: "2026-12-02T12:00:00Z" },
-              { source: "history", model: "kimi-k3", last_used_at: "2026-11-02T12:00:00Z" },
-            ]
-          : [],
-    })));
-    apiMocks.listMachines.mockResolvedValue({
-      machines: [
-        machine({ device_id: "cinder", machine_name: "cinder", ...providers }),
-        machine({ device_id: "cube", machine_name: "cube", ...providers }),
-      ],
     });
-    apiMocks.createConsoleSession.mockResolvedValue({ session_id: "s-4", thread_id: "t-4", created: true });
-    const user = userEvent.setup();
-    renderModal();
-
-    await waitFor(() => expect(screen.getByTestId("launch-cwd-input")).toHaveValue("/Users/me/git/me"));
-    expect(screen.getByRole("option", { name: /cube Ready/ })).toHaveAttribute("aria-selected", "true");
-    await user.click(screen.getByTestId("launch-submit"));
-    await waitFor(() =>
-      expect(apiMocks.createConsoleSession).toHaveBeenCalledWith(
-        expect.objectContaining({ device_id: "cube", provider: "opencode", model: "glm-5.3", cwd: "/Users/me/git/me" }),
+    const fleet = (defaultId: string, defaultProvider = "opencode") => ({
+      machines: ["laptop", "build-box", "workbench"].map((id) =>
+        machine({ device_id: id, machine_name: id, ...both(defaultProvider, id === defaultId) }),
       ),
-    );
-  });
-
-  it("lets the Machines page's choice win over the last launch", async () => {
-    window.localStorage.setItem(
-      "longhouse:launch:last",
-      JSON.stringify({ deviceId: "cube", provider: "codex", model: "", cwd: "/Users/me/git/me" }),
-    );
-    apiMocks.listMachines.mockResolvedValue({
-      machines: [machine({ device_id: "cinder", machine_name: "cinder" }), machine({ device_id: "cube", machine_name: "cube" })],
     });
-    renderModal({ initialDeviceId: "cinder" });
+    const chip = (name: string) => screen.getByTestId(`launch-${name}-select`).querySelector("summary");
 
-    await screen.findByTestId("launch-machine-select");
-    await waitFor(() =>
-      expect(screen.getByRole("option", { name: /cinder Ready/ })).toHaveAttribute("aria-selected", "true"),
-    );
-    expect(screen.getByTestId("launch-cwd-input")).toHaveValue("");
+    beforeEach(() => {
+      apiMocks.listMachines.mockResolvedValue(fleet("workbench"));
+      apiMocks.fetchWorkspaceSuggestions.mockImplementation(async (dev: string) => ({
+        device_id: dev,
+        workspaces: [{ path: `/Users/me/${dev}`, label: `~/${dev}`, git_repo: null, git_branch: null, score: 1, last_used_at: null, session_count: 1 }],
+      }));
+      apiMocks.fetchMachineModels.mockImplementation(async (dev: string) => modelsByProvider(dev, (prov) => ({
+        device_id: dev,
+        recommended_model: prov === "opencode" ? "glm-5.3" : "gpt-6.3-astra",
+        recommended_effort: prov === "codex" ? "high" : undefined,
+        models: [],
+      })));
+    });
+
+    it("starts on the server's machine, agent, folder and model, whatever this browser did last", async () => {
+      window.localStorage.setItem(
+        "longhouse:launch:last",
+        JSON.stringify({ deviceId: "build-box", cwd: "/old", selection: { provider: "codex", model: "gpt-5.5", effort: "low" } }),
+      );
+      apiMocks.createConsoleSession.mockResolvedValue({ session_id: "s-4", thread_id: "t-4", created: true });
+      const user = userEvent.setup();
+      renderModal();
+
+      await waitFor(() => expect(screen.getByTestId("launch-cwd-input")).toHaveValue("/Users/me/workbench"));
+      expect(screen.getByRole("option", { name: /workbench Ready/ })).toHaveAttribute("aria-selected", "true");
+      await waitFor(() => expect(chip("model")).toHaveTextContent("glm-5.3"));
+      await user.click(screen.getByTestId("launch-submit"));
+      await waitFor(() =>
+        expect(apiMocks.createConsoleSession).toHaveBeenCalledWith(
+          expect.objectContaining({ device_id: "workbench", provider: "opencode", model: "glm-5.3", cwd: "/Users/me/workbench" }),
+        ),
+      );
+    });
+
+    it("replaces a stale cached model with the server's current one", async () => {
+      window.localStorage.setItem("longhouse.machineModels.v3:workbench", JSON.stringify({
+        savedAt: Date.now() - 86_400_000,
+        data: modelsResponse({ device_id: "workbench", recommended_model: "old-model", models: [] }),
+      }));
+      renderModal();
+      await waitFor(() => expect(chip("model")).toHaveTextContent("glm-5.3"));
+    });
+
+    it("lets the Machines page's choice win over the server's machine", async () => {
+      renderModal({ initialDeviceId: "laptop" });
+      await waitFor(() => expect(screen.getByTestId("launch-cwd-input")).toHaveValue("/Users/me/laptop"));
+      expect(chip("machine")).toHaveTextContent("laptop");
+    });
+
+    it("follows the server while untouched, and holds still once there is a draft", async () => {
+      const user = userEvent.setup();
+      renderModal();
+      await waitFor(() => expect(chip("machine")).toHaveTextContent("workbench"));
+
+      const push = (directory: ReturnType<typeof fleet>) =>
+        act(() => lastQueryClient.setQueryData(MACHINE_DIRECTORY_QUERY_KEY, directory));
+      push(fleet("laptop", "codex"));
+      await waitFor(() => expect(chip("machine")).toHaveTextContent("laptop"));
+      expect(chip("provider")).toHaveTextContent("Codex");
+      await waitFor(() => expect(screen.getByTestId("launch-cwd-input")).toHaveValue("/Users/me/laptop"));
+
+      await user.type(screen.getByTestId("launch-prompt"), "Fix it");
+      push(fleet("build-box", "opencode"));
+      expect(chip("machine")).toHaveTextContent("laptop");
+      expect(chip("provider")).toHaveTextContent("Codex");
+      expect(screen.getByTestId("launch-cwd-input")).toHaveValue("/Users/me/laptop");
+    });
   });
-
-
 
   it("prices the bet by saying how long a machine has actually been up", async () => {
     // Handing work to a machine is a bet it will still be there when the turn
@@ -1172,6 +1206,7 @@ describe("NewSessionComposer", () => {
     apiMocks.fetchMachineModels.mockImplementation(async (dev: string) => modelsByProvider(dev, (prov) => ({
       device_id: dev,
       provider: prov,
+      recommended_model: prov === "claude" ? undefined : "gpt-6.1-sol",
       models:
         prov === "claude"
           ? [{ source: "history", model: "claude-opus-5-5", label: "opus 5.5", last_used_at: new Date().toISOString(), device_id: "cinder" }]
@@ -1217,11 +1252,12 @@ describe("NewSessionComposer", () => {
     await user.clear(cwdInput);
     expect(cwdInput).toHaveValue("");
   });
-  it("names the newest model instead of offering a blind Default", async () => {
+  it("names the recommended model instead of offering a blind Default", async () => {
     apiMocks.listMachines.mockResolvedValue({ machines: [machine()] });
     apiMocks.fetchMachineModels.mockResolvedValue(modelsResponse({
       device_id: "cinder",
       provider: "codex",
+      recommended_model: "gpt-6.1-sol",
       models: [
         { source: "history", model: "gpt-6.1-sol", label: "gpt 6.1 sol", last_used_at: "2026-12-02T12:00:00Z" },
         { source: "history", model: "gpt-5.5", last_used_at: "2026-10-02T12:00:00Z" },

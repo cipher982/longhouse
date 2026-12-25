@@ -35,12 +35,14 @@ export function AgentHandoffDialog({
       ? initialAgent
       : (origin.other_providers?.[0] ?? "");
   const [agent, setAgent] = useState(defaultAgent);
-  const [model, setModel] = useState("");
+  const [pickedModel, setModel] = useState<string | null>(null);
   const [folder, setFolder] = useState(cwd);
   const [message, setMessage] = useState(draft.trim() || "Continue where the previous agent stopped. Check the current changes first, then finish the remaining work.");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const { data: catalog } = useMachineModels(origin.device_id, agent);
+  const start = catalog?.models.find((row) => row.model === catalog.recommended_model)?.model;
+  const model = pickedModel ?? start ?? "";
   const preview = useQuery({
     queryKey: ["agent-handoff", sessionId],
     queryFn: () => previewAgentHandoff(sessionId),
@@ -98,7 +100,7 @@ export function AgentHandoffDialog({
       {active && <strong>The original agent is still working. Edits in the same folder could conflict.</strong>}
       <fieldset disabled={sending}>
         <label>Agent
-          <select value={agent} onChange={(event) => { setAgent(event.target.value); setModel(""); }}>
+          <select value={agent} onChange={(event) => { setAgent(event.target.value); setModel(null); }}>
             {origin.other_providers?.map((id) => <option key={id} value={id}>{getProviderLabel(id)}</option>)}
           </select>
         </label>

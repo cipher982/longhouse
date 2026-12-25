@@ -396,41 +396,6 @@ export default function ModelPicker({
     detailsRef.current?.querySelector("summary")?.focus();
   };
 
-  const persistLastSelected = (nextModel: string, nextEffort: string | null) => {
-    if (!deviceId || !provider) return;
-    // Update the in-memory + localStorage query cache optimistically so
-    // switching providers immediately remembers the chosen model.
-    queryClient.setQueryData<MachineModelsResponse>(["machine-models", deviceId], (prev) => {
-      if (!prev) return prev;
-      const updated: MachineModelsResponse = {
-        ...prev,
-        providers: prev.providers.map((entry) =>
-          entry.provider === provider
-            ? {
-                ...entry,
-                recommended_model: nextModel || null,
-                recommended_effort: nextEffort,
-              }
-            : entry,
-        ),
-      };
-      writeCachedModels(deviceId, updated);
-      return updated;
-    });
-    if (typeof updateModelPreferences === "function") {
-      void updateModelPreferences({
-        provider,
-        last_selected: {
-          device_id: deviceId,
-          model: nextModel,
-          effort: nextEffort,
-        },
-      }).catch(() => {
-        // Persistence is best-effort; never interrupt model selection.
-      });
-    }
-  };
-
   const handleTogglePin = (row: MachineModel) => {
     if (!provider) return;
     const pinId = pinIdForRow(row);
@@ -546,7 +511,6 @@ export default function ModelPicker({
       const wireModel = (targetEffort && row.effort_variants[targetEffort]) || row.model;
       onChange(wireModel);
       onEffortChange?.(null);
-      persistLastSelected(wireModel, null);
       if (keepOpen) {
         setQuery("");
         setActiveKey(null);
@@ -558,38 +522,22 @@ export default function ModelPicker({
     if (!nextModel) {
       onChange("");
       onEffortChange?.(null);
-      persistLastSelected("", null);
       closeModelModal();
       return;
     }
     onChange(nextModel);
-    let resolvedEffort: string | null = null;
     if (onEffortChange) {
-      const levels = row
-        ? (row.efforts?.length ? row.efforts : harnessFallbackEfforts)
-        : harnessFallbackEfforts;
-      if (levels.length === 0) {
-        resolvedEffort = null;
-        onEffortChange(null);
-      } else if (chosenEffort && levels.includes(chosenEffort)) {
-        resolvedEffort = chosenEffort;
-        onEffortChange(chosenEffort);
-        rememberModelEffort(provider, nextModel, chosenEffort);
-      } else {
-        const remembered = readModelEffort(provider, nextModel);
-        const currentClean = effort?.trim().toLowerCase() ?? null;
-        resolvedEffort =
-          (remembered && levels.includes(remembered) ? remembered : null) ??
-          (currentClean && levels.includes(currentClean) ? currentClean : null) ??
-          (row?.default_effort && levels.includes(row.default_effort) ? row.default_effort : null) ??
-          (providerData?.default_effort && levels.includes(providerData.default_effort)
-            ? providerData.default_effort
-            : null) ??
-          null;
-        onEffortChange(resolvedEffort);
-      }
+      const levels = row?.efforts?.length ? row.efforts : harnessFallbackEfforts;
+      const supported = (level: string | null | undefined) => (level && levels.includes(level) ? level : null);
+      if (supported(chosenEffort)) rememberModelEffort(provider, nextModel, chosenEffort!);
+      onEffortChange(
+        supported(chosenEffort) ??
+          supported(readModelEffort(provider, nextModel)) ??
+          supported(effort?.trim().toLowerCase()) ??
+          supported(row?.default_effort) ??
+          supported(providerData?.default_effort),
+      );
     }
-    persistLastSelected(nextModel, resolvedEffort);
     if (keepOpen) {
       setQuery("");
       setActiveKey(null);
@@ -629,17 +577,14 @@ export default function ModelPicker({
       onEffortChange?.(null);
       const keyModel = targetRow?.model || selectedModel;
       if (keyModel) clearModelEffort(provider, keyModel);
-      if (selectedModel) persistLastSelected(selectedModel, null);
     } else if (targetRow?.effort_variants?.[level]) {
       const wire = targetRow.effort_variants[level];
       onChange(wire);
       onEffortChange?.(null);
-      persistLastSelected(wire, null);
     } else {
       onEffortChange?.(level);
       const keyModel = targetRow?.model || selectedModel;
       if (keyModel) rememberModelEffort(provider, keyModel, level);
-      if (selectedModel) persistLastSelected(selectedModel, level);
     }
   };
 

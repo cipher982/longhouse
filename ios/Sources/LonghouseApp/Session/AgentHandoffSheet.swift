@@ -14,13 +14,22 @@ struct AgentHandoffSheet: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var catalogs = MachineModelCatalogStore.shared
     @State private var agent = ""
-    @State private var model = ""
+    @State private var pickedModel: String?
     @State private var folder = ""
     @State private var message = ""
     @State private var preview: AgentHandoffPreview?
     @State private var attempt: (request: AgentHandoffRequest, id: String)?
     @State private var failure: String?
     @State private var sending = false
+
+    private var choices: MachineModelsResponse {
+        catalogs.choices(serverURL: serverURL, deviceId: target.deviceId, provider: agent)
+    }
+
+    /// What a new session with this agent starts on, when the list has it.
+    private var model: String {
+        pickedModel ?? choices.models.first { $0.model == choices.recommendedModel }?.model ?? ""
+    }
 
     private var request: AgentHandoffRequest? {
         let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -47,10 +56,10 @@ struct AgentHandoffSheet: View {
                             Text(ProviderBrands.displayName(name)).tag(name)
                         }
                     }
-                    .onChange(of: agent) { _, _ in model = "" }
-                    Picker("Model", selection: $model) {
+                    .onChange(of: agent) { _, _ in pickedModel = nil }
+                    Picker("Model", selection: Binding(get: { model }, set: { pickedModel = $0 })) {
                         Text("Default").tag("")
-                        ForEach(catalogs.choices(serverURL: serverURL, deviceId: target.deviceId, provider: agent).models) { row in
+                        ForEach(choices.models) { row in
                             Text(row.label + (row.upstreamProvider.map { " · " + $0 } ?? "")).tag(row.model)
                         }
                     }

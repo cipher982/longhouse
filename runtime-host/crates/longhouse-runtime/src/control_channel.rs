@@ -1640,7 +1640,12 @@ mod readiness_tests {
         let mut changes = registry.subscribe_readiness();
         let mut connections = registry.subscribe_connect_events();
         let entry = |machine: &ConnectedMachine| {
-            crate::routes_workspace::build_machine_directory_entry("dev", None, Some(machine))
+            crate::routes_workspace::build_machine_directory_entry(
+                "dev",
+                None,
+                Some(machine),
+                &Default::default(),
+            )
         };
         let update = json!({"provider_readiness":{"claude":{"state":"ready"}},"supports":["claude.turn_start"],"provider_models":{}});
         registry

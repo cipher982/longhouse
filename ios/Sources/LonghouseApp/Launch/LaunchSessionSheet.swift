@@ -54,8 +54,9 @@ struct LaunchSessionSheet: View {
     // The agent last picked by hand. A machine that cannot run it falls back
     // to its own default, and the next machine that can gets it back.
     @State private var preferredProvider: String = ""
-    @State private var selectedModel: String?
-    @State private var selectedEffort: String?
+    // Set only by a pick; nil shows and sends the server's recommendation.
+    @State private var pickedModel: String?
+    @State private var pickedEffort: String?
     @ObservedObject private var modelCatalogs = MachineModelCatalogStore.shared
     @State private var workspaces: [WorkspaceSuggestion]
     @State private var loadingWorkspaces = false
@@ -82,21 +83,10 @@ struct LaunchSessionSheet: View {
         self.onLaunchSelection = onLaunchSelection
         self.onLaunched = onLaunched
         _machines = State(initialValue: previewMachines ?? [])
-        _selectedModel = State(initialValue: previewModelChoices?.launchStartModel)
         _workspaces = State(initialValue: previewWorkspaces ?? [])
-        if let selected = preselectedDeviceId,
-           let machine = previewMachines?.first(where: { $0.deviceId == selected }) {
-            _selectedDeviceId = State(initialValue: machine.deviceId)
-            _selectedProvider = State(initialValue: machine.defaultProvider ?? "")
-        } else if let first = previewMachines?.first(where: { Self.canStartInteractiveSession($0) }) {
-            let provider = first.defaultProvider ?? ""
-            _selectedDeviceId = State(initialValue: first.deviceId)
-            _selectedProvider = State(initialValue: provider)
-        } else if let first = previewMachines?.first {
-            _selectedDeviceId = State(initialValue: first.deviceId)
-        } else if let preselectedDeviceId {
-            _selectedDeviceId = State(initialValue: preselectedDeviceId)
-        }
+        let start = previewMachines?.first { $0.deviceId == preselectedDeviceId } ?? previewMachines?.launchDefault
+        _selectedDeviceId = State(initialValue: start?.deviceId ?? preselectedDeviceId ?? "")
+        _selectedProvider = State(initialValue: start?.defaultProvider ?? "")
         if let firstPath = previewWorkspaces?.first?.path {
             _cwd = State(initialValue: firstPath)
         }
@@ -119,14 +109,14 @@ struct LaunchSessionSheet: View {
     }
 
     private var normalizedModel: String? {
-        guard let selectedModel else { return nil }
-        let value = selectedModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let value = (pickedModel ?? modelChoices.recommendedModel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return value.isEmpty ? nil : value
     }
 
     private var normalizedEffort: String? {
-        guard let selectedEffort else { return nil }
-        let value = selectedEffort.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // The recommended effort belongs to the recommended model.
+        let recommended = pickedModel == nil ? modelChoices.recommendedEffort : nil
+        let value = (pickedEffort ?? recommended ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return value.isEmpty ? nil : value
     }
 
@@ -175,17 +165,10 @@ struct LaunchSessionSheet: View {
         if let route = selectedModelDisplay.route, !route.isEmpty {
             parts.append(route)
         }
-        if normalizedModel != nil {
+        if pickedModel != nil {
             parts.append("set for this session")
         }
         return parts.joined(separator: " · ")
-    }
-
-    /// A new session starts on the machine's default when it named one, else
-    /// on the model last run. A model already picked stays.
-    private func applyStartModelIfUnset() {
-        guard normalizedModel == nil, let start = modelChoices.launchStartModel else { return }
-        selectedModel = start
     }
 
     private var availableProviders: [String] {
@@ -250,12 +233,10 @@ struct LaunchSessionSheet: View {
         }
         // One catalog per machine: switching agents never asks the server.
         .task(id: selectedDeviceId) {
-            applyStartModelIfUnset()
             guard !usesPreviewData, !selectedDeviceId.isEmpty else { return }
-            await modelCatalogs.refresh(serverURL: appState.serverURL, deviceId: selectedDeviceId)
-            applyStartModelIfUnset()
+            // Forced: a session started a moment ago changes the recommendation.
+            await modelCatalogs.refresh(serverURL: appState.serverURL, deviceId: selectedDeviceId, force: true)
         }
-        .onChange(of: selectedProvider) { _, _ in applyStartModelIfUnset() }
     }
 
     private var formView: some View {
@@ -295,8 +276,8 @@ struct LaunchSessionSheet: View {
                             ) { provider in
                                 preferredProvider = provider
                                 selectedProvider = provider
-                                selectedModel = nil
-                                selectedEffort = nil
+                                pickedModel = nil
+                                pickedEffort = nil
                                 submitError = nil
                             }
                         } label: {
@@ -345,12 +326,12 @@ struct LaunchSessionSheet: View {
                             loading: modelEntry.loading,
                             failed: modelEntry.failed,
                             onSelect: { model in
-                                selectedModel = model
+                                pickedModel = model
                                 submitError = nil
                             },
                             onSelectWithEffort: { model, effort in
-                                selectedModel = model
-                                selectedEffort = effort
+                                pickedModel = model
+                                pickedEffort = effort
                                 submitError = nil
                             }
                         )
@@ -485,13 +466,11 @@ struct LaunchSessionSheet: View {
             machines = result
             let selectedStillExists = result.contains { $0.deviceId == selectedDeviceId }
             if (selectedDeviceId.isEmpty || !selectedStillExists),
-               let first = result.first(where: { Self.canStartInteractiveSession($0) })
-                ?? result.first(where: Self.needsProviderSignIn)
-                ?? result.first {
-                selectedDeviceId = first.deviceId
-                selectedProvider = first.defaultProvider ?? ""
-                selectedModel = nil
-                selectedEffort = nil
+               let start = result.launchDefault {
+                selectedDeviceId = start.deviceId
+                selectedProvider = start.defaultProvider ?? ""
+                pickedModel = nil
+                pickedEffort = nil
                 cwd = ""
                 workspaceSelectionSource = .implicitDefault
             } else if selectedProvider.isEmpty,
@@ -513,9 +492,9 @@ struct LaunchSessionSheet: View {
         let nextProvider = kept ?? machine.defaultProvider ?? ""
         if nextProvider != selectedProvider {
             selectedProvider = nextProvider
-            selectedModel = nil
+            pickedModel = nil
         }
-        selectedEffort = nil
+        pickedEffort = nil
         cwd = ""
         workspaceSelectionSource = .implicitDefault
         workspaceError = nil
@@ -652,8 +631,8 @@ struct LaunchSessionSheet: View {
             selectedProvider = machine.consoleLaunchProviders.contains(preferredProvider)
                 ? preferredProvider
                 : machine.defaultProvider ?? ""
-            selectedModel = nil
-            selectedEffort = nil
+            pickedModel = nil
+            pickedEffort = nil
         }
     }
 
@@ -827,6 +806,7 @@ private func previewModelChoices(
     let now = Date()
     return MachineModelsResponse(
         configuredDefault: configuredDefault,
+        recommendedModel: "gpt-5.6-luna",
         models: [
             MachineModel(model: "gpt-6.2-sol", label: "GPT-6.2-Sol", source: .machine, deviceId: localDeviceId),
             MachineModel(model: "gpt-5.6-luna", source: .history, deviceId: localDeviceId, lastUsedAt: formatter.string(from: now.addingTimeInterval(-2 * 60 * 60))),

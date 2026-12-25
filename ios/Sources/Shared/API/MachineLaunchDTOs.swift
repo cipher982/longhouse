@@ -44,23 +44,28 @@ public struct ProviderSignInStart: Decodable, Sendable, Hashable {
 public struct MachineLaunchProjection: Decodable, Sendable, Hashable {
     public let blockedBy: String?
     public let providers: [MachineLaunchProviderOption]
+    /// The agent a new session on this machine starts on.
     public let defaultProvider: String?
+    /// True on the one machine a new session starts on.
+    public let isDefault: Bool
     public let unavailableProviders: [MachineLaunchUnavailableProvider]
 
     public init(
         blockedBy: String?,
         providers: [MachineLaunchProviderOption],
         defaultProvider: String?,
+        isDefault: Bool = false,
         unavailableProviders: [MachineLaunchUnavailableProvider] = []
     ) {
         self.blockedBy = blockedBy
         self.providers = providers
         self.defaultProvider = defaultProvider
+        self.isDefault = isDefault
         self.unavailableProviders = unavailableProviders
     }
 
     private enum CodingKeys: String, CodingKey {
-        case blockedBy, providers, defaultProvider, unavailableProviders
+        case blockedBy, providers, defaultProvider, isDefault, unavailableProviders
     }
 
     public init(from decoder: Decoder) throws {
@@ -68,6 +73,7 @@ public struct MachineLaunchProjection: Decodable, Sendable, Hashable {
         blockedBy = try c.decodeIfPresent(String.self, forKey: .blockedBy)
         providers = try c.decode([MachineLaunchProviderOption].self, forKey: .providers)
         defaultProvider = try c.decodeIfPresent(String.self, forKey: .defaultProvider)
+        isDefault = try c.decodeIfPresent(Bool.self, forKey: .isDefault) ?? false
         // Absent on Runtime Hosts that predate provider readiness gating.
         unavailableProviders = try c.decodeIfPresent([MachineLaunchUnavailableProvider].self, forKey: .unavailableProviders) ?? []
     }
@@ -142,11 +148,21 @@ public struct MachineDirectoryEntry: Decodable, Sendable, Hashable {
         !launch.providers.isEmpty
     }
 
-    /// Provider to default to (codex for continuity, else the first advertised).
     public var defaultProvider: String? {
         launch.defaultProvider
     }
+}
 
+public extension [MachineDirectoryEntry] {
+    /// The machine a new session starts on: the server's choice, which it
+    /// makes from the sessions started on any client. With nothing launchable,
+    /// one that only needs a sign-in, else whatever is listed first.
+    var launchDefault: MachineDirectoryEntry? {
+        first { $0.launch.isDefault }
+            ?? first(where: \.isLaunchable)
+            ?? first { $0.launch.blockedBy == "providers_not_ready" }
+            ?? first
+    }
 }
 
 public struct MachineDirectoryResponse: Decodable, Sendable {
@@ -333,6 +349,8 @@ public struct MachineProviderModels: Codable, Sendable, Hashable {
     public let configuredDefault: MachineModelDefault?
     public let defaultEfforts: [String]
     public let defaultEffort: String?
+    public let recommendedModel: String?
+    public let recommendedEffort: String?
     public let models: [MachineModel]
 
     enum CodingKeys: String, CodingKey {
@@ -341,6 +359,8 @@ public struct MachineProviderModels: Codable, Sendable, Hashable {
         case configuredDefault = "default"
         case defaultEfforts
         case defaultEffort
+        case recommendedModel
+        case recommendedEffort
         case models
     }
 
@@ -350,6 +370,8 @@ public struct MachineProviderModels: Codable, Sendable, Hashable {
         configuredDefault: MachineModelDefault?,
         defaultEfforts: [String] = [],
         defaultEffort: String? = nil,
+        recommendedModel: String? = nil,
+        recommendedEffort: String? = nil,
         models: [MachineModel]
     ) {
         self.provider = provider
@@ -357,6 +379,8 @@ public struct MachineProviderModels: Codable, Sendable, Hashable {
         self.configuredDefault = configuredDefault
         self.defaultEfforts = defaultEfforts
         self.defaultEffort = defaultEffort
+        self.recommendedModel = recommendedModel
+        self.recommendedEffort = recommendedEffort
         self.models = models
     }
 
@@ -367,6 +391,8 @@ public struct MachineProviderModels: Codable, Sendable, Hashable {
         configuredDefault = try c.decodeIfPresent(MachineModelDefault.self, forKey: .configuredDefault)
         defaultEfforts = try c.decodeIfPresent([String].self, forKey: .defaultEfforts) ?? []
         defaultEffort = try c.decodeIfPresent(String.self, forKey: .defaultEffort)
+        recommendedModel = try c.decodeIfPresent(String.self, forKey: .recommendedModel)
+        recommendedEffort = try c.decodeIfPresent(String.self, forKey: .recommendedEffort)
         models = try c.decodeIfPresent([MachineModel].self, forKey: .models) ?? []
     }
 }
@@ -390,6 +416,8 @@ public struct MachineModelCatalog: Codable, Sendable, Hashable {
             configuredDefault: entry.configuredDefault,
             defaultEfforts: entry.defaultEfforts,
             defaultEffort: entry.defaultEffort,
+            recommendedModel: entry.recommendedModel,
+            recommendedEffort: entry.recommendedEffort,
             models: entry.models
         )
     }
@@ -401,6 +429,11 @@ public struct MachineModelsResponse: Codable, Sendable, Hashable {
     public var configuredDefault: MachineModelDefault?
     public var defaultEfforts: [String]
     public var defaultEffort: String?
+    /// The model a new session starts on: the server's choice, from the
+    /// sessions started on any client. Nil leaves it to the CLI, whose own
+    /// default is `configuredDefault`.
+    public var recommendedModel: String?
+    public var recommendedEffort: String?
     public var models: [MachineModel]
 
     enum CodingKeys: String, CodingKey {
@@ -408,6 +441,8 @@ public struct MachineModelsResponse: Codable, Sendable, Hashable {
         case configuredDefault = "default"
         case defaultEfforts
         case defaultEffort
+        case recommendedModel
+        case recommendedEffort
         case models
     }
 
@@ -418,12 +453,16 @@ public struct MachineModelsResponse: Codable, Sendable, Hashable {
         configuredDefault: MachineModelDefault?,
         defaultEfforts: [String] = [],
         defaultEffort: String? = nil,
+        recommendedModel: String? = nil,
+        recommendedEffort: String? = nil,
         models: [MachineModel]
     ) {
         self.multiProvider = multiProvider
         self.configuredDefault = configuredDefault
         self.defaultEfforts = defaultEfforts
         self.defaultEffort = defaultEffort
+        self.recommendedModel = recommendedModel
+        self.recommendedEffort = recommendedEffort
         self.models = models
     }
 
@@ -433,6 +472,8 @@ public struct MachineModelsResponse: Codable, Sendable, Hashable {
         configuredDefault = try c.decodeIfPresent(MachineModelDefault.self, forKey: .configuredDefault)
         defaultEfforts = try c.decodeIfPresent([String].self, forKey: .defaultEfforts) ?? []
         defaultEffort = try c.decodeIfPresent(String.self, forKey: .defaultEffort)
+        recommendedModel = try c.decodeIfPresent(String.self, forKey: .recommendedModel)
+        recommendedEffort = try c.decodeIfPresent(String.self, forKey: .recommendedEffort)
         models = try c.decodeIfPresent([MachineModel].self, forKey: .models) ?? []
     }
 
@@ -506,16 +547,7 @@ public struct MachineModelsResponse: Codable, Sendable, Hashable {
         }
         return defaultEffort
     }
-
-    /// The model a new session starts on: none when the machine named its
-    /// CLI's default (the CLI decides, and the picker says which), else the
-    /// model last run, else the first one the machine lists.
-    public var launchStartModel: String? {
-        guard configuredDefault == nil else { return nil }
-        return (history.first ?? models.first)?.model
-    }
 }
-
 
 public struct SessionBranch: Decodable, Sendable {
     public let sessionId: String

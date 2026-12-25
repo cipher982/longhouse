@@ -1232,3 +1232,108 @@ def test_rust_server_boots_from_brand_new_empty_db_without_python_schema(tmp_pat
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=2.0)
+
+
+def test_new_session_defaults_come_from_the_sessions_people_started(tmp_path: Path):
+    """The launch presets web and iOS render, from real launches: the usual machine, the agent and model last started."""
+    server_bin = _server_bin()
+    if not server_bin.exists():
+        pytest.skip(f"longhouse-server binary missing at {server_bin}")
+    live_db = tmp_path / "defaults.db"
+    _init_catalog_db(live_db)
+    machines = ("build-box", "workbench")
+    with sqlite3.connect(live_db) as conn:
+        for name in machines:
+            conn.execute(
+                "INSERT INTO device_tokens (id, owner_id, device_id, token_hash) VALUES (?, 1, ?, ?)",
+                (str(uuid4()), name, f"hash-{name}"),
+            )
+    port = _free_port()
+    log = (tmp_path / "server.log").open("w+")
+    proc = subprocess.Popen(
+        [str(server_bin), "serve", "--host", "127.0.0.1", "--port", str(port), "--database", str(live_db), "--auth-disabled"],
+        stdout=log,
+        stderr=log,
+    )
+
+    codex_models = {
+        "default": {"model": "gpt-5.6-luna"},
+        "models": [{"model": "gpt-6.3-astra", "tier": "primary"}, {"model": "gpt-5.6-luna", "tier": "legacy"}],
+    }
+
+    async def _scenario(client: httpx.AsyncClient) -> None:
+        async def directory() -> dict[str, dict[str, Any]]:
+            res = await client.get("/api/timeline/machines")
+            assert res.status_code == 200, res.text
+            return {m["device_id"]: m["launch"] for m in res.json()["machines"]}
+
+        async def start(device_id: str, provider: str, **config: str) -> None:
+            body = {"device_id": device_id, "provider": provider, "cwd": "/work/demo", **config}
+            res = await client.post("/api/sessions/console", json=body)
+            assert res.status_code == 201, res.text
+
+        sockets = []
+        for name in machines:
+            sock = await websockets.connect(f"ws://127.0.0.1:{port}/api/agents/control/ws")
+            sockets.append(sock)
+            await sock.send(
+                json.dumps(
+                    {
+                        "type": "hello",
+                        "device_id": name,
+                        "machine_name": name,
+                        "supports": ["claude.turn_start", "codex.turn_start"],
+                        "provider_models": {"codex": codex_models},
+                    }
+                )
+            )
+            while json.loads(await asyncio.wait_for(sock.recv(), timeout=3.0))["type"] != "hello_ack":
+                pass
+        try:
+            # Nobody has started anything: first by name, Codex, and the CLI's own model.
+            before = await directory()
+            assert [name for name, launch in before.items() if launch["is_default"]] == ["build-box"]
+            assert before["workbench"]["default_provider"] == "codex"
+
+            await start("workbench", "codex", model="gpt-6.3-astra", effort="high")
+            await start("workbench", "codex", model="gpt-6.3-astra", effort="high")
+            await start("build-box", "claude")
+
+            # The newest launch names the agent; the habit names the machine.
+            after = await directory()
+            assert [name for name, launch in after.items() if launch["is_default"]] == ["workbench"]
+            assert {launch["default_provider"] for launch in after.values()} == {"claude"}
+
+            # Codex never ran on build-box, whose config still names an old model.
+            res = await client.get("/api/timeline/machines/build-box/models")
+            assert res.status_code == 200, res.text
+            codex = next(p for p in res.json()["providers"] if p["provider"] == "codex")
+            assert (codex["recommended_model"], codex["recommended_effort"]) == ("gpt-6.3-astra", "high")
+            assert codex["default"]["model"] == "gpt-5.6-luna"
+        finally:
+            for sock in sockets:
+                await sock.close()
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=5.0) as client:
+            deadline = time.monotonic() + 10.0
+            while True:
+                try:
+                    if (await client.get("/api/readyz")).status_code == 200:
+                        break
+                except httpx.HTTPError:
+                    pass
+                assert proc.poll() is None and time.monotonic() < deadline, (tmp_path / "server.log").read_text()
+                await asyncio.sleep(0.05)
+            await _scenario(client)
+
+    try:
+        asyncio.run(_run())
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=2.0)
+        log.close()

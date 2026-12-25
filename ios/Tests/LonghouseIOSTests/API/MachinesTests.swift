@@ -151,6 +151,28 @@ struct MachinesTests {
     }
 
     @Test
+    func aNewSessionStartsOnTheServersMachineNotTheFirstOne() throws {
+        func directory(_ launches: [(String, String)]) throws -> [MachineDirectoryEntry] {
+            let rows = launches.map { id, launch in
+                #"{"device_id":"\#(id)","machine_name":"\#(id)","online":true,"launch":\#(launch)}"#
+            }
+            let body = #"{"machines":[\#(rows.joined(separator: ","))]}"#
+            return try JSONDecoder.snakeCase.decode(MachineDirectoryResponse.self, from: Data(body.utf8)).machines
+        }
+        let ready = #"{"providers":[{"provider":"codex"}],"default_provider":"codex","is_default":false}"#
+        let chosen = #"{"providers":[{"provider":"codex"},{"provider":"claude"}],"default_provider":"claude","is_default":true}"#
+        let signedOut = #"{"blocked_by":"providers_not_ready","providers":[],"default_provider":null}"#
+        let asleep = #"{"blocked_by":"control_down","providers":[],"default_provider":null}"#
+
+        let start = try directory([("build-box", ready), ("workbench", chosen)]).launchDefault
+        #expect(start?.deviceId == "workbench")
+        #expect(start?.defaultProvider == "claude")
+        #expect(try directory([("asleep", asleep), ("build-box", ready)]).launchDefault?.deviceId == "build-box")
+        #expect(try directory([("asleep", asleep), ("out", signedOut)]).launchDefault?.deviceId == "out")
+        #expect(try directory([]).launchDefault == nil)
+    }
+
+    @Test
     func machineModelCatalogDecodesEveryProviderFromOneResponse() throws {
         let data = try #require("""
         {
@@ -159,6 +181,8 @@ struct MachinesTests {
             {
               "provider": "cursor",
               "default": {"model": "kimi-k3", "label": "Kimi K3 Max"},
+              "recommended_model": "grok-4.7",
+              "recommended_effort": "high",
               "models": [
                 {"model": "kimi-k3", "label": "Kimi K3 Max", "source": "machine", "device_id": "workbench", "last_used_at": null},
                 {"model": "grok-4.7", "label": "grok 4.7", "source": "history", "device_id": "laptop", "last_used_at": "2026-11-23T19:05:00Z"},
@@ -180,9 +204,10 @@ struct MachinesTests {
         #expect(response.history.map(\.model) == ["grok-4.7", "composer-2.5"])
         #expect(catalog.choices(for: "codex").models.map(\.model) == ["gpt-6.2-sol"])
         #expect(catalog.choices(for: "pi") == .empty)
-        // A named default is the starting choice: the launch sends no model.
-        #expect(response.launchStartModel == nil)
-        #expect(MachineModelsResponse(configuredDefault: nil, models: response.models).launchStartModel == "grok-4.7")
+        // The server picks the starting model, even over the CLI's own default.
+        #expect(response.recommendedModel == "grok-4.7")
+        #expect(response.recommendedEffort == "high")
+        #expect(catalog.choices(for: "codex").recommendedModel == nil)
 
         #expect(
             ModelPickerView.rowDetail(

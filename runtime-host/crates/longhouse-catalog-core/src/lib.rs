@@ -63,6 +63,7 @@ pub const READER_METHODS: &[&str] = &[
     "auth.owner.get.v2",
     "control.grant.read.v2",
     "deployment.read_consistency.v2",
+    "launch.recent.list.v2",
     "machine.activity.summary.v2",
     "machine.enrollment.list.v2",
     "machine.health.list.v2",
@@ -168,7 +169,7 @@ mod tests {
 
     #[test]
     fn reader_methods_are_sorted_and_complete() {
-        assert_eq!(READER_METHODS.len(), 66);
+        assert_eq!(READER_METHODS.len(), 67);
         for window in READER_METHODS.windows(2) {
             assert!(
                 window[0] < window[1],
