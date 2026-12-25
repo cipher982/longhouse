@@ -16,7 +16,7 @@ endif
 endif
 
 ifeq ($(LONGHOUSE_TEST_DISPATCH),1)
-export ARGS TEST MODE FILES SCENARIOS CARGO_PROFILE LIFECYCLE VERBOSE PYTEST_XDIST_WORKERS PLAYWRIGHT_WORKERS IOS_TEST_SCHEMES IOS_TEST_FILTER PROJECT UNIVERSAL_PROVIDER PROVIDER PRODUCER_CLASS INVOCATION_ID RUN_REFERENCE LONGHOUSE_GIT_SHA PROVIDER_VERSION PROVIDER_EXECUTABLE_IDENTITY STORE_ROOT BUNDLE_OUTPUT ARTIFACT EVIDENCE_ROOT LONGHOUSE_NATIVE_SMOKE_REMOTE LONGHOUSE_NATIVE_SMOKE_EXPECTED_VERSION LONGHOUSE_NATIVE_SMOKE_EXPECTED_COMMIT LONGHOUSE_NATIVE_SMOKE_PREVIOUS_TAG
+export ARGS TEST MODE FILES SCENARIOS SHARD CARGO_PROFILE LIFECYCLE VERBOSE PYTEST_XDIST_WORKERS PLAYWRIGHT_WORKERS IOS_TEST_SCHEMES IOS_TEST_FILTER PROJECT PROVIDER ARTIFACT EVIDENCE_ROOT LONGHOUSE_NATIVE_SMOKE_REMOTE LONGHOUSE_NATIVE_SMOKE_EXPECTED_VERSION LONGHOUSE_NATIVE_SMOKE_EXPECTED_COMMIT LONGHOUSE_NATIVE_SMOKE_PREVIOUS_TAG
 .PHONY: $(ISOLATED_GOALS)
 $(ISOLATED_GOALS):
 	@python3 scripts/qa/test-isolation.py --target "$@"
@@ -1097,7 +1097,7 @@ validate-makefile: ## @internal Verify .PHONY vs documented targets
 		case " $$phony " in *" $$t "*) ;; *) echo "Not in .PHONY: $$t"; failed=1 ;; esac; \
 	done; \
 	web="$$( $(MAKE) --no-print-directory -n test-transcript-stability MODE=web-ci | grep '^bun scripts/ui/frontend.ts ' )"; \
-	for t in test-web-transcript-stability test-web-send-handoff test-session-replay; do \
+	for t in test-web-transcript-stability test-web-send-handoff; do \
 		case " $$web " in *" $$t "*) ;; *) echo "Missing CI replay: $$t"; failed=1 ;; esac; \
 	done; \
 	exit $$failed
@@ -1259,7 +1259,7 @@ test-ui-sweep: ## @internal ui-sweep in the isolated test container (the CI lane
 # because native-only changes need WebKit without the web replay suite.
 test-transcript-stability: $(if $(filter web-ci,$(MODE)),,test-ios-transcript-stability) ## Replay streaming/prepend stability checks for web and iOS
 	@$(MAKE) --no-print-directory ensure-js-deps
-	@bun scripts/ui/frontend.ts test-web-transcript-stability test-web-send-handoff $(if $(filter web-ci,$(MODE)),test-session-replay,test-web-history-scroll)
+	@bun scripts/ui/frontend.ts test-web-transcript-stability test-web-send-handoff $(if $(filter web-ci,$(MODE)),,test-web-history-scroll)
 
 test-ios-transcript-stability: ## @internal ios-transcript-stability in the isolated test container (the CI lane; its image carries Playwright WebKit); evidence lands in artifacts/ios-transcript-stability
 	@$(MAKE) --no-print-directory ensure-js-deps
@@ -1293,7 +1293,7 @@ session-replay: ## Replay whole turns on the web session page and judge every fr
 test-session-replay: ## @internal session-replay in CI: every generated tape plain, and the tapes in FAULT_TAPES with rows the host never serves, a host restart, a flood of rows between reads, a call that finishes after leaving the tail, a row above the reader changing height, a settle pass that stops serving held rows, a rebuild into a new render generation, or a flood onto a one-row transcript; evidence lands in artifacts/session-replay
 	@$(MAKE) --no-print-directory ensure-js-deps
 	@# One browser at a time: three on a 4-CPU CI container starved frames.
-	@bun scripts/qa/session-replay.ts --faults=none,never_served,restart,flood,evicted_call,reflow,settle_rewrite,rebuild,one_row_flood --jobs=1 --out=artifacts/session-replay
+	@bun scripts/qa/session-replay.ts --faults=none,never_served,restart,flood,evicted_call,reflow,settle_rewrite,rebuild,one_row_flood --jobs=1 $(if $(SHARD),--shard=$(SHARD)) --out=artifacts/session-replay
 
 landing-screenshots: ## @internal Regenerate the landing showcase images (Timeline/Search/Session Detail) from the current UI with curated fixtures
 	@./scripts/ui/landing-screenshots.sh

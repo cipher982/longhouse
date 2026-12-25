@@ -90,7 +90,7 @@ FILTER_PLANS: dict[str, FilterPlan] = {
     "session_replay": FilterPlan(
         ("ubuntu-24.04-arm",),
         (),
-        "The browser replays run in CI's Small checks job (make test-session-replay and the transcript-stability targets).",
+        "The browser replays run in CI's Session replay and Small checks jobs (make test-session-replay and the transcript-stability targets).",
     ),
     "runtime_image": FilterPlan(
         ("cube-maint",),

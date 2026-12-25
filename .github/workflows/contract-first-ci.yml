@@ -696,11 +696,39 @@ jobs:
         timeout-minutes: 15
         run: make test-ios-transcript-stability
 
-      # One web build and one guest. All three checks still run after a failed scenario.
-      - name: Replay web layout, send handoff and whole turns
+      # One web build and one guest. Both checks still run after a failed scenario.
+      - name: Replay web layout and send handoff
         if: ${{ !cancelled() && (needs.changes.outputs.session_replay == 'true' || github.event_name == 'workflow_dispatch') }}
-        timeout-minutes: 40
+        timeout-minutes: 15
         run: make test-transcript-stability MODE=web-ci
+      # A failed run cannot release; if a newer main commit waits behind it,
+      # let that one start now (scripts/ci/yield_failed_main_run.py).
+      - name: Yield a failed main run to the newer commit waiting behind it
+        if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/yield_failed_main_run.py
+
+  session-replay:
+    # Whole turns replayed in a browser, one at a time: 41 runs took 473 s of the
+    # Small checks job and made it the last job of a push to finish. Each of two
+    # guests plays every other run. More browsers in one guest starve the frame capture.
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.session_replay == 'true' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ci-fast
+    name: "Session replay ${{ matrix.shard }}/2"
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 1
+      - name: Replay whole turns
+        timeout-minutes: 15
+        run: make test-session-replay SHARD=${{ matrix.shard }}/2
       # A failed run cannot release; if a newer main commit waits behind it,
       # let that one start now (scripts/ci/yield_failed_main_run.py).
       - name: Yield a failed main run to the newer commit waiting behind it
@@ -750,7 +778,7 @@ jobs:
     # A red main run names its first failing commit and the sessions that shipped the suspects, in the run summary
     # (scripts/ci/attribute_main_failure.py). Queued main runs are dropped for newer pushes, so the failing run is
     # often not the run of the commit that broke it.
-    needs: [changes, validate, lifecycle, backend-shards, backend-tests, engine-tests, runtime-host-tests, frontend-tests, ui-sweep, ios-tests, e2e-core, web-quality, model-smoke, small-checks]
+    needs: [changes, validate, lifecycle, backend-shards, backend-tests, engine-tests, runtime-host-tests, frontend-tests, ui-sweep, ios-tests, e2e-core, web-quality, model-smoke, small-checks, session-replay]
     if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && (contains(needs.*.result, 'failure')) }}
     runs-on: ci-fast
     name: "Attribute main failure"

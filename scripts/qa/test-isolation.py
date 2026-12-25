@@ -41,6 +41,7 @@ OPTIONS = {
     "MODE",
     "FILES",
     "SCENARIOS",
+    "SHARD",
     "CARGO_PROFILE",
     "VERBOSE",
     "PYTEST_XDIST_WORKERS",
@@ -50,16 +51,7 @@ OPTIONS = {
     "IOS_TEST_SCHEMES",
     "IOS_TEST_FILTER",
     "PROJECT",
-    "UNIVERSAL_PROVIDER",
     "PROVIDER",
-    "PRODUCER_CLASS",
-    "INVOCATION_ID",
-    "RUN_REFERENCE",
-    "LONGHOUSE_GIT_SHA",
-    "PROVIDER_VERSION",
-    "PROVIDER_EXECUTABLE_IDENTITY",
-    "STORE_ROOT",
-    "BUNDLE_OUTPUT",
     "ARTIFACT",
     "EVIDENCE_ROOT",
     "LONGHOUSE_NATIVE_SMOKE_REMOTE",
@@ -120,9 +112,6 @@ PREVIOUS_RELEASE_TARGET = "test-engine-compat"
 GUEST_PREVIOUS_RELEASE = "/opt/previous-release"
 FIXTURE_SETTINGS = {
     "ARGS",
-    "UNIVERSAL_PROVIDER",
-    "STORE_ROOT",
-    "BUNDLE_OUTPUT",
     "ARTIFACT",
     "EVIDENCE_ROOT",
 }
@@ -542,8 +531,6 @@ def source_archive(scratch: Path) -> Path:
 
 
 ARTIFACT_OPTIONS = {
-    "STORE_ROOT",
-    "BUNDLE_OUTPUT",
     "ARTIFACT",
     "EVIDENCE_ROOT",
     "LONGHOUSE_JOURNEY_OUTPUT",
@@ -580,9 +567,6 @@ def make_command(args: argparse.Namespace, options: dict[str, str]) -> list[str]
     command = ["make", args.target]
     for key in (
         "ARGS",
-        "UNIVERSAL_PROVIDER",
-        "STORE_ROOT",
-        "BUNDLE_OUTPUT",
         "ARTIFACT",
         "EVIDENCE_ROOT",
     ):
@@ -1351,9 +1335,6 @@ def main() -> int:
             or key
             not in {
                 "ARGS",
-                "UNIVERSAL_PROVIDER",
-                "STORE_ROOT",
-                "BUNDLE_OUTPUT",
                 "ARTIFACT",
                 "EVIDENCE_ROOT",
                 "LONGHOUSE_API_URL",

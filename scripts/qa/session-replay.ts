@@ -9,12 +9,16 @@
  *
  *   bun scripts/qa/session-replay.ts [--only=a,b] [--faults=none,late_rows|all]
  *       [--every-tape] [--tape=file.json] [--strips] [--report] [--out=dir]
+ *       [--shard=i/n]
  *
  * A fault listed in FAULT_TAPES (session-replay/faults.ts) plays only on the
  * generated tapes it names; --every-tape plays it on all of them.
  *
  * --tape plays a recording made by capture-live-status.ts. Recordings are
  * private session history: they live outside the repository.
+ * --shard plays every nth run starting at the ith (0-based), so n machines
+ * together play each run once. CI uses it: more browsers on one machine starve
+ * the frame capture.
  * --strips also saves PNGs through the turn. --report judges but exits 0.
  * Output: results.json, frames-<run>.json, story-<run>.txt and PNGs under --out.
  */
@@ -51,8 +55,11 @@ if (file) {
   tapes = selectScenarios(all, only);
 }
 
-const runs = tapes.flatMap((tape) => faults.filter((fault) => plays(fault, tape)).map((fault) => ({ run: `${tape.name}.${fault}`, tape: FAULTS[fault](structuredClone(tape)) })));
-if (!runs.length) throw new Error("No replay runs match the selected tapes and faults");
+const allRuns = tapes.flatMap((tape) => faults.filter((fault) => plays(fault, tape)).map((fault) => ({ run: `${tape.name}.${fault}`, tape: FAULTS[fault](structuredClone(tape)) })));
+const [shard, shards] = (arg("shard") || "0/1").split("/").map(Number);
+if (!Number.isInteger(shard) || !Number.isInteger(shards) || shard < 0 || shard >= shards) throw new Error(`--shard must be i/n with 0 <= i < n, got ${arg("shard")}`);
+const runs = allRuns.filter((_, index) => index % shards === shard);
+if (!runs.length) throw new Error("No replay runs match the selected tapes, faults and shard");
 const expectedRuns = runs.length;
 const results: Array<{ run: string; checks: Check[]; error?: string }> = [];
 const stop = await ensureFrontend(BASE_URL, { handleSignals: false, bundled: true });
@@ -98,5 +105,5 @@ for (const r of results) {
   }
 }
 writeFileSync(path.join(outDir, "results.json"), JSON.stringify({ results, failed }, null, 2));
-console.log(`\n${failed} failed checks over ${results.length} runs. ${path.join(outDir, "results.json")}`);
+console.log(`\n${failed} failed checks over ${results.length} of ${allRuns.length} runs. ${path.join(outDir, "results.json")}`);
 process.exit(failed > 0 && !process.argv.includes("--report") ? 1 : 0);
