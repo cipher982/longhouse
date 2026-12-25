@@ -569,7 +569,7 @@ web-paint: ## Real browser watches live thinking, tool and subagent rows on a sc
 	@cd web && bunx vite build >/dev/null
 	@uv run --project server python scripts/qa/web-paint-e2e.py $(or $(ARGS),--out-dir /tmp/agents/web-paint/out)
 
-terminal-truth-all: ## Every terminal-truth check in one run, side by side: all cells of all five scenarios, then the mutation tests (ARGS="--engine <engine> --longhouse-cli <longhouse> --out-dir DIR [--jobs N] [--no-mutations]")
+terminal-truth-all: ## Every terminal-truth check in one run, side by side: all cells of every scenario, then the mutation tests (ARGS="--engine <engine> --longhouse-cli <longhouse> --out-dir DIR [--jobs N] [--no-mutations]")
 	@uv run --project server python -m zerg.qa.terminal_truth_parallel $(ARGS)
 
 terminal-truth-engine: ## The engine and CLI a terminal-truth run measures, built with the ci profile or copied from a cache of that exact build (ARGS="--out DIR [--cache DIR] [--no-fault-engine]"; no QA engine when TT_MUTATIONS=0)
@@ -1222,7 +1222,7 @@ ci-sha: ## Run full CI on an exact main SHA whose own run was dropped for a newe
 	@test -n "$(SHA)" || (echo "Usage: make ci-sha SHA=<full sha>" >&2; exit 2)
 	@./scripts/ops/ci-for-sha.sh $(SHA)
 
-prove: ## Run named live cells against any commit on the Linux proof host (cube-proof): make prove CELLS="claude/helm:tool pi_helm_steer_active" [SHA=<commit>] [FAULT=pi_send_noop: run one producer cell as a blind negative control] (one PASS/FAIL line per cell, exit 1 on any failure)
+prove: ## Run named live cells against any commit on the Linux proof host (cube-proof): make prove CELLS="claude/helm:tool pi_helm_steer_active" [SHA=<commit>] [FAULT=<name>: run one cell as a negative control, a producer fault (pi_send_noop) or a Terminal Truth mutation (claude-helm-stop-dropped)] (one PASS/FAIL line per cell, exit 1 on any failure)
 	@python3 scripts/ops/prove.py --cells "$(CELLS)" --sha "$(or $(SHA),HEAD)" $(if $(TARGET),--target $(TARGET),) $(ARGS)
 
 release: ## Start a CLI release in GitHub Actions (Cut Release) and return (VERSION=vX.Y.Z, default next patch; SHA=; DRY_RUN=1; WATCH=1 follows it)

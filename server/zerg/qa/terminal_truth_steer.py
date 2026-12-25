@@ -519,6 +519,72 @@ def _goal_closed(claim: dict[str, Any]) -> tuple[bool, str]:
     return ok, f"starts={len(starts)} ends={len(ends)} last={[t['status'] for t in ends[-3:]]} goals={goals[-5:]} group_gone={stopped}"
 
 
+def start_terminal(pas: Any, provider: str, workspace: Path, recording: Path, timing: Path) -> ProviderPtySession:
+    """``longhouse <provider>`` in a PTY of its own. The caller waits for its prompt, and closes it on every path."""
+
+    return ProviderPtySession.start(
+        argv=_helm_argv(pas, provider, workspace, pas.binaries[provider]),
+        cwd=workspace,
+        env=pas.provider_environments[provider],
+        terminal_path=recording,
+        timing_path=timing,
+        rows=ROWS,
+        columns=COLUMNS,
+    )
+
+
+def send_first(
+    pas: Any, spec: CellSpec, api: RuntimeApi, workspace: Path, session: ProviderPtySession | None, text: str
+) -> tuple[str, dict[str, Any]]:
+    """(session id, the send) of a cell's first message, sent from the app.
+
+    Helm: into the session its terminal opened, once the host offers send_input for it. Console: the first turn of a
+    session made here.
+    """
+
+    if session is None:
+        sid = str(_create_console_session(api, spec.provider, pas.shipper.machine_name, workspace)["session_id"])
+        api.pinned_sessions = [sid]
+        status, body = api.post_raw(
+            f"/api/agents/sessions/{sid}/turns", {"message": text, "client_request_id": f"tt-{secrets.token_hex(4)}"}
+        )
+        return sid, {
+            "text": text,
+            "intent": "turn",
+            "http_status": status,
+            "response": body[:600],
+            "status": "delivered" if status < 300 else "rejected",
+        }
+    found: str | None = None
+    action: dict[str, Any] | None = None
+    waited = time.monotonic()
+    while time.monotonic() < waited + CONTROL_WAIT_S and session.alive():
+        found = found or (_bound_cursor_session(pas, workspace) if spec.provider == "cursor" else _launched_session(api))
+        if found is not None:
+            action = _send_action(api, found)
+            if (action or {}).get("state") == "available":
+                break
+        time.sleep(0.5)
+    if found is None or (action or {}).get("state") != "available":
+        raise RuntimeError(f"the Runtime Host never offered send_input within {CONTROL_WAIT_S:.0f}s (session {found})")
+    return found, send(api, found, text, intent="auto")
+
+
+def finish_cell(out: dict[str, Any], checks: Sequence[tuple[str, str, bool, str]], recording: Path, started: float) -> dict[str, Any]:
+    """The cell's row: its checks, and a pass only when there are checks, all hold and nothing raised."""
+
+    out["checks"] = [{"stage": stage, "check": name, "ok": ok, "detail": detail} for stage, name, ok, detail in checks]
+    failed = next(((stage, name, detail) for stage, name, ok, detail in checks if not ok), None)
+    out["outcome"] = "pass" if failed is None and "error" not in out and checks else "fail"
+    if out["outcome"] == "fail":
+        out["first_failed_stage"] = failed[0] if failed else "harness"
+        out["reason"] = "; ".join(x for x in (out.get("error"), f"{failed[1]}: {failed[2]}" if failed else None) if x)
+        if recording.exists():
+            out["last_screen"] = _tail_text(recording)
+    out["cell_wall_s"] = time.monotonic() - started
+    return out
+
+
 def run_steer_cell_in(pas: Any, plan: SteerPlan, *, ready_timeout: float, drivers: dict[str, ProviderDriver]) -> dict[str, Any]:
     spec = plan.spec
     provider, mode = spec.provider, spec.mode
@@ -543,42 +609,9 @@ def run_steer_cell_in(pas: Any, plan: SteerPlan, *, ready_timeout: float, driver
     served = pas.model.served_requests
     try:
         if mode == "helm":
-            session = ProviderPtySession.start(
-                argv=_helm_argv(pas, provider, workspace, binary),
-                cwd=workspace,
-                env=pas.provider_environments[provider],
-                terminal_path=recording,
-                timing_path=timing,
-                rows=ROWS,
-                columns=COLUMNS,
-            )
+            session = start_terminal(pas, provider, workspace, recording, timing)
             _wait_ready(session, recording, timing, drivers[provider].ready_text, ready_timeout, drivers[provider].answers)
-            sid: str | None = None
-            action: dict[str, Any] | None = None
-            waited = time.monotonic()
-            while time.monotonic() < waited + CONTROL_WAIT_S and session.alive():
-                sid = sid or (_bound_cursor_session(pas, workspace) if provider == "cursor" else _launched_session(api))
-                if sid is not None:
-                    action = _send_action(api, sid)
-                    if (action or {}).get("state") == "available":
-                        break
-                time.sleep(0.5)
-            if sid is None or (action or {}).get("state") != "available":
-                raise RuntimeError(f"the Runtime Host never offered send_input within {CONTROL_WAIT_S:.0f}s (session {sid})")
-            first = send(api, sid, plan.first, intent="auto")
-        else:
-            sid = str(_create_console_session(api, provider, pas.shipper.machine_name, workspace)["session_id"])
-            api.pinned_sessions = [sid]
-            status, body = api.post_raw(
-                f"/api/agents/sessions/{sid}/turns", {"message": plan.first, "client_request_id": f"tt-{secrets.token_hex(4)}"}
-            )
-            first = {
-                "text": plan.first,
-                "intent": "turn",
-                "http_status": status,
-                "response": body[:600],
-                "status": "delivered" if status < 300 else "rejected",
-            }
+        sid, first = send_first(pas, spec, api, workspace, session, plan.first)
         out["session_id"] = sid
         sends.append(first)
         worker = _goal_worker(pas, plan, sid) if spec.scenario in GOAL_SCENARIOS else None
@@ -696,22 +729,22 @@ def run_steer_cell_in(pas: Any, plan: SteerPlan, *, ready_timeout: float, driver
             out.update(end_codex_sessions(pas, sorted(api.known_sessions)))
         if session is not None:
             session.close()
-    out["checks"] = [{"stage": stage, "check": name, "ok": ok, "detail": detail} for stage, name, ok, detail in checks]
     out["sends"] = sends
-    failed = next(((stage, name, detail) for stage, name, ok, detail in checks if not ok), None)
-    out["outcome"] = "pass" if failed is None and "error" not in out and checks else "fail"
-    if out["outcome"] == "fail":
-        out["first_failed_stage"] = failed[0] if failed else "harness"
-        out["reason"] = "; ".join(x for x in (out.get("error"), f"{failed[1]}: {failed[2]}" if failed else None) if x)
-        if recording.exists():
-            out["last_screen"] = _tail_text(recording)
-    out["cell_wall_s"] = time.monotonic() - started
-    return out
+    return finish_cell(out, checks, recording, started)
 
 
-def run_steer_suite(
+def run_steer_suite(specs: Sequence[CellSpec], **options: Any) -> list[dict[str, Any]]:
+    """Run each steer cell in a pass of its own (``run_input_suite`` names the options)."""
+
+    return run_input_suite(specs, planner=plan_steer_cell, runner=run_steer_cell_in, unmeasured="not_measurable", **options)
+
+
+def run_input_suite(
     specs: Sequence[CellSpec],
     *,
+    planner: Callable[[CellSpec], Any],
+    runner: Callable[..., dict[str, Any]],
+    unmeasured: str,  # the outcome of a cell its planner says cannot be measured
     engine: Path,
     longhouse_cli: Path | None = None,
     keep: bool = False,
@@ -721,16 +754,19 @@ def run_steer_suite(
     engine_environment: dict[str, str] | None = None,
     log: Callable[[str], None] = lambda _m: None,
 ) -> list[dict[str, Any]]:
-    """Run each steer cell in a pass of its own (one host, engine, HOME and scripted model per cell)."""
+    """Run each cell in a pass of its own (one host, engine, HOME and scripted model per cell).
+
+    ``TT_DUMP_REQUESTS_DIR`` names a fresh directory while a cell runs, so a scenario can read every model request it caused.
+    """
 
     drivers = {**FAKE_PROVIDERS, **(drivers or PROVIDERS)}
     cli = longhouse_cli or (Path(shutil.which("longhouse")) if shutil.which("longhouse") else None)
     results: list[dict[str, Any]] = []
     for spec in specs:
-        plan = plan_steer_cell(spec)
+        plan = planner(spec)
         row = {"cell": spec.key, "provider": spec.provider, "mode": spec.mode, "scenario": spec.scenario}
         if plan.not_measured:
-            results.append({**row, "outcome": "not_measurable", "reason": plan.not_measured})
+            results.append({**row, "outcome": unmeasured, "reason": plan.not_measured})
             continue
         dump_dir = Path(tempfile.mkdtemp(prefix="tt-requests-"))
         previous = os.environ.get("TT_DUMP_REQUESTS_DIR")
@@ -751,7 +787,7 @@ def run_steer_suite(
                 continue
             try:
                 log(f"running {spec.key} {spec.scenario}")
-                results.append(run_steer_cell_in(pas, plan, ready_timeout=ready_timeout, drivers=drivers))
+                results.append(runner(pas, plan, ready_timeout=ready_timeout, drivers=drivers))
             finally:
                 if keep:
                     shutil.copytree(dump_dir, pas.root / "model-requests", dirs_exist_ok=True)

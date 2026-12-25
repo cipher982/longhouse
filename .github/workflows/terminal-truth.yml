@@ -10,7 +10,7 @@
 # passing status for the newest live-preview commit of its range (scripts/ops/release_plan.py terminal-truth), polls
 # while it is pending, and accepts a later main commit that contains it and passed (scripts/ops/terminal_truth_cover.py).
 #
-# A push runs the cells only. The 43 mutation checks that prove the gate still fails each known defect run every night
+# A push runs the cells only. The mutation checks that prove the gate still fails each known defect run every night
 # (provider-nightly.yml, job terminal-truth-mutations) and on a manual run that asks for them.
 #
 # THE PATH LIST BELOW IS THE ONE COPY of what a Terminal Truth run measures. scripts/ops/dogfood-sensitive-paths.toml
@@ -49,7 +49,7 @@ on:
   workflow_dispatch:
     inputs:
       mutations:
-        description: "Also run the 43 mutation checks that test the gate itself"
+        description: "Also run the mutation checks that test the gate itself"
         required: false
         default: false
         type: boolean

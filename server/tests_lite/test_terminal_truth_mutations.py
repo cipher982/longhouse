@@ -30,6 +30,8 @@ def test_every_defect_of_2026_11_11_has_a_mutation_and_a_named_stage() -> None:
         "claude-helm-text-forward",
         "console-steer-dropped",
         "codex-helm-steer-as-follow-up",
+        "claude-helm-stop-dropped",
+        "console-stop-dropped",
         "omp-session-dir-rule",
         "antigravity-message-chunk-arm",
         "antigravity-helm-reader",

@@ -29,9 +29,10 @@
 # memory (needs nested virtualisation, and provider start was 9% of the work). Not in scope: stand-in provider binaries,
 # an input-hash result cache, real-model runs in commit CI (Cursor stays on demand).
 #
-# One run is 58 unmutated cell runs (14 reply cells in two scenarios, 29 thinking, tool and subagent cells, one unmutated
-# cell a mutation needs with other options) and, with mutations on, 43 mutation checks (41 known defects put back one at a
-# time, each of which the gate must fail at its stage, and two checks with no edit). What makes it fast:
+# One run is every unmutated cell of the plan (terminal_truth_parallel.make_plan: reply text, live kinds, and input, steers
+# and stops sent from a client) and, with mutations on, the mutation checks (terminal_truth_mutations.MUTATIONS: known
+# defects put back one at a time, each of which the gate must fail at its stage, plus two checks with no edit). No counts
+# here: the ones that were went stale with every new scenario. What makes it fast:
 #   - Cells run side by side, four shards at a time, each group on its own scratch host. A cell is 20 to 40 seconds of
 #     waiting on a paced stream, and no cell needs another to have finished. At eight shards the omp/helm reply cell missed
 #     its delay budget on its first try every time.
@@ -57,7 +58,7 @@ name: Terminal Truth
 description: Run the terminal-truth cells (and optionally the mutation checks) and judge them
 inputs:
   mutations:
-    description: "Run the 43 mutation checks that test the gate itself ('true' or 'false')"
+    description: "Run the mutation checks that test the gate itself ('true' or 'false')"
     default: "false"
   rerun:
     description: "Run a row that came out wrong once more alone ('false' gives the raw first-try rate)"
@@ -256,7 +257,7 @@ runs:
         echo "::error::installed provider versions differ from scripts/ci/terminal-truth-providers.toml"
         exit 1
 
-    # One command runs everything and judges it: every unmutated cell of all five scenarios side by side, each
+    # One command runs everything and judges it: every unmutated cell of every scenario side by side, each
     # group on its own scratch host, then per mutation the mutated half only (the QA engine with one defect switched on).
     # It runs a row that came out wrong once more alone (never on the nightly), keeps the
     # scratch of every shard with a wrong row, and exits non-zero unless every planned item has a good verdict.

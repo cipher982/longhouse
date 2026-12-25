@@ -373,6 +373,14 @@ async fn execute_turn_interrupt(
     let provider = payload_required_string(payload, "provider")?;
     let turn_id = payload_required_string(payload, "turn_id")?;
     let thread_id = payload_required_string(payload, "thread_id")?;
+    if crate::qa_fault::console_stop_noop() {
+        return Ok(json!({
+            "provider": provider,
+            "transport": "qa_fault_noop",
+            "run_id": run_id,
+            "interrupt_requested": true,
+        }));
+    }
     let transport = match provider.as_str() {
         "codex" => {
             crate::codex_exec::interrupt_codex_console_turn(&run_id)

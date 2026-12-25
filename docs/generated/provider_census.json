@@ -1945,6 +1945,17 @@
       ]
     },
     {
+      "path": "server/tests_lite/test_terminal_truth_stop.py",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "omp",
+        "opencode",
+        "pi"
+      ]
+    },
+    {
       "path": "server/zerg/provider_contract/managed_provider_contract_manifest.py",
       "providers": [
         "claude",
@@ -2084,6 +2095,16 @@
         "claude",
         "codex",
         "cursor"
+      ]
+    },
+    {
+      "path": "server/zerg/qa/terminal_truth_stop.py",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "cursor",
+        "omp"
       ]
     },
     {

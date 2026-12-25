@@ -1,7 +1,7 @@
 """Terminal truth, every check in one run: every cell of every scenario side by side, then the mutation tests.
 
 A cell is 20 to 40 seconds of wall time and almost all of it is waiting: for a scripted stream paced in real time, for a
-provider to start, for a host to boot. Run one after another, the 58 unmutated cell runs and the 43 mutation checks are an
+provider to start, for a host to boot. Run one after another, the unmutated cells and the mutation checks of the day took an
 hour and a half (2026-11-13: 13 minutes for the reply cells of a push, 75 for the weekly mutation run). Nothing in a cell
 needs another cell to have finished, so this command runs them at the same time:
 
@@ -83,6 +83,8 @@ from zerg.qa.terminal_truth_question import plan_question_cell
 from zerg.qa.terminal_truth_scenarios import leaked_processes
 from zerg.qa.terminal_truth_steer import SCENARIOS as STEER_SCENARIOS
 from zerg.qa.terminal_truth_steer import plan_steer_cell
+from zerg.qa.terminal_truth_stop import SCENARIOS as STOP_SCENARIOS
+from zerg.qa.terminal_truth_stop import plan_stop_cell
 from zerg.qa.terminal_truth_verdicts import CellSpec
 from zerg.qa.terminal_truth_verdicts import declared_cells
 from zerg.qa.terminal_truth_verdicts import load_expectations
@@ -93,6 +95,7 @@ REPLY_SCENARIOS = ("long_reply", "two_message")
 # own planner says which cells it can measure (a cell it cannot is left out, not run as a row that proves nothing).
 INPUT_PLANNERS: dict[str, Callable[[CellSpec], Any]] = {
     **dict.fromkeys(STEER_SCENARIOS, plan_steer_cell),
+    **dict.fromkeys(STOP_SCENARIOS, plan_stop_cell),
     **dict.fromkeys(COMMAND_SCENARIOS, plan_command_cell),
     **dict.fromkeys(QUESTION_SCENARIOS, plan_question_cell),
 }

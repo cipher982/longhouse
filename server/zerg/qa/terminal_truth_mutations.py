@@ -532,6 +532,28 @@ MUTATIONS: tuple[Mutation, ...] = (
         ("in_turn", "steer_received"),
         scenario="steer",
     ),
+    Mutation(
+        "claude-helm-stop-dropped",
+        "the engine reports a Claude Helm stop as delivered and stops nothing (the person is told it stopped)",
+        "engine",
+        "engine/src/claude_channel_control.rs",
+        '    if qa_fault_active("claude_interrupt_noop") || crate::qa_fault::claude_helm_stop_noop() {',
+        "    if true {",
+        "claude/helm",
+        ("tool_gone",),
+        scenario="stop",
+    ),
+    Mutation(
+        "console-stop-dropped",
+        "the Machine Agent acknowledges a Console stop and never gives it to the provider",
+        "engine",
+        "engine/src/control_channel/dispatch.rs",
+        "    if crate::qa_fault::console_stop_noop() {",
+        "    if true {",
+        "claude/console",
+        ("tool_gone",),
+        scenario="stop",
+    ),
 )
 
 
@@ -706,17 +728,16 @@ def run_mutations(args: argparse.Namespace) -> int:
             return "fail", "preflight", "the cell has no published-kind expectation"
         return outcome, stage, reason
 
-    def steer_cell(spec: tt.CellSpec, engine: Path, cli: Path, **extra: Any) -> tuple[str, str | None, str]:
-        from zerg.qa.terminal_truth_steer import run_steer_suite
-
+    def input_cell(spec: tt.CellSpec, engine: Path, cli: Path, **extra: Any) -> tuple[str, str | None, str]:
+        run_cells = tt.run_stop_suite if spec.scenario in tt.STOP_SCENARIOS else tt.run_steer_suite
         for live_kinds_only in ("warm_session", "text_before_tool", "engine_delay_ms"):
             extra.pop(live_kinds_only, None)
-        row = run_steer_suite([spec], engine=engine, longhouse_cli=cli, **extra)[0]
+        row = run_cells([spec], engine=engine, longhouse_cli=cli, **extra)[0]
         return str(row.get("outcome") or "fail"), row.get("first_failed_stage"), str(row.get("reason") or "")
 
     def scenario_cell(spec: tt.CellSpec, engine: Path, cli: Path, **extra: Any) -> tuple[str, str | None, str]:
-        if spec.scenario == "steer":
-            return steer_cell(spec, engine, cli, **extra)
+        if spec.scenario in (*tt.STEER_SCENARIOS, *tt.STOP_SCENARIOS):
+            return input_cell(spec, engine, cli, **extra)
         return kinds_cell(spec, engine, cli, **extra)
 
     def cell(spec: tt.CellSpec, engine: Path, cli: Path, **extra: Any) -> tt.CellResult:

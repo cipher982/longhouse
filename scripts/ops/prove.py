@@ -12,7 +12,7 @@ A cell is one of:
     its summary is held and served as one compaction),
     compacting_state (Claude, Codex and Pi Helm: /compact from Longhouse is delivered and reads "Compacting context"
     while it runs, then the compaction row lands and the session is free),
-    steer (a steer from Longhouse enters the running turn), repeat_message (the same words sent twice from Longhouse each
+    steer (a steer from Longhouse enters the running turn), stop (Stop pressed in Longhouse ends the running turn), repeat_message (the same words sent twice from Longhouse each
     link to their own transcript event). Judged by ``zerg.qa.terminal_truth`` exactly as the Terminal Truth gate judges it.
   * a web cell, ``web/provider/mode`` with an optional ``:scenario`` (thinking, tool or subagent; tool when omitted), for example
     ``web/omp/helm:tool``: the same live turn watched by headless Chromium on the scratch host's own web bundle
@@ -26,6 +26,10 @@ A cell is one of:
   * a factory producer cell, an assertion id such as ``pi_helm_steer_active``, run by its producer
     (``server/zerg/qa``) against a scratch Runtime Host with the credential-free scripted model. A producer runs
     its whole lifecycle once and every named cell of it is read from that one result.
+
+``FAULT=<name>`` runs one cell as a negative control on the QA engine, and PASS means the check caught the defect: a producer
+fault for a producer cell, or a check of ``zerg.qa.terminal_truth_mutations`` for the Terminal Truth cell that check names
+(``CELLS="claude/helm:stop" FAULT=claude-helm-stop-dropped``).
 
 Output is one line per cell, ``PASS|FAIL <cell> <seconds> <evidence path or reason>``, then a summary line. The exit
 status is 1 when any cell fails, cannot be resolved or cannot run, 2 for a usage error.
@@ -103,6 +107,8 @@ TT_SCENARIOS = (
     "follow_up",
     "goal_steer",
     "goal_restart",
+    # Stop pressed in the app ends the running turn: the command dies, the session says so and takes the next message.
+    "stop",
     "repeat_message",
     # A provider-side failure shown as one, with the provider's own message (zerg.qa.terminal_truth_provider_error).
     "error_auth",
@@ -279,8 +285,12 @@ def orchestrate(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    if args.fault and (len(cells) != 1 or classify(cells[0])[0] != "producer"):
-        print('prove: FAULT=<name> runs one producer cell (CELLS="pi_helm_send_idle") as a negative control', file=sys.stderr)
+    if args.fault and (len(cells) != 1 or classify(cells[0])[0] not in ("producer", "tt")):
+        print(
+            'prove: FAULT=<name> runs one producer cell (CELLS="pi_helm_send_idle") or one Terminal Truth cell '
+            '(CELLS="claude/helm:stop" FAULT=claude-helm-stop-dropped) as a negative control',
+            file=sys.stderr,
+        )
         return 2
     bad = {c: classify(c)[1]["reason"] for c in cells if classify(c)[0] == "bad"}
     if bad:
@@ -417,6 +427,17 @@ def control_verdict(result: dict, receipts: Path, target: str, fault: str, secon
     else:
         verdict, reason = "PASS", f"control caught the fault ({facts})"
     return {"verdict": verdict, "reason": reason, "seconds": seconds, "evidence": evidence}
+
+
+def mutation_verdict(out_json: Path, fault: str, stages: list[str]) -> dict:
+    """PASS when the cell failed at a stage the mutation check names, the rule of terminal_truth_mutations.run_mutations."""
+
+    rows = json.loads(out_json.read_text()) if out_json.is_file() else []
+    outcome, stage = (rows[0].get("outcome"), rows[0].get("first_failed_stage")) if rows else ("no result", None)
+    caught = outcome == "fail" and stage in stages
+    said = f"mutation {fault}: {outcome} at {stage or '-'}, wanted fail at {'/'.join(stages)}"
+    detail = "" if caught or not rows else f"; {rows[0].get('reason') or ''}"
+    return {"verdict": "PASS" if caught else "FAIL", "reason": f"{'gate caught the defect' if caught else 'gate missed it'} ({said}){detail}"}
 
 
 class ProofRun:
@@ -719,6 +740,26 @@ class ProofRun:
         return cache
 
     # -- cells
+    def mutation(self, cell: dict) -> dict:
+        """The Terminal Truth mutation check ``self.fault`` names, from this commit's own table: its switches and stages."""
+
+        code = (
+            "import json, sys\n"
+            "from zerg.qa import terminal_truth_mutations as m\n"
+            "print(json.dumps([{'cell': x.cell, 'scenario': x.scenario or 'long_reply', 'stages': x.stages,"
+            " 'environment': m.engine_environment(x)} for x in m.MUTATIONS if x.name == sys.argv[1]]))\n"
+        )
+        done = subprocess.run(
+            [self.venv_python(), "-c", code, self.fault], cwd=self.tree, env=self.py_env(), capture_output=True, text=True, check=False
+        )
+        if done.returncode != 0:
+            raise StepFailed(f"cannot read the mutation checks of this commit: {done.stderr.strip()[-400:]}")
+        found = json.loads(done.stdout.strip().splitlines()[-1])
+        if not found or (found[0]["cell"], found[0]["scenario"]) != (cell["key"], cell["scenario"]):
+            wanted = f"it breaks {found[0]['cell']}:{found[0]['scenario']}" if found else "no such mutation check in this commit"
+            raise StepFailed(f"FAULT={self.fault} cannot run on {cell['name']}: {wanted}")
+        return found[0]
+
     def run_tt_group(self, scenario: str, warm: bool, cells: list[dict], engine: Path, cli: Path, verdicts: dict[str, dict]) -> None:
         # The gate's own options (terminal_truth_parallel.standard_options): a Helm live-kinds cell opens its session first.
         label = f"{scenario}{'-warm' if warm else ''}"
@@ -731,6 +772,10 @@ class ProofRun:
             argv.append("--warm-session")
         for cell in cells:
             argv += ["--cell", cell["key"]]
+        mutation: dict = {}
+        if self.fault:
+            mutation = self.mutation(cells[0])
+            argv += [arg for key, value in mutation["environment"].items() for arg in ("--engine-env", f"{key}={value}")]
         t0 = time.monotonic()
         code = self.run(
             argv,
@@ -742,6 +787,10 @@ class ProofRun:
             label=f"terminal truth {label}",
         )
         seconds = time.monotonic() - t0
+        if mutation:
+            verdicts[cells[0]["name"]] = {**mutation_verdict(out_json, self.fault, mutation["stages"]), "seconds": seconds,
+                                          "evidence": f"tt-{label}.json" if out_json.is_file() else f"tt-{label}.log"}  # fmt: skip
+            return
         rows = {}
         if out_json.is_file():
             judged = subprocess.run(
@@ -1348,7 +1397,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--fault",
         default=os.environ.get("FAULT") or "",
-        help="run ONE producer cell as a negative control: the QA engine is told this fault through the engine-only channel (the producer is not), and PASS means the oracle caught it",
+        help="run ONE cell as a negative control, PASS meaning the check caught it. A producer cell: the QA engine is told this fault through the "
+        "engine-only channel (the producer is not). A Terminal Truth cell: the name of a check in terminal_truth_mutations",
     )
     parser.add_argument(
         "--real-cursor",

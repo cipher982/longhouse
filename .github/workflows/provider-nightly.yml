@@ -9,7 +9,7 @@
 #                              passes it and the bump records it in schemas/transcript_shapes/ with the pin it moves.
 #                              live also probes the upstream API each upstream_absent feature waits on, and stays
 #                              red with a "Provider watch" annotation when a release changes it
-#   terminal-truth-mutations   the 43 checks that put each known defect back and require the Terminal Truth gate to fail it,
+#   terminal-truth-mutations   the checks that put each known defect back and require the Terminal Truth gate to fail it,
 #                              a wrong row run once more alone as on a push
 #                              (only here and on a manual terminal-truth.yml run); the cells themselves run on every push
 #                              that changes what they measure (terminal-truth.yml)

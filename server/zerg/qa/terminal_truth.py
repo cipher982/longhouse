@@ -18,6 +18,7 @@ The code is split by responsibility; this module is the command line and re-expo
 - ``terminal_truth_compaction``: a real provider compaction served as one compaction with its numbers and summary (the
   compaction scenario);
 - ``terminal_truth_steer``: a steer sent from Longhouse enters the running turn, Helm and Console (the steer scenario);
+- ``terminal_truth_stop``: Stop pressed in Longhouse ends the running turn, Helm and Console (the stop scenario);
 - ``terminal_truth_provider_error``: a provider-side failure (auth, quota, rate limit, model, server, network) shows as
   a failure with the provider's own words, Shadow, Helm and Console (the error_<class> scenarios);
 - ``terminal_truth_mutations``: the five 2026-11-11 defects put back, each of which must fail its cell.
@@ -140,6 +141,8 @@ from zerg.qa.terminal_truth_scenarios import stop_pass  # noqa: F401 - re-export
 from zerg.qa.terminal_truth_steer import SCENARIOS as STEER_SCENARIOS
 from zerg.qa.terminal_truth_steer import render_steer
 from zerg.qa.terminal_truth_steer import run_steer_suite
+from zerg.qa.terminal_truth_stop import SCENARIOS as STOP_SCENARIOS
+from zerg.qa.terminal_truth_stop import run_stop_suite
 from zerg.qa.terminal_truth_verdicts import (  # noqa: F401 - re-exported: this module is the entry point and the public surface
     EARLY_FRACTION_MIN,
 )
@@ -223,6 +226,7 @@ def main(argv: list[str] | None = None) -> int:
             *COMMAND_SCENARIOS,
             *COMPACTION_SCENARIOS,
             *STEER_SCENARIOS,
+            *STOP_SCENARIOS,
             *ERROR_SCENARIOS,
         ],
         default="long_reply",
@@ -374,8 +378,9 @@ def main(argv: list[str] | None = None) -> int:
         code = 1 if any(r["outcome"] == "fail" for r in error_results) or all(r["outcome"] != "pass" for r in error_results) else 0
         print(f"\nterminal truth {args.scenario}: {'PASS' if code == 0 else 'FAIL'} (exit {code})")
         return code
-    if args.scenario in STEER_SCENARIOS:  # a steer sent from Longhouse: pass or fail per cell, no timing
-        steer_results = run_steer_suite(
+    if args.scenario in (*STEER_SCENARIOS, *STOP_SCENARIOS):  # a steer or a stop sent from Longhouse: pass or fail per cell, no timing
+        run_cells = run_stop_suite if args.scenario in STOP_SCENARIOS else run_steer_suite
+        steer_results = run_cells(
             declared,
             engine=args.engine,
             longhouse_cli=args.longhouse_cli,

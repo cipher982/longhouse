@@ -138,6 +138,20 @@ pub fn console_steer_noop() -> bool {
     false
 }
 
+/// Claude Helm fault for the stop mutation check: report a stop as delivered
+/// and leave the turn running.
+#[cfg(feature = "qa-fault-injection")]
+pub fn claude_helm_stop_noop() -> bool {
+    crate::qa_fault::mutant("claude-helm-stop-dropped")
+}
+
+/// Console fault: acknowledge a stop without giving it to the provider, so the
+/// caller is told the turn is stopping while it runs on -- the silent-drop
+/// shape Terminal Truth's stop cells must reject.
+pub fn console_stop_noop() -> bool {
+    crate::qa_fault::mutant("console-stop-dropped")
+}
+
 /// Remove only Claude background membership at the parent lifecycle writer.
 #[cfg(feature = "qa-fault-injection")]
 pub fn claude_background_writer_disabled() -> bool {

@@ -664,7 +664,7 @@ pub async fn interrupt(
     )?;
     // Negative control: report a delivered interrupt without stopping anything.
     #[cfg(feature = "qa-fault-injection")]
-    if qa_fault_active("claude_interrupt_noop") {
+    if qa_fault_active("claude_interrupt_noop") || crate::qa_fault::claude_helm_stop_noop() {
         write_qa_fault_receipt(
             &config.session_id,
             config.state_root.as_deref(),
