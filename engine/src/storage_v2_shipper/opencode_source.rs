@@ -415,7 +415,7 @@ pub(super) fn walk_opencode_database(
             let fact_source_ordinals: Vec<(u64, u64)> = source_ordinals
                 .iter()
                 .copied()
-                .chain(fact_ordinals)
+                .chain(fact_ordinals.iter().copied())
                 .collect();
             let managed_session_id = managed_session_id.or_else(|| {
                 opencode_db::managed_longhouse_session_id_for_opencode(
@@ -523,6 +523,7 @@ pub(super) fn walk_opencode_database(
             let mut render_records = opencode_render_records_for_range(
                 &parse_result,
                 &source_ordinals,
+                &fact_ordinals,
                 range_start,
                 range_end,
             )?;

@@ -1096,6 +1096,22 @@
         "type"
       ]
     },
+    "attachment/plugin_note": {
+      "classification": "chrome:attachment (a row a Claude Code mod appended, for the model only; a held note from the Longhouse mod carrying Claude's interrupt marker is also the turn.end of a stop from the app)",
+      "first_seen_version": "2.1.358",
+      "last_seen_version": "2.1.358",
+      "entrypoints": [
+        "cli"
+      ],
+      "keys": [
+        "content",
+        "heldContent",
+        "plugin",
+        "rowUuid",
+        "sentAs",
+        "type"
+      ]
+    },
     "attachment/prompt_snapshot": {
       "classification": "chrome:attachment",
       "first_seen_version": "2.1.263",

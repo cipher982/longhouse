@@ -69,7 +69,11 @@ pub(crate) mod render;
 // v20: Codex's record of each command it ran is a `tool.executed` fact.
 // v21: same output as v20. Host rebuilds dropped every fact they parsed until
 // now, so stored sessions need another pass to get v20's.
-pub(crate) const PARSER_REVISION: &str = "engine-parser-v21";
+// v22: a stop ends the turn as interrupted where it was lost: an OpenCode
+// message whose last part shipped before its error, and the plugin note Claude
+// Code records for the Longhouse mod's marker. OpenCode, Pi and OMP turn ends
+// are `turn.end` facts, which is what a host serves them from.
+pub(crate) const PARSER_REVISION: &str = "engine-parser-v22";
 pub(crate) const ORDERING_REVISION: &str = "semantic-order-v2";
 // v7: failed/aborted managed prose remains inspectable as abandoned output,
 // without authorizing it as a committed head reply. Replay historical sources.

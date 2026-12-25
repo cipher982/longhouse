@@ -512,6 +512,20 @@ pub(super) fn extract_compaction_metadata_event(
                 raw_line: Some(raw_line.to_string()),
             })
         }
+        "attachment" if super::claude::claude_plugin_note_interrupts(obj.attachment.as_ref()) => {
+            Some(super::content::turn_end_event(
+                obj.uuid
+                    .clone()
+                    .unwrap_or_else(|| format!("longhouse-interrupt-{line_offset}")),
+                obj.parent_uuid.clone(),
+                session_id,
+                metadata_timestamp(obj),
+                line_offset,
+                Some(raw_line.to_string()),
+                crate::pipeline::items::EndReason::Interrupted,
+                "claude_turn_end",
+            ))
+        }
         "attachment" => longhouse_steer_event(obj, session_id, line_offset, raw_line),
         _ => None,
     }

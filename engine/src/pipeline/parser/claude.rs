@@ -822,6 +822,26 @@ fn claude_user_has_interrupt_marker(obj: &RawLine) -> bool {
     false
 }
 
+/// The Longhouse mod's interrupt marker. `$.turn.abort` leaves no row of its
+/// own, so the mod appends the one Esc leaves; Claude Code (seen in 2.1.358)
+/// records that as a plugin note, not a user row. A note is written when it is
+/// made (`heldContent`) and again, under the next prompt, when the model gets
+/// it (`content`): only the first is where the turn ended.
+pub(super) fn claude_plugin_note_interrupts(attachment: Option<&Value>) -> bool {
+    attachment.is_some_and(|note| {
+        note.get("type").and_then(Value::as_str) == Some("plugin_note")
+            && note.get("plugin").and_then(Value::as_str) == Some("longhouse")
+            && note
+                .get("heldContent")
+                .and_then(Value::as_array)
+                .is_some_and(|held| {
+                    held.iter()
+                        .filter_map(Value::as_str)
+                        .any(|text| CLAUDE_INTERRUPT_MARKERS.contains(&text.trim()))
+                })
+    })
+}
+
 fn push_claude_terminal_api_error(
     obj: &RawLine,
     message: &RawMessage,
@@ -1283,6 +1303,7 @@ pub(super) fn extract_claude_provider_facts(
                 || claude_task_notification_content(obj).is_some()
                 || claude_user_has_interrupt_marker(obj)
         }
+        ("attachment", _) => claude_plugin_note_interrupts(obj.attachment.as_ref()),
         _ => false,
     };
     if !wanted {
@@ -1309,6 +1330,16 @@ pub(super) fn extract_claude_provider_facts(
     };
 
     match (line_type, subtype) {
+        ("attachment", _) => push_claude_fact(
+            facts,
+            "turn.end",
+            at,
+            line_offset,
+            serde_json::json!({
+                "outcome": "interrupted",
+                "source": "user_interrupt",
+            }),
+        ),
         ("system", Some("turn_duration")) => {
             let Some(duration_ms) = value.get("durationMs").and_then(|v| v.as_u64()) else {
                 return;

@@ -1294,6 +1294,7 @@ pub fn project_turn_ends_by_event(
         tool_name: Option<&'a str>,
         has_prose: bool,
         is_real_user_prompt: bool,
+        is_interrupt_marker: bool,
     }
     let mut ordered_events: Vec<OrderedEv<'_>> = events
         .iter()
@@ -1337,6 +1338,11 @@ pub fn project_turn_ends_by_event(
                 && !text.is_empty()
                 && !text.starts_with('/')
                 && !text.starts_with("[Request interrupted by user");
+            let is_interrupt_marker = role == "user"
+                && matches!(
+                    text,
+                    "[Request interrupted by user]" | "[Request interrupted by user for tool use]"
+                );
             Some(OrderedEv {
                 ts,
                 eid,
@@ -1345,6 +1351,7 @@ pub fn project_turn_ends_by_event(
                 tool_name,
                 has_prose,
                 is_real_user_prompt,
+                is_interrupt_marker,
             })
         })
         .collect();
@@ -1387,6 +1394,11 @@ pub fn project_turn_ends_by_event(
         let mut turn_start_user: Option<&OrderedEv<'_>> = None;
         let mut turn_has_reply_or_exempt = false;
         for ev in before.iter().rev() {
+            // Claude writes its interrupt marker as a user row at the end of
+            // the turn it stopped; it starts no turn.
+            if ev.is_interrupt_marker {
+                continue;
+            }
             if ev.role == "user" {
                 turn_start_user = Some(ev);
                 break;

@@ -310,6 +310,7 @@ pub(crate) fn rebuild_opencode_envelope(
     let mut render_records = super::render::opencode_render_records_for_range(
         &parse.result,
         &source_ordinals,
+        &parse.fact_ordinals,
         envelope.range_start,
         envelope.range_end,
     )?;

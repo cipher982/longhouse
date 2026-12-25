@@ -1125,6 +1125,67 @@ fn claude_is_api_error_message_promotes_in_place_to_provider_notification_with_s
     );
 }
 
+/// Claude's interrupt marker is a user row, so a walk that stopped at the first
+/// user row found nothing to put the stopped turn's end on.
+#[test]
+fn claude_interrupt_marker_leaves_the_turn_end_on_the_stopped_turns_last_row() {
+    let row = |id: &str, at: &str, role: &str, text: Value, tool: Value, position: i64| {
+        json!({
+            "event_id": id, "served_id": id, "cursor": id, "timestamp": at, "role": role,
+            "content_text": text, "tool_name": tool,
+            "raw_locator": {"source_position": position, "event_subordinal": 0}
+        })
+    };
+    let page = RenderPageResult::whole(vec![
+        row(
+            "u1",
+            "2026-12-25T22:11:54Z",
+            "user",
+            json!("run the sleeping command"),
+            Value::Null,
+            10,
+        ),
+        row(
+            "t1",
+            "2026-12-25T22:11:55Z",
+            "assistant",
+            Value::Null,
+            json!("Bash"),
+            20,
+        ),
+        row(
+            "m1",
+            "2026-12-25T22:11:56Z",
+            "user",
+            json!("[Request interrupted by user for tool use]"),
+            Value::Null,
+            30,
+        ),
+    ]);
+    let facts = vec![json!({
+        "kind": "turn.end", "source_position": 30, "at": "2026-12-25T22:11:56Z",
+        "payload": {"outcome": "interrupted", "source": "user_interrupt"}
+    })];
+    let (items, _) = project_page_items(
+        Uuid::new_v4(),
+        Some("claude"),
+        false,
+        false,
+        Some(&page),
+        &facts,
+        &[],
+        &[],
+        None,
+        &HashMap::new(),
+    );
+    let ends: Vec<(&Value, &Value)> = items
+        .iter()
+        .filter(|item| !item["event"]["turn_end"].is_null())
+        .map(|item| (&item["event"]["id"], &item["event"]["turn_end"]["outcome"]))
+        .collect();
+    assert_eq!(ends, [(&json!("t1"), &json!("interrupted"))]);
+}
+
 #[test]
 fn deterministic_no_reply_turn_end_flags_only_unexplained_real_turns() {
     let sid = Uuid::new_v4();

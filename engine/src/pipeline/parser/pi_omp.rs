@@ -831,6 +831,20 @@ pub(super) fn extract_pi_events(
     }
 }
 
+fn pi_end_reason(stop_reason: Option<&str>) -> Option<EndReason> {
+    match stop_reason? {
+        "stop" => Some(EndReason::Completed),
+        "aborted" => Some(EndReason::Aborted),
+        "error" => Some(EndReason::Error),
+        "length" => Some(EndReason::Length),
+        _ => None,
+    }
+}
+
+/// The `aborted` message OMP writes when it starts again, also after turns that
+/// finished fine: it says how the last process went, not how a turn ended.
+const OMP_RESTART_NOTE: &str = "Previous OMP process exited";
+
 /// Pi and OMP item facts, read from the assistant message the rows came from:
 /// its `stopReason` splits commentary (`toolUse`) from the answer (`stop`) and
 /// says whether and why the turn ended; OMP states each call's purpose.
@@ -878,12 +892,8 @@ fn assert_pi_assistant_items(
             event.item = ItemFacts::intent(Some(intent));
         }
     }
-    let reason = match stop_reason {
-        Some("stop") => EndReason::Completed,
-        Some("aborted") => EndReason::Aborted,
-        Some("error") => EndReason::Error,
-        Some("length") => EndReason::Length,
-        _ => return,
+    let Some(reason) = pi_end_reason(stop_reason) else {
+        return;
     };
     let uuid = events[start..]
         .first()
@@ -1275,6 +1285,17 @@ pub(super) fn extract_pi_provider_facts(
                     payload.insert("is_error".to_string(), json!(true));
                 }
                 push("step.usage", Value::Object(payload));
+            }
+            let restart_note = message
+                .error_message
+                .as_deref()
+                .is_some_and(|text| text.starts_with(OMP_RESTART_NOTE));
+            if message.role.as_deref() == Some("assistant") && !restart_note {
+                if let Some(payload) = pi_end_reason(message.stop_reason.as_deref())
+                    .and_then(|reason| reason.turn_end_payload("pi_stop_reason"))
+                {
+                    push("turn.end", payload);
+                }
             }
             // `aborted` is an interruption, not a provider failure: a person
             // pressed Esc ("Interrupted by user", "Request was aborted"), or OMP,

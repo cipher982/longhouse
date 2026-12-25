@@ -639,11 +639,6 @@ fn parse_rows_with_context(
     let mut candidate_records = 0usize;
     let mut last_source_offset = 0u64;
     let mut line_ordinals = Vec::new();
-    // An errored message has no finishing step; its turn ends at its last part.
-    let last_part_of_message: HashMap<&str, &str> = parts
-        .iter()
-        .map(|part| (part.message_id.as_str(), part.id.as_str()))
-        .collect();
     // The messages OpenCode compacted on its own (`auto: true` on their
     // compaction part). It keeps working after such a summary, so the
     // summary's finished step does not end the turn.
@@ -735,13 +730,18 @@ fn parse_rows_with_context(
                 .get("parentID")
                 .and_then(Value::as_str)
                 .is_some_and(|parent| auto_compacted.contains(parent));
-        if let Some(reason) = opencode_turn_end(
-            &message_data,
-            &part_data,
-            last_part_of_message.get(message.id.as_str()) == Some(&part.id.as_str()),
-        )
-        .filter(|_| !continues_after_summary)
+        if let Some(reason) =
+            opencode_turn_end(&message_data, &part_data).filter(|_| !continues_after_summary)
         {
+            if let Some(payload) = reason.turn_end_payload("opencode_step_finish") {
+                push_opencode_fact(
+                    &mut provider_facts,
+                    "turn.end",
+                    timestamp_from_ms(part.time_updated.max(message.time_created)),
+                    source_offset,
+                    payload,
+                );
+            }
             events.push(ParsedEvent {
                 item: ItemFacts::turn_end(reason),
                 uuid: stable_event_uuid(provider_session_id, &part.id, "turn_end"),
@@ -874,8 +874,10 @@ fn parse_rows_with_context(
     }
 
     // A model request OpenCode gave up on (out of credits, rate limited, ...)
-    // sets `error` on the assistant message and often writes no part at all,
-    // so the failure rides the message record.
+    // and a stop the user asked for both set `error` on the assistant message,
+    // often with no part at all, so both ride the message record. The turn's
+    // end does too: OpenCode writes the error after the message's last part,
+    // which may have shipped by then in an earlier envelope.
     let mut fact_ordinals = Vec::new();
     for message in messages.iter() {
         let ordinal = match shipped_messages {
@@ -885,24 +887,23 @@ fn parse_rows_with_context(
             },
             None => None,
         };
-        let Some((at, payload)) = opencode_message_api_error(message) else {
-            continue;
-        };
-        let source_offset = opencode_message_fact_offset(message);
-        push_opencode_fact(
-            &mut provider_facts,
-            "step.api_error",
-            at,
-            source_offset,
-            payload,
-        );
-        if !last_part_of_message.contains_key(message.id.as_str()) {
+        if let Some((at, reason)) = opencode_errored_turn_end(message) {
+            let source_offset = opencode_message_end_offset(at);
+            if let Some(payload) = reason.turn_end_payload("opencode_message_error") {
+                push_opencode_fact(
+                    &mut provider_facts,
+                    "turn.end",
+                    timestamp_from_ms(at),
+                    source_offset,
+                    payload,
+                );
+            }
             events.push(ParsedEvent {
-                item: ItemFacts::turn_end(EndReason::Error),
+                item: ItemFacts::turn_end(reason),
                 uuid: stable_event_uuid(provider_session_id, &message.id, "turn_end"),
                 parent_uuid: None,
                 session_id: longhouse_session_id.to_string(),
-                timestamp: at,
+                timestamp: timestamp_from_ms(at),
                 role: Role::System,
                 content_text: None,
                 tool_name: None,
@@ -913,8 +914,19 @@ fn parse_rows_with_context(
                 raw_type: "opencode_turn_end".to_string(),
                 raw_line: None,
             });
+            fact_ordinals.extend(ordinal.map(|ordinal| (source_offset, ordinal)));
         }
-        fact_ordinals.extend(ordinal.map(|ordinal| (source_offset, ordinal)));
+        if let Some((at, payload)) = opencode_message_api_error(message) {
+            let source_offset = opencode_message_fact_offset(message);
+            push_opencode_fact(
+                &mut provider_facts,
+                "step.api_error",
+                at,
+                source_offset,
+                payload,
+            );
+            fact_ordinals.extend(ordinal.map(|ordinal| (source_offset, ordinal)));
+        }
     }
 
     events.sort_by(|left, right| {
@@ -1075,6 +1087,14 @@ fn opencode_message_fact_offset(message: &OpenCodeMessageRow) -> u64 {
         .saturating_add(1)
 }
 
+/// Where an errored message's turn end sits: after its parts, and odd like
+/// `opencode_message_fact_offset`, so it never meets a part's offset.
+fn opencode_message_end_offset(ended_at_ms: i64) -> u64 {
+    (ended_at_ms.max(0) as u64)
+        .saturating_mul(SOURCE_OFFSET_SCALE)
+        .saturating_add(1)
+}
+
 /// The `step.api_error` of an assistant message whose request failed:
 /// `error: {name: "APIError", data: {message, statusCode, ...}}` (OpenCode
 /// 1.19). A stop the user asked for (`MessageAbortedError`) is not one.
@@ -1220,8 +1240,8 @@ pub struct OpenCodeParse {
     pub result: ParseResult,
     /// The record ordinal of each entry of `result.source_lines`.
     pub line_ordinals: Vec<u64>,
-    /// `(source offset, record ordinal)` of provider facts that ride a
-    /// message record rather than a part (a failed request with no part).
+    /// `(source offset, record ordinal)` of facts and turn ends that ride a
+    /// message record rather than a part (a failed request, a stopped turn).
     pub fact_ordinals: Vec<(u64, u64)>,
     /// The database context the parse read, for the capture witness.
     pub context: OpenCodeContext,
@@ -1886,33 +1906,42 @@ fn load_parts(conn: &Connection, provider_session_id: &str) -> Result<Vec<OpenCo
 }
 
 /// Why a turn ended, read at the part that ends it: the step that finished
-/// with `stop` (or the output limit), or an errored message's last part.
-fn opencode_turn_end(
-    message_data: &Value,
-    part_data: &Value,
-    last_part: bool,
-) -> Option<EndReason> {
-    // An errored message's turn ends at its last part, whatever that part is.
-    if let Some(error) = message_data.get("error").filter(|error| !error.is_null()) {
-        if !last_part {
-            return None;
-        }
-        return Some(
-            if error.get("name").and_then(Value::as_str) == Some("MessageAbortedError") {
-                EndReason::Interrupted
-            } else {
-                EndReason::Error
-            },
-        );
+/// with `stop` (or the output limit). An errored message's turn ends at the
+/// message (`opencode_errored_turn_end`).
+fn opencode_turn_end(message_data: &Value, part_data: &Value) -> Option<EndReason> {
+    if message_data
+        .get("error")
+        .is_some_and(|error| !error.is_null())
+        || part_data.get("type").and_then(Value::as_str) != Some("step-finish")
+    {
+        return None;
     }
-    if part_data.get("type").and_then(Value::as_str) == Some("step-finish") {
-        return match part_data.get("reason").and_then(Value::as_str) {
-            Some("stop") => Some(EndReason::Completed),
-            Some("length") => Some(EndReason::Length),
-            _ => None,
-        };
+    match part_data.get("reason").and_then(Value::as_str) {
+        Some("stop") => Some(EndReason::Completed),
+        Some("length") => Some(EndReason::Length),
+        _ => None,
     }
-    None
+}
+
+/// When and why an errored assistant message ended its turn: the user stopped
+/// it (`MessageAbortedError`) or the request failed.
+fn opencode_errored_turn_end(message: &OpenCodeMessageRow) -> Option<(i64, EndReason)> {
+    let data: Value = serde_json::from_str(&message.data).ok()?;
+    if data.get("role").and_then(Value::as_str) != Some("assistant") {
+        return None;
+    }
+    let error = data.get("error").filter(|error| !error.is_null())?;
+    let reason = if error.get("name").and_then(Value::as_str) == Some("MessageAbortedError") {
+        EndReason::Interrupted
+    } else {
+        EndReason::Error
+    };
+    // The row write follows the last part's, so the end sorts after it.
+    let completed = data
+        .pointer("/time/completed")
+        .and_then(Value::as_i64)
+        .unwrap_or(message.time_updated);
+    Some((completed.max(message.time_updated), reason))
 }
 
 /// OpenCode marks the summary its compaction agent writes with `summary: true`
@@ -4430,6 +4459,116 @@ mod tests {
         assert_eq!(shipped_errors, vec![ordinal]);
     }
 
+    /// A stop kills the running tool, then OpenCode finishes the message with
+    /// `MessageAbortedError`. The tool's row often ships before that write, so
+    /// the turn's end must ride the message's own record: reading it off the
+    /// last part lost it for every stopped tool call (OpenCode 1.19.6).
+    #[test]
+    fn a_stopped_turn_ends_interrupted_even_when_its_last_part_shipped_first() {
+        use crate::pipeline::items::{EndReason, ItemKind};
+
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("opencode.db");
+        create_fixture_db(&db_path);
+        let conn = Connection::open(&db_path).unwrap();
+        let created = 1_779_000_100_000_i64;
+        let write_message = |updated: i64, data: &str| {
+            conn.execute(
+                "INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES ('msg_stopped', 'ses_test', ?1, ?2, ?3)
+                 ON CONFLICT(id) DO UPDATE SET time_updated = excluded.time_updated, data = excluded.data",
+                params![created, updated, data],
+            )
+            .unwrap();
+        };
+        write_message(
+            created,
+            r#"{"role":"assistant","time":{"created":1779000100000}}"#,
+        );
+        conn.execute(
+            "INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES ('prt_stopped_tool', 'msg_stopped', 'ses_test', ?1, ?2, ?3)",
+            params![
+                created + 400,
+                created + 1_600,
+                r#"{"type":"tool","tool":"bash","callID":"call_1","state":{"status":"completed","input":{"command":"sleep 60"},"output":"User aborted the command","time":{"start":1779000100400,"end":1779000101598}}}"#,
+            ],
+        )
+        .unwrap();
+
+        // The first envelope takes the tool while its message is in flight.
+        let tool_shipped = opencode_session_stream(&db_path, "ses_test", created + 1_601).unwrap();
+        assert!(tool_shipped.part_ordinals.contains_key("prt_stopped_tool"));
+        assert!(!tool_shipped.message_ordinals.contains_key("msg_stopped"));
+        let first_end = tool_shipped.records.len() as u64;
+
+        write_message(
+            created + 1_602,
+            r#"{"role":"assistant","time":{"created":1779000100000,"completed":1779000101602},"error":{"name":"MessageAbortedError","data":{"message":"Aborted"}}}"#,
+        );
+        let stream = opencode_session_stream(&db_path, "ses_test", created + 1_700).unwrap();
+        let end = stream.records.len() as u64;
+        assert_eq!(stream.message_ordinals["msg_stopped"], first_end);
+
+        let laptop = parse_opencode_stream(&db_path, &stream).unwrap();
+        let witness = stream.capture_witness(&laptop.context, first_end, end);
+        let records: Vec<(u64, Vec<u8>)> = stream
+            .records
+            .iter()
+            .enumerate()
+            .map(|(ordinal, bytes)| (ordinal as u64, bytes.clone()))
+            .collect();
+        let host = parse_opencode_records(&records, first_end, end, witness).unwrap();
+        for (side, parse) in [("laptop", &laptop), ("host", &host)] {
+            let lines: Vec<(u64, u64)> = parse
+                .result
+                .source_lines
+                .iter()
+                .zip(&parse.line_ordinals)
+                .map(|(line, ordinal)| (line.source_offset, *ordinal))
+                .collect();
+            let rendered = crate::normalize::render::opencode_render_records_for_range(
+                &parse.result,
+                &lines,
+                &parse.fact_ordinals,
+                first_end,
+                end,
+            )
+            .unwrap();
+            let ends: Vec<_> = rendered
+                .iter()
+                .map(|record| (record.item.clone(), record.source_position))
+                .collect();
+            assert_eq!(
+                ends,
+                vec![(ItemFacts::turn_end(EndReason::Interrupted), first_end)],
+                "{side} renders the stop in the message's envelope"
+            );
+        }
+        // The host serves the turn's end from the fact, not the row.
+        let ends: Vec<_> = laptop
+            .result
+            .provider_facts
+            .iter()
+            .filter(|fact| fact.kind == "turn.end" && fact.at >= timestamp_from_ms(created))
+            .map(|fact| (fact.payload["outcome"].clone(), fact.source_offset))
+            .collect();
+        assert_eq!(ends.len(), 1);
+        assert_eq!(ends[0].0, json!("interrupted"));
+        assert!(laptop.fact_ordinals.contains(&(ends[0].1, first_end)));
+        // Read whole, the end follows the tool's rows and comes once.
+        let whole = parse_opencode_session(&db_path, "ses_test").unwrap();
+        let last = whole.events.last().unwrap();
+        assert_eq!(last.item, ItemFacts::turn_end(EndReason::Interrupted));
+        assert_eq!(
+            whole
+                .events
+                .iter()
+                .filter(|event| event.item.kind == Some(ItemKind::TurnEnd)
+                    && event.timestamp >= timestamp_from_ms(created))
+                .count(),
+            1
+        );
+    }
+
     /// After a failed request, the turns that follow ship and rebuild on a
     /// host like any other: the failure's fact never blocks a later envelope.
     #[test]
@@ -4511,6 +4650,7 @@ mod tests {
             let laptop_rendered = crate::normalize::render::opencode_render_records_for_range(
                 &laptop.result,
                 &laptop_lines,
+                &laptop.fact_ordinals,
                 start,
                 end,
             )
@@ -4562,6 +4702,7 @@ mod tests {
             let rendered = crate::normalize::render::opencode_render_records_for_range(
                 &host.result,
                 &host_lines,
+                &host.fact_ordinals,
                 start,
                 end,
             )
@@ -4662,6 +4803,7 @@ mod tests {
         let laptop_rendered = crate::normalize::render::opencode_render_records_for_range(
             &laptop.result,
             &laptop_lines,
+            &laptop.fact_ordinals,
             first_end,
             end,
         )
@@ -4669,6 +4811,7 @@ mod tests {
         let host_rendered = crate::normalize::render::opencode_render_records_for_range(
             &host.result,
             &host_lines,
+            &host.fact_ordinals,
             first_end,
             end,
         )

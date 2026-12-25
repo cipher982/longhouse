@@ -1,5 +1,5 @@
 {
-  "fact_count": 7,
+  "fact_count": 8,
   "facts": [
     {
       "kind": "session.title",
@@ -58,6 +58,16 @@
         "native_provider": "cursor",
         "output_tokens": 5,
         "provider": "omp"
+      }
+    },
+    {
+      "kind": "turn.end",
+      "at": "2026-12-04T00:52:00Z",
+      "source_offset": 1823,
+      "payload": {
+        "outcome": "completed",
+        "provider": "omp",
+        "source": "pi_stop_reason"
       }
     },
     {

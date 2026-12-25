@@ -93,16 +93,24 @@ pub(crate) fn render_records_for_batch(
 pub(crate) fn opencode_render_records_for_range(
     parse_result: &ParseResult,
     source_ordinals: &[(u64, u64)],
+    message_ordinals: &[(u64, u64)],
     range_start: u64,
     range_end: u64,
 ) -> Result<Vec<StorageV2RenderRecord>> {
     let mut subordinals: HashMap<u64, u32> = HashMap::new();
     let mut records = Vec::new();
     for event in &parse_result.events {
-        let source_position = source_ordinals
+        // An event that rides a message record names it exactly; any other
+        // belongs to the last part at or before it.
+        let source_position = message_ordinals
             .iter()
-            .rev()
-            .find(|(source_offset, _)| *source_offset <= event.source_offset)
+            .find(|(source_offset, _)| *source_offset == event.source_offset)
+            .or_else(|| {
+                source_ordinals
+                    .iter()
+                    .rev()
+                    .find(|(source_offset, _)| *source_offset <= event.source_offset)
+            })
             .map(|(_, ordinal)| *ordinal)
             .context("OpenCode parsed event has no source record")?;
         if source_position < range_start || source_position >= range_end {

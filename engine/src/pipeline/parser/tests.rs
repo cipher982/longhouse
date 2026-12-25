@@ -972,6 +972,15 @@ fn omp_aborted_turn_is_not_a_provider_failure_but_an_error_still_is() {
         .map(|fact| fact.payload["error"].as_str().unwrap())
         .collect();
     assert_eq!(errors, vec!["Cursor stream ended before turnEnded"]);
+    // A stop ends its turn; the restart note is about a process, and would
+    // mark the finished turn before it as stopped.
+    let ends: Vec<&str> = result
+        .provider_facts
+        .iter()
+        .filter(|fact| fact.kind == "turn.end")
+        .map(|fact| fact.payload["outcome"].as_str().unwrap())
+        .collect();
+    assert_eq!(ends, ["aborted", "error"]);
 }
 
 #[test]
@@ -1135,6 +1144,64 @@ fn pi_blob_reference_without_matching_bytes_emits_no_media() {
         result.source_lines[1].raw_line.contains("blob:sha256:"),
         "an unresolvable pointer stays a pointer"
     );
+}
+
+/// Lines as Claude Code 2.1.358 wrote them for a stop from the Longhouse app.
+#[test]
+fn claude_plugin_note_from_a_longhouse_stop_ends_the_turn_once() {
+    let note = |uuid: &str, at: &str, held: Value, sent: Value| {
+        json!({"type": "attachment", "uuid": uuid, "timestamp": at,
+               "attachment": {"type": "plugin_note", "plugin": "longhouse", "rowUuid": "r-1",
+                              "heldContent": held, "content": sent}})
+    };
+    let marker = "[Request interrupted by user]";
+    let lines = [
+        json!({"type": "user", "uuid": "u-1", "timestamp": "2026-12-25T22:09:59Z",
+               "message": {"role": "user", "content": "run the sleeping command"}}),
+        note("n-1", "2026-12-25T22:10:00Z", json!([marker]), json!([])),
+        json!({"type": "user", "uuid": "u-2", "timestamp": "2026-12-25T22:10:20Z",
+               "message": {"role": "user", "content": "are you still there"}}),
+        note("n-2", "2026-12-25T22:10:21Z", Value::Null, json!([marker])),
+        note(
+            "n-3",
+            "2026-12-25T22:10:22Z",
+            json!(["some other note"]),
+            json!([]),
+        ),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    let body: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    std::fs::write(&path, body).unwrap();
+
+    let result = parse_session_file_with_provider(&path, 0, Some("claude")).unwrap();
+
+    let ends: Vec<_> = result
+        .events
+        .iter()
+        .filter(|event| event.item == ItemFacts::turn_end(EndReason::Interrupted))
+        .map(|event| event.uuid.as_str())
+        .collect();
+    assert_eq!(ends, ["n-1"]);
+    let facts: Vec<_> = result
+        .provider_facts
+        .iter()
+        .filter(|fact| fact.kind == "turn.end")
+        .map(|fact| (fact.at.to_rfc3339(), fact.payload["outcome"].clone()))
+        .collect();
+    assert_eq!(
+        facts,
+        [(
+            "2026-12-25T22:10:00+00:00".to_string(),
+            json!("interrupted")
+        )]
+    );
+    let users = result
+        .events
+        .iter()
+        .filter(|event| event.role == Role::User)
+        .count();
+    assert_eq!(users, 2, "the note is no message of the user's");
 }
 
 #[test]

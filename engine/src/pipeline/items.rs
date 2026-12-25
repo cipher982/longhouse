@@ -69,6 +69,21 @@ pub enum EndReason {
     Unknown,
 }
 
+impl EndReason {
+    /// The `outcome` of the `turn.end` fact a host serves the turn's end from.
+    /// An answer cut at the output limit is still the turn's answer.
+    pub fn turn_end_payload(self, source: &str) -> Option<serde_json::Value> {
+        let outcome = match self {
+            Self::Completed | Self::Length => "completed",
+            Self::Interrupted => "interrupted",
+            Self::Aborted => "aborted",
+            Self::Error => "error",
+            Self::HookContinued | Self::Unknown => return None,
+        };
+        Some(serde_json::json!({"outcome": outcome, "source": source}))
+    }
+}
+
 /// How a tool call ended, when the provider records something other than a
 /// plain result on the result row itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
