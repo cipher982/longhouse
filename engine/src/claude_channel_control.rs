@@ -691,7 +691,10 @@ pub async fn interrupt(
     // and its task notification starts a new turn (live on 2.1.295: the model
     // read the killed command's exit and ran it again). So the command's
     // process group is terminated first, while it is still the turn's own
-    // foreground tool, and the abort lands before the model's next request.
+    // foreground tool. Killing it returns its result at once, and Claude sends
+    // that to the model before the mod can abort (Claude Code 2.1.358: 27 ms
+    // against 32 ms, and the "stopped" turn answered). So the tool-boundary
+    // hook, which Claude waits for, holds the turn until the abort has landed.
     // Without a running turn the mod has nothing to end, and the hook path
     // below records the request as it always has.
     let mut tool_process_group = None;
@@ -699,6 +702,8 @@ pub async fn interrupt(
         if claude_owner_input::read_route(&dir).is_some_and(|route| route.uses_mod())
             && claude_owner_input::watcher_attached(&dir)
         {
+            let stopping = state_path.with_extension(STOPPING_EXTENSION);
+            let _ = std::fs::write(&stopping, b"{}");
             tool_process_group = foreground_command
                 .as_deref()
                 .and_then(|command| terminate_foreground_tool(pid, command));
@@ -707,8 +712,9 @@ pub async fn interrupt(
             let outcome = tokio::task::spawn_blocking(move || {
                 claude_owner_input::deliver_abort(&dir, &id, budget)
             })
-            .await
-            .map_err(|err| {
+            .await;
+            let _ = std::fs::remove_file(&stopping);
+            let outcome = outcome.map_err(|err| {
                 ClaudeChannelControlError::CommandFailed(format!("owner abort task failed: {err}"))
             })?;
             if let Ok(AbortReceipt::Aborted { .. }) = outcome {
@@ -795,6 +801,13 @@ fn terminate_foreground_tool(_claude_pid: i32, _command: &str) -> Option<i32> {
 
 const INTERRUPT_REQUEST_EXTENSION: &str = "interrupt.json";
 const FOREGROUND_TOOL_EXTENSION: &str = "tool.json";
+/// Exists while a stop is on its way to the mod.
+const STOPPING_EXTENSION: &str = "stopping.json";
+/// How long a tool boundary waits for that stop. Claude cancels a lifecycle
+/// hook after 5 seconds and would then carry on, so the hook answers first.
+const STOPPING_HOLD: Duration = Duration::from_secs(3);
+/// A mark older than this was left by an engine that died mid-stop.
+const STOPPING_STALE: Duration = Duration::from_secs(10);
 /// Pending steers, one file each, oldest first: a second steer sent before the
 /// first reached a tool boundary used to replace it, and the first was never
 /// delivered. The engine only creates files here; the hook only updates and
@@ -988,6 +1001,25 @@ fn mark_turn_active(state_path: &Path) {
     let _ = std::fs::write(state_path.with_extension(TURN_ACTIVE_EXTENSION), b"{}");
 }
 
+/// Whether a stop was on its way at this tool boundary. Returns once it has
+/// landed (the abort ends the turn, and Claude ends this hook with it) or the
+/// hold is over; either way the owner asked for a stop, so the turn must not
+/// go on from here.
+fn held_for_stop(state_path: &Path) -> bool {
+    let stopping = state_path.with_extension(STOPPING_EXTENSION);
+    let fresh = std::fs::metadata(&stopping)
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|at| at.elapsed().map_or(true, |age| age < STOPPING_STALE));
+    if !fresh {
+        return false;
+    }
+    let started = std::time::Instant::now();
+    while stopping.exists() && started.elapsed() < STOPPING_HOLD {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    true
+}
+
 pub fn lifecycle_hook_turn_control(
     session_id: &str,
     event: &str,
@@ -1023,7 +1055,8 @@ fn turn_control_at(
         "PreToolUse" | "PostToolUse" | "PostToolUseFailure" => {
             mark_turn_active(&state_path);
             let _ = std::fs::remove_file(&tool);
-            if event != "PreToolUse" && !request.exists() {
+            let stopped = held_for_stop(&state_path) || request.exists();
+            if event != "PreToolUse" && !stopped {
                 // Repeated at every boundary until the turn ends: Claude cancels
                 // a lifecycle hook that overruns its 5-second budget under load,
                 // and a steer consumed by a cancelled hook would be lost.
@@ -1069,7 +1102,7 @@ fn turn_control_at(
                     ));
                 }
             }
-            if request.exists() {
+            if stopped {
                 // A request stays pending until the turn ends: Claude does not
                 // honour `continue: false` after every tool event, so each
                 // boundary repeats it and PreToolUse also denies the next tool.
@@ -1136,6 +1169,7 @@ fn turn_control_at(
         // failed it; Claude ignores its output, so a pending steer cannot ride it.
         "SessionStart" | "UserPromptSubmit" | "Stop" | "StopFailure" => {
             let _ = std::fs::remove_file(&request);
+            let _ = std::fs::remove_file(state_path.with_extension(STOPPING_EXTENSION));
             let _ = std::fs::remove_file(&tool);
             let _ = std::fs::remove_dir_all(&steers);
             if event == "UserPromptSubmit" {
@@ -2330,6 +2364,55 @@ mod tests {
             turn_control_at(SESSION_ID, "PreToolUse", &bash, Some(temp.path())),
             None
         );
+    }
+
+    /// The killed tool's result must not reach the model while the stop is
+    /// still on its way to the mod.
+    #[test]
+    fn a_tool_boundary_waits_for_a_stop_on_its_way_and_never_continues_the_turn() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = state_file_path(SESSION_ID, Some(temp.path())).unwrap();
+        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+        let bash = json!({"tool_name": "Bash", "tool_input": {"command": "sleep 30"}});
+        let stopping = state.with_extension(STOPPING_EXTENSION);
+
+        std::fs::write(&stopping, b"{}").unwrap();
+        let landed = stopping.clone();
+        let abort = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            std::fs::remove_file(landed).unwrap();
+        });
+        let started = std::time::Instant::now();
+        let output =
+            turn_control_at(SESSION_ID, "PostToolUseFailure", &bash, Some(temp.path())).unwrap();
+        abort.join().unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(190));
+        assert_eq!(output["continue"], false);
+        // The stop is spent: the next turn's tools run.
+        assert_eq!(
+            turn_control_at(SESSION_ID, "PostToolUse", &bash, Some(temp.path())),
+            None
+        );
+
+        // An engine that died mid-stop holds nobody.
+        std::fs::write(&stopping, b"{}").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&stopping)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - STOPPING_STALE * 2)
+            .unwrap();
+        assert_eq!(
+            turn_control_at(SESSION_ID, "PostToolUse", &bash, Some(temp.path())),
+            None
+        );
+        turn_control_at(
+            SESSION_ID,
+            "UserPromptSubmit",
+            &json!({}),
+            Some(temp.path()),
+        );
+        assert!(!stopping.exists());
     }
 
     #[test]
