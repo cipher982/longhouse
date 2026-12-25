@@ -202,11 +202,15 @@ pub(super) fn spawn_transcript_wake_listener(
 /// drop-on-full — which left a live managed session 17 minutes and 650 KB
 /// behind its own terminal while its events were lost in the channel.
 ///
+/// A stopped turn is over too, and nothing else may write its file again: a
+/// Codex Console stop left the whole turn unshipped until the next message.
+///
 /// A provider with no completion lane ships on every wake instead. The
 /// shipper is a no-op when the lane is already current, so a redundant wake
 /// costs a scheduling pass, not a duplicate envelope.
 pub(super) fn transcript_wake_ships(provider: &str, wake_reason: Option<&str>) -> bool {
-    wake_reason == Some("turn_completed") || matches!(provider, "omp" | "pi")
+    matches!(wake_reason, Some("turn_completed" | "turn_interrupted"))
+        || matches!(provider, "omp" | "pi")
 }
 
 pub(super) fn record_transcript_wake_hint(

@@ -4914,6 +4914,8 @@ mod tests {
         }
         // A completion wake still ships for every provider.
         assert!(transcript_wake_ships("codex", Some("turn_completed")));
+        // So does a stop: the turn is over, and its file may never move again.
+        assert!(transcript_wake_ships("codex", Some("turn_interrupted")));
         // Providers with a completion lane keep coalescing behind it.
         assert!(!transcript_wake_ships("codex", Some("progress")));
         assert!(!transcript_wake_ships("claude", Some("phase")));

@@ -669,6 +669,10 @@ pub async fn recover_pi_print_turns(
     Ok(recovered)
 }
 
+/// Pi wrote its aborted message 3 ms after the tool died; this leaves room for
+/// a loaded machine and still reads as an immediate stop.
+const ABORT_WRITE_GRACE: Duration = Duration::from_millis(750);
+
 pub async fn interrupt_pi_print_turn(
     run_id: &str,
     session_id: &str,
@@ -715,6 +719,12 @@ pub async fn interrupt_pi_print_turn(
         .context("Pi Console turn has no stdout path")?;
     let fifo = Path::new(stdout_path).with_file_name(crate::console_rpc::RPC_STDIN);
     let abort_result = crate::console_rpc::abort(&fifo).await;
+    if abort_result.is_ok() {
+        // SIGINT ends Pi at once, so it comes after Pi has written the turn's
+        // `aborted` message. Without it the transcript stops at the tool call
+        // and nothing says the turn was stopped (Pi 1.11.0).
+        tokio::time::sleep(ABORT_WRITE_GRACE).await;
+    }
     let result = unsafe { libc::killpg(pgid, libc::SIGINT) };
     let signal_error = if result != 0 {
         let error = std::io::Error::last_os_error();
