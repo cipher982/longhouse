@@ -1,6 +1,5 @@
 import type { AgentSessionProjectionItem } from "@/shared/api/agents";
 import type { QueuedInputSummary } from "@/shared/api/index";
-import { settleInputItems } from "@/shared/api/projectionInputs";
 import type { TimelineItem } from "./types";
 
 /**
@@ -14,6 +13,11 @@ export interface InputRow {
   placement: "anchored" | "tail";
   /** Index (in `TranscriptOrder`) of the transcript row it follows; -1 before every row. */
   after: number;
+}
+
+/** The identity of a Longhouse input row: its request id, or the server's ids for it. */
+export function inputItemIdentity(input: QueuedInputSummary): string {
+  return input.client_request_id || input.live_input_id || String(input.id ?? "");
 }
 
 /** Each loaded transcript row's place in the server's order, by event id (`action:<id>` for actions). */
@@ -42,11 +46,10 @@ export function splitInputRows(items: AgentSessionProjectionItem[]): SplitProjec
     });
     return { items, inputRows: [], order };
   }
-  const settled = settleInputItems(items);
   const transcript: AgentSessionProjectionItem[] = [];
   const inputRows: InputRow[] = [];
   const order = new Map<string, number>();
-  for (const item of settled) {
+  for (const item of items) {
     if (item.kind === "input") {
       if (item.input) {
         inputRows.push({

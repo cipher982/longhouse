@@ -1,19 +1,7 @@
-import {
-  InfiniteQueryObserver,
-  QueryObserver,
-  type InfiniteData,
-  type QueryClient,
-} from "@tanstack/react-query";
-import {
-  agentSessionProjectionPagesOptions,
-  agentSessionWorkspaceQueryOptions,
-  heldTranscriptRevision,
-  refreshAgentSessionProjectionTail,
-} from "@/shared/api/useAgentSessions";
-import type {
-  AgentSessionProjectionResponse,
-  TimelineSessionsListResponse,
-} from "@/shared/api/agents";
+import { QueryObserver, type QueryClient } from "@tanstack/react-query";
+import { agentSessionWorkspaceQueryOptions } from "@/shared/api/useAgentSessions";
+import type { TimelineSessionsListResponse } from "@/shared/api/agents";
+import { heldTranscript, syncTranscript, transcriptQuery } from "@/shared/transcript/sync";
 
 /**
  * Keeps the transcripts of the listed sessions current while they are not
@@ -23,16 +11,16 @@ import type {
  * The session lists (rail, Timeline) already follow every session over their
  * own stream, and each listed row carries the session's transcript revision.
  * When a followed session's listed revision moves past the one seen at its
- * last read, the follower reads only the rows since its held tail (the same
- * delta read the open page uses) and the session header without its
- * transcript page, one or two sessions at a time.
+ * last read, the follower asks for its transcript window (the same ask the
+ * open page makes, answered with only what changed) and reads the session
+ * header, one or two sessions at a time.
  *
  * Load, measured on the heaviest dogfood tenant (2026-12-10, every session
  * since Nov 1): at most 18 listed sessions were active in any 5 minutes, the
  * busiest minute produced 100 transcript writes across all of them (1.8 MB of
- * full rows), and the busiest hour 8.8 MB. Delta reads are capped at one per
+ * full rows), and the busiest hour 8.8 MB. Reads are capped at one per
  * session per FOLLOW_MIN_GAP_MS, so the worst minute costs at most ~100 small
- * delta reads and as many header reads. FOLLOW_COUNT bounds memory (200 rows
+ * answers and as many header reads. FOLLOW_COUNT bounds memory (200 rows
  * per session, more for one the reader scrolled up through while it was open)
  * and the first warm-up (one 200-row read per session), not bandwidth.
  *
@@ -57,11 +45,6 @@ const FOLLOW_MAX_BACKOFF_MS = 30_000;
  * again.
  */
 const FOLLOW_RELEASE_GRACE_MS = 5_000;
-/** The session page's first page: the follower must hold the same cache entries the page reads. */
-export const FOLLOW_PAGE = { limit: 200, branch_mode: "head" } as const;
-
-type ProjectionPages = InfiniteData<AgentSessionProjectionResponse>;
-
 type IdleHandle = number;
 const requestIdle: (callback: () => void) => IdleHandle =
   typeof window !== "undefined" && "requestIdleCallback" in window
@@ -82,10 +65,6 @@ export function followAllowed(nav: Navigator | undefined = globalThis.navigator)
   if (!connection) return true;
   if (connection.saveData) return false;
   return !["slow-2g", "2g"].includes(connection.effectiveType ?? "");
-}
-
-function pagesKey(sessionId: string) {
-  return agentSessionProjectionPagesOptions(sessionId, FOLLOW_PAGE).queryKey;
 }
 
 /** The transcript revision the session lists report for a session; null when no list carries one. */
@@ -215,14 +194,14 @@ export class SessionFollower {
     for (const id of this.open) {
       if (open.has(id)) continue;
       const listed = listedTranscriptRevision(this.queryClient, id);
-      if (this.holdsPages(id) && this.reached(id, listed)) this.readAt.set(id, listed);
+      if (this.holds(id) && this.reached(id, listed)) this.readAt.set(id, listed);
       else this.readAt.delete(id);
     }
     this.open = open;
   }
 
-  private holdsPages(sessionId: string): boolean {
-    return (this.queryClient.getQueryData<ProjectionPages>(pagesKey(sessionId))?.pages.length ?? 0) > 0;
+  private holds(sessionId: string): boolean {
+    return heldTranscript(this.queryClient, sessionId) !== undefined;
   }
 
   private due(sessionId: string): boolean {
@@ -269,11 +248,6 @@ export class SessionFollower {
     }, ms);
   }
 
-  /** The page can let a read covering its listed revision finish on switch. */
-  readingThrough(id: string, revision: number): boolean {
-    return (this.inFlight.get(id) ?? -1) >= revision;
-  }
-
   private pump(): void {
     if (!this.running || this.releaseTimer !== null) return;
     const now = Date.now();
@@ -303,8 +277,7 @@ export class SessionFollower {
     const listed = listedTranscriptRevision(this.queryClient, sessionId);
     this.inFlight.set(sessionId, listed);
     this.readAt.set(sessionId, listed);
-    const read = this.holdsPages(sessionId) ? this.catchUp(sessionId) : this.warm(sessionId);
-    void read
+    void this.read(sessionId)
       .then((ok) => ok && this.reached(sessionId, listed))
       .catch(() => false)
       .then((ok) => {
@@ -335,45 +308,17 @@ export class SessionFollower {
    * this check is always met: it is a guard for the common case, not a proof.
    */
   private reached(sessionId: string, listed: number | null): boolean {
-    if (listed === null || !this.holdsPages(sessionId)) return true;
-    const held = heldTranscriptRevision(this.queryClient, sessionId);
-    return held !== null && held >= listed;
+    if (listed === null || !this.holds(sessionId)) return true;
+    return (heldTranscript(this.queryClient, sessionId)?.revision ?? -1) >= listed;
   }
 
-  /**
-   * The rows since the held tail, and the session header beside them (status,
-   * live reply preview, HUD): a stale header would still change on switch-back.
-   * The header read skips the transcript page, which the delta brings.
-   */
-  private async catchUp(sessionId: string): Promise<boolean> {
-    const header = agentSessionWorkspaceQueryOptions(sessionId, FOLLOW_PAGE, this.queryClient);
-    const [tail, head] = await Promise.all([
-      refreshAgentSessionProjectionTail(this.queryClient, sessionId),
-      this.queryClient.getQueryData(header.queryKey) === undefined
-        ? Promise.resolve(true)
-        : this.queryClient.fetchQuery({ ...header, staleTime: 0 }).then(
-            () => true,
-            () => false,
-          ),
+  /** Its rows, and its header beside them: a stale status would still change on switch-back. */
+  private async read(sessionId: string): Promise<boolean> {
+    const [rows, header] = await Promise.allSettled([
+      syncTranscript(this.queryClient, sessionId),
+      this.queryClient.fetchQuery({ ...agentSessionWorkspaceQueryOptions(sessionId), staleTime: 0 }),
     ]);
-    return tail && head;
-  }
-
-  /** First read of a session nothing holds: the page's own first read, seeding its pages as the page would. */
-  private async warm(sessionId: string): Promise<boolean> {
-    // Fresh, never a cached copy: a hover prefetch or an earlier warm of an
-    // empty session may hold one older than the revision this read is for.
-    const workspace = await this.queryClient.fetchQuery({
-      ...agentSessionWorkspaceQueryOptions(sessionId, FOLLOW_PAGE),
-      staleTime: 0,
-    });
-    if (!this.holdsPages(sessionId) && workspace.projection) {
-      this.queryClient.setQueryData<ProjectionPages>(pagesKey(sessionId), {
-        pages: [workspace.projection],
-        pageParams: [{ anchor: "tail" }],
-      });
-    }
-    return true;
+    return rows.status === "fulfilled" && header.status === "fulfilled";
   }
 
   /**
@@ -382,19 +327,19 @@ export class SessionFollower {
    * the next switch back to a stale disk copy. Nothing is fetched by these.
    */
   private pin(sessionId: string): void {
-    if (this.pins.has(sessionId) || !this.holdsPages(sessionId)) return;
-    const pages = new InfiniteQueryObserver(this.queryClient, {
-      ...agentSessionProjectionPagesOptions(sessionId, FOLLOW_PAGE),
+    if (this.pins.has(sessionId) || !this.holds(sessionId)) return;
+    const transcript = new QueryObserver(this.queryClient, {
+      ...transcriptQuery(this.queryClient, sessionId),
       enabled: false,
     });
     const workspace = new QueryObserver(this.queryClient, {
-      ...agentSessionWorkspaceQueryOptions(sessionId, FOLLOW_PAGE),
+      ...agentSessionWorkspaceQueryOptions(sessionId),
       enabled: false,
     });
-    const releasePages = pages.subscribe(() => {});
+    const releaseTranscript = transcript.subscribe(() => {});
     const releaseWorkspace = workspace.subscribe(() => {});
     this.pins.set(sessionId, () => {
-      releasePages();
+      releaseTranscript();
       releaseWorkspace();
     });
   }

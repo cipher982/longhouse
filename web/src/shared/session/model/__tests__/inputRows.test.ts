@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentSessionProjectionItem } from "@/shared/api/agents";
 import type { TimelineItem } from "@/shared/session/model";
-import { mergeProjectionPages } from "@/shared/api/projectionInputs";
 import { anchoredIndex, splitInputRows } from "../inputRows";
 
 const event = (id: number, extra: object = {}): AgentSessionProjectionItem => ({
@@ -53,25 +52,6 @@ describe("splitInputRows", () => {
       ["waits", "tail", 2],
     ]);
     expect([...split.order]).toEqual([["1", 0], ["2", 1], ["3", 2]]);
-  });
-
-  it("updates overlapping events in place but takes a moved input at its new position", () => {
-    const finished = event(1, { tool_output_text: "done" });
-    const pages = [
-      { items: [event(1), input("move", "tail"), event(2)] },
-      { items: [finished, input("move", "anchored"), event(3)] },
-    ];
-    const split = splitInputRows(mergeProjectionPages(pages));
-    expect(split.items).toEqual([finished, event(2), event(3)]);
-    expect(split.inputRows).toMatchObject([{ input: { client_request_id: "move" }, placement: "anchored", after: 1 }]);
-    expect(pages[0].items[0]).toEqual(event(1));
-  });
-
-  it("drops an input whose transcript row the pages hold", () => {
-    const echo = event(4, { role: "user", input_origin: { authored_via: "longhouse", client_request_id: "sent" } });
-    const split = splitInputRows([event(1), input("sent", "anchored"), event(2), echo]);
-    expect(split.inputRows).toEqual([]);
-    expect(split.items.map((item) => item.event?.id)).toEqual([1, 2, 4]);
   });
 });
 

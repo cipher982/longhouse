@@ -112,6 +112,8 @@ pub struct PageCut<'a> {
     pub context: bool,
     /// A window: the rows from this place to the newest, and `limit` before it.
     pub from: Option<&'a OrderKey>,
+    /// With `from`: open later if more rows than this stand after it.
+    pub at_most: Option<usize>,
     /// A window that opens far enough back to hold this row, if it exists.
     pub reach: Option<&'a str>,
     /// Objects not loaded may hold rows up to this place, so rows at or before
@@ -210,6 +212,7 @@ pub fn project_render_events_page<T: std::borrow::Borrow<DecodedRenderObject>>(
         newer_unloaded,
         context,
         from,
+        at_most,
         reach: reach_row,
         incomplete_to,
         probe,
@@ -356,6 +359,9 @@ pub fn project_render_events_page<T: std::borrow::Borrow<DecodedRenderObject>>(
         };
         wants_older |= first < limit;
         first = first.saturating_sub(limit);
+        if let Some(most) = at_most {
+            first = first.max(side_end.saturating_sub(most));
+        }
         if let Some(id) = reach_row {
             match ordered.iter().position(|row| row.served_id == id || row.rec.event_id == id) {
                 Some(at) => first = first.min(at.saturating_sub(REACH_LEAD)),

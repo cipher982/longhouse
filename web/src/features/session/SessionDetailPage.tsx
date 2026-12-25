@@ -272,9 +272,7 @@ function SessionDetailWorkspaceRoute({
   );
   const { seek: seekTurn } = useTurnSeek({
     events,
-    hasPreviousPage,
-    isFetchingPreviousPage,
-    fetchPreviousPage,
+    reachEvent: workspace.reachEvent,
     scrollToTurn,
   });
   const handleSelectTurn = useCallback((turn: TurnOutlineTurn) => seekTurn(turn.eventId), [seekTurn]);
@@ -282,7 +280,8 @@ function SessionDetailWorkspaceRoute({
   // Read-on-open acknowledgement for Console results (see useMarkSessionRead).
   useMarkSessionRead({
     sessionId,
-    sessionState: session?.session_state,
+    // Only what is on screen is read: not a disk copy, nor rows still on the way.
+    sessionState: workspace.transcriptCurrent ? session?.session_state : undefined,
   });
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [branchModalOpen, setBranchModalOpen] = useState(false);

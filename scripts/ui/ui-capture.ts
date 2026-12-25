@@ -118,6 +118,7 @@ import {
   SESSION_TONES,
   type SessionTone,
 } from "../ui-fixtures/sessionDetailStress";
+import { answerTranscript } from "../ui-fixtures/transcriptServer";
 import { captureWheelMap } from "./wheel-map";
 import { SPEED_FIXTURE } from "../../web/src/features/speed/__tests__/speedFixture";
 import { buildFirstRunMachineFixture, FIRST_RUN_NOW } from "../ui-fixtures/firstRun";
@@ -837,11 +838,13 @@ export async function installSceneMocks(
         return;
       }
 
-      if (pathname === `${sessionBasePath}/projection`) {
+      if (pathname === `${sessionBasePath}/transcript`) {
         await route.fulfill({
           status: 200,
           contentType: "application/json",
-          body: JSON.stringify(fixture.projection),
+          body: JSON.stringify(
+            answerTranscript({ session_id: fixture.session.id, items: fixture.projection.items }, route.request().postDataJSON()),
+          ),
         });
         return;
       }
@@ -886,7 +889,7 @@ export async function installSceneMocks(
 
       // The rail warms its neighbours' workspaces while idle; they have no
       // transcript in this scene.
-      if (/^\/api\/timeline\/sessions\/rail-[^/]+\/workspace$/.test(pathname)) {
+      if (/^\/api\/timeline\/sessions\/rail-[^/]+\/(workspace|transcript)$/.test(pathname)) {
         await route.fulfill({ status: 404, contentType: "application/json", body: "{}" });
         return;
       }
@@ -1481,7 +1484,7 @@ export async function installSceneMocks(
     }
     if (
       hostLinkFixture &&
-      /^\/api\/timeline\/sessions\/[^/]+\/workspace$/.test(pathname)
+      /^\/api\/timeline\/sessions\/[^/]+\/(workspace|transcript)$/.test(pathname)
     ) {
       await route.fulfill({
         status: 404,

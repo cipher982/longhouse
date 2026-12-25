@@ -1380,7 +1380,7 @@ describe("NewSessionComposer", () => {
 
     await user.click(screen.getByTestId("launch-submit"));
     expect(await screen.findByText("Uploading…")).toBeInTheDocument();
-    const key = ["agent-session-workspace", "s-img", { limit: 200, branch_mode: "head" }];
+    const key = ["agent-session-workspace", "s-img"];
     expect(lastQueryClient.getQueryState(key)).toBeDefined();
     expect(onLaunched).not.toHaveBeenCalled();
     deliver();

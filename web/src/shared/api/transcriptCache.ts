@@ -22,9 +22,8 @@
  * Budget. A lite transcript measured 1.71 MB raw for 1,306 events across nine
  * real sessions (2026-10-06), about 1.3 KB per event on the wire; the hydrated
  * objects stored here carry every default field, call it ~1.7 KB per event.
- * A session keeps its tail page plus at most PAGES_PER_SESSION pages of 200
- * events: 4 × 200 × 1.7 KB ≈ 1.4 MB at most, usually far less (most sessions
- * hold one page). 50 sessions × ~0.8 MB typical ≈ 40 MB, so the byte cap below
+ * A session keeps the newest ROWS_PER_SESSION rows of its window: 800 × 1.7 KB
+ * ≈ 1.4 MB at most, usually far less (most sessions hold one opening). 50 sessions × ~0.8 MB typical ≈ 40 MB, so the byte cap below
  * binds before the count cap only when many long sessions were scrolled
  * through, which is the case it exists for. Measured effect: a warm reload
  * painted the first row in ~900 ms against a 3 s held-back network (cold
@@ -32,11 +31,11 @@
  */
 export const MAX_CACHED_SESSIONS = 50;
 export const MAX_CACHED_BYTES = 40 * 1024 * 1024;
-export const PAGES_PER_SESSION = 4;
+export const ROWS_PER_SESSION = 800;
 /** Opened tool bodies kept per session (each is one expanded row). */
 export const BODIES_PER_SESSION = 40;
 
-export type TranscriptRecordKind = "workspace" | "pages" | "bodies";
+export type TranscriptRecordKind = "workspace" | "transcript" | "bodies";
 
 type SessionMeta = {
   sessionId: string;
@@ -74,8 +73,10 @@ function openIndexedDbBackend(): Promise<TranscriptCacheBackend | null> {
         resolve(null);
         return;
       }
-      const open = indexedDB.open(DB_NAME, 1);
+      const open = indexedDB.open(DB_NAME, 2);
       open.onupgradeneeded = () => {
+        // What an older build saved is not a transcript window: start over.
+        if (open.result.objectStoreNames.contains(STORE)) open.result.deleteObjectStore(STORE);
         open.result.createObjectStore(STORE);
       };
       open.onerror = () => resolve(null);
@@ -241,16 +242,6 @@ async function kindSizes(db: TranscriptCacheBackend, scope: string, meta: Sessio
     meta.kinds.map(async (kind) => [kind, sizeOf(await db.get(dataKey(scope, meta.sessionId, kind)))] as const),
   );
   return Object.fromEntries(entries);
-}
-
-/** Drop a session whose transcript moved to another head session (branch, rehome). */
-export async function forgetCachedSession(sessionId: string): Promise<void> {
-  const scope = currentScope;
-  if (!scope) return;
-  await safely(undefined, async (db) => {
-    const meta = (await db.get(metaKey(scope, sessionId))) as SessionMeta | undefined;
-    if (meta) await deleteSession(db, scope, meta);
-  });
 }
 
 /** Least recently used sessions go first, until both caps hold; the one just written stays. */

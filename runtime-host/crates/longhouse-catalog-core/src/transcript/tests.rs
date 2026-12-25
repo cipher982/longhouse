@@ -265,6 +265,27 @@ fn a_codex_page_names_each_script_by_what_ran_in_it() {
     assert_eq!(text(4), (Some("Running a script"), None));
 }
 
+/// Clients draw the state they are served and settle nothing themselves.
+#[test]
+fn a_call_without_a_result_is_settled_once_its_session_or_run_is_over() {
+    let page = RenderPageResult::whole(vec![json!({
+        "event_id": "call", "served_id": "call", "cursor": "c", "timestamp": "2026-12-20T12:00:01Z",
+        "role": "assistant", "tool_name": "Bash", "tool_call_id": "a", "tool_input_json": {"command": "ls"},
+        "raw_locator": {"source_position": 1, "event_subordinal": 0}
+    })]);
+    let state = |provider: &str, closed: bool, cursor_run_ended: bool| {
+        let (items, _) = project_page_items(
+            Uuid::nil(), Some(provider), closed, cursor_run_ended, Some(&page), &[], &[], &[], None, &HashMap::new(),
+        );
+        items[0]["event"]["tool_call_state"].clone()
+    };
+    assert_eq!(state("claude", false, false), "running");
+    assert_eq!(state("claude", true, false), "dropped");
+    // Cursor writes no result for a run's last calls.
+    assert_eq!(state("cursor", false, true), "completed");
+    assert_eq!(state("cursor", true, true), "completed");
+}
+
 #[test]
 fn an_open_codex_script_takes_no_commands_from_a_later_page() {
     let row = || ScriptRow {

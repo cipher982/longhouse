@@ -206,7 +206,7 @@ describe("Done across a server replacement", () => {
     status, headers: { "Content-Type": "application/json" },
   });
   const unavailable = () => json({ code: "runtime_unreachable", retryable: true }, 503);
-  const workspace = (version: string, done: boolean) => json({ session: {
+  const workspace = (version: string, done: boolean) => json({ thread: {}, session: {
     id: "s", preference_version: version,
     session_state: { working_set: done ? "history" : "open", done_at: done ? "result" : null },
   } });

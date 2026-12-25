@@ -45,6 +45,7 @@ import {
   makeEvent,
   projectionEvent,
 } from "../ui-fixtures/sessionDetailStress";
+import { answerTranscript } from "../ui-fixtures/transcriptServer";
 
 /** The live line's row (LiveLine.tsx): 38 px and the gap under it. */
 const LIVE_LINE_PX = 46;
@@ -258,16 +259,8 @@ interface Scenario {
   ingestAt: number;
   /** The user's row's own time, after the send (default: the send's time). */
   eventLagMs?: number;
-  /** Server time to answer a workspace/projection read. */
+  /** Server time to answer a workspace/transcript read. */
   fetchLatencyMs: number;
-  /**
-   * After an ingest wake the server pushes the newest rows (a projection_delta
-   * frame, read in fetchLatencyMs), as the real stream does for the web
-   * ("push", the default). "lost": the wake promises them but they never
-   * come, so the client reads them over HTTP after its wait. "none": an
-   * older server with no push.
-   */
-  push?: "push" | "lost" | "none";
   /** The same words were typed in the terminal a few seconds before the send. */
   repeatOfTypedRow?: boolean;
   /**
@@ -283,8 +276,6 @@ interface Scenario {
   steer?: boolean;
 }
 
-// Rows a pushed delta carries, as the server's PROJECTION_DELTA_WINDOW.
-const PUSH_WINDOW = 40;
 type Projection = { items: Array<{ event?: { id: number; cursor?: string } | null }>; total?: number } & Record<string, unknown>;
 
 class Harness {
@@ -317,13 +308,7 @@ class Harness {
   }
 
   async open(browser: Browser, scenario: Scenario): Promise<void> {
-    // A storage-v2 projection: a generation and a cursor per event, so the
-    // client's delta reads and the pushed deltas both apply.
     const projection = this.workspace.projection;
-    projection.generation_id = "gen-qa";
-    projection.head_session_id = projection.head_session_id ?? this.sessionId;
-    projection.has_more = false;
-    projection.next_cursor = null;
     if (scenario.repeatOfTypedRow) {
       const ts = new Date(Date.now() - 3_000).toISOString();
       projection.items.push(projectionEvent(makeEvent(this.nextEventId++, "user", ts, { content_text: MESSAGE } as never), this.sessionId) as never);
@@ -344,23 +329,23 @@ class Harness {
       const p = url.pathname;
       const method = route.request().method();
       this.requested.push(`${method} ${p.replace(this.sessionId, ":id")}`);
-      if (p === `${base}/workspace` || p === `${base}/projection`) this.dataRequested.resolve();
+      if (p === `${base}/transcript`) this.dataRequested.resolve();
       if (p === base) return this.json(route, this.fixture.session);
       if (p === `${base}/thread`) return this.json(route, this.fixture.thread);
-      if (p === `${base}/workspace` || p === `${base}/projection`) {
-        // The server reads its state when the request arrives and answers later.
-        const body = structuredClone(p.endsWith("/workspace") ? this.workspace : this.workspace.projection) as Record<string, unknown>;
-        const cursor = url.searchParams.get("cursor");
-        if (p.endsWith("/projection") && cursor) {
-          const items = (body.items as Projection["items"]) ?? [];
-          const at = items.findIndex((item) => item.event?.cursor === cursor);
-          body.items = url.searchParams.get("anchor") === "tail" ? (at < 0 ? [] : items.slice(0, at)) : items.slice(at + 1);
-          body.has_more = false;
-        }
-        if (p.endsWith("/projection")) this.note(cursor ? "GET projection delta" : "GET projection");
-        this.stamp((p.endsWith("/workspace") ? (body.projection as Projection) : (body as Projection)).items);
+      if (p === `${base}/workspace`) {
+        const { projection: _rows, ...header } = structuredClone(this.workspace);
         await sleep(scenario.fetchLatencyMs);
-        return this.json(route, body);
+        return this.json(route, header);
+      }
+      if (p === `${base}/transcript`) {
+        // The server reads its state when the request arrives and answers later.
+        const items = structuredClone(this.workspace.projection.items);
+        this.stamp(items);
+        const ask = route.request().postDataJSON();
+        const answer = answerTranscript({ session_id: this.sessionId, items: items as never, transcript_revision: items.length }, ask);
+        this.note(ask.have ? "transcript asked with rows held" : "transcript opened");
+        await sleep(scenario.fetchLatencyMs);
+        return this.json(route, answer);
       }
       if (p === `${base}/turns`) return this.json(route, this.fixture.turns);
       if (p === `${base}/subagents`) return this.json(route, { subagents: [] });
@@ -491,9 +476,9 @@ class Harness {
   }
 
   /** Server: the streamed reply is saved, timed after the send (it finished after it). */
-  async saveReply(mode: "push" | "lost" | "none") {
+  async saveReply() {
     const event = makeEvent(this.nextEventId++, "assistant", new Date(Date.now() - 100).toISOString(), { content_text: REPLY } as never);
-    await this.ingest(event, mode);
+    await this.ingest(event);
   }
 
   /** Server: the provider took the input. */
@@ -507,49 +492,21 @@ class Harness {
     input.receipt = { ...input.receipt, durable_event_id: String(input.eventId) };
   }
 
-  /** Server time to answer a workspace/projection read. */
-  fetchLatencyMs = 0;
-
   /** Server: ingest puts the user's row in the projection, links its receipt and records the row's time on it. */
-  async ingestUserRow(input: SentInput, lagMs: number, mode: "push" | "lost" | "none") {
+  async ingestUserRow(input: SentInput, lagMs: number) {
     const ts = new Date(input.postedAt + lagMs).toISOString();
     this.link(input);
     const event = makeEvent(input.eventId!, "user", ts, { content_text: MESSAGE } as never);
     input.receipt = { ...input.receipt, event_at: ts };
     await this.page.evaluate(() => (window as unknown as { __handoff: { markIngest: () => void } }).__handoff.markIngest());
-    await this.ingest(event, mode);
+    await this.ingest(event);
   }
 
-  async ingest(event: ReturnType<typeof makeEvent>, mode: "push" | "lost" | "none") {
+  async ingest(event: ReturnType<typeof makeEvent>) {
     const id = (event as { id: number }).id;
     (event as { cursor?: string }).cursor = `c-${id}`;
     this.workspace.projection.items.push(projectionEvent(event, this.sessionId) as never);
-    this.workspace.projection.total = this.workspace.projection.items.length;
-    await this.emit({ change_kind: "ingest", latest_event_id: id, transcript_preview: null, ...(mode !== "none" ? { projection_delta: "follows" } : {}) });
-    if (mode !== "push") return;
-    // The server reads the newest rows beside the frame loop and pushes them.
-    const snapshot = structuredClone(this.workspace.projection);
-    this.stamp(snapshot.items);
-    setTimeout(() => {
-      const items = snapshot.items;
-      const tail = items.slice(-PUSH_WINDOW);
-      const anchorAt = tail.findIndex((item) => item.event?.cursor);
-      if (anchorAt < 0) return;
-      const delta = {
-        ...snapshot,
-        anchor_cursor: tail[anchorAt].event!.cursor,
-        items: tail.slice(anchorAt + 1),
-        has_more: false,
-        next_cursor: null,
-      };
-      this.note("projection_delta pushed");
-      void this.page
-        .evaluate(
-          (payload) => (window as unknown as { __emitStreamEvent: (t: string, p: unknown) => void }).__emitStreamEvent("projection_delta", payload),
-          { session_id: this.sessionId, delta },
-        )
-        .catch(() => {});
-    }, this.fetchLatencyMs);
+    await this.emit({ change_kind: "ingest", latest_event_id: id, transcript_preview: null });
   }
 
   /** Attach one image in the composer and open it full screen while typing. */
@@ -691,8 +648,7 @@ type Step = { at: number; what: string; apply(h: Harness): Promise<void> | void 
 /** The server facts after the first POST answers, in ms; a second send's facts follow its own send. */
 function steps(s: Scenario): Step[] {
   const out: Step[] = [];
-  const push = s.push ?? "push";
-  if (s.replyAt != null) out.push({ at: s.replyAt, what: "streamed reply saved", apply: (h) => h.saveReply(push) });
+  if (s.replyAt != null) out.push({ at: s.replyAt, what: "streamed reply saved", apply: (h) => h.saveReply() });
   if (s.thinkingAt != null) out.push({ at: s.thinkingAt, what: "thinking preview", apply: (h) => h.thinking("Checking how the turn list reads user rows…") });
   const offsets = s.againAt != null ? [0, s.againAt] : [0];
   offsets.forEach((offset, index) => {
@@ -701,7 +657,7 @@ function steps(s: Scenario): Step[] {
     if (index > 0) out.push({ at: offset, what: "the same words sent again", apply: (h) => h.sendAgain() });
     if (s.deliverAt != null) out.push({ at: offset + s.deliverAt, what: `receipt delivered${tag}`, apply: (h) => h.deliver(input(h)) });
     if (s.linkAt != null) out.push({ at: offset + s.linkAt, what: `receipt linked at delivery${tag}`, apply: (h) => h.link(input(h)) });
-    out.push({ at: offset + s.ingestAt, what: `user row ingested and linked${tag}`, apply: (h) => h.ingestUserRow(input(h), s.eventLagMs ?? 0, push) });
+    out.push({ at: offset + s.ingestAt, what: `user row ingested and linked${tag}`, apply: (h) => h.ingestUserRow(input(h), s.eventLagMs ?? 0) });
   });
   return out.sort((a, b) => a.at - b.at);
 }
@@ -719,7 +675,7 @@ const named: Scenario[] = [
   },
   {
     name: "delivering_then_linked_slow_read",
-    about: "POST answers while delivery is in flight; delivered and linked at 900 ms; the ingest wake lands at 1500 ms but the projection read takes 900 ms.",
+    about: "POST answers while delivery is in flight; delivered and linked at 900 ms; the ingest wake lands at 1500 ms but the transcript read takes 900 ms.",
     postStatus: "delivering",
     deliverAt: 900,
     linkAt: 900,
@@ -747,16 +703,6 @@ const named: Scenario[] = [
     repeatOfTypedRow: true,
   },
   {
-    name: "push_lost_http_fallback",
-    about: "The server marks the ingest wake 'projection_delta follows' but the pushed rows never arrive; the client reads them over HTTP after its wait.",
-    postStatus: "delivered",
-    linkAt: 300,
-    thinkingAt: 400,
-    ingestAt: 1600,
-    fetchLatencyMs: 150,
-    push: "lost",
-  },
-  {
     name: "image_send",
     about:
       "A send with one image: the draft thumbnail opens full screen mid-typing; the send row draws the picture at once, and the echo keeps the same bytes instead of reloading them.",
@@ -770,14 +716,13 @@ const named: Scenario[] = [
   {
     name: "stop_hook_steer_linked_before_tail_read",
     about:
-      "David's report 2026-12-08: a message sent while the agent's last reply was still being written. Claude reads the steer at its Stop hook, after the reply is saved, so the user's row is newer than the reply. The receipt reads delivered and linked while the tail read is still out (900 ms, no push). The send must stay below the reply throughout.",
+      "David's report 2026-12-08: a message sent while the agent's last reply was still being written. Claude reads the steer at its Stop hook, after the reply is saved, so the user's row is newer than the reply. The receipt reads delivered and linked while the tail read is still out (900 ms). The send must stay below the reply throughout.",
     postStatus: "delivering",
     replyAt: 700,
     deliverAt: 1500,
     ingestAt: 1500,
     eventLagMs: 1400,
     fetchLatencyMs: 900,
-    push: "none",
   },
   {
     name: "stop_hook_steer_unlinked_while_running",
@@ -824,8 +769,6 @@ function sweep(): Scenario[] {
               thinkingAt,
               ingestAt,
               fetchLatencyMs,
-              // Rotates through push, lost push and no push.
-              push: (["push", "lost", "none"] as const)[out.length % 3],
             });
           }
   return out;
@@ -918,7 +861,6 @@ try {
   for (const scenario of selectedScenarios) {
     const h = new Harness();
     try {
-      h.fetchLatencyMs = scenario.fetchLatencyMs;
       h.image = Boolean(scenario.image);
       await h.open(browser, scenario);
       if (h.image) await h.attachImage(outDir, scenario.name);

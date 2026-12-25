@@ -10,27 +10,16 @@ import {
   useRef,
   useState,
 } from "react";
-import { listedTranscriptRevision, sessionFollower } from "./rail/sessionFollower";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAgentSessionWorkspace } from "@/shared/api/useAgentSessions";
 import {
-  applyPushedInputRows,
-  applyPushedProjectionDelta,
-  applyWakeRows,
-  heldInputsBehind,
-  heldInputsMayMove,
-  inputsAboveTailMayMove,
-  heldInputsMatch,
-  inputsAboveTailUnread,
-  markInputsAboveTailStale,
-  watchOlderPagesRestored,
-  watchScrollBack,
-  heldTranscriptRevision,
-  pushedProjectionDeltaMayApply,
-  refreshAgentSessionProjectionTail,
-  useAgentSessionProjectionInfinite,
-  useAgentSessionWorkspace,
-} from "@/shared/api/useAgentSessions";
-import { mergeProjectionPages } from "@/shared/api/projectionInputs";
+  followTranscript,
+  heldTranscript,
+  syncTranscript,
+  transcriptQuery,
+  type TranscriptFollower,
+} from "@/shared/transcript/sync";
+import { extendBy } from "@/shared/transcript/window";
 import { splitInputRows } from "@/shared/session/model/inputRows";
 import { useDocumentVisible } from "@/shared/hooks/useDocumentVisible";
 import { useWindowActivity } from "@/shared/hooks/useWindowActivity";
@@ -40,13 +29,7 @@ import {
   emitStateRenderBeacon,
   recordServerClockSkew,
 } from "./renderBeacon";
-import {
-  noteTranscriptCommit,
-  noteTranscriptDelta,
-  noteTranscriptFallback,
-  noteTranscriptWake,
-  WAITING_REASON,
-} from "./transcriptLatencyBeacon";
+import { noteTranscriptCommit, noteTranscriptWake } from "./transcriptLatencyBeacon";
 import { isSessionClosed } from "@/shared/session/sessionRuntime";
 import { activityClaimIsStale } from "@/shared/session/activityEvidence";
 import {
@@ -68,31 +51,20 @@ import {
   connectSessionWorkspaceStream,
   type AgentEventId,
   type AgentSession,
-  type AgentSessionProjectionItem,
   type AgentSessionWorkspaceResponse,
   type SessionTranscriptPreview,
-  type SessionWakeRows,
-  type SessionWorkspaceStreamChange,
   fetchSessionSubagents,
 } from "@/shared/api/agents";
 
 const STREAM_FRAME_FRESHNESS_MS = 45_000;
-// How long an ingest wake marked "follows" waits for its pushed rows before
-// reading them over HTTP. The server reads them in the background, usually in
-// well under a second; past this the push is late or lost.
-const PUSHED_DELTA_WAIT_MS = 2_000;
-// How long rows that follow a revision this page does not hold yet wait for
-// the wake (or read) that brings it before the page reads. Two commits of one
-// session can publish out of order by a few milliseconds.
-const WAKE_ROWS_GAP_WAIT_MS = 300;
-// Rows waiting for an earlier revision, at most (a burst of out-of-order wakes).
-const WAKE_ROWS_MAX_WAITING = 8;
+// How long a wake marked "follows" waits for its pushed session state before
+// reading the header over HTTP. Past this the push is late or lost.
+const PUSHED_STATE_WAIT_MS = 2_000;
 // Header refreshes start at most this often. A wake can arrive several times a
 // second during a turn; once each header read took ~0.2 s the lane ran back to
 // back (~2 reads a second per tab). The header is a status bar: a second of
-// lag is invisible, and the transcript has its own revision-driven lane.
+// lag is invisible, and the transcript is asked for on its own.
 export const BASE_REFRESH_MIN_INTERVAL_MS = 1_000;
-const INITIAL_EVENTS_PAGE_SIZE = 200;
 const AUTO_SCROLL_MAX_ATTEMPTS = 12;
 /** Fallback polling interval when SSE stream is disconnected.
  *  Short so a broken stream still delivers updates within SLA ceiling. */
@@ -101,40 +73,6 @@ const WORKSPACE_FALLBACK_REFRESH_MS =
   5_000;
 /** Console control-liveness poll cadence when the window is unfocused (ambient). */
 const CONSOLE_AMBIENT_REFRESH_MS = 30_000;
-
-/** Backoff for a transcript round that failed while the page is behind:
- *  1 s, 2 s, 4 s ... capped, until a round lands or a newer report starts one. */
-const TRANSCRIPT_RETRY_BASE_MS = 1_000;
-const TRANSCRIPT_RETRY_MAX_MS = 15_000;
-
-/**
- * A running tool call's state follows the session, not a transcript write:
- * the server reads it as "dropped" once the session closes and "completed"
- * once a Cursor run ends (storage_v2_workspace._event_projection). The page
- * applies the same rule to the rows it holds, so closing a session settles
- * its spinners with no read.
- */
-export function settleRunningTools(
-  items: AgentSessionProjectionItem[],
-  session: Pick<AgentSession, "provider" | "runtime_display" | "session_state"> | null,
-): AgentSessionProjectionItem[] {
-  if (!session) return items;
-  const closed =
-    session.session_state?.disposition?.state != null
-      ? session.session_state.disposition.state === "closed"
-      : session.runtime_display?.lifecycle === "closed";
-  const cursorRunEnded =
-    session.provider === "cursor" && session.session_state?.run?.lifecycle === "ended";
-  if (!closed && !cursorRunEnded) return items;
-  const settled: "completed" | "dropped" = cursorRunEnded ? "completed" : "dropped";
-  let changed = false;
-  const next = items.map((item) => {
-    if (item.event?.tool_call_state !== "running") return item;
-    changed = true;
-    return { ...item, event: { ...item.event, tool_call_state: settled } };
-  });
-  return changed ? next : items;
-}
 
 interface UseSessionWorkspaceOptions {
   highlightEventId?: AgentEventId | null;
@@ -250,13 +188,9 @@ export function useSessionWorkspace(
   const branchMode = showAbandonedBranches ? "all" : "head";
   const {
     data: workspaceData,
-    isFetching: fetchingWorkspace,
     isLoading: sessionLoading,
     error: sessionError,
   } = useAgentSessionWorkspace(sessionId, {
-    limit: INITIAL_EVENTS_PAGE_SIZE,
-    branch_mode: branchMode,
-    headerRefresh: true,
     refetchInterval: (query) => {
       if (!documentVisible) {
         return false;
@@ -309,31 +243,39 @@ export function useSessionWorkspace(
       return WORKSPACE_FALLBACK_REFRESH_MS;
     },
   });
-  useReadJourney("read", sessionId, fetchingWorkspace,
-    workspaceData?.session?.id === sessionId && Array.isArray(workspaceData?.projection?.items), sessionError);
+  const transcript = useQuery({
+    ...transcriptQuery(queryClient, sessionId, branchMode),
+    // An opening read that failed is asked again; once rows are held, the
+    // follower below asks.
+    refetchInterval: (query) =>
+      documentVisible && query.state.error && query.state.data === undefined ? WORKSPACE_FALLBACK_REFRESH_MS : false,
+  });
+  const transcriptWindow = transcript.data;
+  const transcriptError = transcriptWindow ? null : transcript.error;
+  useReadJourney("read", sessionId, transcript.isFetching, transcriptWindow !== undefined, transcriptError);
   const knownWorkspaceFingerprint =
     workspaceData?.workspace_revision?.fingerprint ?? null;
   const knownWorkspaceFingerprintRef = useRef(knownWorkspaceFingerprint);
   knownWorkspaceFingerprintRef.current = knownWorkspaceFingerprint;
   const workspaceReady = workspaceData !== undefined;
 
-  // Transcript sync: the page holds the transcript at a revision, and every
-  // source that reports the server's revision (the stream's frames, a
-  // workspace snapshot) goes through one comparison. The transcript is read
-  // when, and only when, the server's revision is newer than the one held.
-  // Why: on 2026-11-15 a detail page froze mid-session because it decided
-  // whether to re-read by classifying stream frames. A reattach's first
-  // `workspace_changed` (latest_event_id 0, no change_kind) looked like "not a
-  // transcript change", and one hung read blocked every later wake. Nothing
-  // but "server revision > held revision" may decide; the lane runs one round
-  // with at most one queued, and a round that ends still behind retries with
-  // backoff (a turn's last reply can be the last report for a long while).
-  // A read never replaces a tail with a lower revision in the same generation,
-  // and a delta at or below the held revision is a no-op that counts as
-  // applied (treating it as a miss would turn every duplicate into a full read).
-  const observeTranscriptRevisionRef = useRef<
-    ((revision: number | null | undefined, options?: { follows?: boolean }) => void) | null
-  >(null);
+  // The transcript is asked for again on anything that may have changed it: a
+  // stream frame, a new attach, the tab shown again, the network back. The
+  // server's answer is the whole window, so nothing here decides which frames
+  // matter or what they changed. (Pages that did froze on 2026-11-15 and
+  // jumbled old rows into new ones on 2026-12-24.)
+  const followerRef = useRef<TranscriptFollower | null>(null);
+  useEffect(() => {
+    if (!sessionId || !documentVisible) return;
+    const follower = followTranscript(queryClient, sessionId, branchMode);
+    followerRef.current = follower;
+    // Held rows may be old; with none held, the opening read is on its way.
+    if (heldTranscript(queryClient, sessionId, branchMode)) follower.changed();
+    return () => {
+      follower.stop();
+      if (followerRef.current === follower) followerRef.current = null;
+    };
+  }, [sessionId, branchMode, documentVisible, onlineEpoch, queryClient]);
 
   // SSE stream subscription — refreshes queries on server-side change detection
   useEffect(() => {
@@ -346,86 +288,7 @@ export function useSessionWorkspace(
       return;
     }
 
-    const transcript = {
-      inFlight: false,
-      queued: false,
-      // The newest revision a round now running (or queued) is sure to cover:
-      // it started after that revision was reported, and reads only rise.
-      covers: 0,
-      retirePreview: false,
-      // Consecutive failed rounds, for the retry backoff.
-      failures: 0,
-      // The last round's read landed yet the page is still behind what was
-      // reported before it started: the next round reads the whole tail
-      // instead of the same delta again.
-      readWhole: false,
-      // Input rows were asked for while this round ran: it may have read
-      // before the change that asked, so landing does not settle them.
-      inputsAskedLate: false,
-      // The next round reads the whole tail for input rows: they changed
-      // while no stream was attached, and an input the page never held may
-      // stand anywhere in it, before a delta's rows. Kept until one lands.
-      inputsWhole: false,
-    };
     let disposed = false;
-    let latestReported = 0;
-    let retryTimer: number | null = null;
-    // The page owes a read for input rows: a frame or a declined push sent it
-    // to read, and no round has landed since. Input rows change at the held
-    // revision, so "behind" never says so. An "unchanged" frame does not
-    // excuse the read (it means unchanged since the last push, which this page
-    // declined or never held): the round or its backoff retry still reads.
-    let inputsOwed = false;
-    // `covered`: a round this frame started reads them already. `whole`: the
-    // round reads the whole tail (set before a frame's own round starts, so
-    // that one does).
-    const oweInputs = ({ covered = false, whole = false }: { covered?: boolean; whole?: boolean } = {}) => {
-      inputsOwed = true;
-      if (whole && !covered) transcript.inputsWhole = true;
-      // Inputs above the tail read before now are read again.
-      markInputsAboveTailStale(queryClient, sessionId);
-      if (covered) return;
-      if (transcript.inFlight) transcript.inputsAskedLate = true;
-      runTranscript();
-    };
-    /**
-     * A receipt, turn or runtime change moves an input row without a new
-     * revision. A push carries the tail only, so an input held above it that
-     * may move is read over HTTP, pushed rows or not; an "unchanged" frame
-     * (the receipts match the last push) reads nothing. Otherwise the server pushes the tail for the change, or says no
-     * input row changed since its last push ("unchanged", which counts only
-     * once the page holds that push). Otherwise
-     * the page reads when the server did neither (the push ran out its time,
-     * or an input that can still change sits above the pushed rows): for a
-     * flagged burst, whose receipts the server checked, and for a receipt or
-     * turn change, which may be another client's new send; for a runtime
-     * change from an older server, only while a held input can still change.
-     * An ingest alone changes no input. `readingBefore`: a round was running
-     * before this frame.
-     */
-    const takeInputChange = (data: SessionWorkspaceStreamChange, readingBefore: boolean) => {
-      // The server flags every burst that held such a change (a turn ending
-      // beside an ingest is named "ingest"); an older server says so only by
-      // the frame's kind.
-      const flagged = data.inputs_moved === true;
-      if (!flagged && data.change_kind !== "console_turn" && data.change_kind !== "runtime") return;
-      if (typeof data.transcript_revision !== "number") return;
-      // "unchanged": no receipt changed since the last push, so nothing read
-      // since needs reading again, above the tail or in it. Work already owed
-      // (a read that failed or ran out, a pass not finished) has its round or
-      // backoff driving it; restarting it here would re-read the older pages
-      // on every runtime frame for as long as a steer from early in a long
-      // turn stays unlinked. What a frame cannot tell (a page put back from
-      // disk, a re-read a remount cut off) is read when the page is restored
-      // or the stream attaches.
-      if (data.input_rows === "unchanged") return;
-      if (inputsAboveTailMayMove(queryClient, sessionId)) {
-        oweInputs({ covered: !readingBefore && transcript.inFlight });
-        return;
-      }
-      if (data.projection_delta === "follows" || behind(data.transcript_revision)) return;
-      if (flagged || data.change_kind === "console_turn" || heldInputsMayMove(queryClient, sessionId)) oweInputs();
-    };
 
     // The live item this stream last showed (reply text, a call or a subagent).
     let heldPreview: SessionTranscriptPreview | null = null;
@@ -461,8 +324,11 @@ export function useSessionWorkspace(
         },
       );
     };
+    // Set by an ingest that ended the live reply, until its saved rows show.
+    let retirePreview = false;
     const retireReplyPreview = () => {
-      transcript.retirePreview = false;
+      if (disposed || !retirePreview) return;
+      retirePreview = false;
       // An ingest that reports no preview retires live reply text, whose
       // durable copy is now on the page. A call or subagent stays: an ingest
       // says nothing about it (OMP writes a hidden line as each tool starts),
@@ -517,298 +383,6 @@ export function useSessionWorkspace(
     const base = refreshLane(["agent-session-workspace", sessionId]);
     const workers = refreshLane(["session-subagents", sessionId]);
 
-    // A frame marked "follows" is trailed by a projection_delta frame with the
-    // newest rows. The transcript waits for a pushed delta that reaches the
-    // reported revision, then reads over HTTP if none came in time. The wait
-    // runs from the first frame it covers, so a steady run of frames cannot
-    // postpone the read forever.
-    let deltaWait: number | null = null;
-    let awaitedRevision = 0;
-    const stopWaitingForDelta = () => {
-      awaitedRevision = 0;
-      if (deltaWait === null) return;
-      window.clearTimeout(deltaWait);
-      deltaWait = null;
-    };
-    const behind = (revision: number) => {
-      const held = heldTranscriptRevision(queryClient, sessionId);
-      return held === null || revision > held;
-    };
-
-    // Rows a wake carried that follow a revision not held yet, by that revision.
-    const waitingRows = new Map<number, SessionWakeRows>();
-    let gapWait: number | null = null;
-    const stopGapWait = () => {
-      if (gapWait === null) return;
-      window.clearTimeout(gapWait);
-      gapWait = null;
-    };
-    /**
-     * Applies waiting rows that now continue the held transcript, in order.
-     * Rows the page already covers are dropped. True when rows that reached
-     * their turn could not continue the held rows after all (a provisional
-     * call or a turn end landed with the revision they follow): only a read
-     * brings them now, and the caller starts one.
-     */
-    const drainWaitingRows = (): boolean => {
-      let refused = false;
-      for (;;) {
-        const held = heldTranscriptRevision(queryClient, sessionId);
-        if (held === null) break;
-        for (const base of [...waitingRows.keys()]) {
-          const rows = waitingRows.get(base);
-          if (rows && rows.transcript_revision <= held) {
-            // A read brought these rows before the revision they follow arrived.
-            waitingRows.delete(base);
-            noteTranscriptFallback(sessionId, rows.transcript_revision, "client:read_first");
-          }
-        }
-        const next = waitingRows.get(held);
-        if (!next) break;
-        waitingRows.delete(held);
-        const outcome = applyWakeRows(queryClient, sessionId, next);
-        if (!outcome.applied) {
-          // Rows after these follow a revision only that read brings.
-          refused = true;
-          noteTranscriptFallback(sessionId, latestReported, `client:${outcome.reason}`);
-          waitingRows.clear();
-          break;
-        }
-        noteTranscriptDelta(sessionId, next.transcript_revision, "wake");
-      }
-      if (waitingRows.size === 0) stopGapWait();
-      return refused;
-    };
-    /**
-     * Rows wait at most WAKE_ROWS_GAP_WAIT_MS for the revision they follow;
-     * then the page reads. Never armed while a read runs: its end drains the
-     * rows and arms this if they still wait. Nor does it read while a pushed
-     * delta is awaited: that delta, or the read when it does not come, brings
-     * the revision, and both drain the rows.
-     */
-    const armGapWait = () => {
-      if (gapWait !== null || waitingRows.size === 0) return;
-      gapWait = window.setTimeout(() => {
-        gapWait = null;
-        if (disposed) return;
-        if (drainWaitingRows()) {
-          runTranscript();
-          return;
-        }
-        // A read started meanwhile (a rewrite, a wake without rows) brings it.
-        if (transcript.inFlight || deltaWait !== null) return;
-        if (behind(latestReported)) {
-          waitingRows.clear();
-          noteTranscriptFallback(sessionId, latestReported, "client:gap");
-          runTranscript();
-        }
-      }, WAKE_ROWS_GAP_WAIT_MS);
-    };
-    /**
-     * The rows an ingest wake carried. True when the page holds them now (or
-     * holds them on the way: they wait briefly for the revision they follow);
-     * false when they can't continue what is held, and the page reads.
-     */
-    const takeWakeRows = (rows: SessionWakeRows): boolean => {
-      const outcome = applyWakeRows(queryClient, sessionId, rows);
-      if (outcome.applied) {
-        latestReported = Math.max(latestReported, rows.transcript_revision);
-        noteTranscriptDelta(sessionId, rows.transcript_revision, "wake");
-        if (drainWaitingRows()) runTranscript();
-        workers.run();
-        if (transcript.retirePreview && !transcript.inFlight) retireReplyPreview();
-        // The once-a-minute full read that corrects drift no longer holds
-        // these rows back: it runs after them.
-        if (outcome.fullReadDue && !transcript.inFlight) runTranscript();
-        return true;
-      }
-      if (outcome.reason === "behind" && waitingRows.size < WAKE_ROWS_MAX_WAITING) {
-        waitingRows.set(rows.base_revision, rows);
-        latestReported = Math.max(latestReported, rows.transcript_revision);
-        noteTranscriptFallback(sessionId, rows.transcript_revision, WAITING_REASON);
-        // A read already running brings the revision these follow, and its
-        // end arms the wait if it did not; otherwise the wake that does is a
-        // moment away, or lost.
-        if (!transcript.inFlight) armGapWait();
-        return true;
-      }
-      noteTranscriptFallback(sessionId, rows.transcript_revision, `client:${outcome.reason}`);
-      return false;
-    };
-
-    const runTranscript = () => {
-      if (transcript.inFlight) {
-        transcript.queued = true;
-        return;
-      }
-      stopWaitingForDelta();
-      transcript.inFlight = true;
-      transcript.covers = latestReported;
-      transcript.inputsAskedLate = false;
-      const inputsWhole = transcript.inputsWhole;
-      const whole = transcript.readWhole || inputsWhole;
-      transcript.readWhole = false;
-      transcript.inputsWhole = false;
-      // The subagent list is read beside the transcript, not as part of the
-      // round: the round holds pushed rows that wait on it, and that read has
-      // no deadline of its own.
-      workers.run();
-      void refreshAgentSessionProjectionTail(queryClient, sessionId, { whole })
-        .catch(() => false)
-        .then((tailRead) => {
-          transcript.inFlight = false;
-          if (disposed) return;
-          if (!tailRead && inputsWhole) transcript.inputsWhole = true;
-          // Rows that arrived during the read continue what it brought; rows
-          // it left unable to continue are read next, at once.
-          if (drainWaitingRows()) transcript.queued = true;
-          // The read landed and the page is still behind a revision reported
-          // before it started: whatever kept it (held rows the server no
-          // longer serves, a join it could not make), the same delta would
-          // keep it again.
-          transcript.readWhole = tailRead && transcript.covers > 0 && behind(transcript.covers);
-          // Named on the beacon, so a stall of this kind shows in transcript-latency.
-          if (transcript.readWhole) noteTranscriptFallback(sessionId, latestReported, "client:read_behind");
-          // A landed round settles the input rows it was asked for, unless
-          // the inputs it brought are older than ones held before it (a newer
-          // revision read at an older receipts commit, which the round
-          // already read once more): those are read again with the backoff.
-          const tailOwed = heldInputsBehind(queryClient, sessionId);
-          const olderInputs = tailRead && tailOwed;
-          if (tailRead) inputsOwed = transcript.inputsAskedLate || olderInputs;
-          if (olderInputs) transcript.failures += 1;
-          // A round that did not land owes, whatever started it, a tail that
-          // still owes its inputs a read (the round's own read once more
-          // failed: an input a re-read above the tail saw move is held
-          // nowhere until it lands), and the inputs above the tail it left
-          // unread (a read failed, or the round ran out of reads). The read
-          // that brings the owed inputs_seq, or closes their pass, lands.
-          if (!tailRead && (tailOwed || inputsAboveTailUnread(queryClient, sessionId))) inputsOwed = true;
-          if (transcript.queued) {
-            transcript.queued = false;
-            if (behind(latestReported) || inputsOwed) {
-              runTranscript();
-              return;
-            }
-          }
-          if (transcript.retirePreview) retireReplyPreview();
-          // Still behind what the server reported (the read failed, ran out
-          // its deadline, or saw an older snapshot), or still owing input
-          // rows: try again with backoff. A turn's last reply may be the last
-          // report for a long while, so waiting for the next one is not enough.
-          if ((!behind(latestReported) || latestReported === 0) && !inputsOwed) {
-            transcript.failures = 0;
-            return;
-          }
-          // Rows that came during the read and follow a revision it did not
-          // bring wait as rows always do, then read.
-          if (waitingRows.size > 0 && !transcript.readWhole) {
-            armGapWait();
-            return;
-          }
-          // A read that landed and left the page behind counts as a failure
-          // for the backoff, and the retry reads the whole tail. Older inputs
-          // were counted above.
-          if (!olderInputs) {
-            transcript.failures = tailRead && !transcript.readWhole ? 0 : transcript.failures + 1;
-          }
-          if (retryTimer !== null) return;
-          const delay = Math.min(
-            TRANSCRIPT_RETRY_BASE_MS * 2 ** Math.max(0, transcript.failures - 1),
-            TRANSCRIPT_RETRY_MAX_MS,
-          );
-          retryTimer = window.setTimeout(() => {
-            retryTimer = null;
-            if (!disposed && (behind(latestReported) || inputsOwed)) runTranscript();
-          }, delay);
-        });
-    };
-
-    /**
-     * The one rule. `revision` is the server's transcript revision from any
-     * source; null means a source that should carry one did not (an older
-     * server, or a catalog read that failed), which reads to be safe.
-     */
-    const observeTranscriptRevision = (
-      revision: number | null | undefined,
-      { follows = false }: { follows?: boolean } = {},
-    ) => {
-      if (typeof revision === "number") {
-        latestReported = Math.max(latestReported, revision);
-        if (!behind(revision)) {
-          if (transcript.retirePreview && !transcript.inFlight && deltaWait === null) {
-            retireReplyPreview();
-          }
-          return;
-        }
-        // A round already running started after this revision was reported.
-        if (transcript.inFlight && revision <= transcript.covers) return;
-      }
-      if (
-        follows &&
-        typeof revision === "number" &&
-        !transcript.inFlight &&
-        pushedProjectionDeltaMayApply(queryClient, sessionId)
-      ) {
-        awaitedRevision = Math.max(awaitedRevision, revision);
-        if (deltaWait === null) {
-          deltaWait = window.setTimeout(() => {
-            deltaWait = null;
-            const awaited = awaitedRevision;
-            awaitedRevision = 0;
-            if (disposed) return;
-            if (behind(awaited)) {
-              runTranscript();
-              return;
-            }
-            // Rows that waited on the delta and still wait get the gap wait.
-            armGapWait();
-            if (transcript.retirePreview) retireReplyPreview();
-          }, PUSHED_DELTA_WAIT_MS);
-        }
-        return;
-      }
-      runTranscript();
-    };
-    observeTranscriptRevisionRef.current = observeTranscriptRevision;
-
-    // The rail can already know this cached transcript is behind. Start the
-    // delta alongside stream setup, without waiting for the connected frame.
-    // A cold workspace brings its own tail in the initial read.
-    if (workspaceReady && heldTranscriptRevision(queryClient, sessionId) !== null) {
-      const listed = listedTranscriptRevision(queryClient, sessionId);
-      if (listed !== null && behind(listed) && !sessionFollower(queryClient).readingThrough(sessionId, listed)) {
-        observeTranscriptRevision(listed);
-      }
-    }
-
-    // An attach that found nothing held, by the receipts it named: the first
-    // read to land is compared with them (a change between the attach and
-    // that read reaches no frame).
-    let attachSig: { sig: string | undefined } | null = null;
-    // Older pages put back from the device's cache hold input rows as old as
-    // the disk copy: read any that may have moved.
-    const stopWatchingRestores = watchOlderPagesRestored(sessionId, () => {
-      if (!disposed && inputsAboveTailUnread(queryClient, sessionId)) oweInputs();
-    });
-    // An older page read by scrolling back may hold input rows a turn change
-    // passed while it was read, and may undo what landed meanwhile: no frame
-    // will say so, since the change's frame came first.
-    const stopWatchingScrollBack = watchScrollBack(queryClient, sessionId, (undone) => {
-      if (!disposed) oweInputs({ whole: undone });
-    });
-    const stopWatchingFirstRead = queryClient.getQueryCache().subscribe(() => {
-      if (attachSig === null || disposed) return;
-      const match = heldInputsMatch(queryClient, sessionId, attachSig.sig);
-      if (match === null) return;
-      attachSig = null;
-      if (match) return;
-      // Not inside the cache's own notification.
-      queueMicrotask(() => {
-        if (!disposed) oweInputs({ whole: true });
-      });
-    });
-
     const cleanup = connectSessionWorkspaceStream(
       sessionId,
       {
@@ -816,41 +390,16 @@ export function useSessionWorkspace(
           streamEpochRef.current = data?.stream_epoch ?? null;
           recordServerClockSkew(data?.server_now_ms);
           armFreshnessDeadline();
-          // Input rows change at the held revision, so the revision cannot
-          // say what changed while no stream was attached (a receipt or turn
-          // change, or the pushed rows after a frame a gap cut off; the new
-          // connection's pushes start over). The attach names the receipts it
-          // starts from: held rows drawn from others are read once, the whole
-          // tail, since an input the page never held may stand before a
-          // delta's rows. (One anchored above even the whole tail page needs
-          // a lost push and more new rows than a page holds while away; the
-          // page does not look for it.) With nothing held, the first read is
-          // compared once it lands.
-          const match = heldInputsMatch(queryClient, sessionId, data?.inputs_sig);
-          attachSig = match === null ? { sig: data?.inputs_sig } : null;
-          // Input work a page left unfinished (an older page's read that
-          // failed, a tail that owes its inputs a read) is in the cache, not
-          // in this stream: it outlives a remount, which loses its retry.
-          const unfinished =
-            match !== null && (inputsAboveTailUnread(queryClient, sessionId) || heldInputsBehind(queryClient, sessionId));
-          // Before the revision is observed, so a round that starts reads whole.
-          if (match === false) transcript.inputsWhole = true;
-          // A fresh attachment (a reconnect, a tab shown again, a new server
-          // process) learns where the transcript is here, whatever it missed.
-          const readingBefore = transcript.inFlight;
-          observeTranscriptRevision(data?.transcript_revision);
-          if (match === false || unfinished) {
-            oweInputs({ covered: !readingBefore && transcript.inFlight, whole: match === false });
-          }
+          // Whatever changed while no stream was attached is in the next answer.
+          followerRef.current?.changed();
         },
         onHeartbeat: () => {
           activityFeed.markHeartbeat();
           armFreshnessDeadline();
         },
         onReplayGap: () => {
-          // Frames were lost: the snapshot is re-read, and the transcript
-          // follows the revision the next frame reports. A lost frame may
-          // have been a worker's commit, which no later frame repeats.
+          // Frames were lost, a worker's commit perhaps among them.
+          followerRef.current?.changed();
           base.run();
           workers.run();
         },
@@ -859,7 +408,7 @@ export function useSessionWorkspace(
           noteTranscriptWake(
             sessionId,
             data,
-            heldTranscriptRevision(queryClient, sessionId),
+            heldTranscript(queryClient, sessionId)?.revision ?? null,
           );
           armFreshnessDeadline();
           const frameKind = classifyWorkspaceChange(data);
@@ -917,9 +466,9 @@ export function useSessionWorkspace(
               // The durable rows that replace the preview are not on the page
               // until the transcript round lands; clearing it now blanked the
               // live reply for a whole fetch.
-              transcript.retirePreview = true;
+              retirePreview = true;
             } else {
-              transcript.retirePreview = false;
+              retirePreview = false;
               applyStreamTranscriptPreview(transcriptPreview);
             }
           }
@@ -938,10 +487,9 @@ export function useSessionWorkspace(
           // says nothing about the transcript, so it neither reads it nor
           // re-reads the snapshot.
           if (isFreshTranscriptPreview) return;
-          // A worker this session spawned committed. The parent's own
-          // transcript is often silent while it waits on its workers, so the
-          // transcript lane never reads the subagent list again; read it here.
-          if (data.change_kind === "ingest_dependency") workers.run();
+          // The parent's own transcript is often silent while it waits on its
+          // workers, so their commits read the subagent list too.
+          if (!data.change_kind || data.change_kind.startsWith("ingest")) workers.run();
           if (data.state_delta === "follows") {
             // Wait briefly for the pushed `state_delta` frame before falling
             // back to an HTTP `/workspace` refetch.
@@ -949,7 +497,7 @@ export function useSessionWorkspace(
               stateDeltaWaitTimer = window.setTimeout(() => {
                 stateDeltaWaitTimer = null;
                 if (!disposed) base.run();
-              }, PUSHED_DELTA_WAIT_MS);
+              }, PUSHED_STATE_WAIT_MS);
             }
           } else {
             if (stateDeltaWaitTimer !== null) {
@@ -958,68 +506,7 @@ export function useSessionWorkspace(
             }
             base.run();
           }
-          const readingBefore = transcript.inFlight;
-          // An ingest wake may carry the commit's rows: applied here, the
-          // revision it reports is held and nothing is read.
-          if (
-            data.change_kind === "ingest" &&
-            data.rows &&
-            typeof data.transcript_revision === "number" &&
-            takeWakeRows(data.rows)
-          ) {
-            takeInputChange(data, readingBefore);
-            return;
-          }
-          // The attach frame and every wake after a catalog read carry the
-          // revision. An ingest frame without one could not read the catalog,
-          // so it reads to be safe; other frames without one are not about
-          // the transcript.
-          const carriesRevision = Object.prototype.hasOwnProperty.call(
-            data,
-            "transcript_revision",
-          );
-          if (carriesRevision || data.change_kind === "ingest") {
-            observeTranscriptRevision(data.transcript_revision, {
-              follows: data.projection_delta === "follows",
-            });
-          }
-          takeInputChange(data, readingBefore);
-        },
-        onProjectionDelta: (data) => {
-          armFreshnessDeadline();
-          // Rows no newer than the held tail: already here, or overtaken.
-          // They must not cancel a wait for newer ones. At the held revision
-          // the input rows may still be newer (a receipt or turn change).
-          const deltaRevision = data.delta.transcript_revision;
-          // Whether the push's burst moved inputs decides whether it may pass
-          // a held input that may move. Missing counts as moved: the push then
-          // declines over such an input and the round reads instead.
-          const pushed = { inputsMoved: data.inputs_moved !== false };
-          if (typeof deltaRevision === "number" && !behind(deltaRevision)) {
-            if (!applyPushedInputRows(queryClient, sessionId, data.delta, pushed)) oweInputs();
-            return;
-          }
-          if (!applyPushedProjectionDelta(queryClient, sessionId, data.delta, pushed)) {
-            // Not applicable here: read over HTTP instead.
-            if (deltaWait !== null) runTranscript();
-            return;
-          }
-          noteTranscriptDelta(sessionId, deltaRevision, "delta");
-          // Newer rows, read at an older receipts commit than the inputs held.
-          if (heldInputsBehind(queryClient, sessionId)) oweInputs();
-          // Rows a wake carried may follow the revision this delta brought.
-          if (drainWaitingRows()) {
-            runTranscript();
-            return;
-          }
-          if (!transcript.inFlight) armGapWait();
-          // The rows are on the page (or were already). Stop waiting once
-          // the held transcript reaches what the frames reported.
-          if (deltaWait !== null && !behind(awaitedRevision)) {
-            stopWaitingForDelta();
-            workers.run();
-            if (transcript.retirePreview && !transcript.inFlight) retireReplyPreview();
-          }
+          followerRef.current?.changed(retireReplyPreview);
         },
         onStateDelta: (data) => {
           armFreshnessDeadline();
@@ -1079,8 +566,6 @@ export function useSessionWorkspace(
       },
       {
         previewKinds: ["thinking"],
-        projectionDelta: true,
-        wakeRows: true,
         includeState: true,
         // Skip only when the server confirms this read still matches.
         skipInitial: workspaceReady && !!knownWorkspaceFingerprintRef.current,
@@ -1093,17 +578,10 @@ export function useSessionWorkspace(
 
     return () => {
       disposed = true;
-      stopWatchingFirstRead();
-      stopWatchingRestores();
-      stopWatchingScrollBack();
-      observeTranscriptRevisionRef.current = null;
       if (freshnessTimer !== null) window.clearTimeout(freshnessTimer);
-      if (retryTimer !== null) window.clearTimeout(retryTimer);
       if (stateDeltaWaitTimer !== null) window.clearTimeout(stateDeltaWaitTimer);
       base.cancel();
       workers.cancel();
-      stopWaitingForDelta();
-      stopGapWait();
       cleanup();
     };
   }, [
@@ -1115,17 +593,12 @@ export function useSessionWorkspace(
     activityFeed,
     observeLive,
   ]);
-  // A workspace snapshot reports the server's revision too: while the stream
-  // is down it is the polled source, and it costs nothing when it is up.
-  const workspaceTranscriptRevision =
-    workspaceData?.transcript_revision ??
-    workspaceData?.projection?.transcript_revision ??
-    null;
+  // While the stream is down, the polled header says when to ask.
+  const serverRevision = workspaceData?.transcript_revision ?? null;
+  const heldRevision = transcriptWindow?.revision ?? null;
   useEffect(() => {
-    if (workspaceTranscriptRevision !== null) {
-      observeTranscriptRevisionRef.current?.(workspaceTranscriptRevision);
-    }
-  }, [workspaceTranscriptRevision]);
+    if (serverRevision !== null && heldRevision !== null && serverRevision > heldRevision) followerRef.current?.changed();
+  }, [serverRevision, heldRevision]);
   const rawSession = workspaceData?.session ?? null;
   const session = useMemo(
     () =>
@@ -1148,29 +621,37 @@ export function useSessionWorkspace(
       ),
     };
   }, [workspaceData?.thread, sessionId, streamTranscriptPreview]);
-  const {
-    data: projectionPagesData,
-    isLoading: projectionLoading,
-    error: projectionError,
-    fetchPreviousPage,
-    hasPreviousPage,
-    isFetchingPreviousPage,
-  } = useAgentSessionProjectionInfinite(sessionId, {
-    limit: INITIAL_EVENTS_PAGE_SIZE,
-    branch_mode: branchMode,
-    enabled: Boolean(workspaceData),
-    initialPage: workspaceData?.projection ?? null,
-  });
+  const [extending, setExtending] = useState(false);
+  const extendingRef = useRef(false);
+  /** Opens the window farther back. */
+  const fetchPreviousPage = useCallback(async () => {
+    const held = sessionId ? heldTranscript(queryClient, sessionId, branchMode) : undefined;
+    if (!sessionId || !held?.hasOlder || extendingRef.current) return;
+    extendingRef.current = true;
+    setExtending(true);
+    await syncTranscript(queryClient, sessionId, branchMode, { extend: extendBy(held) }).catch(() => undefined);
+    extendingRef.current = false;
+    setExtending(false);
+  }, [queryClient, sessionId, branchMode]);
+  /** Opens the window far enough back to hold a row; false when it is not in the session. */
+  const reachEvent = useCallback(
+    async (eventId: AgentEventId): Promise<boolean> => {
+      if (!sessionId) return false;
+      const { rows } = await syncTranscript(queryClient, sessionId, branchMode, { reach: String(eventId) });
+      return rows.some(({ item }) => String(item.event?.id) === String(eventId));
+    },
+    [queryClient, sessionId, branchMode],
+  );
 
   // Time live rows to the paint after the commit that holds them.
   useLayoutEffect(() => {
     if (sessionId) {
       noteTranscriptCommit(
         sessionId,
-        heldTranscriptRevision(queryClient, sessionId),
+        transcriptWindow?.revision ?? null,
       );
     }
-  }, [projectionPagesData, sessionId, queryClient]);
+  }, [transcriptWindow, sessionId]);
 
   const [manualSelectedKey, setManualSelectedKey] = useState<string | null>(
     null,
@@ -1188,28 +669,14 @@ export function useSessionWorkspace(
     setTimelineListElement((current) => (current === node ? current : node));
   }, []);
 
-  const sortedProjectionPages = useMemo(() => {
-    if (!projectionPagesData) return [];
-    if (projectionPagesData.pages.some((page) => page.generation_id)) {
-      return projectionPagesData.pages;
-    }
-    return [...projectionPagesData.pages].sort(
-      (left, right) => (left.page_offset ?? 0) - (right.page_offset ?? 0),
-    );
-  }, [projectionPagesData]);
-
-  // Rows that slid out of the tail window stay on a retained page
-  // (stitchProjectionTail), so every row the page shows is in the pages.
-  // Longhouse's own inputs come back among them, placed by the server; they
-  // are drawn by the outbox where they stand, not by the transcript model.
+  // Longhouse's own inputs come among the rows, placed by the server; they are
+  // drawn by the outbox where they stand, not by the transcript model.
+  const windowRows = transcriptWindow?.rows;
   const {
     items: projectionItems,
     inputRows,
     order: transcriptOrder,
-  } = useMemo(
-    () => splitInputRows(mergeProjectionPages(sortedProjectionPages)),
-    [sortedProjectionPages],
-  );
+  } = useMemo(() => splitInputRows((windowRows ?? []).map((row) => row.item)), [windowRows]);
 
   // Count rendered transcript entries (events and actions), not seam dividers.
   const loadedEntryCount = useMemo(
@@ -1220,17 +687,8 @@ export function useSessionWorkspace(
     [projectionItems],
   );
 
-  const totalEntries = useMemo(
-    // The tail page is the one every refresh replaces, so it carries the
-    // current counts; older pages keep the counts from when they loaded.
-    () => sortedProjectionPages.at(-1)?.total ?? projectionItems.length,
-    [projectionItems.length, sortedProjectionPages],
-  );
-
-  const abandonedEvents = useMemo(
-    () => sortedProjectionPages.at(-1)?.abandoned_events ?? 0,
-    [sortedProjectionPages],
-  );
+  const totalEntries = transcriptWindow?.total ?? projectionItems.length;
+  const abandonedEvents = transcriptWindow?.abandonedEvents ?? 0;
 
   const settleMode =
     (session?.session_state?.disposition?.state != null
@@ -1240,14 +698,6 @@ export function useSessionWorkspace(
       : session?.provider === "cursor" && session?.session_state?.run?.lifecycle === "ended"
         ? "cursor_ended"
         : "open";
-  const settledProjectionItems = useMemo(() => {
-    if (settleMode === "open") return projectionItems;
-    return settleRunningTools(projectionItems, session);
-    // Re-settle only when projection items change or settleMode flips, not on
-    // every fresh `session` JSON reference from a header refresh.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectionItems, settleMode]);
-
   const previewSessionId = session?.id ?? null;
   const previewPayload = session?.transcript_preview ?? null;
   const previewKey = useMemo(
@@ -1280,17 +730,17 @@ export function useSessionWorkspace(
   // nothing until the turn ends). A closed session runs nothing.
   const provider = session?.provider;
   const liveItems = useMemo(
-    () => (live.sessionId === sessionId ? unsavedLive(live.held, settledProjectionItems, provider) : []),
-    [live, sessionId, settledProjectionItems, provider],
+    () => (live.sessionId === sessionId ? unsavedLive(live.held, projectionItems, provider) : []),
+    [live, sessionId, projectionItems, provider],
   );
   // What the transcript now shows leaves the store, so it does not grow for the session's life.
   useEffect(() => {
     setLive((current) =>
       current.sessionId === sessionId && current.held !== liveItems && current.held.length > liveItems.length
-        ? { sessionId, held: unsavedLive(current.held, settledProjectionItems, provider) }
+        ? { sessionId, held: unsavedLive(current.held, projectionItems, provider) }
         : current,
     );
-  }, [liveItems, sessionId, settledProjectionItems, provider]);
+  }, [liveItems, sessionId, projectionItems, provider]);
   const activity = session?.session_state?.activity;
   const stoppedAt =
     session?.session_state?.run?.lifecycle === "ended"
@@ -1302,12 +752,12 @@ export function useSessionWorkspace(
     () =>
       previewSessionId
         ? withLiveOutput(
-            withLive(settledProjectionItems, liveItems, previewSessionId, { repliesOnly: settleMode !== "open", stoppedAt, provider }),
+            withLive(projectionItems, liveItems, previewSessionId, { repliesOnly: settleMode !== "open", stoppedAt, provider }),
             settleMode === "open" ? previewPayload : null,
           )
-        : settledProjectionItems,
+        : projectionItems,
     // eslint-disable-next-line react-hooks/exhaustive-deps -- previewKey is the payload's identity
-    [settledProjectionItems, liveItems, previewSessionId, stoppedAt, provider, settleMode, previewKey],
+    [projectionItems, liveItems, previewSessionId, stoppedAt, provider, settleMode, previewKey],
   );
   const { data: subagentsData } = useQuery({
     queryKey: ["session-subagents", sessionId],
@@ -1467,18 +917,13 @@ export function useSessionWorkspace(
 
   const selectedKey = highlightSelectionKey ?? visibleManualSelectedKey;
 
+  const windowHeld = transcriptWindow !== undefined;
   useEffect(() => {
-    if (highlightEventId == null) return;
-    if (hasHighlightEvent) return;
-    if (!hasPreviousPage || isFetchingPreviousPage) return;
-    void fetchPreviousPage();
-  }, [
-    highlightEventId,
-    hasHighlightEvent,
-    hasPreviousPage,
-    isFetchingPreviousPage,
-    fetchPreviousPage,
-  ]);
+    if (highlightEventId == null || hasHighlightEvent || !windowHeld) return;
+    void reachEvent(highlightEventId).catch(() => undefined);
+    // Asked once per link: a row the session does not have stays unlinked.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [highlightEventId, windowHeld, reachEvent]);
 
   useEffect(() => {
     if (highlightEventId == null) return;
@@ -1520,7 +965,7 @@ export function useSessionWorkspace(
 
   useEffect(() => {
     if (highlightEventId != null) return;
-    if (projectionLoading) return;
+    if (!windowHeld) return;
     if (autoScrolledSelectionRef.current) return;
     if (model.items.length === 0) return;
     const fallbackItem =
@@ -1573,7 +1018,7 @@ export function useSessionWorkspace(
     };
   }, [
     highlightEventId,
-    projectionLoading,
+    windowHeld,
     selectedKey,
     model.items,
     model.selectionMap,
@@ -1620,12 +1065,18 @@ export function useSessionWorkspace(
     totalEntries,
     loadedEntryCount,
     abandonedEvents,
-    eventsLoading: projectionLoading,
-    eventsError: projectionError,
-    controlOnly: workspaceData?.control_only ?? false,
+    eventsLoading: transcript.isLoading,
+    eventsError: transcriptError,
+    controlOnly: (workspaceData?.control_only ?? false) && transcriptWindow?.total === 0,
     fetchPreviousPage,
-    hasPreviousPage,
-    isFetchingPreviousPage,
+    hasPreviousPage: transcriptWindow?.hasOlder ?? false,
+    isFetchingPreviousPage: extending,
+    reachEvent,
+    /** The rows shown are the server's, at least as new as the header beside them. */
+    transcriptCurrent:
+      transcriptWindow !== undefined &&
+      !transcriptWindow.saved &&
+      (serverRevision === null || transcriptWindow.revision >= serverRevision),
     items: model.items,
     inputRows,
     transcriptOrder,

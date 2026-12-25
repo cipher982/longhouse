@@ -188,8 +188,8 @@ export function classifyApiResource(rawUrl: string): string | null {
     return url.searchParams.has("query") ? "lexical_search" : "timeline_list";
   if (/^\/timeline\/sessions\/[^/]+\/workspace$/.test(path))
     return "session_workspace";
-  if (/^\/timeline\/sessions\/[^/]+\/projection$/.test(path))
-    return "session_projection";
+  if (/^\/timeline\/sessions\/[^/]+\/transcript$/.test(path))
+    return "session_transcript";
   if (/^\/timeline\/sessions\/[^/]+\/thread$/.test(path))
     return "session_thread";
   if (/^\/timeline\/sessions\/[^/]+\/turns$/.test(path)) return "session_turns";

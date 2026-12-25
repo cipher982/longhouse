@@ -18,7 +18,6 @@ export const QUERY_KEY_ROOTS = [
   "agent-handoff",
   "agent-session-event-bodies",
   "agent-session-filters",
-  "agent-session-projection-infinite",
   "agent-session-turn-index",
   "agent-session-workspace",
   "agent-sessions",
@@ -37,6 +36,7 @@ export const QUERY_KEY_ROOTS = [
   "session-input",
   "session-lock",
   "session-subagents",
+  "session-transcript",
   "speed",
   "user-data",
 ] as const;

@@ -35,8 +35,6 @@ export const FAULT_TAPES: Partial<Record<string, readonly string[]>> = {
   evicted_call: ["thinking_then_tools"],
   reflow: ["reader_away"],
   rebuild: ["reader_away", "send_then_work"],
-  rebuild_moved: ["reader_away"],
-  refused_wake: ["failure_mid_turn"],
   one_row_flood: ["send_then_work"],
 };
 
@@ -46,14 +44,14 @@ export const FAULT_TAPES: Partial<Record<string, readonly string[]>> = {
  * render). Every row keeps its id. Then the agent replies again. The rows the reader holds must stay where they are,
  * once each, and the reply must land below them.
  */
-const rebuildFault = (moved: boolean) => (tape: Tape): Tape => {
+const rebuildFault = (tape: Tape): Tape => {
   const end = tape.steps[tape.steps.length - 1].at;
   return {
     ...tape,
     pageSize: 12,
     steps: [
       ...tape.steps,
-      { at: end + 300, step: { kind: "rebuild", moved } },
+      { at: end + 300, step: { kind: "rebuild" } },
       { at: end + 1_200, step: { kind: "ingest", items: [message(end + 1_200, "First reply after the rebuild, below the rows the reader holds.")] } },
     ],
   };
@@ -129,36 +127,12 @@ export const FAULTS: Record<string, (tape: Tape) => Tape> = {
     );
     return {
       ...tape,
-      revisions: true,
       steps: [
         ...tape.steps,
         { at: end + 300, step: { kind: "ingest", items: hidden } },
         { at: end + 700, step: { kind: "rewrite", hide: hidden.map((item) => item.event!.id) } },
         { at: end + 1_100, step: { kind: "ingest", items: [message(end + 1_100, "First reply after the settle pass, pushed on its wake.")] } },
         { at: end + 1_700, step: { kind: "ingest", items: [message(end + 1_700, "Second reply after the settle pass, pushed on its wake.")] } },
-      ],
-    };
-  },
-  /**
-   * Review of de1f5b4ea, finding 1: two commits' wakes arrive out of order. The later one's rows wait for the
-   * earlier one, whose rows hold a provisional call; once that lands, the waiting rows can no longer continue the
-   * transcript (a read would place them differently). The page dropped them and stopped waiting without reading, so
-   * the reply was not drawn until some later commit.
-   */
-  refused_wake: (tape) => {
-    const end = tape.steps[tape.steps.length - 1].at;
-    const at = (ms: number) => new Date(TAPE_EPOCH + ms).toISOString();
-    const call = projectionEvent(
-      makeEvent(nextId++, "assistant", at(end + 300), { tool_name: "Bash", tool_input_json: { command: "make check" }, tool_call_id: "call-refused-wake", tool_call_state: "running", item: { kind: "tool_start" } } as never),
-      SESSION_ID,
-    );
-    return {
-      ...tape,
-      revisions: true,
-      steps: [
-        ...tape.steps,
-        { at: end + 300, step: { kind: "ingest", items: [call], wakeDelayMs: 300 } },
-        { at: end + 350, step: { kind: "ingest", items: [message(end + 350, "Reply whose wake overtook the provisional call before it.")] } },
       ],
     };
   },
@@ -174,10 +148,7 @@ export const FAULTS: Record<string, (tape: Tape) => Tape> = {
     before: [message(0, "The one row a new session's page holds.")],
     steps: [{ at: 300, step: { kind: "ingest", items: filler(300, 40, "Flood row") } }],
   }),
-  /** A rebuild where every row kept its place: an old cursor reads on in the new generation. */
-  rebuild: rebuildFault(false),
-  /** A rebuild where no row kept its place (Cursor's store render renumbers positions): every old cursor gets 409. */
-  rebuild_moved: rebuildFault(true),
+  rebuild: rebuildFault,
   /** The stream drops in the middle of the turn and comes back. */
   dropped_stream: (tape) => {
     const end = tape.steps[tape.steps.length - 1].at;

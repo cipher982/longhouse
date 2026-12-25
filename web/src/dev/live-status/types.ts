@@ -1,5 +1,6 @@
 import type {
   AgentSessionProjectionItem,
+  AgentSessionProjectionResponse,
   AgentSessionWorkspaceResponse,
 } from "@/shared/api/agents";
 import type {
@@ -11,7 +12,7 @@ export interface SessionCapture {
   schema: "longhouse.live-status-capture.v1";
   capturedAt: string;
   source: { kind: string; url: string; sessionId: string };
-  workspace: AgentSessionWorkspaceResponse;
+  workspace: AgentSessionWorkspaceResponse & { projection: AgentSessionProjectionResponse };
   stream?: Array<{ atMs: number; event: string; data: unknown }>;
   streamError?: string | null;
   note?: string;

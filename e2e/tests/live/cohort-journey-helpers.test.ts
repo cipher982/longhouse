@@ -87,7 +87,7 @@ describe("cohort journey helpers", () => {
 
   test("classifies API resources without retaining identifiers or queries", () => {
     expect(classifyApiResource("https://x/api/timeline/sessions?query=private")).toBe("lexical_search");
-    expect(classifyApiResource("https://x/api/timeline/sessions/abc-123/projection?cursor=secret")).toBe("session_projection");
+    expect(classifyApiResource("https://x/api/timeline/sessions/abc-123/transcript?cursor=secret")).toBe("session_transcript");
     expect(classifyApiResource("https://x/api/timeline/recall?query=private")).toBe("recall");
   });
 

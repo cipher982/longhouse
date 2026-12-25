@@ -1,7 +1,7 @@
 /**
- * Lite transcript pages (`detail=lite`, server `zerg/services/transcript_lite.py`)
- * carry every event and all conversation text, but send each tool body as the
- * preview its collapsed row shows, each tool presentation once per page, and
+ * The transcript read (`POST .../transcript`, server `lite_projection`)
+ * carries every event and all conversation text, but sends each tool body as the
+ * preview its collapsed row shows, each tool presentation once per answer, and
  * omit fields at their default value. Hydration rebuilds the full event shape
  * here, at the fetch boundary, so the rest of the app never sees the wire form.
  *
@@ -11,10 +11,9 @@
 import type {
   AgentEvent,
   AgentSessionProjectionItem,
-  AgentSessionProjectionResponse,
-  AgentSessionWorkspaceResponse,
   AgentToolPresentation,
 } from "./agents";
+import type { TranscriptAnswer } from "@/shared/transcript/window";
 
 type WireEvent = Partial<AgentEvent> & {
   id: AgentEvent["id"];
@@ -25,14 +24,11 @@ type WireEvent = Partial<AgentEvent> & {
   tool_presentation_children?: AgentToolPresentation["children"];
 };
 
-type WireProjection = AgentSessionProjectionResponse & {
-  detail?: "lite" | "full";
-  tool_presentations?: Record<string, Omit<AgentToolPresentation, "tool_input_json" | "shell_summary" | "children">>;
-};
+type Presentations = Record<string, Omit<AgentToolPresentation, "tool_input_json" | "shell_summary" | "children">>;
 
 function hydrateEvent(
   wire: WireEvent,
-  { timestamp, sessionId, presentations }: { timestamp: string; sessionId: string; presentations: WireProjection["tool_presentations"] },
+  { timestamp, sessionId, presentations }: { timestamp: string; sessionId: string; presentations: Presentations | undefined },
 ): AgentEvent {
   const {
     tool_presentation_ref: ref,
@@ -91,38 +87,37 @@ function hydrateEvent(
   } as AgentEvent;
 }
 
-/** Return the full projection shape for a lite page; a full page is returned as is. */
-export function hydrateLiteProjection(projection: AgentSessionProjectionResponse): AgentSessionProjectionResponse {
-  const wire = projection as WireProjection | undefined;
-  if (wire?.detail !== "lite") return projection;
-  const { detail: _detail, tool_presentations: presentations, ...rest } = wire;
-  const items: AgentSessionProjectionItem[] = wire.items.map((item) => {
-    const sessionId = item.session_id ?? wire.focus_session_id;
-    return {
-      action: null,
-      continued_from_session_id: null,
-      continuation_kind: null,
-      origin_label: null,
-      parent_origin_label: null,
-      parent_continuation_kind: null,
-      branched_from_event_id: null,
-      ...item,
-      session_id: sessionId,
-      event: item.event
-        ? hydrateEvent(item.event as WireEvent, { timestamp: item.timestamp, sessionId, presentations })
-        : (item.event ?? null),
-    };
-  });
-  return { ...rest, items };
+/** The answer with every sent row in its full shape. */
+export function hydrateTranscriptAnswer(
+  answer: TranscriptAnswer & { tool_presentations?: Presentations },
+): TranscriptAnswer {
+  const { tool_presentations: presentations, ...rest } = answer;
+  return {
+    ...rest,
+    rows: answer.rows.map((row) =>
+      "keep" in row ? row : { ...row, item: hydrateItem(row.item, answer.session_id, presentations) },
+    ),
+  };
 }
 
-/** Return the full workspace shape for a lite workspace; a full one is returned as is. */
-export function hydrateLiteWorkspace(workspace: AgentSessionWorkspaceResponse): AgentSessionWorkspaceResponse {
-  if (!workspace?.projection) return workspace;
-  const projection = hydrateLiteProjection(workspace.projection);
-  if (projection === workspace.projection) return workspace;
-  const thread = workspace.thread.sessions
-    ? workspace.thread
-    : { ...workspace.thread, sessions: [workspace.session] };
-  return { ...workspace, thread, projection };
+function hydrateItem(
+  item: AgentSessionProjectionItem,
+  focusSessionId: string,
+  presentations: Presentations | undefined,
+): AgentSessionProjectionItem {
+  const sessionId = item.session_id ?? focusSessionId;
+  return {
+    action: null,
+    continued_from_session_id: null,
+    continuation_kind: null,
+    origin_label: null,
+    parent_origin_label: null,
+    parent_continuation_kind: null,
+    branched_from_event_id: null,
+    ...item,
+    session_id: sessionId,
+    event: item.event
+      ? hydrateEvent(item.event as WireEvent, { timestamp: item.timestamp, sessionId, presentations })
+      : (item.event ?? null),
+  };
 }

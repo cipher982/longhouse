@@ -14,6 +14,7 @@ import path from "node:path";
 import type { Browser, BrowserContext, Page } from "playwright";
 import { ensureFrontend, selectScenarios } from "../ui/frontend";
 import { buildRailSessionsFixture, buildSessionDetailStressFixture } from "../ui-fixtures/sessionDetailStress";
+import { answerTranscript } from "../ui-fixtures/transcriptServer";
 
 interface Check {
   name: string;
@@ -203,7 +204,7 @@ class WebStabilityHarness {
   // 101): a colliding id replaced the reader's own rows and hid layout drift.
   private nextPrependId = 1;
   private sessionId = this.fixture.session.id;
-  // Projection reads, numbered as they arrive; servedRead is the newest one answered.
+  // Transcript reads, numbered as they arrive; servedRead is the newest one answered.
   private arrivedRead = 0;
   private servedRead = 0;
 
@@ -230,10 +231,15 @@ class WebStabilityHarness {
       if (pathname === `${sessionBasePath}/thread`) {
         return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(this.fixture.thread) });
       }
-      if (pathname === `${sessionBasePath}/workspace` || pathname === `${sessionBasePath}/projection`) {
+      if (pathname === `${sessionBasePath}/workspace`) {
+        const { projection: _rows, ...header } = this.workspaceState;
+        return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(header) });
+      }
+      if (pathname === `${sessionBasePath}/transcript`) {
         const read = ++this.arrivedRead;
-        const body = pathname.endsWith("/workspace") ? this.workspaceState : this.workspaceState.projection;
-        await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+        const { items } = this.workspaceState.projection;
+        const answer = answerTranscript({ session_id: this.sessionId, items }, route.request().postDataJSON());
+        await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(answer) });
         this.servedRead = Math.max(this.servedRead, read);
         return;
       }
@@ -533,7 +539,7 @@ class WebStabilityHarness {
     await this.settle(3);
   }
 
-  /** Notify the page and wait until it has read the projection this change announced. */
+  /** Notify the page and wait until it has read the transcript this change announced. */
   private async pushWorkspaceChanged(latestId: number): Promise<void> {
     this.workspaceState.projection.total = this.workspaceState.projection.items.length;
     const before = this.arrivedRead;
@@ -550,7 +556,7 @@ class WebStabilityHarness {
     );
     const deadline = Date.now() + 10_000;
     while (this.servedRead <= before) {
-      if (Date.now() > deadline) throw new Error(`the page never read the projection after workspace_changed ${latestId}`);
+      if (Date.now() > deadline) throw new Error(`the page never read the transcript after workspace_changed ${latestId}`);
       await sleep(5);
     }
     await this.settle(4);

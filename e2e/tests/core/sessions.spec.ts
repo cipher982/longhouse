@@ -1044,7 +1044,7 @@ test.describe("Sessions Page", () => {
       );
     page.on("response", async (response) => {
       const url = new URL(response.url());
-      if (url.pathname !== `/api/timeline/sessions/${aId}/projection` || !response.ok()) return;
+      if (url.pathname !== `/api/timeline/sessions/${aId}/transcript` || !response.ok()) return;
       const body = (await response.json().catch(() => null)) as { transcript_revision?: number } | null;
       followedRevision = Math.max(followedRevision, body?.transcript_revision ?? -1);
     });
@@ -1081,14 +1081,9 @@ test.describe("Sessions Page", () => {
     await expect.poll(() => aReadsInFlight.size, { timeout: 15_000 }).toBe(0);
     await settleFrames();
 
-    const readsAfterSwitch: string[] = [];
+    const asksAfterSwitch: { have?: string }[] = [];
     page.on("request", (pending) => {
-      const url = new URL(pending.url());
-      if (!url.pathname.startsWith(`/api/timeline/sessions/${aId}/`)) return;
-      const transcriptRead =
-        url.pathname.endsWith("/projection") ||
-        (url.pathname.endsWith("/workspace") && url.searchParams.get("include_projection") !== "false");
-      if (transcriptRead) readsAfterSwitch.push(`${url.pathname}${url.search}`);
+      if (new URL(pending.url()).pathname === `/api/timeline/sessions/${aId}/transcript`) asksAfterSwitch.push(pending.postDataJSON());
     });
     await railRow(aId).click();
     await expect(page).toHaveURL(new RegExp(`/timeline/${aId}`));
@@ -1096,7 +1091,9 @@ test.describe("Sessions Page", () => {
     // A read the switch starts is issued by the render that painted A or its
     // effects; both have run, and their requests have arrived, after two frames.
     await settleFrames();
-    expect(readsAfterSwitch).toEqual([]);
+    // Opening asks what changed, naming the rows held: nothing is read again.
+    expect(asksAfterSwitch.length).toBeLessThanOrEqual(1);
+    for (const ask of asksAfterSwitch) expect(ask.have).not.toBeFalsy();
   });
 });
 

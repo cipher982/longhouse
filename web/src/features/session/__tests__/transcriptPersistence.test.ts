@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { InfiniteQueryObserver, QueryClient, QueryObserver, type InfiniteData } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
-import type { AgentSessionProjectionResponse, AgentSessionWorkspaceResponse } from "@/shared/api/agents";
+import type { AgentSessionWorkspaceResponse } from "@/shared/api/agents";
 import {
+  ROWS_PER_SESSION,
   readCachedList,
   writeCachedList,
   readCachedTranscript,
@@ -11,8 +12,16 @@ import {
   writeCachedTranscript,
   type TranscriptCacheBackend,
 } from "@/shared/api/transcriptCache";
-import { agentSessionWorkspaceQueryOptions, watchOlderPagesRestored } from "@/shared/api/useAgentSessions";
+import { agentSessionWorkspaceQueryOptions } from "@/shared/api/useAgentSessions";
+import { heldTranscript, holdTranscript, syncTranscript, transcriptQuery } from "@/shared/transcript/sync";
+import type { TranscriptAnswer, TranscriptAsk, TranscriptWindow } from "@/shared/transcript/window";
 import { startTranscriptPersistence, type TranscriptPersistence } from "../transcriptPersistence";
+
+const api = vi.hoisted(() => ({ fetchSessionTranscript: vi.fn() }));
+vi.mock("@/shared/api/agents", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/api/agents")>()),
+  ...api,
+}));
 
 function memoryBackend(): TranscriptCacheBackend {
   const store = new Map<string, unknown>();
@@ -29,52 +38,49 @@ function memoryBackend(): TranscriptCacheBackend {
 }
 
 const SESSION = "s1";
-const workspaceKey = agentSessionWorkspaceQueryOptions(SESSION, { limit: 200 }).queryKey;
-const pagesKey = ["agent-session-projection-infinite", SESSION, { limit: 200, branch_mode: "head" }] as const;
+const workspaceKey = agentSessionWorkspaceQueryOptions(SESSION).queryKey;
 
-type Page = AgentSessionProjectionResponse;
-
-function item(n: number) {
-  return {
+const row = (n: number) => ({
+  hash: String(n).padStart(8, "0"),
+  item: {
     kind: "event",
     session_id: SESSION,
-    timestamp: `2026-10-06T00:00:${String(n).padStart(2, "0")}Z`,
+    timestamp: "2026-10-06T00:00:00Z",
     event: { id: `e${n}`, cursor: `c${n}`, role: "assistant", content_text: `event ${n}` },
-  };
-}
+  },
+});
 
-function page(from: number, to: number, generation = "g1"): Page {
-  const items = [];
-  for (let n = from; n <= to; n += 1) items.push(item(n));
+/** Rows `from` to `to` of the session, as held. */
+function held(from: number, to: number, over: Partial<TranscriptWindow> = {}): TranscriptWindow {
   return {
-    items,
-    generation_id: generation,
-    head_session_id: SESSION,
-    focus_session_id: SESSION,
-    has_more: from > 1,
-    next_cursor: from > 1 ? `c${from}` : null,
-    total: 100,
-    abandoned_events: 0,
-  } as unknown as Page;
+    sessionId: SESSION,
+    rows: Array.from({ length: to - from + 1 }, (_, at) => row(from + at)),
+    start: `c${from}`,
+    hasOlder: from > 1,
+    total: to,
+    abandonedEvents: 0,
+    revision: to,
+    expanded: false,
+    ...over,
+  } as unknown as TranscriptWindow;
 }
 
-function workspace(tail: Page, label: string): AgentSessionWorkspaceResponse {
-  return { session: { id: SESSION, label }, thread: { sessions: [] }, projection: tail } as unknown as AgentSessionWorkspaceResponse;
+/** The server holds rows 1 to `newest`, and answers with those from the asked start. */
+function serve(newest: number) {
+  api.fetchSessionTranscript.mockImplementation(async (_id: string, ask: TranscriptAsk) => {
+    const from = ask.start ? Number(ask.start.slice(1)) : newest - 19;
+    const window = held(from, newest);
+    return {
+      session_id: SESSION, rows: [...window.rows], start: window.start, has_older: window.hasOlder,
+      total: newest, abandoned_events: 0, transcript_revision: newest,
+    } satisfies TranscriptAnswer;
+  });
 }
 
-function pagesObserver(client: QueryClient, queryFn: () => Promise<Page>) {
-  return new InfiniteQueryObserver<Page, Error, InfiniteData<Page>, readonly unknown[], { anchor: "tail"; cursor?: string }>(
-    client,
-    {
-      queryKey: pagesKey,
-      queryFn,
-      initialPageParam: { anchor: "tail" },
-      getPreviousPageParam: (first) => (first.has_more && first.next_cursor ? { anchor: "tail", cursor: first.next_cursor } : undefined),
-      getNextPageParam: () => undefined,
-      staleTime: 10_000,
-    },
-  );
-}
+const workspace = (label: string) =>
+  ({ session: { id: SESSION, label }, thread: { sessions: [] } }) as unknown as AgentSessionWorkspaceResponse;
+
+const ids = (window: TranscriptWindow | null | undefined) => window?.rows.map(({ item }) => item.event!.id) ?? [];
 
 describe("transcript persistence", () => {
   let client: QueryClient;
@@ -82,6 +88,7 @@ describe("transcript persistence", () => {
   const cleanups: (() => void)[] = [];
 
   beforeEach(async () => {
+    api.fetchSessionTranscript.mockReset();
     setTranscriptCacheBackendForTests(memoryBackend());
     await setTranscriptCacheUser(1, "https://a.example");
     client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -95,8 +102,8 @@ describe("transcript persistence", () => {
     await setTranscriptCacheUser(null);
   });
 
-  it("a reload paints the session from disk, then the network replaces it", async () => {
-    const disk = workspace(page(81, 100), "from disk");
+  it("a reload paints the header from disk, then the network replaces it", async () => {
+    const disk = workspace("from disk");
     await writeCachedTranscript(SESSION, "workspace", { workspace: disk, savedAt: 1 });
 
     let answer!: (value: AgentSessionWorkspaceResponse) => void;
@@ -109,14 +116,8 @@ describe("transcript persistence", () => {
       expect(client.getQueryData<AgentSessionWorkspaceResponse>(workspaceKey)?.session).toEqual(disk.session),
     );
     expect(queryFn).toHaveBeenCalledTimes(1);
-    expect(client.getQueryState(pagesKey)?.dataUpdatedAt).toBe(1);
-    // The disk tail vouches for no revision, so the page reads the transcript
-    // as soon as the server says where it is.
-    const seeded = client.getQueryData<InfiniteData<Page>>(pagesKey);
-    expect(seeded?.pages.at(-1)?.items).toEqual(disk.projection?.items);
-    expect(seeded?.pages.at(-1)?.transcript_revision).toBeUndefined();
 
-    const network = workspace(page(82, 101), "from network");
+    const network = workspace("from network");
     answer(network);
     // Structural sharing keeps unchanged subtrees, so compare by value.
     await vi.waitFor(() => expect(client.getQueryData(workspaceKey)).toEqual(network));
@@ -128,154 +129,83 @@ describe("transcript persistence", () => {
     );
   });
 
-  it("a fresh network answer is never replaced by the disk copy", async () => {
-    await writeCachedTranscript(SESSION, "workspace", { workspace: workspace(page(81, 100), "disk"), savedAt: 1 });
-    const network = workspace(page(82, 101), "network");
-    client.setQueryData(workspaceKey, network);
+  it("a reload paints the rows from disk, marked as such, and asks for what changed since", async () => {
+    await writeCachedTranscript(SESSION, "transcript", held(41, 100));
+    let release!: () => void;
+    const open = new Promise<void>((resolve) => (release = resolve));
+    serve(101);
+    const answer = api.fetchSessionTranscript.getMockImplementation()!;
+    api.fetchSessionTranscript.mockImplementation(async (...args) => {
+      await open;
+      return answer(...args);
+    });
+    const observer = new QueryObserver(client, transcriptQuery(client, SESSION));
+    cleanups.push(observer.subscribe(() => undefined));
+
+    await vi.waitFor(() => expect(heldTranscript(client, SESSION)?.saved).toBe(true));
+    expect(ids(heldTranscript(client, SESSION))).toHaveLength(60);
+    // What the open page does on mount.
+    const synced = syncTranscript(client, SESSION);
+    release();
+    await synced;
+
+    expect(api.fetchSessionTranscript).toHaveBeenLastCalledWith(SESSION, expect.objectContaining({ start: expect.any(String), have: expect.any(String) }));
+    expect(heldTranscript(client, SESSION)?.saved).toBeUndefined();
+    expect(ids(heldTranscript(client, SESSION)).at(-1)).toBe("e101");
+    // And the answer is what gets written back.
+    await vi.waitFor(async () => expect(ids(await readCachedTranscript<TranscriptWindow>(SESSION, "transcript")).at(-1)).toBe("e101"));
+  });
+
+  it("a network answer is never replaced by the disk copy", async () => {
+    await writeCachedTranscript(SESSION, "workspace", { workspace: workspace("disk"), savedAt: 1 });
+    await writeCachedTranscript(SESSION, "transcript", held(41, 100));
+    const header = workspace("network");
+    const rows = held(82, 101);
+    client.setQueryData(workspaceKey, header);
+    holdTranscript(client, SESSION, "head", rows);
     await persistence.paintRecentSessions();
-    expect(client.getQueryData(workspaceKey)).toBe(network);
+    expect(client.getQueryData(workspaceKey)).toBe(header);
+    expect(heldTranscript(client, SESSION)).toBe(rows);
   });
 
-  it("scrolling up reads stored pages before the network", async () => {
-    // Stored: two older pages and the tail as they were when the session was last read.
-    await writeCachedTranscript(SESSION, "pages", {
-      pages: [page(41, 60), page(61, 80), page(81, 100)],
-      pageParams: [{ anchor: "tail", cursor: "c61" }, { anchor: "tail", cursor: "c81" }, { anchor: "tail" }],
-      savedAt: 1,
-    });
-    // The network tail has moved on by one event.
-    const queryFn = vi.fn(async () => page(82, 101));
-    const observer = pagesObserver(client, queryFn);
-    cleanups.push(observer.subscribe(() => undefined));
-
-    await vi.waitFor(() => expect(client.getQueryData<InfiniteData<Page>>(pagesKey)?.pages.length).toBe(4));
-    const data = client.getQueryData<InfiniteData<Page>>(pagesKey)!;
-    const ids = data.pages.flatMap((p) => p.items.map((it) => it.event!.id));
-    expect(ids[0]).toBe("e41");
-    expect(ids.at(-1)).toBe("e101");
-    expect(new Set(ids).size).toBe(ids.length);
-    // Only the tail came from the network.
-    expect(queryFn).toHaveBeenCalledTimes(1);
-    expect(observer.getCurrentResult().hasPreviousPage).toBe(true);
+  it("a disk copy is not written back as if the server had answered", async () => {
+    holdTranscript(client, SESSION, "head", held(1, 20, { saved: true }));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(await readCachedTranscript(SESSION, "transcript")).toBeNull();
   });
 
-  it("says so when it puts stored older pages back, so the open page can read inputs on them that may have moved", async () => {
-    await writeCachedTranscript(SESSION, "pages", {
-      pages: [page(41, 60), page(61, 80), page(81, 100)],
-      pageParams: [{ anchor: "tail", cursor: "c61" }, { anchor: "tail", cursor: "c81" }, { anchor: "tail" }],
-      savedAt: 1,
+  it("keeps the newest rows of a long window, starting where the server can be asked from", async () => {
+    holdTranscript(client, SESSION, "head", held(1, ROWS_PER_SESSION + 50, { expanded: true }));
+    await vi.waitFor(async () => {
+      const stored = await readCachedTranscript<TranscriptWindow>(SESSION, "transcript");
+      expect(ids(stored)).toHaveLength(ROWS_PER_SESSION);
+      expect(stored).toMatchObject({ start: "c51", hasOlder: true });
     });
-    const restored = vi.fn();
-    cleanups.push(watchOlderPagesRestored(SESSION, restored));
-    const observer = pagesObserver(client, vi.fn(async () => page(82, 101)));
-    cleanups.push(observer.subscribe(() => undefined));
-
-    await vi.waitFor(() => expect(client.getQueryData<InfiniteData<Page>>(pagesKey)?.pages.length).toBe(4));
-    expect(restored).toHaveBeenCalledTimes(1);
-  });
-
-  it("an unchanged session gets its stored pages back after a reload", async () => {
-    // Disk holds the tail and two older pages; the network answers with the
-    // same tail, so structural sharing returns the very objects seeded.
-    await writeCachedTranscript(SESSION, "workspace", { workspace: workspace(page(81, 100), "disk"), savedAt: 1 });
-    await writeCachedTranscript(SESSION, "pages", {
-      pages: [page(41, 60), page(61, 80), page(81, 100)],
-      pageParams: [{ anchor: "tail", cursor: "c61" }, { anchor: "tail", cursor: "c81" }, { anchor: "tail" }],
-      savedAt: 1,
-    });
-    let answer!: (value: AgentSessionWorkspaceResponse) => void;
-    const workspaceObserver = new QueryObserver(client, {
-      queryKey: workspaceKey,
-      queryFn: () => new Promise<AgentSessionWorkspaceResponse>((resolve) => (answer = resolve)),
-      staleTime: 10_000,
-    });
-    cleanups.push(workspaceObserver.subscribe(() => undefined));
-    // The disk copy (and its tail page) lands first; then the network agrees with it.
-    await vi.waitFor(() => expect(client.getQueryState(pagesKey)?.dataUpdatedAt).toBe(1));
-    answer(workspace(page(81, 100), "disk"));
-
-    const queryFn = vi.fn(async () => page(81, 100));
-    const observer = pagesObserver(client, queryFn);
-    cleanups.push(observer.subscribe(() => undefined));
-
-    await vi.waitFor(() => expect(client.getQueryData<InfiniteData<Page>>(pagesKey)?.pages.length).toBe(3));
-    expect(queryFn).toHaveBeenCalledTimes(1);
-  });
-
-  it("a background follower's pin does not bring stored pages back; an open page does", async () => {
-    await writeCachedTranscript(SESSION, "pages", {
-      pages: [page(41, 60), page(61, 80), page(81, 100)],
-      pageParams: [{ anchor: "tail", cursor: "c61" }, { anchor: "tail", cursor: "c81" }, { anchor: "tail" }],
-      savedAt: 1,
-    });
-    // A follower (rail/sessionFollower.ts) holds a network-fresh tail and
-    // observes it with enabled: false so it outlives the cache's idle expiry.
-    client.setQueryData<InfiniteData<Page>>(pagesKey, { pages: [page(81, 100)], pageParams: [{ anchor: "tail" }] });
-    const pin = new InfiniteQueryObserver(client, { ...pagesObserver(client, async () => page(81, 100)).options, enabled: false });
-    cleanups.push(pin.subscribe(() => undefined));
-    client.setQueryData<InfiniteData<Page>>(pagesKey, { pages: [page(81, 100)], pageParams: [{ anchor: "tail" }] });
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(client.getQueryData<InfiniteData<Page>>(pagesKey)?.pages.length).toBe(1);
-
-    const open = pagesObserver(client, async () => page(81, 100));
-    cleanups.push(open.subscribe(() => undefined));
-    client.setQueryData<InfiniteData<Page>>(pagesKey, { pages: [page(81, 100)], pageParams: [{ anchor: "tail" }] });
-    await vi.waitFor(() => expect(client.getQueryData<InfiniteData<Page>>(pagesKey)?.pages.length).toBe(3));
-  });
-
-  it("stored pages from another render generation join the fresh tail by id", async () => {
-    // A rebuild keeps every row's id, so what the reader had scrolled through still belongs above the tail.
-    await writeCachedTranscript(SESSION, "pages", {
-      pages: [page(61, 80, "old"), page(81, 100, "old")],
-      pageParams: [{ anchor: "tail", cursor: "c81" }, { anchor: "tail" }],
-      savedAt: 1,
-    });
-    const observer = pagesObserver(client, async () => page(81, 100, "new"));
-    cleanups.push(observer.subscribe(() => undefined));
-
-    await vi.waitFor(() => expect(client.getQueryData<InfiniteData<Page>>(pagesKey)?.pages).toHaveLength(2));
-    const pages = client.getQueryData<InfiniteData<Page>>(pagesKey)!.pages;
-    expect(pages.map((p) => p.generation_id)).toEqual(["old", "new"]);
-  });
-
-  it("stored pages from another head session are dropped, not shown", async () => {
-    await writeCachedTranscript(SESSION, "pages", {
-      pages: [
-        { ...page(61, 80), head_session_id: "rehomed" },
-        { ...page(81, 100), head_session_id: "rehomed" },
-      ],
-      pageParams: [{ anchor: "tail", cursor: "c81" }, { anchor: "tail" }],
-      savedAt: 1,
-    });
-    const observer = pagesObserver(client, async () => page(81, 100));
-    cleanups.push(observer.subscribe(() => undefined));
-
-    await vi.waitFor(async () => expect(await readCachedTranscript(SESSION, "pages")).toBeNull());
-    expect(client.getQueryData<InfiniteData<Page>>(pagesKey)?.pages).toHaveLength(1);
   });
 
   it("restores the tool bodies the user had opened", async () => {
     const response = { events: [{ cursor: "c5", tool_output_text: "full output" }], missing: [] };
     await writeCachedTranscript(SESSION, "bodies", { entries: [{ cursors: ["c5"], response }] });
-    const observer = pagesObserver(client, async () => page(81, 100));
+    serve(100);
+    const observer = new QueryObserver(client, transcriptQuery(client, SESSION));
     cleanups.push(observer.subscribe(() => undefined));
 
     await vi.waitFor(() => expect(client.getQueryData(["agent-session-event-bodies", SESSION, ["c5"]])).toEqual(response));
   });
 
-  it("writes paged history once the reader has scrolled up", async () => {
-    client.setQueryData<InfiniteData<Page>>(pagesKey, {
-      pages: [page(61, 80), page(81, 100)],
-      pageParams: [{ anchor: "tail", cursor: "c81" }, { anchor: "tail" }],
-    });
-    await vi.waitFor(async () =>
-      expect((await readCachedTranscript<{ pages: Page[] }>(SESSION, "pages"))?.pages).toHaveLength(2),
-    );
+  it("a background follower's pin does not bring tool bodies back", async () => {
+    const response = { events: [{ cursor: "c5", tool_output_text: "full output" }], missing: [] };
+    await writeCachedTranscript(SESSION, "bodies", { entries: [{ cursors: ["c5"], response }] });
+    const pin = new QueryObserver(client, { ...transcriptQuery(client, SESSION), enabled: false });
+    cleanups.push(pin.subscribe(() => undefined));
+    holdTranscript(client, SESSION, "head", held(81, 100));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(client.getQueryData(["agent-session-event-bodies", SESSION, ["c5"]])).toBeUndefined();
   });
 
   it("works from the network alone when IndexedDB is unavailable", async () => {
     setTranscriptCacheBackendForTests(null);
-    const network = workspace(page(82, 101), "network");
+    const network = workspace("network");
     const observer = new QueryObserver(client, { queryKey: workspaceKey, queryFn: async () => network });
     cleanups.push(observer.subscribe(() => undefined));
     await vi.waitFor(() => expect(client.getQueryData(workspaceKey)).toBe(network));

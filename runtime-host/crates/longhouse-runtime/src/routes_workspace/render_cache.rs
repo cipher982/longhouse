@@ -295,6 +295,7 @@ pub(super) struct TranscriptWindow {
     pub(super) from: Option<OrderKey>,
     /// Rows before `from`, or all the rows when there is no `from`.
     pub(super) rows: usize,
+    pub(super) at_most: Option<usize>,
     pub(super) reach: Option<String>,
 }
 
@@ -393,6 +394,7 @@ pub(super) async fn read_transcript_window(
                 older_unloaded: edge.is_some(),
                 context: true,
                 from: window.from.as_ref(),
+                at_most: window.at_most,
                 reach: window.reach.as_deref(),
                 incomplete_to: edge.as_ref(),
                 probe: !full,

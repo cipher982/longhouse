@@ -5,7 +5,7 @@
  *
  * Every ingest wake frame carries `trace`, the ingest timing of the envelope
  * it announces (`{}` when that envelope was not traced). This module notes
- * the frame's arrival, the pushed rows' arrival, the React commit that first
+ * the frame's arrival, the React commit that first
  * holds the frame's transcript revision and the paint after that commit, all
  * on this tab's monotonic clock, and posts them with the trace. It also sends the median network round trip of its own recent
  * posts (minus the server's X-Longhouse-Server-Ms), which the server halves to estimate the frame's trip from server to browser.
@@ -24,11 +24,6 @@ interface PendingRow {
   serverFanoutAtMs: number | null;
   frameServerNowMs: number | null;
   wakeAt: number;
-  deltaAt: number | null;
-  /** How the rows arrived: with the wake, in a pushed delta, or read (null until known). */
-  via: "wake" | "delta" | null;
-  /** Why they did not come with the wake: the wake's rows_skipped, or the page's own check. */
-  reason: string | null;
 }
 
 const MAX_PENDING = 16;
@@ -70,48 +65,8 @@ export function noteTranscriptWake(
     serverFanoutAtMs: frame.server_fanout_at_ms ?? null,
     frameServerNowMs: frame.server_now_ms ?? null,
     wakeAt: performance.now(),
-    deltaAt: null,
-    via: null,
-    reason: frame.rows ? null : (frame.rows_skipped ?? null),
   });
   if (pending.length > MAX_PENDING) pending = pending.slice(-MAX_PENDING);
-}
-
-/** Pushed rows (from a wake, or a projection delta after one) were applied to the held transcript. */
-export function noteTranscriptDelta(
-  sessionId: string,
-  revision: number | null | undefined,
-  via: "wake" | "delta" = "delta",
-): void {
-  const now = performance.now();
-  for (const row of pending) {
-    if (row.sessionId !== sessionId || row.deltaAt !== null) continue;
-    if (typeof revision === "number" && revision < row.revision) continue;
-    row.deltaAt = now;
-    row.via = via;
-  }
-}
-
-/**
- * Rows a wake carried wait for a revision the page does not hold yet. Until
- * they are applied or read, that is why they are late; a later fallback
- * (`client:gap`, `client:read_first`) replaces it. A read can paint them
- * before the hook learns which, and then this is the reason sent.
- */
-export const WAITING_REASON = "client:waiting";
-
-/** The page could not use a wake's rows and reads them: say why, for the rows waiting on it. */
-export function noteTranscriptFallback(
-  sessionId: string,
-  revision: number,
-  reason: string,
-): void {
-  for (const row of pending) {
-    if (row.sessionId !== sessionId || row.deltaAt !== null) continue;
-    if (row.reason !== null && row.reason !== WAITING_REASON) continue;
-    if (row.revision > revision) continue;
-    row.reason = reason;
-  }
 }
 
 /**
@@ -154,20 +109,15 @@ function send(
     surface: "web",
     rtt_ms: rtt !== null && rtt <= MAX_RTT_MS ? rtt : null,
     samples: rows.map((row) => {
-      const via = row.deltaAt !== null && row.deltaAt <= committedAt ? (row.via ?? "delta") : "http";
-      // Only a pushed delta has a wake-to-delta time: rows that came with the
-      // wake itself would fill that histogram with zeros.
-      const wakeToDelta = via === "delta" && row.deltaAt !== null ? row.deltaAt - row.wakeAt : null;
       return {
         session_id: row.sessionId,
         trace: row.trace,
         server_fanout_at_ms: row.serverFanoutAtMs,
         frame_server_now_ms: row.frameServerNowMs,
-        wake_to_delta_ms: wakeToDelta !== null && wakeToDelta <= MAX_HOP_MS ? Math.max(0, wakeToDelta) : null,
+        wake_to_delta_ms: null,
         wake_to_rows_ms: hop(committedAt - row.wakeAt),
         commit_to_paint_ms: hop(paintedAt - committedAt),
-        via,
-        reason: row.reason ?? undefined,
+        via: "http",
       };
     }),
   });

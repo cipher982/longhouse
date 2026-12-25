@@ -2595,8 +2595,7 @@
       "path": "web/src/features/session/__tests__/useSessionWorkspace.test.tsx",
       "providers": [
         "claude",
-        "codex",
-        "cursor"
+        "codex"
       ]
     },
     {

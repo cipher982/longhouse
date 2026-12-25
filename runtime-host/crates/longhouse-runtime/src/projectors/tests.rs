@@ -3177,6 +3177,12 @@ async fn a_session_of_many_small_objects_is_read_to_both_ends() {
     let nowhere = transcript(json!({"reach": "no such row", "limit": 3})).await;
     assert_eq!(texts(&nowhere), expected(ROWS - 3));
 
+    // An old window opens later than it did once too much came after it.
+    for (limit, first) in [(5, ROWS - 5), (ROWS, 10)] {
+        let bounded = transcript(json!({"start": reached["start"], "limit": limit})).await;
+        assert_eq!(texts(&bounded), expected(first));
+    }
+
     // A place and a row read before a rebuild still name the same rows.
     let last = newest["rows"][2]["item"]["event"]["cursor"].as_str().unwrap();
     let mut rebuilt = crate::transcript_render::decode_render_detail_cursor_token(last).unwrap();

@@ -51,7 +51,7 @@ import { stripLegacyReasoningPrefix } from "./thoughtProse";
 import { getEditStat, formatEditStat } from "./editSummary";
 import { formatTurnDuration, inputAttachmentUrls, withoutImageTokenLines } from "./formatters";
 import { flattenSubagentTree, subagentLabel, summarizeSubagents } from "./subagents";
-import { inputItemIdentity } from "@/shared/api/projectionInputs";
+import { inputItemIdentity } from "./inputRows";
 import { anchoredIndex, splitInputRows, type SplitProjection } from "./inputRows";
 import {
   buildTimelineModel,

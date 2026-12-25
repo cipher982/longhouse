@@ -59,7 +59,8 @@ const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 pub struct TranscriptRequest {
     /// The `start` of the window held, from the last answer.
     pub start: Option<String>,
-    /// Without `start`: this many of the newest rows. Neither: an opening.
+    /// The most rows to answer with, newest kept. A window whose start is
+    /// older opens later instead. With neither `start` nor `limit`, an opening.
     pub limit: Option<usize>,
     /// Open the window this many rows farther back.
     #[serde(default)]
@@ -167,6 +168,7 @@ async fn session_transcript(
             None => ask.limit.unwrap_or(OPENING_ROWS).clamp(1, MAX_ROWS_PER_READ),
         },
         from: start.as_ref().map(|cursor| cursor.order_key()),
+        at_most: ask.limit.filter(|_| ask.extend == 0 && ask.reach.is_none()),
         reach: ask.reach.clone(),
     };
     let mut loaded =
@@ -178,7 +180,7 @@ async fn session_transcript(
     });
     let short = loaded.page.window.len() < held.min(MAX_ROWS_PER_READ);
     if start.is_some() && loaded.page.has_more && (loaded.page.window.is_empty() || (rebuilt && short)) {
-        window.from = None;
+        (window.from, window.at_most) = (None, None);
         window.rows = held.clamp(OPENING_FLOOR, MAX_ROWS_PER_READ);
         loaded = read_transcript_window(&state, id, owner_id, &window, &branch_mode, &anchor_requests)
             .await?;

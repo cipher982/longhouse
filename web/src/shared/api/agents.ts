@@ -6,7 +6,8 @@
  */
 
 import { ApiError, buildUrl, request } from "./base";
-import { hydrateLiteProjection, hydrateLiteWorkspace } from "./liteTranscript";
+import type { TranscriptAnswer, TranscriptAsk } from "@/shared/transcript/window";
+import { hydrateTranscriptAnswer } from "./liteTranscript";
 import type { InputCommandResponse, QueuedInputSummary } from "./sessionChat";
 import type { components } from "@/generated/openapi-types";
 import {
@@ -428,24 +429,6 @@ export interface AgentSessionProjectionResponse {
    * when the server reports a newer one.
    */
   transcript_revision?: number | null;
-  /**
-   * The catalog commit this page's input rows were read at (`inputs=rows`).
-   * Larger is newer; it orders two reads at one transcript revision, whose
-   * rows match but whose inputs may not. Absent when unknown.
-   */
-  inputs_seq?: number | null;
-  /**
-   * A fingerprint of the receipts this page's input rows were drawn from
-   * (`inputs=rows`). Equal fingerprints mean unchanged receipts; the
-   * workspace stream's attach reports the current one.
-   */
-  inputs_sig?: string;
-  /**
-   * Client-only, never served: the inputs_seq this page's inputs must reach.
-   * Set when a newer transcript read brought inputs read before ones the page
-   * showed; the client reads again until a page reaches it.
-   */
-  inputs_owed_seq?: number;
 }
 
 export interface AgentSessionWorkspaceRevision {
@@ -464,10 +447,9 @@ export interface AgentSessionWorkspaceRevision {
 
 export interface AgentSessionWorkspaceResponse {
   session: AgentSession;
-  /** The server's transcript revision, sent also when the projection is skipped. */
+  /** The server's transcript revision; the rows are read with `fetchSessionTranscript`. */
   transcript_revision?: number | null;
   thread: AgentSessionThreadResponse;
-  projection: AgentSessionProjectionResponse;
   workspace_revision: AgentSessionWorkspaceRevision;
   /** The provider has live managed control but does not expose transcript data yet. */
   control_only?: boolean;
@@ -1178,12 +1160,6 @@ export interface SessionWorkspaceStreamConnected {
   stream_epoch?: string;
   /** Where the transcript is as this stream opens. */
   transcript_revision?: number | null;
-  /**
-   * The fingerprint of the receipts input rows are drawn from as this stream
-   * opens (with `inputs=rows`), as reads stamp it: a page holding another
-   * fingerprint missed a change no frame will carry.
-   */
-  inputs_sig?: string;
   server_now_ms?: number;
   runtime_epoch?: string;
   admission?: RuntimeAdmission;
@@ -1210,56 +1186,14 @@ export interface SessionWorkspaceStreamChange {
   catalog_commit_seq?: number | null;
   pubsub_seq?: number;
   transcript_preview?: SessionTranscriptPreview | null;
-  /** "follows": a `projection_delta` frame with the newest rows is on its way. */
-  projection_delta?: "follows" | null;
   /** "follows": a `state_delta` frame with updated session state is on its way. */
   state_delta?: "follows" | null;
-  /**
-   * "unchanged" (a console_turn or runtime frame with no `projection_delta`):
-   * the server checked the session's inputs and no input row changed.
-   */
-  input_rows?: "unchanged" | null;
-  /**
-   * The burst held a receipt, turn or runtime change, which can move an
-   * input row whatever kind the frame names (a turn ending beside an ingest
-   * is named "ingest"). Absent for an ingest alone, and from older servers.
-   */
-  inputs_moved?: boolean;
   /** Where the transcript is after this wake; absent on preview frames. */
   transcript_revision?: number | null;
   /** Replayed from the server's buffer on reconnect: its fanout stamp is how long this tab was away. */
   replayed?: boolean;
   /** Ingest timing of a live envelope (ms): provider to seen, engine, upload, server. Echoed back on paint. */
   trace?: Record<string, number | null>;
-  /** The rows this ingest's commit added (opt-in `wakeRows`), already hydrated. */
-  rows?: SessionWakeRows | null;
-  /** Why an ingest wake carries no rows (opt-in `wakeRows`). */
-  rows_skipped?: string | null;
-}
-
-/**
- * The rows one ingest commit appended, as a read at `transcript_revision`
- * returns them. The Rust Runtime Host accepts `wake_rows` but does not send
- * rows on the wake yet, so this is always absent today. They continue the
- * transcript at `base_revision`; `tool_states` are the new states of calls
- * held before them that this commit finished.
- */
-export interface SessionWakeRows extends AgentSessionProjectionResponse {
-  base_revision: number;
-  transcript_revision: number;
-  tool_states: Record<string, string>;
-  events_added: number;
-}
-
-/** The newest head rows, pushed after an ingest wake (opt-in). */
-export interface SessionWorkspaceProjectionDelta {
-  session_id: string;
-  pubsub_seq?: number;
-  server_now_ms?: number;
-  /** The burst held a receipt, turn or runtime change. Missing counts as true. */
-  inputs_moved?: boolean;
-  /** A delta after `anchor_cursor`, the shape a cursor read with anchor=start returns. */
-  delta: AgentSessionProjectionResponse & { anchor_cursor: string };
 }
 
 /** Updated session header/state pushed inline after a workspace wake (opt-in). */
@@ -1278,7 +1212,6 @@ export interface SessionWorkspaceStreamHandlers {
   onConnected?: (data: SessionWorkspaceStreamConnected) => void;
   onReplayGap?: (data: SessionWorkspaceStreamReplayGap) => void;
   onWorkspaceChanged?: (data: SessionWorkspaceStreamChange) => void;
-  onProjectionDelta?: (data: SessionWorkspaceProjectionDelta) => void;
   onStateDelta?: (data: SessionWorkspaceStateDelta) => void;
   onHeartbeat?: (timestamp: string) => void;
   onError?: (error: Event) => void;
@@ -1299,23 +1232,11 @@ export function connectSessionWorkspaceStream(
     streamEpoch?: string | null;
     /** Live item kinds this client can draw beyond reply, tool and subagent. */
     previewKinds?: readonly string[];
-    /** Ask for the newest rows after each ingest wake instead of reading them back. */
-    projectionDelta?: boolean;
     /** Ask for updated session header/state inline instead of refetching /workspace. */
     includeState?: boolean;
-    /** Ask for the rows an ingest commit added on the wake itself. */
-    wakeRows?: boolean;
   } = {},
 ): () => void {
   const params = new URLSearchParams();
-  if (options.projectionDelta) {
-    params.set("projection_delta", "true");
-    // Deltas carry input rows, and come on a receipt or turn change too.
-    params.set("inputs", "rows");
-  }
-  if (options.wakeRows) {
-    params.set("wake_rows", "true");
-  }
   if (options.includeState) {
     params.set("include_state", "true");
   }
@@ -1357,9 +1278,6 @@ export function connectSessionWorkspaceStream(
 
     eventSource.addEventListener("workspace_changed", (event: MessageEvent) => {
       const data = parseStreamEventData<SessionWorkspaceStreamChange>(event);
-      if (data?.rows) {
-        data.rows = hydrateLiteProjection(data.rows) as SessionWakeRows;
-      }
       if (data) {
         dispatchTimelineStreamEvent("workspace_changed", {
           session_id: data.session_id,
@@ -1383,15 +1301,6 @@ export function connectSessionWorkspaceStream(
             data.transcript_preview?.text?.length ?? null,
         });
         handlers.onWorkspaceChanged?.(data);
-      }
-    });
-    eventSource.addEventListener("projection_delta", (event: MessageEvent) => {
-      const data = parseStreamEventData<SessionWorkspaceProjectionDelta>(event);
-      if (data?.delta?.anchor_cursor) {
-        handlers.onProjectionDelta?.({
-          ...data,
-          delta: { ...hydrateLiteProjection(data.delta), anchor_cursor: data.delta.anchor_cursor },
-        });
       }
     });
     eventSource.addEventListener("state_delta", (event: MessageEvent) => {
@@ -1530,72 +1439,33 @@ function withReadDeadline(signal: AbortSignal | undefined, deadlineMs: number = 
   return signal ? AbortSignal.any([signal, deadline]) : deadline;
 }
 
-export async function fetchAgentSessionProjection(
+/** The rows of a session's transcript: what changed since the window `ask` names (shared/transcript). */
+export async function fetchSessionTranscript(
   sessionId: string,
-  options: {
-    limit?: number;
-    offset?: number;
-    anchor?: "start" | "tail";
-    branch_mode?: "head" | "all";
-    /** With anchor "tail": older than this event. With anchor "start": newer (a delta). */
-    cursor?: string | null;
-    signal?: AbortSignal;
-  } = {},
-): Promise<AgentSessionProjectionResponse> {
-  const params = new URLSearchParams();
-  params.set("detail", "lite");
-  // Longhouse's own inputs come back as rows among the transcript's.
-  params.set("inputs", "rows");
-
-  if (options.limit) params.set("limit", String(options.limit));
-  if (options.offset) params.set("offset", String(options.offset));
-  if (options.anchor && options.anchor !== "start")
-    params.set("anchor", options.anchor);
-  if (options.branch_mode) params.set("branch_mode", options.branch_mode);
-  if (options.cursor) params.set("cursor", options.cursor);
-
-  const queryString = params.toString();
-  const path = `${TIMELINE_SESSIONS_PREFIX}/${sessionId}/projection${queryString ? `?${queryString}` : ""}`;
-
-  return hydrateLiteProjection(
-    await request<AgentSessionProjectionResponse>(path, {
-      method: "GET",
+  ask: TranscriptAsk,
+  signal?: AbortSignal,
+): Promise<TranscriptAnswer> {
+  return hydrateTranscriptAnswer(
+    await request<TranscriptAnswer>(`${TIMELINE_SESSIONS_PREFIX}/${sessionId}/transcript`, {
+      method: "POST",
+      body: JSON.stringify(ask),
       cache: "no-store",
-      signal: withReadDeadline(options.signal),
+      signal: withReadDeadline(signal),
     }),
   );
 }
 
+/** The session page's header: the session, its HUD and where its transcript is, without the rows. */
 export async function fetchAgentSessionWorkspace(
   sessionId: string,
-  options: {
-    limit?: number;
-    branch_mode?: "head" | "all";
-    /** false: header, HUD and transcript_revision only; the projection comes back empty. */
-    include_projection?: boolean;
-    signal?: AbortSignal;
-  } = {},
+  { signal }: { signal?: AbortSignal } = {},
 ): Promise<AgentSessionWorkspaceResponse> {
-  const params = new URLSearchParams();
-  params.set("detail", "lite");
-  params.set("inputs", "rows");
-  if (options.include_projection === false) params.set("include_projection", "false");
-
-  if (options.limit) params.set("limit", String(options.limit));
-  if (options.branch_mode) params.set("branch_mode", options.branch_mode);
-
-  const queryString = params.toString();
-  const path = `${TIMELINE_SESSIONS_PREFIX}/${sessionId}/workspace${queryString ? `?${queryString}` : ""}`;
-
-  // The header lane has the same one-round-at-a-time shape as the
-  // transcript's, so a hung read would freeze it the same way.
-  return hydrateLiteWorkspace(
-    await request<AgentSessionWorkspaceResponse>(path, {
-      method: "GET",
-      cache: "no-store",
-      signal: withReadDeadline(options.signal),
-    }),
+  const workspace = await request<AgentSessionWorkspaceResponse>(
+    `${TIMELINE_SESSIONS_PREFIX}/${sessionId}/workspace?detail=lite&include_projection=false`,
+    // One round runs at a time, so a hung read would freeze the header.
+    { method: "GET", cache: "no-store", signal: withReadDeadline(signal) },
   );
+  return { ...workspace, thread: { ...workspace.thread, sessions: workspace.thread.sessions ?? [workspace.session] } };
 }
 
 /** Full tool bodies for events a lite page sent as previews, by their cursors. */
@@ -1756,7 +1626,7 @@ export async function setSessionDone(
       const uncertain = error instanceof TypeError ||
         (error instanceof ApiError && [502, 503, 504].includes(error.status));
       if (!uncertain && !(error instanceof ApiError && error.status === 412)) throw error;
-      const { session } = await fetchAgentSessionWorkspace(sessionId, { include_projection: false });
+      const { session } = await fetchAgentSessionWorkspace(sessionId);
       const state = session.session_state;
       if (session.id !== sessionId) throw error;
       if (done ? state.working_set === "history" && state.done_at : state.working_set === "open" && !state.done_at) {

@@ -25,10 +25,11 @@ import {
 } from "../MarkdownBody";
 import type {
   AgentSessionFilters,
-  AgentSessionWorkspaceResponse,
   TimelineSessionCard,
 } from "@/shared/api/agents";
-import { agentSessionWorkspaceQueryOptions, useAgentSessions } from "@/shared/api/useAgentSessions";
+import { useAgentSessions } from "@/shared/api/useAgentSessions";
+import { heldTranscript, transcriptQuery } from "@/shared/transcript/sync";
+import type { TranscriptWindow } from "@/shared/transcript/window";
 import { useDebouncedValue } from "@/shared/hooks/useDebouncedValue";
 import { useEscapeKey } from "@/shared/hooks/useEscapeKey";
 import { ProviderGlyph } from "@/shared/ui/ProviderGlyph";
@@ -96,8 +97,8 @@ export function filterSwitcherRows<T extends Pick<RailActiveSession, "title" | "
 
 /** The newest ask and the newest reply, from a cached workspace page, and
  * whether the ask came after the reply (it is still waiting for one). */
-export function previewFromWorkspace(workspace: AgentSessionWorkspaceResponse | undefined) {
-  const items = workspace?.projection.items ?? [];
+export function previewFromTranscript(transcript: TranscriptWindow | undefined) {
+  const items = transcript?.rows.map((row) => row.item) ?? [];
   let ask: string | null = null;
   let reply: string | null = null;
   let askIsNewer = false;
@@ -116,20 +117,20 @@ export function previewFromWorkspace(workspace: AgentSessionWorkspaceResponse | 
   return { ask, reply, askIsNewer };
 }
 
-/** The highlighted session's workspace: whatever the cache already holds at
+/** The highlighted session's transcript: whatever the cache already holds at
  * once, and a fetch only after the highlight has rested for a moment. */
 function useSwitcherPreview(sessionId: string) {
   const queryClient = useQueryClient();
   const settledId = useDebouncedValue(sessionId, 250);
-  const options = agentSessionWorkspaceQueryOptions(sessionId, { limit: 200 });
+  const options = transcriptQuery(queryClient, sessionId);
   const query = useQuery({ ...options, enabled: settledId === sessionId });
-  const cached = queryClient.getQueryData<AgentSessionWorkspaceResponse>(options.queryKey);
+  const cached = heldTranscript(queryClient, sessionId);
   return { data: query.data ?? cached, loading: !cached && query.data == null };
 }
 
 function SwitcherPreview({ row }: { row: SwitcherRow }) {
   const { data, loading } = useSwitcherPreview(row.id);
-  const { ask, reply, askIsNewer } = previewFromWorkspace(data);
+  const { ask, reply, askIsNewer } = previewFromTranscript(data);
   const snippet = row.matchSnippet?.trim() || null;
   const askBlock = ask ? (
     <div className="session-switcher__ask">

@@ -13,6 +13,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { Browser, Page } from "playwright";
 import { buildSessionDetailStressFixture } from "../ui-fixtures/sessionDetailStress";
+import { answerTranscript } from "../ui-fixtures/transcriptServer";
 import type {
   AgentSession,
   AgentSessionWorkspaceResponse,
@@ -311,6 +312,12 @@ const server = createServer(async (request, response) => {
       return;
     }
     if (path.startsWith("/api/")) {
+      if (path === `${base}/transcript`) {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk as Buffer);
+        json(answerTranscript({ session_id: session.id, items: (workspace as typeof source).projection.items }, JSON.parse(Buffer.concat(chunks).toString())));
+        return;
+      }
       if (request.method !== "GET") {
         apiWrites.push(`${request.method} ${path}`);
         if (path.endsWith("/read") || path.endsWith("/client-presence")) {
@@ -331,21 +338,8 @@ const server = createServer(async (request, response) => {
         json(workspace);
         return;
       }
-      if (path === `${base}/mobile-tail`) {
-        json({
-          session,
-          projection: workspace.projection,
-          snapshot_event_id: null,
-          workspace_revision: workspace.workspace_revision,
-        });
-        return;
-      }
       if (path === `${base}/thread`) {
         json(workspace.thread);
-        return;
-      }
-      if (path === `${base}/projection`) {
-        json(workspace.projection);
         return;
       }
       if (path === `${base}/turns`) {

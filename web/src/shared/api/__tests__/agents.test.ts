@@ -10,8 +10,8 @@ vi.mock("../base", () => baseMocks);
 import {
   createSessionResumeIntent,
   fetchAgentSessions,
-  fetchAgentSessionProjection,
   fetchAgentSessionWorkspace,
+  fetchSessionTranscript,
   fetchSessionSubagents,
   respondToPauseRequest,
 } from "../agents";
@@ -58,39 +58,30 @@ describe("live session fetches", () => {
     baseMocks.request.mockResolvedValue({});
   });
 
-  it("bypasses browser cache for workspace refreshes", async () => {
-    await fetchAgentSessionWorkspace("session-1", {
-      limit: 200,
-      branch_mode: "head",
-    });
+  it("reads the header without rows, past the browser cache", async () => {
+    const session = { id: "session-1" };
+    baseMocks.request.mockResolvedValue({ session, thread: {} });
+    // The thread's copy of the session is not sent twice.
+    await expect(fetchAgentSessionWorkspace("session-1")).resolves.toMatchObject({ thread: { sessions: [session] } });
 
     expect(baseMocks.request).toHaveBeenCalledWith(
-      "/timeline/sessions/session-1/workspace?detail=lite&inputs=rows&limit=200&branch_mode=head",
+      "/timeline/sessions/session-1/workspace?detail=lite&include_projection=false",
       { method: "GET", cache: "no-store", signal: expect.any(AbortSignal) },
     );
   });
 
-  it("bypasses browser cache for projection refreshes", async () => {
-    await fetchAgentSessionProjection("session-1", {
-      limit: 200,
-      offset: 20,
-      branch_mode: "head",
-    });
-
-    expect(baseMocks.request).toHaveBeenCalledWith(
-      "/timeline/sessions/session-1/projection?detail=lite&inputs=rows&limit=200&offset=20&branch_mode=head",
-      { method: "GET", cache: "no-store", signal: expect.any(AbortSignal) },
-    );
-  });
-
-  it("gives every transcript read a deadline, joined with the caller's signal", async () => {
-    baseMocks.request.mockResolvedValue({ items: [] });
+  it("asks for the transcript past the browser cache, with a deadline joined to the caller's signal", async () => {
+    baseMocks.request.mockResolvedValue({ rows: [] });
     const caller = new AbortController();
-    await fetchAgentSessionProjection("session-1", { signal: caller.signal });
-    const signal = baseMocks.request.mock.calls.at(-1)?.[1]?.signal as AbortSignal;
-    expect(signal.aborted).toBe(false);
+    await fetchSessionTranscript("session-1", { start: "c1", have: "aaaaaaaa" }, caller.signal);
+
+    const [path, init] = baseMocks.request.mock.calls[0];
+    expect(path).toBe("/timeline/sessions/session-1/transcript");
+    expect(init).toMatchObject({ method: "POST", cache: "no-store" });
+    expect(JSON.parse(init.body)).toEqual({ start: "c1", have: "aaaaaaaa" });
+    expect(init.signal.aborted).toBe(false);
     caller.abort();
-    expect(signal.aborted).toBe(true);
+    expect(init.signal.aborted).toBe(true);
   });
 
   it("lets a deadline or session change release a pending worker read", async () => {

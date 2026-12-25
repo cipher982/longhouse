@@ -24,6 +24,7 @@ import path from "path";
 import { REPO_ROOT, isServing } from "../ui/frontend";
 import { buildMachinesFleetFixture } from "../ui-fixtures/machinesFleet";
 import { buildRailSessionsFixture, buildSessionProseIdleFixture } from "../ui-fixtures/sessionDetailStress";
+import { answerTranscript } from "../ui-fixtures/transcriptServer";
 
 const arg = (name: string, fallback: string) =>
   process.argv.find((a) => a.startsWith(`--${name}=`))?.split("=")[1] ?? fallback;
@@ -87,13 +88,15 @@ async function answer(route: Route): Promise<void> {
   if (p === "/api/users/me/client-presence") return route.fulfill({ status: 204, body: "" });
   if (p === "/api/timeline/sessions") return json(buildRailSessionsFixture(fixture.session), 400);
   if (p === `${BASE_PATH}/workspace`) return json(fixture.workspace, WORKSPACE_MS);
-  if (p === `${BASE_PATH}/projection`) return json(fixture.projection, WORKSPACE_MS);
+  if (p === `${BASE_PATH}/transcript`) {
+    return json(answerTranscript({ session_id: SESSION_ID, items: fixture.projection.items }, route.request().postDataJSON()), WORKSPACE_MS);
+  }
   if (p === BASE_PATH) return json(fixture.session);
   if (p === `${BASE_PATH}/thread`) return json(fixture.thread);
   if (p === `${BASE_PATH}/turns`) return json(fixture.turns);
   if (p === `${BASE_PATH}/subagents`) return json({ session_id: SESSION_ID, children: [] });
   if (p.endsWith("/workspace/stream") || p.endsWith("/stream")) return route.fulfill({ status: 204, body: "" });
-  if (/^\/api\/timeline\/sessions\/[^/]+\/workspace$/.test(p)) {
+  if (/^\/api\/timeline\/sessions\/[^/]+\/(workspace|transcript)$/.test(p)) {
     await sleep(WORKSPACE_MS);
     return route.fulfill({ status: 404, contentType: "application/json", body: "{}" });
   }

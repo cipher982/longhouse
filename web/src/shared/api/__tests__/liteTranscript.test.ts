@@ -1,19 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { hydrateLiteProjection, hydrateLiteWorkspace } from "../liteTranscript";
-import type { AgentSessionProjectionResponse, AgentSessionWorkspaceResponse } from "../agents";
+import { hydrateTranscriptAnswer } from "../liteTranscript";
+import type { AgentSessionProjectionItem } from "../agents";
+import type { TranscriptAnswer } from "@/shared/transcript/window";
 
-const lite = {
-  root_session_id: "s-1",
-  focus_session_id: "s-1",
-  head_session_id: "s-1",
-  path_session_ids: ["s-1"],
-  total: 3,
-  generation_id: "g-1",
-  next_cursor: "older",
-  has_more: true,
-  detail: "lite",
-  tool_presentations: { p1: { version: 2, tool_name: "bash", label: "Bash", wrapper_recedes: false } },
-  items: [
+const sent = [
     { kind: "event", timestamp: "2026-10-06T12:00:00Z", event: { id: "e1", cursor: "c1", role: "user", content_text: "run the tests" } },
     {
       kind: "event",
@@ -44,17 +34,24 @@ const lite = {
         in_active_context: false,
       },
     },
-  ],
-} as unknown as AgentSessionProjectionResponse;
+];
 
-describe("hydrateLiteProjection", () => {
-  it("rebuilds the full event shape a full page would carry", () => {
-    const full = hydrateLiteProjection(lite);
-    const [user, call, result] = full.items;
+/** What the page gets for an answer that sent `items`. */
+const hydrated = (items: unknown[] = sent) => {
+  const answer = hydrateTranscriptAnswer({
+    session_id: "s-1", start: "c1", has_older: true, total: 3, abandoned_events: 0, transcript_revision: 4,
+    tool_presentations: { p1: { version: 2, tool_name: "bash", label: "Bash", wrapper_recedes: false } },
+    rows: items.map((item, at) => ({ hash: String(at).padStart(8, "0"), item })),
+  } as unknown as TranscriptAnswer);
+  return { answer, items: answer.rows.map((row) => (row as { item: AgentSessionProjectionItem }).item) };
+};
 
-    expect(full).not.toHaveProperty("detail");
-    expect(full).not.toHaveProperty("tool_presentations");
-    expect(full.next_cursor).toBe("older");
+describe("hydrateTranscriptAnswer", () => {
+  it("rebuilds the full event shape", () => {
+    const { answer, items: [user, call, result] } = hydrated();
+
+    expect(answer).not.toHaveProperty("tool_presentations");
+    expect(answer).toMatchObject({ start: "c1", has_older: true, transcript_revision: 4 });
     expect(user.session_id).toBe("s-1");
     expect(user.action).toBeNull();
     expect(user.event).toMatchObject({
@@ -82,43 +79,21 @@ describe("hydrateLiteProjection", () => {
 
   it("keeps item facts, which the timeline uses to hide a text-less reasoning row", () => {
     const withheld = { kind: "reasoning", visibility: "withheld" } as const;
-    const page = {
-      ...lite,
-      items: [
-        ...lite.items,
-        {
-          kind: "event",
-          timestamp: "2026-10-06T12:00:03Z",
-          event: { id: "e4", cursor: "c4", role: "system", interaction_kind: "provider_reasoning", item: withheld },
-        },
-      ],
-    } as unknown as AgentSessionProjectionResponse;
-
-    const events = hydrateLiteProjection(page).items.map((item) => item.event);
+    const events = hydrated([
+      ...sent,
+      {
+        kind: "event",
+        timestamp: "2026-10-06T12:00:03Z",
+        event: { id: "e4", cursor: "c4", role: "system", interaction_kind: "provider_reasoning", item: withheld },
+      },
+    ]).items.map((item) => item.event);
 
     expect(events[3]?.item).toEqual(withheld);
     expect(events[0]?.item).toBeNull();
   });
 
-  it("leaves a full page untouched", () => {
-    const full = { ...lite, detail: undefined } as unknown as AgentSessionProjectionResponse;
-    expect(hydrateLiteProjection(full)).toBe(full);
-  });
-});
-
-describe("hydrateLiteWorkspace", () => {
-  it("restores the thread's copy of the session", () => {
-    const session = { id: "s-1" } as AgentSessionWorkspaceResponse["session"];
-    const workspace = {
-      session,
-      thread: { root_session_id: "s-1", head_session_id: "s-1" },
-      projection: lite,
-      workspace_revision: { fingerprint: "f" },
-    } as unknown as AgentSessionWorkspaceResponse;
-
-    const full = hydrateLiteWorkspace(workspace);
-
-    expect(full.thread.sessions).toEqual([session]);
-    expect(full.projection.items[2].event?.lite_body?.cursor).toBe("c3");
+  it("passes on the rows it is told to keep", () => {
+    const answer = { session_id: "s-1", rows: [{ keep: [2, 5] }] } as unknown as TranscriptAnswer;
+    expect(hydrateTranscriptAnswer(answer).rows).toEqual([{ keep: [2, 5] }]);
   });
 });

@@ -4,7 +4,7 @@
  * continuous, and does coming back to a session open where the reader left?
  *
  * Drives the real SessionDetailPage in headless Chromium (or WebKit) against
- * a scripted server (Playwright routes; projection pages read by storage-v2
+ * a scripted server (Playwright routes; transcript windows opened farther back by
  * cursor, each answered after a fixed delay like a hosted read; images load
  * after the same delay, and every second one fails at once).
  *
@@ -60,6 +60,7 @@ import path from "node:path";
 import type { Browser, BrowserContext, Page } from "playwright";
 import { ensureFrontend, selectScenarios } from "../ui/frontend";
 import { buildRailSessionsFixture, buildSessionProseIdleFixture, makeEvent, projectionEvent } from "../ui-fixtures/sessionDetailStress";
+import { answerTranscript } from "../ui-fixtures/transcriptServer";
 
 const arg = (name: string) => process.argv.find((a) => a.startsWith(`--${name}=`))?.split("=")[1];
 const only = arg("only")?.split(",").filter(Boolean);
@@ -206,7 +207,7 @@ const INIT_SCRIPT = `
 type Item = ReturnType<typeof projectionEvent>;
 const OTHER_SESSION_ID = "00000000-0000-4000-8000-0000000000b2";
 
-/** One scripted session: every row it holds, served as a tail plus older pages by cursor. */
+/** One scripted session: every row it holds, opened at its tail and farther back as the reader asks. */
 class ScriptedSession {
   items: Item[] = [];
   revision = 1;
@@ -214,21 +215,6 @@ class ScriptedSession {
     readonly id: string,
     readonly fixture: ReturnType<typeof buildSessionProseIdleFixture>,
   ) {}
-  page(limit: number, cursor: string | null) {
-    const end = cursor ? this.items.findIndex((item) => item.event?.cursor === cursor) : this.items.length;
-    const start = Math.max(0, end - limit);
-    const items = this.items.slice(start, end);
-    return {
-      ...this.fixture.projection,
-      items,
-      total: this.items.length,
-      page_offset: start,
-      generation_id: "g1",
-      next_cursor: start > 0 ? items[0]?.event?.cursor ?? null : null,
-      has_more: start > 0,
-      transcript_revision: this.revision,
-    };
-  }
 }
 
 let nextId = 1;
@@ -317,25 +303,18 @@ class Harness {
         if (sub === "") return json(session);
         if (sub === "/thread") return json({ ...s.fixture.thread, root_session_id: s.id, head_session_id: s.id, sessions: [session] });
         if (sub === "/workspace") {
-          return json({ ...s.fixture.workspace, session, thread: { ...s.fixture.thread, root_session_id: s.id, head_session_id: s.id, sessions: [session] }, projection: s.page(200, null), transcript_revision: s.revision });
+          return json({ ...s.fixture.workspace, session, thread: { ...s.fixture.thread, root_session_id: s.id, head_session_id: s.id, sessions: [session] }, transcript_revision: s.revision });
         }
-        if (sub === "/projection") {
-          const cursor = url.searchParams.get("cursor");
-          const anchor = url.searchParams.get("anchor");
-          const limit = Number(url.searchParams.get("limit") ?? 200);
-          if (anchor === "tail" && cursor) {
+        if (sub === "/transcript") {
+          const ask = route.request().postDataJSON();
+          const answer = answerTranscript({ session_id: s.id, items: s.items, transcript_revision: s.revision }, ask);
+          if (ask.extend) {
             this.olderStarts += 1;
             const t0 = Date.now();
             await sleep(DELAY_MS);
             this.olderReads.push(Date.now() - t0);
           }
-          if (anchor !== "tail" && cursor) {
-            // A delta read newer than the cursor.
-            const from = s.items.findIndex((item) => item.event?.cursor === cursor);
-            const items = from >= 0 ? s.items.slice(from + 1) : s.items;
-            return json({ ...s.page(200, null), items, has_more: false });
-          }
-          return json(s.page(limit, anchor === "tail" ? cursor : null));
+          return json(answer);
         }
         if (sub === "/turns") return json({ total: 0, turns: [] });
         if (sub === "/subagents") return json({ subagents: [] });
@@ -708,7 +687,7 @@ const scenarios: Scenario[] = [
   },
 ];
 
-/** A captured real session served the same way: a tail plus older pages by cursor. */
+/** A captured real session served the same way. */
 function realSession(file: string): ScriptedSession {
   const cap = JSON.parse(readFileSync(file, "utf8")) as {
     workspace: { session: { id: string }; thread: unknown; projection: Record<string, unknown> } & Record<string, unknown>;

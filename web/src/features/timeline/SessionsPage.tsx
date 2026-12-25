@@ -20,6 +20,7 @@ import {
   useAgentSessions,
   useAgentFilters,
 } from "@/shared/api/useAgentSessions";
+import { transcriptQuery } from "@/shared/transcript/sync";
 import { isTransientCatalogError } from "@/shared/api/catalogRetry";
 import { useDocumentVisible } from "@/shared/hooks/useDocumentVisible";
 import { useResumeRevalidation } from "@/shared/hooks/useResumeRevalidation";
@@ -75,7 +76,6 @@ const DEFAULT_WINDOW_DAYS = 14;
 const MAX_SESSION_LIMIT = 100;
 
 const DEFAULT_SORT_ORDER = "relevant";
-const SESSION_WORKSPACE_PREFETCH_LIMIT = 200;
 const SESSION_CARD_SCROLL_SUPPRESSION_MS = 250;
 
 // ---------------------------------------------------------------------------
@@ -306,13 +306,10 @@ export default function SessionsPage() {
     }
 
     prefetchedSessionIdsRef.current.add(sessionId);
-    void queryClient
-      .prefetchQuery(
-        agentSessionWorkspaceQueryOptions(sessionId, {
-          limit: SESSION_WORKSPACE_PREFETCH_LIMIT,
-          branch_mode: "head",
-        }),
-      )
+    void Promise.all([
+      queryClient.fetchQuery(agentSessionWorkspaceQueryOptions(sessionId)),
+      queryClient.fetchQuery(transcriptQuery(queryClient, sessionId)),
+    ])
       .catch(() => {
         prefetchedSessionIdsRef.current.delete(sessionId);
       });

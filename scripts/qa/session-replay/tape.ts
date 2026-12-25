@@ -9,7 +9,6 @@
  *
  * `faults.ts` turns one tape into the same turn on a bad day.
  */
-import { hydrateLiteProjection } from "../../../web/src/shared/api/liteTranscript";
 import type { AgentEvent, AgentSessionProjectionItem } from "../../../web/src/shared/api/agents";
 
 export type Item = AgentSessionProjectionItem;
@@ -21,11 +20,8 @@ export type Step =
   | { kind: "activity"; state: "thinking" | "executing" | "quiescent"; headline?: string; waiting?: "question" | "approval"; agents?: string[]; /** The agent stopped to wait on this background task. */ waitsOn?: { id: string; description: string }; planDone?: number; planTotal?: number; /** Present this state key as is. */ present?: string }
   /** A provisional frame (tool, thinking or reply text) ahead of its saved row. */
   | { kind: "preview"; preview: Preview }
-  /**
-   * Saved rows. `served: false` is a host that saved them and serves nothing. `wakeDelayMs`: the rows are served at
-   * once but their wake reaches the page that much later, after the wakes of later commits (tapes with `revisions`).
-   */
-  | { kind: "ingest"; items: Item[]; served?: boolean; wakeDelayMs?: number }
+  /** Saved rows. `served: false` is a host that saved them and serves nothing. */
+  | { kind: "ingest"; items: Item[]; served?: boolean }
   /** Full server-projected workspace + subagent checkpoint (from fidelity witness export). */
   | {
       kind: "workspace_snapshot";
@@ -46,10 +42,9 @@ export type Step =
   | { kind: "rewrite"; hide: Array<AgentEvent["id"]> }
   /**
    * The host rebuilds the session into a new render generation (a parser revision, a host render): every row keeps its
-   * id and gets a new cursor. A cursor from the old generation still reads where its row kept its place; `moved` is a
-   * rebuild where no row kept its place (Cursor's store render renumbers positions), so every old cursor is refused.
+   * id and gets a new cursor, and a cursor from the old generation still names its place.
    */
-  | { kind: "rebuild"; moved?: boolean };
+  | { kind: "rebuild" };
 
 export interface Preview {
   kind: "tool" | "subagent" | "thinking" | "reply";
@@ -86,15 +81,10 @@ export interface Tape {
   sends?: string;
   /** The send enters the running turn: the host keeps its input row at the tail until the transcript has it. */
   steers?: boolean;
-  /** The host serves the transcript in pages of this many rows; unset serves it whole. */
+  /** The host opens the transcript with this many rows; unset opens it whole. */
   pageSize?: number;
-  /**
-   * The host speaks transcript revisions as a Runtime Host does: every page and wake carries one, and an ingest wake
-   * carries the rows its commit added (rows on the wake) instead of a pushed delta.
-   */
   /** Rows commit out of order; the host still serves them in the order they happened. */
   outOfOrder?: boolean;
-  revisions?: boolean;
 }
 
 /** Tape time zero. The player shifts every stamp at or after it to the moment it plays. */
@@ -193,8 +183,8 @@ export function tapeFromCapture(name: string, capture: Capture, limit: number): 
       const preview = data.transcript_preview;
       steps.push({ at, step: { kind: "activity", state: preview.kind === "thinking" ? "thinking" : "executing", headline: preview.tool_intent ?? undefined } });
       steps.push({ at: at + 5, step: { kind: "preview", preview: { ...preview, kind: preview.kind ?? (preview.tool_name ? "tool" : "reply") } } });
-    } else if (event === "projection_delta") {
-      steps.push({ at, step: { kind: "ingest", items: hydrateLiteProjection(data.delta).items } });
+    } else if (event === "transcript") {
+      steps.push({ at, step: { kind: "ingest", items: data.items } });
     }
   }
   if (steps.length > 0) {

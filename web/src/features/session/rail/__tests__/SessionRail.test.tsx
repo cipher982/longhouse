@@ -19,12 +19,13 @@ import {
   railHotkeyLabel,
   railStatusFlag,
 } from "../SessionRail";
-import { filterSwitcherRows, previewFromWorkspace, trimPreviewMarkdown } from "../SessionSwitcher";
-import type { AgentSessionWorkspaceResponse } from "@/shared/api/agents";
+import { filterSwitcherRows, previewFromTranscript, trimPreviewMarkdown } from "../SessionSwitcher";
+import type { TranscriptAnswer, TranscriptWindow } from "@/shared/transcript/window";
 import { followAllowed } from "../sessionFollower";
 
 const fetchAgentSessionsMock = vi.hoisted(() => vi.fn());
 const fetchWorkspaceMock = vi.hoisted(() => vi.fn());
+const fetchTranscriptMock = vi.hoisted(() => vi.fn());
 const navigateMock = vi.hoisted(() => vi.fn());
 
 vi.mock("react-router", async (importOriginal) => {
@@ -38,8 +39,24 @@ vi.mock("@/shared/api/agents", async (importOriginal) => {
     ...actual,
     fetchAgentSessions: fetchAgentSessionsMock,
     fetchAgentSessionWorkspace: fetchWorkspaceMock,
+    fetchSessionTranscript: fetchTranscriptMock,
   };
 });
+
+/** Transcript rows: who spoke, what, and with which tool. */
+function rows(...said: [role: string, text: string, tool?: string][]) {
+  return said.map(([role, content_text, tool_name = null], at) => ({
+    hash: String(at).padStart(8, "0"),
+    item: { kind: "event", event: { role, content_text, tool_name } },
+  })) as unknown as TranscriptWindow["rows"] & TranscriptAnswer["rows"];
+}
+
+function answer(...said: Parameters<typeof rows>): TranscriptAnswer {
+  return {
+    session_id: "s", rows: rows(...said), start: null, has_older: false, total: said.length,
+    abandoned_events: 0, transcript_revision: 1,
+  };
+}
 
 function session(id: string, title: string): AgentSession {
   return {
@@ -175,6 +192,7 @@ describe("SessionRailFrame", () => {
     Object.defineProperty(window.navigator, "platform", { value: "MacIntel", configurable: true });
     fetchAgentSessionsMock.mockResolvedValue(list(["a", "b", "c"]));
     fetchWorkspaceMock.mockResolvedValue({});
+    fetchTranscriptMock.mockResolvedValue(answer());
   });
 
   afterEach(() => {
@@ -275,7 +293,7 @@ describe("SessionRailFrame", () => {
     const warmed = fetchWorkspaceMock.mock.calls.map(([id]) => id);
     expect(warmed).not.toContain("s0");
     expect(warmed).toEqual(Array.from({ length: 11 }, (_, i) => `s${i + 1}`));
-    expect(fetchWorkspaceMock.mock.calls[0][1]).toMatchObject({ limit: 200, branch_mode: "head" });
+    expect(fetchTranscriptMock.mock.calls.map(([id]) => id)).toEqual(warmed);
   });
 
   it("ignores key repeat, and Alt-digit typed into a field off a Mac", async () => {
@@ -303,6 +321,7 @@ describe("SessionRailFrame", () => {
         await vi.advanceTimersByTimeAsync(5_000);
       });
       expect(fetchWorkspaceMock).not.toHaveBeenCalled();
+      expect(fetchTranscriptMock).not.toHaveBeenCalled();
     } finally {
       delete (document as { hidden?: boolean }).hidden;
     }
@@ -321,6 +340,7 @@ describe("SessionRailFrame", () => {
         await vi.advanceTimersByTimeAsync(5_000);
       });
       expect(fetchWorkspaceMock).not.toHaveBeenCalled();
+      expect(fetchTranscriptMock).not.toHaveBeenCalled();
     } finally {
       delete (window.navigator as { connection?: unknown }).connection;
     }
@@ -333,14 +353,8 @@ describe("session switcher", () => {
   beforeEach(() => {
     Object.defineProperty(window.navigator, "platform", { value: "MacIntel", configurable: true });
     fetchAgentSessionsMock.mockResolvedValue(list(["a", "b", "c"]));
-    fetchWorkspaceMock.mockResolvedValue({
-      projection: {
-        items: [
-          { kind: "event", event: { role: "user", content_text: "Ship it?", tool_name: null } },
-          { kind: "event", event: { role: "assistant", content_text: "Shipped in abc123.", tool_name: null } },
-        ],
-      },
-    });
+    fetchWorkspaceMock.mockResolvedValue({});
+    fetchTranscriptMock.mockResolvedValue(answer(["user", "Ship it?"], ["assistant", "Shipped in abc123."]));
   });
 
   afterEach(() => {
@@ -368,27 +382,12 @@ describe("session switcher", () => {
   });
 
   it("previews the newest ask and reply, skipping tool rows", () => {
-    const workspace = {
-      projection: {
-        items: [
-          { kind: "event", event: { role: "user", content_text: "first ask", tool_name: null } },
-          { kind: "event", event: { role: "assistant", content_text: "reply", tool_name: null } },
-          { kind: "event", event: { role: "assistant", content_text: "tool chatter", tool_name: "Bash" } },
-        ],
-      },
-    } as unknown as AgentSessionWorkspaceResponse;
-    expect(previewFromWorkspace(workspace)).toEqual({ ask: "first ask", reply: "reply", askIsNewer: false });
-    expect(previewFromWorkspace(undefined)).toEqual({ ask: null, reply: null, askIsNewer: false });
-
-    const waiting = {
-      projection: {
-        items: [
-          { kind: "event", event: { role: "assistant", content_text: "old reply", tool_name: null } },
-          { kind: "event", event: { role: "user", content_text: "new ask", tool_name: null } },
-        ],
-      },
-    } as unknown as AgentSessionWorkspaceResponse;
-    expect(previewFromWorkspace(waiting)).toEqual({ ask: "new ask", reply: "old reply", askIsNewer: true });
+    const preview = (...said: Parameters<typeof rows>) => previewFromTranscript({ rows: rows(...said) } as TranscriptWindow);
+    expect(preview(["user", "first ask"], ["assistant", "reply"], ["assistant", "tool chatter", "Bash"])).toEqual({
+      ask: "first ask", reply: "reply", askIsNewer: false,
+    });
+    expect(previewFromTranscript(undefined)).toEqual({ ask: null, reply: null, askIsNewer: false });
+    expect(preview(["assistant", "old reply"], ["user", "new ask"])).toEqual({ ask: "new ask", reply: "old reply", askIsNewer: true });
   });
 
   it("opens on Command-K, filters, previews and opens the match on Enter", async () => {
@@ -484,7 +483,7 @@ describe("session switcher preview fetching", () => {
   beforeEach(() => {
     Object.defineProperty(window.navigator, "platform", { value: "MacIntel", configurable: true });
     fetchAgentSessionsMock.mockResolvedValue(list(["a", "b", "c", "d"]));
-    fetchWorkspaceMock.mockResolvedValue({ projection: { items: [] } });
+    fetchTranscriptMock.mockResolvedValue(answer());
   });
 
   afterEach(() => {
@@ -511,7 +510,7 @@ describe("session switcher preview fetching", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(300);
     });
-    const previewed = fetchWorkspaceMock.mock.calls.map(([id]) => id);
+    const previewed = fetchTranscriptMock.mock.calls.map(([id]) => id);
     // The first row previews on open (normally the open, already cached
     // session); rows the arrows only passed over are never fetched.
     expect(previewed).toContain("d");
@@ -526,7 +525,7 @@ describe("session switcher focus", () => {
   beforeEach(() => {
     Object.defineProperty(window.navigator, "platform", { value: "MacIntel", configurable: true });
     fetchAgentSessionsMock.mockResolvedValue(list(["a", "b"]));
-    fetchWorkspaceMock.mockResolvedValue({ projection: { items: [] } });
+    fetchTranscriptMock.mockResolvedValue(answer());
   });
 
   afterEach(() => {

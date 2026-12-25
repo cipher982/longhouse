@@ -17,7 +17,7 @@ import {
   type SessionInputIntent,
   type SessionLockInfo,
 } from "@/shared/api/index";
-import { refreshAgentSessionProjectionTail } from "@/shared/api/useAgentSessions";
+import { syncTranscript } from "@/shared/transcript/sync";
 import { HOST_LINK_COPY } from "@/shared/hostLink/copy";
 import { hostLinkStore } from "@/shared/hostLink/store";
 import type { TimelineItem } from "@/shared/session/model";
@@ -150,7 +150,7 @@ export function useManagedLocalOutbox({
 
   const refreshCurrentSessionWorkspace = useCallback(async () => {
     await Promise.all([
-      refreshAgentSessionProjectionTail(queryClient, session.id),
+      syncTranscript(queryClient, session.id).catch(() => undefined),
       queryClient.invalidateQueries({ queryKey: ["session-input", session.id] }),
       queryClient.invalidateQueries({ queryKey: ["agent-sessions"] }),
     ]);
@@ -160,8 +160,7 @@ export function useManagedLocalOutbox({
   // ingested rows), so a connected page needs no read of its own; the POST
   // answer already put the receipt in the cache. Without a live stream, read.
   // The fanout drops a wake when a subscriber's queue is full, so a connected
-  // page still reads the transcript's newest rows once, a few seconds on
-  // (a delta read: usually one small request, off the path that paints).
+  // page still asks for its transcript once, a few seconds on.
   const streamConnectedRef = useRef(streamConnected);
   streamConnectedRef.current = streamConnected;
   const safetyReadRef = useRef<number | null>(null);
@@ -179,7 +178,7 @@ export function useManagedLocalOutbox({
     if (safetyReadRef.current !== null) window.clearTimeout(safetyReadRef.current);
     safetyReadRef.current = window.setTimeout(() => {
       safetyReadRef.current = null;
-      void refreshAgentSessionProjectionTail(queryClient, session.id);
+      void syncTranscript(queryClient, session.id);
     }, SEND_SAFETY_READ_MS);
   }, [queryClient, refreshCurrentSessionWorkspace, session.id]);
 

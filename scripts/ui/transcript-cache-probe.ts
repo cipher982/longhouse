@@ -23,7 +23,7 @@ const HOLD_MS = Number(arg("hold", "3000"));
 const OUTPUT = arg("output", "/tmp/agents/transcript-cache-probe");
 const BASE_URL = process.env.FRONTEND_URL ?? "http://localhost:47231";
 const ROW = ".timeline-pane__rows [id]";
-const TRANSCRIPT_PATH = /\/sessions\/[^/]+\/(workspace|projection)$/;
+const TRANSCRIPT_PATH = /\/sessions\/[^/]+\/(workspace|transcript)$/;
 
 async function holdTranscript(context: BrowserContext): Promise<void> {
   // Routes registered later run first; fall back to the scene mocks after the hold.

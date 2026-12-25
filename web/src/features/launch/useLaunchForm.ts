@@ -16,6 +16,7 @@ import { beginJourney, failureReason } from "../../shared/api/clientJourney";
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { agentSessionWorkspaceQueryOptions } from "@/shared/api/useAgentSessions";
+import { syncTranscript } from "@/shared/transcript/sync";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
@@ -362,10 +363,14 @@ export function useLaunchForm({
         // empty session, so revalidate once both finish, even if the page
         // has already mounted. Never hold navigation up for this read.
         const workspace = agentSessionWorkspaceQueryOptions(sessionId);
-        const warm = queryClient.prefetchQuery(workspace);
-        void Promise.allSettled([warm, delivery]).then(() =>
-          queryClient.invalidateQueries({ queryKey: workspace.queryKey }),
-        );
+        const warm = Promise.allSettled([
+          queryClient.prefetchQuery(workspace),
+          syncTranscript(queryClient, sessionId),
+        ]);
+        void Promise.allSettled([warm, delivery]).then(() => {
+          void queryClient.invalidateQueries({ queryKey: workspace.queryKey });
+          void syncTranscript(queryClient, sessionId);
+        });
         await delivery;
       } catch {
         const receipt = saved ? await fetchSessionInput(sessionId, launch.inputId).catch(() => null) : null;

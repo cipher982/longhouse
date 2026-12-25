@@ -2,11 +2,13 @@
 /** Read-only local design capture. Never commit its output: it contains private session history.
  * bun scripts/qa/capture-live-status.ts SESSION_ID [--output PATH] [--seconds 20] [--limit 100]
  * The output also plays in the replay harness: make session-replay TAPE=<file>.
- * Uses the same linked Runtime Host/device identity as make dev; performs GETs only.
+ * Uses the same linked Runtime Host/device identity as make dev; only reads.
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
+import { hydrateTranscriptAnswer } from "../../web/src/shared/api/liteTranscript";
+import { applyAnswer, askFor, type TranscriptAnswer, type TranscriptWindow } from "../../web/src/shared/transcript/window";
 
 const args = process.argv.slice(2);
 const sessionId = args[0];
@@ -36,14 +38,29 @@ const token = (
 if (!host || !token)
   throw new Error("Link this machine with longhouse auth before capturing.");
 const headers = { Authorization: `Bearer ${token}` };
-const path = `/api/timeline/sessions/${encodeURIComponent(sessionId)}/workspace`;
-const response = await fetch(`${host}${path}?limit=${Number(option("--limit", "100"))}&branch_mode=head`, {
-  headers,
-  signal: AbortSignal.timeout(30_000),
-});
-if (!response.ok)
-  throw new Error(`Workspace capture failed: HTTP ${response.status}`);
-const workspace = await response.json();
+const base = `/api/timeline/sessions/${encodeURIComponent(sessionId)}`;
+const path = `${base}/workspace`;
+async function read<T>(url: string, init: RequestInit = {}): Promise<T> {
+  const response = await fetch(`${host}${url}`, {
+    ...init,
+    headers: { ...headers, "Content-Type": "application/json" },
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!response.ok) throw new Error(`Capture failed: HTTP ${response.status} from ${url}`);
+  return response.json() as Promise<T>;
+}
+let held: TranscriptWindow | undefined;
+/** Asks what changed, as the page does, and returns the rows that did. */
+async function changedRows(limit?: number) {
+  const ask = held ? askFor(held, {}, "head") : { limit, branch_mode: "head" };
+  const answer = hydrateTranscriptAnswer(
+    await read<TranscriptAnswer>(`${base}/transcript`, { method: "POST", body: JSON.stringify(ask) }),
+  );
+  held = applyAnswer(held, answer);
+  return answer.rows.flatMap((row) => ("item" in row ? [row.item] : []));
+}
+const header = await read<Record<string, unknown>>(`${path}?detail=lite&include_projection=false`);
+const workspace = { ...header, projection: { items: await changedRows(Number(option("--limit", "100"))) } };
 const capturedAt = new Date().toISOString();
 const stream: Array<{ atMs: number; event: string; data: unknown }> = [];
 let streamError: string | null = null;
@@ -54,7 +71,7 @@ if (seconds > 0) {
   const decoder = new TextDecoder();
   let buffer = "";
   try {
-    const live = await fetch(`${host}${path}/stream?preview_kinds=thinking&projection_delta=true`, {
+    const live = await fetch(`${host}${path}/stream?preview_kinds=thinking`, {
       headers,
       signal: abort.signal,
     });
@@ -72,12 +89,15 @@ if (seconds > 0) {
           .filter((line) => line.startsWith("data:"))
           .map((line) => line.slice(5).trimStart())
           .join("\n");
-        if (event && data)
-          stream.push({
-            atMs: Math.round(performance.now() - start),
-            event,
-            data: JSON.parse(data),
-          });
+        if (!event || !data) continue;
+        const parsed = JSON.parse(data);
+        const record = (name: string, body: unknown) =>
+          stream.push({ atMs: Math.round(performance.now() - start), event: name, data: body });
+        record(event, parsed);
+        if (event === "workspace_changed" && parsed.change_kind !== "transcript_preview") {
+          const items = await changedRows();
+          if (items.length > 0) record("transcript", { items });
+        }
       }
     }
   } catch (error) {
