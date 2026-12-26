@@ -1568,7 +1568,7 @@ export async function installSceneMocks(
       }
       if (pathname === "/api/timeline/machines") {
         const template = buildMachinesFleetFixture().directory.machines[0];
-        const machines = ["macbook", "devbox", "studio"].map((name) => ({
+        const machines = ["macbook", "devbox", "studio", "homelab"].map((name) => ({
           ...template, device_id: `device-${name}`, machine_name: name,
         }));
         return route.fulfill({ json: { machines } });

@@ -24,11 +24,11 @@ export function PricingSection({ standalone = false }: { standalone?: boolean })
       name: "Hosted",
       callout: "$20/month",
       description:
-        "Choose your address at yourname.longhouse.ai. Pay $20 at checkout and we’ll set up your workspace. Your subscription renews monthly.",
+        "Choose your address at yourname.longhouse.ai and we’ll set up your workspace after checkout. It costs $20 a month and renews monthly.",
       offer: (
         <>
-          Free for beta testers while seats last. Enter code <strong>{BETA_CODE}</strong> at checkout. You
-          won’t need a card.
+          Beta testers pay nothing while seats last. Enter code <strong>{BETA_CODE}</strong> at checkout and
+          you won’t be charged or asked for a card.
         </>
       ),
       features: [
@@ -39,7 +39,7 @@ export function PricingSection({ standalone = false }: { standalone?: boolean })
       ],
       note: (
         <>
-          Cancel anytime in <a href={BILLING_URL}>Plan and billing</a>. Your access ends after the paid month.
+          Cancel anytime in <a href={BILLING_URL}>Plan and billing</a>. If you pay monthly, your access ends after the paid month.
           You have 30 days to resubscribe before we erase your data.
         </>
       ),

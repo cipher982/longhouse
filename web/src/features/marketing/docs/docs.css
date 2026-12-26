@@ -466,6 +466,12 @@
     .docs-content {
       padding: var(--space-6) var(--space-4) var(--space-12);
     }
+
+    /* The page itself never scrolls sideways, so a wide table scrolls inside itself. */
+    .docs-content table {
+      display: block;
+      overflow-x: auto;
+    }
   }
 
   @media (width <= 480px) {

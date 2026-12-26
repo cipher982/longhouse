@@ -26,6 +26,23 @@ const daysAgo = (d: number, hour = 15) => {
   return t.toISOString();
 };
 
+/**
+ * Give a working session's claim an expiry just after the fixture clock. The app
+ * reads a working claim with no `valid_until` as expired ("Activity uncertain").
+ */
+function freshWork<T>(state: T, nowIso: string): T {
+  const facts = state as unknown as {
+    activity?: { valid_until?: string | null } | null;
+    presentation?: { signal?: { state: string; valid_until: string | null } | null } | null;
+  };
+  const signal = facts?.presentation?.signal;
+  if (signal?.state !== "working") return state;
+  const until = new Date(Date.parse(nowIso) + 5 * 60_000).toISOString();
+  signal.valid_until = until;
+  if (facts.activity) facts.activity.valid_until = until;
+  return state;
+}
+
 type CardInput = Parameters<typeof makeTimelineCard>[0];
 
 interface LandingCard {
@@ -209,6 +226,7 @@ export function buildLandingTimelineFixture(query = "", beforeFollowUp = false):
           summary: "Fixed the loop. All three inventory tests pass.", activity: "idle", counts: [1, 4, 3],
         })
       : card(item);
+    freshWork(session.head.session_state, NOW);
     if (needle && item.prompt.toLowerCase().includes(needle)) {
       session.head.match_snippet = item.prompt;
       session.head.match_event_id = 1;
@@ -322,10 +340,11 @@ export function buildLandingSessionFixture(): ReturnType<typeof buildSessionDeta
     },
     capabilities: {
       ...(fixture.session.capabilities as Record<string, unknown>),
+      target_machine_name: "macbook",
       display_label: "Live on macbook",
       display_detail: "Managed local Claude Code control path",
     },
-    session_state: withServedSignal({
+    session_state: freshWork(withServedSignal({
       ...(fixture.session.session_state as Record<string, unknown>),
       delegation: { state: "none", count: 0, kinds: {}, items: [], recent_items: [] },
       turn: {
@@ -347,7 +366,7 @@ export function buildLandingSessionFixture(): ReturnType<typeof buildSessionDeta
         access: { key: "live_control", label: "Live control", tone: "live", observed_at: at(0.4) },
         transcript: null,
       },
-    }),
+    }), SESSION_DETAIL_STRESS_NOW),
   } as typeof fixture.session;
 
   const items = events.map((event) => projectionEvent(event, id));

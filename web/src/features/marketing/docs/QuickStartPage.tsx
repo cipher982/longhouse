@@ -1,7 +1,7 @@
 import { Link } from "react-router";
 import { usePageMeta } from "@/shared/hooks/usePageMeta";
 import { CodeBlock } from "./CodeBlock";
-import { BILLING_URL, MAC_DOWNLOAD_URL, SIGNUP_URL } from "../landing/links";
+import { BETA_CODE, BILLING_URL, MAC_DOWNLOAD_URL, SIGNUP_URL } from "../landing/links";
 
 export default function QuickStartPage() {
   usePageMeta({
@@ -20,14 +20,15 @@ export default function QuickStartPage() {
       <h2>0. Get a Longhouse address</h2>
       <p>
         <a href={SIGNUP_URL}>Sign up for Hosted</a>, verify your email and choose your
-        address at <code>yourname.longhouse.ai</code>. Pay $20 at checkout to start your
-        workspace, then skip to step 1. Your subscription renews monthly. You can cancel
-        in <a href={BILLING_URL}>Plan and billing</a>.
+        address at <code>yourname.longhouse.ai</code>. It costs $20 a month, paid at
+        checkout. Beta testers can enter code <code>{BETA_CODE}</code> there while seats last
+        and pay nothing, with no card. Then skip to step 1. You can cancel in{" "}
+        <a href={BILLING_URL}>Plan and billing</a>.
       </p>
       <h3 id="self-host">Self-host for free</h3>
       <p>
-        This installs the server, the web app and the device commands, and opens
-        the Mac app. Try the server with sample sessions first. If you already have a hosted workspace, skip
+        This installs the server, the web app and the device commands, and on
+        a Mac it opens the Mac app. Try the server with sample sessions first. If you already have a hosted workspace, skip
         to step 1.
       </p>
       <CodeBlock title="terminal">
@@ -110,7 +111,7 @@ longhouse machine repair --repair-service`}
         token, run <code>longhouse uninstall</code>.
       </p>
       <p>
-        To connect a server you reach over SSH, open{" "}
+        To connect a Linux computer, or a server you reach over SSH, open{" "}
         <strong>Settings → Devices</strong> and create a server command. It syncs
         sessions that start from then on; see{" "}
         <Link to="/docs/cli">longhouse machine scope</Link> to change that.

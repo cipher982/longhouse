@@ -11,9 +11,10 @@ export function TrustSection() {
         </details>
         <details>
           <summary>What does Longhouse import?</summary>
-          <p>Transcripts can include source code, commands and secrets. The installer defaults to all history.
-            Choose “Nothing old” at the terminal prompt to sync only new sessions, or pick a start date.
-            Hosted imports have a storage limit. Changing the date later won’t delete earlier uploads.</p>
+          <p>Transcripts can include source code, commands and secrets. On a Mac, you choose which projects sync
+            and nothing is selected for you. A project you leave out never uploads, unless you start a session in it through
+            Longhouse, which syncs that session only. Past sessions upload only if you include them. Hosted imports have a
+            storage limit. Changing your choice later won’t delete earlier uploads.</p>
         </details>
         <details>
           <summary>Can I control an existing terminal?</summary>

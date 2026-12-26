@@ -24,9 +24,9 @@ describe("PricingSection", () => {
       "href",
       "https://longhouse.ai/dashboard?manage=1",
     );
-    expect(card("Hosted").getByText(/Pay \$20 at checkout/)).toBeInTheDocument();
-    expect(card("Hosted").getByText(/Free for beta testers while seats last/)).toHaveTextContent(
-      "Enter code LONGHOUSEBETA at checkout. You won’t need a card.",
+    expect(card("Hosted").getByText(/costs \$20 a month and renews monthly/)).toBeInTheDocument();
+    expect(card("Hosted").getByText(/Beta testers pay nothing while seats last/)).toHaveTextContent(
+      "Enter code LONGHOUSEBETA at checkout and you won’t be charged or asked for a card.",
     );
     expect(card("Hosted").queryByText(/alpha|switch to paid/i)).not.toBeInTheDocument();
     expect(card("Hosted").getByText(/access ends after the paid month/)).toBeInTheDocument();
