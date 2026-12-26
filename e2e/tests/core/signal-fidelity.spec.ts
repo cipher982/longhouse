@@ -758,8 +758,8 @@ test.describe("0-to-1 engine-to-pixel signal fidelity", () => {
       await expect(page.locator('[data-message-phase="commentary"]').first()).toBeVisible();
 
       const subagentWidget = page.getByTestId("tool-subagents");
+      // One agent needs no fold: its line is there as soon as the call is open.
       await expect(subagentWidget).toBeVisible();
-      await subagentWidget.locator("summary").click();
       await expect(subagentWidget).toContainText("Audit backend signals");
 
       const taskNotif = page.getByTestId("session-task-notification");

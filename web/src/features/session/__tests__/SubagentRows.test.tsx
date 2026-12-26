@@ -216,6 +216,21 @@ describe("agent rows", () => {
     fireEvent.click(screen.getByRole("button", { name: "16 more" }));
     expect(screen.getAllByTestId("subagent-row")).toHaveLength(22);
   });
+
+  it("keeps the height of the agents that finished, so the transcript above does not drop", () => {
+    const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return 28 * this.querySelectorAll('[data-testid="subagent-row"]').length;
+    });
+    const list = (workers: Worker[]) => <TestRouter><AgentRows label="Agents" workers={workers} holdsHeight /></TestRouter>;
+    const view = render(list([row("a"), row("b")]));
+    const held = () => screen.queryByTestId("subagent-rows-held")?.style.minHeight;
+    expect(held()).toBe("56px");
+    view.rerender(list([row("a")]));
+    expect(held()).toBe("56px");
+    view.rerender(list([]));
+    expect(held()).toBe("56px");
+    height.mockRestore();
+  });
 });
 
 describe("launched agents", () => {

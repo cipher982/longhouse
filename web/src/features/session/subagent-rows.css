@@ -102,7 +102,8 @@ a.tl-agent__line:hover .tl-agent__title {
   background: linear-gradient(90deg, var(--status), transparent);
   opacity: 0.45;
 }
-.timeline-pane__rows:has(> .tl-live:last-child .tl-agents)::before { bottom: 18px; }
+.timeline-pane__rows:has(> .tl-live:last-child .tl-agents)::before { bottom: calc(18px + var(--live-held-blank, 0px)); }
+.timeline-pane__rows:has(> .tl-live:last-child):not(:has(.tl-live .tl-agents))::before { bottom: calc(24px + var(--live-held-blank, 0px)); }
 
 /* "3 actions  Started 3 agents  Name, Name, Name" */
 .tl-work:has(> .tl-launched) {

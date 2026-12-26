@@ -203,7 +203,7 @@ export function LiveLine({ step: latest, liveness, provider, agents }: {
           ))}
         </div>
       ) : null}
-      <AgentRows workers={agents} label="Subagents at work" stoppedAtMs={isHostGone && Number.isFinite(signalMs) ? signalMs : null} />
+      <AgentRows workers={agents} label="Subagents at work" stoppedAtMs={isHostGone && Number.isFinite(signalMs) ? signalMs : null} holdsHeight />
     </div>
   );
 }
