@@ -1372,6 +1372,8 @@ for line in sys.stdin:
     method = msg.get("method")
     if method == "initialize":
         emit({"id": msg["id"], "result": {"userAgent": "fake/1"}})
+    elif method == "config/read":
+        emit({"id": msg["id"], "result": {"config": {}, "origins": {}}})
     elif method in ("thread/start", "thread/resume", "thread/fork"):
         emit({"id": msg["id"], "result": {"thread": {"id": "provider-thread", "path": "/tmp/fake-codex-rollout.jsonl"}}})
     elif method == "turn/start":
