@@ -74,7 +74,6 @@ before pushing a provider change. Cell syntax: header of `scripts/ops/prove.py`.
   native lanes still require a clean, pushed revision.
 - Test on simulators, never on David's phone. Landed work reaches it with `make ios-ship`
   (`zerg-ship`).
-  Signing and TestFlight stay on hosted Macs.
 
 ## Recovery and terminal fidelity
 
