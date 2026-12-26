@@ -1,11 +1,11 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { TestRouter } from "@/shared/test/test-utils";
 import type { SessionSubagent, SubagentReference } from "@/shared/api/agents";
-import { InlineAgents, OpenSubagents, useSubagentPanel } from "../SubagentPanel";
+import { AgentRows, LaunchedAgents } from "../SubagentRows";
 import { buildSubagentTaskMap } from "../timeline/timelineHelpers";
 import { subagentLiveTone, summarizeSubagents } from "@/shared/session/model/subagents";
-import { followWorkers, isActiveWorker, subagentRoster, withWorkerStatuses } from "../subagentRoster";
+import { followWorkers, isActiveWorker, subagentRoster, withWorkerStatuses, workBesideAgents, type Worker } from "../subagentRoster";
 
 function worker(id: string, fields: Partial<SessionSubagent> = {}): SessionSubagent {
   return {
@@ -133,7 +133,7 @@ describe("subagent roster", () => {
     expect(rows.map(w => w.status)).toEqual(["blocked", "cancelled"]);
   });
 
-  it("keeps terminal child evidence, nested depth and Hatch attribution", () => {
+  it("keeps terminal child evidence and nested depth", () => {
     const rows = subagentRoster([
       worker("a", { finished: true, metadata: { origin_kind: "hatch_automation" } }),
       worker("b", { parent_session_id: "a", live_status: "failed", finished: true }),
@@ -141,75 +141,72 @@ describe("subagent roster", () => {
       state: "pending", count: 1, blocks_parent: true, valid_until: "2099-01-01T00:00:00Z",
       items: [{ id: "a", session_id: "a", kind: "agent", status: "running" }],
     }, Date.now());
-    expect(rows[0]).toMatchObject({ status: "done", hatch: true, depth: 0 });
+    expect(rows[0]).toMatchObject({ status: "done", depth: 0 });
     expect(rows[1]).toMatchObject({ status: "failed", depth: 1 });
   });
 });
 
-function Fixture({ children }: { children: SessionSubagent[] }) {
-  const { show, panel, toggle } = useSubagentPanel("parent", subagentRoster(children, [], null, Date.now()), false);
-  return (
-    <TestRouter>
-      <OpenSubagents.Provider value={show}>
-        {toggle}<InlineAgents ids={["a"]} />{panel}
-      </OpenSubagents.Provider>
-    </TestRouter>
-  );
-}
+describe("workBesideAgents", () => {
+  const until = new Date(2_000).toISOString();
+  const agent = { id: "agent-a", kind: "subagent", status: "running" };
+  const command = { id: "sh", kind: "shell", status: "running", description: "Run tests" };
+  const registry = (items: Array<Record<string, unknown>>, count = items.length) =>
+    ({ state: "pending", count, blocks_parent: true, valid_until: until, summary: "served", items }) as unknown as Parameters<typeof workBesideAgents>[0];
 
-const running = [worker("a", { live_status: "running" }), worker("b", { live_status: "waiting" })];
-const finished = running.map(w => ({ ...w, finished: true, live_status: null }));
-
-describe("subagent panel", () => {
-  afterEach(() => vi.unstubAllGlobals());
-  it("counts only active work and keeps history accessible after the last worker finishes", () => {
-    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
-    const history = Array.from({ length: 46 }, (_, i) => worker(String(i), { finished: i < 33 ? true : null }));
-    const { rerender } = render(<Fixture>{[...history, running[0]]}</Fixture>);
-    const toggle = screen.getByRole("button", { name: "Subagents, 1 active" });
-    expect(toggle).toHaveTextContent("1 active agent");
-    fireEvent.click(toggle);
-    expect(document.querySelector(".subagent-summary")).toHaveTextContent(/^1 running$/);
-    expect(document.querySelector("details")).toHaveAttribute("data-worker", "a");
-    expect(screen.getByRole("heading", { name: "History" })).toBeVisible();
-    fireEvent.click(screen.getByText("Worker a"));
-    rerender(<Fixture>{[...history, finished[0]]}</Fixture>);
-    expect(document.querySelector("details[open] a")).toHaveAttribute("href", "/timeline/a");
-    expect(screen.queryByRole("button", { name: /Subagents/ })).toBeNull();
-    expect(document.querySelectorAll("details")).toHaveLength(47);
-    fireEvent.click(screen.getByText("Back to chat"));
-    fireEvent.click(screen.getByText("1 agent"));
-    expect(document.querySelector("details[open] a")).toHaveAttribute("href", "/timeline/a");
+  it("is nothing when only agents run, and the rest when something else does", () => {
+    expect(workBesideAgents(registry([agent]), 1_999)).toBeUndefined();
+    expect(workBesideAgents(registry([agent, command]), 1_999)).toMatchObject({ count: 1, items: [command], summary: null });
+    expect(workBesideAgents(registry([agent, { ...command, parent_agent_id: "a" }]), 1_999)).toBeUndefined();
   });
 
-  it("identifies the parent when a nested worker is still active after its parent finishes", () => {
-    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
-    render(<Fixture>{[finished[0], { ...running[1], parent_session_id: "a" }]}</Fixture>);
-    fireEvent.click(screen.getByRole("button", { name: "Subagents, 1 active" }));
-    expect(document.querySelector("details")).toHaveTextContent("From Worker a");
-    expect(screen.getByText("Worker a")).toBeVisible();
+  it("leaves alone what the transcript cannot list: no agents, an expired report, more than it names", () => {
+    const commands = registry([command]);
+    expect(workBesideAgents(commands, 1_999)).toBe(commands);
+    const expired = registry([agent]);
+    expect(workBesideAgents(expired, 2_000)).toBe(expired);
+    expect(workBesideAgents(registry([agent], 3), 1_999)).toMatchObject({ count: 2, items: [] });
+  });
+});
+
+const row = (key: string, over: Partial<Worker> = {}): Worker => ({ key, sessionId: key, title: `Worker ${key}`, depth: 0, status: "running", ...over });
+
+describe("agent rows", () => {
+  it("says what each agent is, what it does and how long it has run, and opens its transcript", () => {
+    const startedAt = new Date(Date.now() - 125_000).toISOString();
+    render(<TestRouter><AgentRows label="Agents" workers={[
+      row("a", { step: "Reading parser.rs", startedAt }),
+      row("b", { status: "waiting", step: "Waiting for the bench" }),
+      row("c", { status: "queued", sessionId: null }),
+    ]} /></TestRouter>);
+    const [a, b, c] = screen.getAllByTestId("subagent-row");
+    expect(a).toHaveTextContent(/^Worker aReading parser\.rs2:0\d$/);
+    expect(a.querySelector("a")).toHaveAttribute("href", "/timeline/a");
+    expect(b).toHaveTextContent(/^Worker bWaiting for the bench$/);
+    expect(c).toHaveTextContent(/^Worker cqueued$/);
+    expect(c.querySelector("a")).toBeNull();
   });
 
-  it("opens automatically for concurrent workers on desktop and respects dismissal through updates", () => {
-    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
-    const { rerender } = render(<Fixture>{running}</Fixture>);
-    expect(screen.getByRole("complementary")).toHaveTextContent("1 running · 1 waiting");
-    rerender(<Fixture>{finished}</Fixture>);
-    expect(screen.getByRole("complementary")).toHaveTextContent("2 done");
-    fireEvent.click(screen.getByText("Hide ×"));
-    rerender(<Fixture>{running}</Fixture>);
-    expect(screen.queryByRole("complementary")).toBeNull();
-    fireEvent.click(screen.getByText("1 agent"));
-    expect(document.querySelector("details[open] a")).toHaveAttribute("href", "/timeline/a");
+  it("holds a wide fan-out to a few rows until asked", () => {
+    render(<TestRouter><AgentRows label="Agents" workers={Array.from({ length: 22 }, (_, i) => row(String(i)))} /></TestRouter>);
+    expect(screen.getAllByTestId("subagent-row")).toHaveLength(6);
+    fireEvent.click(screen.getByRole("button", { name: "16 more" }));
+    expect(screen.getAllByTestId("subagent-row")).toHaveLength(22);
+  });
+});
+
+describe("launched agents", () => {
+  it("names the agents a call started, not the ones those started, and says which failed", () => {
+    const onShowAll = vi.fn();
+    render(<TestRouter><LaunchedAgents summary="Started 5 agents" onShowAll={onShowAll} agents={[
+      worker("a"), worker("nested", { parent_session_id: "a" }), worker("b", { live_status: "failed" }), worker("c"), worker("d"), worker("e"),
+    ]} /></TestRouter>);
+    expect(screen.getByTestId("launched-subagents")).toHaveTextContent(/^Worker aWorker b failedWorker c2 more$/);
+    fireEvent.click(screen.getByRole("button", { name: "2 more" }));
+    expect(onShowAll).toHaveBeenCalled();
   });
 
-  it("keeps the phone conversation visible until the reader opens the dialog", () => {
-    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
-    render(<Fixture>{running}</Fixture>);
-    expect(screen.queryByRole("dialog")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /Subagents/ }));
-    expect(screen.getByRole("dialog")).toHaveTextContent("Worker a");
-    fireEvent.click(screen.getByText("Back to chat"));
-    expect(screen.queryByRole("dialog")).toBeNull();
+  it("does not repeat a name the row already says", () => {
+    render(<TestRouter><LaunchedAgents summary="Agent Worker a" onShowAll={() => {}} agents={[worker("a")]} /></TestRouter>);
+    expect(screen.getByRole("link", { name: "Open transcript" })).toHaveAttribute("href", "/timeline/a");
   });
 });

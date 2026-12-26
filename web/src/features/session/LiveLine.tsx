@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useWallClock } from "@/shared/hooks/useWallClock";
 import { useWindowActivity } from "@/shared/hooks/useWindowActivity";
 import {
@@ -7,6 +7,7 @@ import {
   getToolTargetText,
   LIVE_LINE_ID,
   LIVE_OUTPUT_LINES,
+  liveStepBesideAgents,
   liveOutput,
   type LiveStep,
   type ToolInteraction,
@@ -14,7 +15,8 @@ import {
 import { sessionIsWorking } from "@/shared/session/sessionStatus";
 import { agoWords, type TimelineLiveness } from "./RunningCallRow";
 import { formatElapsedClock } from "./sessionHeaderState";
-import { InlineAgents } from "./SubagentPanel";
+import { AgentRows } from "./SubagentRows";
+import type { Worker } from "./subagentRoster";
 
 /** A call that returns is often followed by the next within this: the line goes from one to the other without "Thinking" between. */
 const BETWEEN_CALLS_MS = 250;
@@ -51,7 +53,7 @@ function useSettledStep(step: LiveStep | null): LiveStep | null {
 
 const LABEL = { thinking: "Thinking", writing: "Writing" } as const;
 
-function StepText({ step }: { step: LiveStep }) {
+function StepText({ step, isAgentsOnly = false }: { step: LiveStep; isAgentsOnly?: boolean }) {
   if (step.kind === "thinking" || step.kind === "writing") return <span className="tl-live__text">{step.label ?? LABEL[step.kind]}</span>;
   const [first, ...others] = step.calls;
   const { command, name, text } = first ? callText(first) : { command: null, name: null, text: step.label };
@@ -70,7 +72,7 @@ function StepText({ step }: { step: LiveStep }) {
         </>
       )}
       {others.length > 0 ? <span className="tl-live__note">+{others.length} more running</span> : null}
-      {step.kind === "background" ? <span className="tl-live__note">in background</span> : null}
+      {step.kind === "background" && !isAgentsOnly ? <span className="tl-live__note">in background</span> : null}
     </>
   );
 }
@@ -93,10 +95,18 @@ function CallDetail({ call }: { call: ToolInteraction }) {
  * The line that always closes an open session's transcript: what the agent
  * thinks, writes or waits on right now. It keeps its height whatever it says,
  * at rest too, so no step ever moves the page. The longer a call runs the
- * warmer it gets. A click opens the whole command and its newest output.
+ * warmer it gets. A click opens the whole command and its newest output. The
+ * subagents at work are listed under it, the one place the page says so.
  */
-export function LiveLine({ step: latest, liveness, provider }: { step: LiveStep | null; liveness: TimelineLiveness; provider: string | null }) {
-  const step = useSettledStep(latest);
+export function LiveLine({ step: latest, liveness, provider, agents }: {
+  step: LiveStep | null;
+  liveness: TimelineLiveness;
+  provider: string | null;
+  /** Subagents at work, listed under the line. */
+  agents: readonly Worker[];
+}) {
+  const step = useSettledStep(useMemo(() => liveStepBesideAgents(latest, agents.length), [latest, agents.length]));
+  const isAgentsOnly = agents.length > 0 && step?.kind === "background" && step.calls.length === 0;
   const key = stepKey(step);
   const windowActivity = useWindowActivity();
   const nowMs = Math.max(Date.now(), useWallClock(step !== null, windowActivity === "ambient" ? 15_000 : 1_000));
@@ -109,7 +119,7 @@ export function LiveLine({ step: latest, liveness, provider }: { step: LiveStep 
   const isAhead = !(signalMs >= startedMs) && nowMs - startedMs < STREAM_AHEAD_MS;
   // A host seen offline or stale retracts the claim, as the status strip has it.
   const isHostGone = facts.host?.state === "offline" || facts.host?.state === "stale";
-  const isSure = !isHostGone && (sessionIsWorking(facts, nowMs) || isAhead);
+  const isSure = !isHostGone && (sessionIsWorking(facts, nowMs) || isAhead || isAgentsOnly);
   const until = isSure || !Number.isFinite(signalMs) ? nowMs : signalMs;
   const seconds = step?.sinceMs != null ? Math.max(0, (until - step.sinceMs) / 1_000) : null;
   const timeout = step?.kind === "tool" ? declaredTimeoutSeconds(step.calls[0], provider) : null;
@@ -132,7 +142,6 @@ export function LiveLine({ step: latest, liveness, provider }: { step: LiveStep 
     return () => window.clearTimeout(timer);
   }, [key, step]);
 
-  const ids = [...new Set((step?.calls ?? []).flatMap((call) => call.children?.map((child) => child.session_id) ?? []))];
   return (
     <div
       id={LIVE_LINE_ID}
@@ -166,7 +175,7 @@ export function LiveLine({ step: latest, liveness, provider }: { step: LiveStep 
         ) : null}
         {step ? (
           <span key={key} className="tl-live__row">
-            <StepText step={step} />
+            <StepText step={step} isAgentsOnly={isAgentsOnly} />
             {isSure ? null : (
               <span className="tl-live__note">
                 no signal from {liveness.host ?? "the machine"}
@@ -187,7 +196,6 @@ export function LiveLine({ step: latest, liveness, provider }: { step: LiveStep 
           </span>
         ) : null}
       </button>
-      <InlineAgents ids={ids} />
       {isOpen ? (
         <div className="tl-live__detail" data-testid="session-live-detail">
           {step!.calls.map((call) => (
@@ -195,6 +203,7 @@ export function LiveLine({ step: latest, liveness, provider }: { step: LiveStep 
           ))}
         </div>
       ) : null}
+      <AgentRows workers={agents} label="Subagents at work" />
     </div>
   );
 }

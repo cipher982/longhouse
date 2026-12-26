@@ -9,7 +9,7 @@ import {
   type ToolInteraction,
   type WorkStretch,
 } from "@/shared/session/model";
-import { InlineAgents } from "./SubagentPanel";
+import { LaunchedAgents } from "./SubagentRows";
 import { WorkWindow } from "./WorkWindow";
 
 const NO_CALLS: ReadonlySet<string> = new Set();
@@ -80,7 +80,6 @@ export function WorkRow({
   }, [forceShowEarlier]);
 
   const { calls, thoughts, visibleThoughts, running } = stretch;
-  const ids = [...new Set(calls.flatMap(call => call.children?.map(child => child.session_id) ?? []))];
   const runningCount = running.length + calls.filter((call) => background.has(call.key) && !running.includes(call)).length;
   const failed = stretch.failed.length + stretch.failedTasks;
   const isSingleCall = calls.length === 1 && visibleThoughts === 0 && stretch.taskNotices === 0;
@@ -127,7 +126,7 @@ export function WorkRow({
         {runningCount > 0 ? <span className="tl-work__running">{runningCount} running</span> : null}
         <span className="tl-noise__summary tl-work__summary">{expanded ? "" : summary}</span>
       </button>
-      <InlineAgents ids={ids} />
+      {expanded ? null : <LaunchedAgents agents={calls.flatMap((call) => call.children ?? [])} summary={summary} onShowAll={onToggle} />}
       {failurePreview && !expanded ? (
         <pre className="tl-work__failure" role="note" data-testid="work-failure">{failurePreview}</pre>
       ) : tail && !expanded ? (

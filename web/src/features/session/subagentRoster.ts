@@ -49,14 +49,10 @@ export type Worker = {
   sessionId?: string | null;
   title: string;
   depth: number;
-  parentTitle?: string;
   status: Status;
-  detail?: string | null;
-  lastActivity?: string | null;
-  model?: string | null;
-  calls?: number | null;
-  duration?: number | null;
-  hatch?: boolean;
+  /** What it is doing now, while it is active. */
+  step?: string | null;
+  startedAt?: string | null;
 };
 
 export function isActiveWorker(worker: Worker) {
@@ -98,7 +94,7 @@ function workerStatus(child: SessionSubagent, task?: Task): Status {
   return terminal(observed) ? observed : reported;
 }
 
-/** Share the panel's resolved states with inline transcript rows and counts. */
+/** Share the roster's resolved states with the tool rows and their counts. */
 export function withWorkerStatuses(children: SessionSubagent[], workers: Worker[]): SessionSubagent[] {
   const bySession = new Map(workers.map(worker => [worker.sessionId, worker.status] as const));
   return children.map(child => {
@@ -164,7 +160,6 @@ export function subagentRoster(
     }
     tasks.set(key, task);
   }
-  const ancestors: Worker[] = [];
   for (const { child, depth } of flattenSubagentTree(children)) {
     const session = lookup.get(child.session_id)!;
     const task = tasks.get(child.session_id);
@@ -172,29 +167,19 @@ export function subagentRoster(
     if (task) unresolved.delete(normalizeAgentKey(task.id)!);
     const progress = task?.native_progress;
     const status = workerStatus(session, task);
-    const liveDetail = activeStatus(status) && status !== "queued"
+    const step = activeStatus(status) && status !== "queued"
       ? progress?.step_label || progress?.last_intent || progress?.current_tool ||
         session.metadata?.live_step_label || session.metadata?.live_current_tool
       : null;
-    const parent = ancestors[depth - 1];
-    const worker: Worker = {
+    rows.push({
       key: child.session_id,
       sessionId: child.session_id,
       title: child.description || task?.description || child.title || child.first_user_message_preview || child.agent_type || child.session_id.slice(0, 8),
       status,
-      detail: liveDetail || child.last_visible_text_preview,
+      step,
       depth,
-      // A nested worker can outlive its parent. Name that parent when
-      // the panel puts the two in different sections.
-      parentTitle: parent && isActiveWorker(parent) !== activeStatus(status) ? parent.title : undefined,
-      lastActivity: progress?.observed_at || session.last_activity_at,
-      model: child.model || task?.model || child.provider,
-      calls: progress?.tool_count ?? child.tool_calls,
-      duration: progress?.duration_ms ?? child.duration_ms,
-      hatch: session.metadata?.origin_kind === "hatch_automation",
-    };
-    ancestors[depth] = worker;
-    rows.push(worker);
+      startedAt: task?.started_at || task?.first_observed_at || child.started_at,
+    });
   }
   // An assignment may arrive before the child's first committed transcript.
   for (const [key, task] of tasks) {
@@ -207,12 +192,9 @@ export function subagentRoster(
       sessionId: task.session_id,
       title: task.description || (ref && referenceTitle(ref)) || task.agent_type || task.id,
       status,
-      detail: activeStatus(status) && status !== "queued" ? task.native_progress?.last_intent || task.native_progress?.step_label || task.native_progress?.current_tool : null,
+      step: activeStatus(status) && status !== "queued" ? task.native_progress?.last_intent || task.native_progress?.step_label || task.native_progress?.current_tool : null,
       depth: Math.max(0, (task.spawn_depth ?? 1) - 1),
-      lastActivity: task.ended_at || task.native_progress?.observed_at || task.last_activity_at,
-      model: task.model,
-      calls: task.native_progress?.tool_count ?? task.tool_calls,
-      duration: task.native_progress?.duration_ms,
+      startedAt: task.started_at || task.first_observed_at,
     });
   }
   // Historical spawn evidence alone proves neither completion nor activity.
@@ -222,8 +204,31 @@ export function subagentRoster(
       title: referenceTitle(ref),
       status: "unknown",
       depth: 0,
-      lastActivity: ref.at,
     });
   }
   return rows;
+}
+
+/**
+ * The background work the transcript's live line does not list: commands,
+ * monitors and tasks. An agent there brings the work it owns with it. A report
+ * past its window comes back whole, because the live line then lists no one.
+ */
+export function workBesideAgents(delegation: Delegation, now: number): Delegation {
+  if (delegation?.state !== "pending" || !activityEvidenceIsLive(delegation, now)) return delegation;
+  const items = delegation.items ?? [];
+  const agents = new Set(items.filter(isWorkerTask).map(task => normalizeAgentKey(task.id)));
+  if (agents.size === 0) return delegation;
+  const rest = items.filter(task => !isWorkerTask(task) && !agents.has(normalizeAgentKey(task.parent_agent_id)));
+  const count = Math.max(rest.length, (delegation.count ?? 0) - (items.length - rest.length));
+  if (count === 0) return undefined;
+  return {
+    ...delegation,
+    count,
+    items: rest,
+    recent_items: delegation.recent_items?.filter(task => !isWorkerTask(task)),
+    // Both counted the agents.
+    kinds: {},
+    summary: null,
+  };
 }

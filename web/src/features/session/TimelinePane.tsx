@@ -35,6 +35,7 @@ import { buildTimelineRows } from "./timeline/buildTimelineRows";
 import { getRunningTurnStartMs } from "@/shared/instruments/toolActivity";
 import { sessionHasFailedRun } from "@/shared/session/sessionRuntime";
 import { requestComposerSend } from "./chat/composerDraft";
+import { isActiveWorker, type Worker } from "./subagentRoster";
 import {
   TimelineFilterBar,
   TimelineHeaderBar,
@@ -92,12 +93,15 @@ interface TimelinePaneProps {
   liveness?: TimelineLiveness | null;
   topBanner?: ReactNode;
   subagents?: readonly SubagentChild[];
+  /** Every worker this session is known to have, with its resolved state. */
+  workers?: readonly Worker[];
   /** Remembers where the reader left this transcript (the session id), so
    *  coming back opens there. Null for a transcript with no session to key. */
   readingKey?: string | null;
 }
 
 const EMPTY_OUTBOX: OutboxEntry[] = [];
+const NO_WORKERS: readonly Worker[] = [];
 const EMPTY_ORDER: TranscriptOrder = new Map();
 
 export const TimelinePane = memo(function TimelinePane({
@@ -132,6 +136,7 @@ export const TimelinePane = memo(function TimelinePane({
   liveness = null,
   topBanner = null,
   subagents = [],
+  workers = NO_WORKERS,
   readingKey = null,
 }: TimelinePaneProps) {
   const [eventFilter, setEventFilter] = useState<EventFilter>("all");
@@ -212,6 +217,7 @@ export const TimelinePane = memo(function TimelinePane({
   // thought shows the clock only when the minute changed.
   const narration = useMemo(() => computeNarration(filteredItems), [filteredItems]);
   const lastProgressIndex = useMemo(() => computeLastProgressIndex(filteredItems), [filteredItems]);
+  const activeAgents = useMemo(() => workers.filter(isActiveWorker), [workers]);
   const subagentByTaskKey = useMemo(() => buildSubagentTaskMap(subagents, items), [subagents, items]);
   const livenessValue = useMemo(
     () => ({ liveness, provider: provider ?? null, currentRunning: narration.currentRunning }),
@@ -340,6 +346,7 @@ export const TimelinePane = memo(function TimelinePane({
           isBelowLine,
           background,
           subagentByTaskKey,
+          activeAgents,
           onContinue: continueSessionId ? () => requestComposerSend(continueSessionId, "continue") : undefined,
           continueEventId,
           narration,

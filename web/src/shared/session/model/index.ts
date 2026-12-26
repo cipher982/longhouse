@@ -116,6 +116,7 @@ export {
   LIVE_OUTPUT_LINES,
   liveOutput,
   liveStep,
+  liveStepBesideAgents,
   type CallText,
   type LiveStep,
 } from "./liveStep";

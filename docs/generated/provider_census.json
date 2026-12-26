@@ -2249,7 +2249,7 @@
       ]
     },
     {
-      "path": "web/src/features/session/__tests__/SubagentPanel.test.tsx",
+      "path": "web/src/features/session/__tests__/SubagentRows.test.tsx",
       "providers": [
         "claude",
         "omp"

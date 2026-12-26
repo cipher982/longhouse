@@ -1,0 +1,99 @@
+import { useState, type CSSProperties, type ReactNode } from "react";
+import { Link, useLocation } from "react-router";
+import { flattenSubagentTree, subagentLabel, subagentLiveTone } from "@/shared/session/model/subagents";
+import type { SubagentChild } from "@/shared/session/model";
+import { useWallClock } from "@/shared/hooks/useWallClock";
+import { instantMs, serverTimeMs } from "@/shared/lib/dateUtils";
+import { formatElapsedClock } from "./sessionHeaderState";
+import { isActiveWorker, type Worker } from "./subagentRoster";
+import "./subagent-rows.css";
+
+/** A wide fan-out may not push the conversation off the screen. */
+const ROWS_SHOWN = 6;
+const NAMES_SHOWN = 3;
+
+/** Opens an agent's own transcript; its back arrow returns here. */
+function AgentLink({ sessionId, className, children }: { sessionId: string; className?: string; children: ReactNode }) {
+  const { pathname } = useLocation();
+  return (
+    <Link className={className} to={`/timeline/${sessionId}`} state={{ from: pathname }}>
+      {children}
+    </Link>
+  );
+}
+
+function AgentRow({ worker, nowMs }: { worker: Worker; nowMs: number }) {
+  const active = isActiveWorker(worker);
+  const startedMs = instantMs(worker.startedAt);
+  const seconds = active && Number.isFinite(startedMs) ? Math.max(0, (serverTimeMs(nowMs) - startedMs) / 1_000) : null;
+  // "Waiting for the bench" already says it waits.
+  const saysStatus = worker.status === "running" || worker.step?.toLowerCase().startsWith(worker.status);
+  const note = active
+    ? [saysStatus ? null : worker.status, worker.step].filter(Boolean).join(" · ")
+    : worker.status === "unknown" ? "no recent update" : worker.status;
+  const content = (
+    <>
+      <span className="tl-agent__dot" aria-hidden="true" />
+      <span className="tl-agent__title">{worker.title}</span>
+      <span className="tl-agent__step">{note}</span>
+      {seconds != null ? <span className="tl-agent__clock">{formatElapsedClock(seconds)}</span> : null}
+    </>
+  );
+  return (
+    <li className="tl-agent" data-status={worker.status} data-testid="subagent-row" style={{ "--depth": Math.min(4, worker.depth) } as CSSProperties}>
+      {worker.sessionId
+        ? <AgentLink className="tl-agent__line" sessionId={worker.sessionId}>{content}</AgentLink>
+        : <span className="tl-agent__line" title="Its transcript has not arrived">{content}</span>}
+    </li>
+  );
+}
+
+/** One line per agent: what it is, what it is doing, how long it has run. */
+export function AgentRows({ workers, label }: { workers: readonly Worker[]; label: string }) {
+  const [showsAll, setShowsAll] = useState(false);
+  const nowMs = Math.max(Date.now(), useWallClock(workers.some(isActiveWorker)));
+  if (workers.length === 0) return null;
+  // One more row costs what the button that hides it would.
+  const cut = showsAll || workers.length <= ROWS_SHOWN + 1 ? workers.length : ROWS_SHOWN;
+  return (
+    <ul className="tl-agents" aria-label={label} data-testid="subagent-rows">
+      {workers.slice(0, cut).map((worker) => <AgentRow key={worker.key} worker={worker} nowMs={nowMs} />)}
+      {cut < workers.length ? (
+        <li className="tl-agent">
+          <button type="button" className="tl-agent__line tl-agent__more" onClick={() => setShowsAll(true)}>
+            {workers.length - cut} more
+          </button>
+        </li>
+      ) : null}
+    </ul>
+  );
+}
+
+/** The agents a folded stretch of work started, by name. Whether they still run is the live line's to say. */
+export function LaunchedAgents({ agents, summary, onShowAll }: {
+  agents: readonly SubagentChild[];
+  /** What the row already says; a name in it is not said twice. */
+  summary: string;
+  onShowAll: () => void;
+}) {
+  const started = flattenSubagentTree([...new Map(agents.map((agent) => [agent.session_id, agent])).values()])
+    .filter(({ depth }) => depth === 0)
+    .map(({ child }) => child);
+  if (started.length === 0) return null;
+  const more = started.length - NAMES_SHOWN;
+  return (
+    <span className="tl-launched" data-testid="launched-subagents">
+      {started.slice(0, NAMES_SHOWN).map((agent) => {
+        const name = subagentLabel(agent);
+        const tone = subagentLiveTone(agent);
+        return (
+          <span key={agent.session_id} className="tl-launched__agent">
+            <AgentLink sessionId={agent.session_id}>{summary.includes(name) ? "Open transcript" : name}</AgentLink>
+            {tone === "failed" || tone === "cancelled" ? <span className={`tl-launched__${tone}`}> {tone}</span> : null}
+          </span>
+        );
+      })}
+      {more > 0 ? <button type="button" onClick={onShowAll}>{more} more</button> : null}
+    </span>
+  );
+}

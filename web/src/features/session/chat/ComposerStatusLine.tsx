@@ -16,6 +16,7 @@ import {
 } from "../sessionHeaderState";
 import type { SessionActivityFeed } from "../sessionActivityFeed";
 import { BackgroundWorkLine, longestRunningWork } from "../BackgroundTaskRoster";
+import { workBesideAgents } from "../subagentRoster";
 import { useHeldText } from "./useHeldText";
 import type { SessionChatTarget } from "./SessionChat";
 
@@ -140,7 +141,7 @@ export function useComposerStatusState({
     !sessionHasFailedRun(session) &&
     streamIsNewer;
   const composerElapsedSeconds =
-    composerState.tone === "live" && !isDelegatedWork && turnStartMs != null
+    composerState.tone === "live" && (!isDelegatedWork || session.session_state.delegation?.blocks_parent) && turnStartMs != null
       ? Math.max(0, Math.floor((activityNowMs - turnStartMs) / 1_000))
       : null;
   // Thinking, writing and which command runs are the transcript's last line
@@ -219,7 +220,13 @@ export function ComposerStatusLine({
   startingLabel = null,
 }: ComposerStatusLineProps) {
   const turnClock = composerElapsedSeconds != null ? formatTurnDuration(composerElapsedSeconds * 1_000) : null;
-  const heldStateLabel = useHeldText(composerStateLabel ?? (turnClock ? "" : "Working"));
+  // Subagents at work are the transcript's to list, under its last line. This
+  // strip keeps the turn's clock and whatever else runs in the background.
+  const delegation = session.session_state?.delegation;
+  const background = workBesideAgents(delegation, activityNowMs);
+  const hasAgents = background !== delegation;
+  const stateLabel = isDelegatedWork && hasAgents ? null : composerStateLabel;
+  const heldStateLabel = useHeldText(stateLabel ?? (turnClock ? "" : "Working"));
   // The status strip above the composer: live state only, outside the
   // composer's border, because nothing in it edits the next message. One line
   // per source, each only when it has something to say: NEEDS YOU, then TURN
@@ -231,9 +238,10 @@ export function ComposerStatusLine({
   // trigger's to say, with its age; saying it here too repeats it.
   const unknownIsBackgroundReport =
     composerState.tone === "unknown" && headlineIsLastObservedBackground(session.session_state);
-  const waitingOnWork = isDelegatedWork && session.session_state?.delegation?.blocks_parent;
+  const isWaiting = isDelegatedWork && delegation?.blocks_parent;
+  const waitingOnWork = isWaiting && !hasAgents;
   const showNowLine =
-    (composerState.tone === "live" && (!isDelegatedWork || waitingOnWork)) ||
+    (composerState.tone === "live" && (!isDelegatedWork || isWaiting)) ||
     (!showComposerUnavailableState && streamAhead) ||
     (composerState.tone === "unknown" && !unknownIsBackgroundReport);
   // Waiting on background work, the headline already counts it ("Waiting on 2
@@ -241,7 +249,7 @@ export function ComposerStatusLine({
   // the background trigger keeps only Show and what the headline lacks.
   const waitingLabel = waitingOnWork ? mainLoopStatusLabel(session.session_state) : undefined;
   const waitingLongest =
-    waitingOnWork && !isMobileComposer ? longestRunningWork(session.session_state?.delegation, activityNowMs) : null;
+    waitingOnWork && !isMobileComposer ? longestRunningWork(delegation, activityNowMs) : null;
   const backgroundInNowLine = Boolean(waitingOnWork) || !isMobileComposer;
   const showAttentionLine = !showComposerUnavailableState && composerState.tone === "attention";
   const isTurn = showNowLine && !waitingOnWork && composerState.tone !== "unknown";
@@ -331,8 +339,8 @@ export function ComposerStatusLine({
               inline
               countsInHeadline={Boolean(waitingOnWork)}
               provider={session.provider}
-              delegation={session.session_state?.delegation}
-              pendingBackgroundAgentCount={session.pending_background_agent_count}
+              delegation={background}
+              pendingBackgroundAgentCount={hasAgents ? 0 : session.pending_background_agent_count}
               nowMs={activityNowMs}
               onStopAll={backgroundStopAll}
               stopping={isInterrupting}
@@ -372,8 +380,8 @@ export function ComposerStatusLine({
       {!showNowLine || !backgroundInNowLine ? (
         <BackgroundWorkLine
           provider={session.provider}
-          delegation={session.session_state?.delegation}
-          pendingBackgroundAgentCount={session.pending_background_agent_count}
+          delegation={background}
+          pendingBackgroundAgentCount={hasAgents ? 0 : session.pending_background_agent_count}
           nowMs={activityNowMs}
           onStopAll={backgroundStopAll}
           stopping={isInterrupting}

@@ -3871,3 +3871,99 @@ export function buildSessionWaitingOnWorkFixture(): SessionDetailFixture {
   fixture.workspace = { ...fixture.workspace, session: fixture.session, projection: fixture.projection, thread: fixture.thread };
   return fixture;
 }
+
+/**
+ * A turn that handed its work to three subagents: one is back, two still run
+ * and the parent waits on them. The live ones close the transcript, one line
+ * each; the row that launched them names all three. Invented content.
+ */
+export function buildSessionSubagentsFixture(): SessionDetailFixture {
+  const fixture = buildSessionWaitingOnWorkFixture();
+  const sessionId = fixture.session.id;
+  fixture.session.summary_title = "Prepare the Friday release";
+  fixture.session.timeline_title = "Prepare the Friday release";
+  fixture.session.provider_title = "Prepare the Friday release";
+  fixture.session.project = "notes-app";
+  fixture.session.cwd = "/home/example/git/notes-app";
+  const at = (time: string) => `2026-04-15T${time}Z`;
+  const agents = [
+    { id: "a1", title: "Importer Test Writer", started: "15:57:10", calls: 41, step: "Running the importer tests" },
+    { id: "a2", title: "Search Index Auditor", started: "15:57:12", calls: 23, step: "Reading search_index.py" },
+    { id: "a3", title: "Changelog Drafter", started: "15:57:14", calls: 12, ended: "16:09:40" },
+  ];
+  const live = agents.filter((agent) => !agent.ended);
+  const state = fixture.session.session_state as JsonObject;
+  fixture.session.session_state = {
+    ...state,
+    delegation: {
+      ...(state.delegation as JsonObject),
+      count: live.length,
+      kinds: { subagent: live.length },
+      summary: `${live.length} subagents running`,
+      items: live.map((agent) => ({
+        id: agent.id,
+        kind: "subagent",
+        status: "running",
+        description: agent.title,
+        session_id: `child-${agent.id}`,
+        started_at: at(agent.started),
+        native_progress: { status: "running", step_label: agent.step, tool_count: agent.calls, observed_at: at("16:11:50") },
+      })),
+    },
+    presentation: {
+      ...(state.presentation as JsonObject),
+      primary: { key: "delegated_work", label: `Waiting on ${live.length} subagents`, tone: "running", observed_at: at("16:11:50") },
+    },
+  };
+  fixture.subagents = agents.map((agent) => ({
+    session_id: `child-${agent.id}`,
+    provider_session_id: agent.id,
+    parent_session_id: sessionId,
+    parent_tool_call_id: `launch-${agent.id}`,
+    provider: "antigravity",
+    run_id: null,
+    description: agent.title,
+    model: "gemini-4-neon",
+    finished: Boolean(agent.ended),
+    live_status: agent.ended ? null : "running",
+    started_at: at(agent.started),
+    ended_at: agent.ended ? at(agent.ended) : null,
+    last_activity_at: at(agent.ended ?? "16:11:50"),
+    duration_ms: agent.ended ? 746_000 : null,
+    user_messages: 1,
+    assistant_messages: 4,
+    tool_calls: agent.calls,
+    title: agent.title,
+    first_user_message_preview: null,
+    last_visible_text_preview: null,
+  }));
+  const events: AgentEvent[] = [
+    makeEvent(9801, "user", at("15:56:00"), {
+      content_text: "The release is on Friday. What can we get done in parallel?",
+    }),
+    ...agents.flatMap((agent, index) => [
+      makeEvent(9802 + index * 2, "assistant", at(agent.started), {
+        tool_name: "invoke_subagent",
+        tool_input_json: { role: agent.title, prompt: `You are the ${agent.title}.` },
+        tool_call_id: `launch-${agent.id}`,
+        tool_intent: agent.title,
+      }),
+      makeEvent(9803 + index * 2, "tool", at(agent.started), {
+        tool_name: "invoke_subagent",
+        tool_output_text: "Launched successfully.",
+        tool_call_id: `launch-${agent.id}`,
+      }),
+    ]),
+    makeEvent(9820, "assistant", at("15:58:30"), {
+      content_text: [
+        "I started three agents:",
+        "1. **Importer tests:** cover the two file formats that have none.\n2. **Search index:** read `search_index.py` for queries that skip the cache.\n3. **Changelog:** draft the entries since the last release.",
+        "I will put the results together when they are back.",
+      ].join("\n\n"),
+    }),
+  ];
+  const items = events.map((event) => projectionEvent(event, sessionId));
+  fixture.projection = { ...fixture.projection, items, total: items.length };
+  fixture.workspace = { ...fixture.workspace, session: fixture.session, projection: fixture.projection };
+  return fixture;
+}

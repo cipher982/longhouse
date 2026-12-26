@@ -48,8 +48,6 @@ export function StopInterruptButton({
 }
 
 export function ComposerActions({
-  isMobileComposer,
-  parkedBackgroundWork,
   stopInterruptButton,
   canSteerNow,
   canFollowUpNow,
@@ -65,8 +63,7 @@ export function ComposerActions({
   turnNoticeText,
   onSecondaryFollowUp,
 }: {
-  isMobileComposer: boolean;
-  parkedBackgroundWork: boolean;
+  /** Null when the status strip carries it. */
   stopInterruptButton: ReactNode;
   canSteerNow: boolean;
   canFollowUpNow: boolean;
@@ -84,7 +81,7 @@ export function ComposerActions({
 }) {
   return (
     <>
-      {parkedBackgroundWork || isMobileComposer ? null : stopInterruptButton}
+      {stopInterruptButton}
       {canSteerNow && canFollowUpNow ? (
         <Button
           type="button"

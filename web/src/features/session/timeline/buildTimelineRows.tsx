@@ -19,6 +19,7 @@ import { OutboxRow, type OutboxEntry } from "../OutboxRow";
 import { ProviderNoticeRow } from "../ProviderNoticeRow";
 import { ReasoningRow } from "../ReasoningRow";
 import { LiveLine } from "../LiveLine";
+import type { Worker } from "../subagentRoster";
 import type { TimelineLiveness } from "../RunningCallRow";
 import { WorkRow } from "../WorkRow";
 import {
@@ -67,6 +68,8 @@ interface BuildTimelineRowsOptions {
   /** Calls whose command still runs in the background, by key. */
   background: ReadonlySet<string>;
   subagentByTaskKey: ReadonlyMap<string, string>;
+  /** Subagents at work, for the live line. */
+  activeAgents: readonly Worker[];
   /** Sends "continue" through the composer; absent when the session cannot take a message. */
   onContinue?: () => void;
   /** The cut-off notice that is still the session's last word, if any. */
@@ -115,6 +118,7 @@ export function buildTimelineRows({
   isBelowLine,
   background,
   subagentByTaskKey,
+  activeAgents,
   onContinue,
   continueEventId = null,
   narration,
@@ -504,7 +508,7 @@ export function buildTimelineRows({
   // on it, and one made while the agent works waits under it to be read.
   const lastSends = splits.get(filteredItems.length) ?? [];
   const line =
-    live === undefined || !liveness ? null : <LiveLine key={LIVE_LINE_ID} step={live} liveness={liveness} provider={provider} />;
+    live === undefined || !liveness ? null : <LiveLine key={LIVE_LINE_ID} step={live} liveness={liveness} provider={provider} agents={activeAgents} />;
   for (const send of lastSends) if (!isBelowLine(send)) rows.push(renderOutboxEntry(send));
   if (line) rows.push(line);
   for (const send of lastSends) if (isBelowLine(send)) rows.push(renderOutboxEntry(send));

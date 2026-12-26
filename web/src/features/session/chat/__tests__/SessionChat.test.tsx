@@ -1066,6 +1066,43 @@ describe("SessionChat", () => {
     await waitFor(() => expect(closeCalls).toBe(1));
   });
 
+  it("keeps Stop in the composer when parked work is only subagents", async () => {
+    const user = userEvent.setup();
+    const interrupts: string[] = [];
+    requestMock.mockImplementation((path: string) => {
+      if (String(path).endsWith("/lock")) return Promise.resolve({ locked: false, fork_available: false });
+      if (String(path).endsWith("/turns/current/interrupt")) {
+        interrupts.push(String(path));
+        return Promise.resolve({ interrupt_dispatched: true, session_id: "sess-1" });
+      }
+      return Promise.reject(new Error(`Unexpected request: ${path}`));
+    });
+    const now = new Date().toISOString();
+    renderSessionChat({
+      chatMode: "managed_local",
+      session: makeSession({
+        provider: "claude",
+        session_state: {
+          ...makeSessionStateFacts({
+            activity: "quiescent", access: "live_control", mode: "console",
+            startTurnAvailable: true, sendAvailable: true, interruptAvailable: true,
+          }),
+          run: { id: "parked-run", lifecycle: "ended", started_at: now, ended_at: now },
+          delegation: {
+            state: "pending", count: 1, kinds: { subagent: 1 }, blocks_parent: false,
+            items: [{ id: "a1", kind: "subagent", status: "running", description: "Audit fixtures" }],
+            observed_at: now, valid_until: new Date(Date.now() + 60_000).toISOString(),
+          },
+        },
+        capabilities: { control_label: "console", can_interrupt_active_turn: false } as SessionChatTarget["capabilities"],
+      }),
+    });
+    // The transcript lists the agent, so there is no background line to hold it.
+    expect(screen.queryByTestId("session-background-work-toggle")).toBeNull();
+    await user.click(await screen.findByRole("button", { name: "Stop background work" }));
+    await waitFor(() => expect(interrupts).toHaveLength(1));
+  });
+
   it("does not mention Stop when a locked session is not interruptible", () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -5944,16 +5981,15 @@ describe("SessionChat composer status", () => {
     );
 
     const toggle = screen.getByTestId("session-background-work-toggle");
-    expect(toggle).toHaveTextContent("1 agent (1 waiting), 1 monitor");
+    expect(toggle).toHaveTextContent("1 monitor running");
+    // The transcript lists the agents under its last line.
+    expect(toggle).not.toHaveTextContent("agent");
     expect(composerHead()).not.toHaveTextContent("monitor");
 
     fireEvent.click(toggle);
     const list = screen.getByTestId("session-background-work-list");
-    expect(list).toHaveTextContent("Polling bench");
-    expect(within(list).getByRole("link", { name: "Waiting on terminal-truth" })).toHaveAttribute(
-      "href",
-      "/timeline/sess-sub-1",
-    );
+    expect(list).toHaveTextContent("Watch canary ring");
+    expect(list).not.toHaveTextContent("terminal-truth");
   });
 
   it("lists background commands one line each and keeps the placeholder plain", () => {

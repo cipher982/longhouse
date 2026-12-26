@@ -669,7 +669,7 @@ describe("SessionDetailPage", () => {
     navigateSpy.mockRestore();
   });
 
-  it("opens past subagents from session actions without a header count", async () => {
+  it("lists past subagents in session details, and nowhere in the header", async () => {
     const user = userEvent.setup();
     mockWorkspaceState({
       session: makeSession(), model: buildTimelineModel([]),
@@ -678,7 +678,7 @@ describe("SessionDetailPage", () => {
     renderSessionDetailPage();
     expect(screen.queryByRole("button", { name: /Subagents/ })).toBeNull();
     await user.click(screen.getByTestId("session-overflow-menu"));
-    await user.click(screen.getByTestId("session-subagents-menu-item"));
+    await user.click(screen.getByTestId("session-info-button"));
     expect(screen.getByText("Audit fixtures")).toBeVisible();
   });
 

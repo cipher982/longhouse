@@ -1,0 +1,148 @@
+/* Subagents in the transcript (SubagentRows.tsx): the live ones hang off the
+   rail under the live line, and a launch names what it started. */
+.tl-agents {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.tl-agent__line {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  box-sizing: border-box;
+  width: 100%;
+  height: 28px;
+  padding: 0 22px 0 calc(var(--agent-text-left, 0px) + var(--depth, 0) * 14px);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--color-text-primary);
+  font: 14px/28px var(--font-family-base);
+  text-align: left;
+  text-decoration: none;
+  white-space: nowrap;
+}
+a.tl-agent__line:hover,
+button.tl-agent__line:hover {
+  background: rgba(246, 235, 214, 0.035);
+}
+a.tl-agent__line:hover .tl-agent__title {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.tl-agent__line:focus-visible {
+  outline: 2px solid var(--color-focus-ring, rgba(240, 138, 36, 0.6));
+  outline-offset: -2px;
+}
+.tl-agent { --status: var(--color-text-muted); }
+.tl-agent[data-status="running"],
+.tl-agent[data-status="starting"] { --status: var(--color-brand-accent); }
+.tl-agent[data-status="queued"],
+.tl-agent[data-status="waiting"] { --status: var(--color-intent-warning); }
+.tl-agent[data-status="blocked"],
+.tl-agent[data-status="failed"] { --status: var(--color-intent-error); }
+.tl-agent[data-status="done"] { --status: var(--color-intent-success); }
+.tl-agent__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  align-self: center;
+  border-radius: 50%;
+  background: var(--status);
+}
+.tl-agent__title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tl-agent__step {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+.tl-agent[data-status="failed"] .tl-agent__step,
+.tl-agent[data-status="blocked"] .tl-agent__step { color: var(--status); }
+.tl-agent__clock {
+  flex: none;
+  font: 13px/28px var(--font-family-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary);
+}
+.tl-agent__more {
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+/* Under the live line each agent is a stop on the rail, which runs on to the last. */
+.tl-live .tl-agents { --agent-text-left: var(--live-text-left); padding-bottom: 4px; }
+.tl-live .tl-agent__dot {
+  position: absolute;
+  left: calc(var(--live-node-left) - 3px);
+  top: 11px;
+}
+.tl-live .tl-agent__line:has(.tl-agent__dot)::before {
+  content: "";
+  position: absolute;
+  left: calc(var(--live-node-left) + 7px);
+  top: 14px;
+  width: calc(var(--live-text-left) - var(--live-node-left) - 16px);
+  height: 1px;
+  background: linear-gradient(90deg, var(--status), transparent);
+  opacity: 0.45;
+}
+.timeline-pane__rows:has(> .tl-live:last-child .tl-agents)::before { bottom: 18px; }
+
+/* "3 actions  Started 3 agents  Name, Name, Name" */
+.tl-work:has(> .tl-launched) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.tl-work:has(> .tl-launched) > .tl-work__head { flex: 0 1 auto; width: auto; max-width: 60%; }
+.tl-work:has(> .tl-launched) > :nth-child(n + 3) { flex: 1 0 100%; }
+.tl-launched {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--color-text-muted);
+}
+.tl-launched a,
+.tl-launched button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-text-secondary);
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+.tl-launched a:hover,
+.tl-launched button:hover {
+  color: var(--color-text-primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.tl-launched__agent:not(:first-child)::before,
+.tl-launched button::before { content: ", "; white-space: pre; }
+.tl-launched__failed { color: var(--color-intent-error); }
+
+@media (max-width: 640px) {
+  /* A phone's line has room for the name and the clock. */
+  .tl-agent__step { flex: 0 0 0; margin-right: auto; }
+  .tl-live .tl-agent__line::before { display: none; }
+  .tl-work:has(> .tl-launched) > .tl-work__head { max-width: 100%; }
+  .tl-launched { flex-basis: 100%; padding-left: 32px; }
+}
+
+/* Every agent the session had, at the end of Session details. */
+.session-info-agents { padding: 0 16px 16px; }
+.session-info-agents .tl-agent__line { padding-right: 0; }

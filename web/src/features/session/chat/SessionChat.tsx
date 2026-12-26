@@ -40,6 +40,7 @@ import {
 } from "@/shared/session/activityEvidence";
 import ModelPicker, { openModelPicker } from "@/features/launch/ModelPicker";
 import type { OutboxEntry } from "../OutboxRow";
+import { workBesideAgents } from "../subagentRoster";
 import type { SessionActivityFeed } from "../sessionActivityFeed";
 import { useComposerDraft, useComposerSendRequests } from "./composerDraft";
 import { useComposerAttachments } from "./useComposerAttachments";
@@ -484,6 +485,9 @@ export function SessionChat({
     session.session_state.run?.lifecycle === "ended" &&
     session.session_state.delegation?.state === "pending" &&
     (session.session_state.delegation.count ?? 0) > 0;
+  // The background line above the composer carries Stop for parked work. With
+  // only subagents running there is no such line, so the composer has it.
+  const stopIsInComposer = parkedBackgroundWork && !workBesideAgents(session.session_state.delegation, activityNowMs);
   const interruptActionLabel = parkedBackgroundWork ? "Stop background work" : "Stop";
   // Images ride whichever intent the action uses (send, steer or follow up).
   const attachmentInputEnabled = attachImagesEnabled;
@@ -893,9 +897,7 @@ export function SessionChat({
   ) : null;
   const composerActions = (
     <ComposerActions
-      isMobileComposer={isMobileComposer}
-      parkedBackgroundWork={parkedBackgroundWork}
-      stopInterruptButton={stopInterruptButton}
+      stopInterruptButton={stopIsInComposer || (!parkedBackgroundWork && !isMobileComposer) ? stopInterruptButton : null}
       canSteerNow={canSteerNow}
       canFollowUpNow={canFollowUpNow}
       isComposerDisabled={isComposerDisabled}

@@ -222,40 +222,45 @@ export function SubagentNode({ interaction }: { interaction: ToolInteraction }) 
   const children = interaction.children ?? [];
   if (children.length === 0) return null;
   const treeRows = flattenSubagentTree(children);
+  const list = (
+    <ul className="tl-subagents__list">
+      {treeRows.map(({ child, depth }) => {
+        const tone = subagentLiveTone(child);
+        const metaParts: string[] = [tone];
+        if (child.duration_ms != null && child.duration_ms > 0) {
+          metaParts.push(formatTurnDuration(child.duration_ms));
+        }
+        if (child.total_tokens != null && child.total_tokens > 0) {
+          metaParts.push(`${formatCompactTokens(child.total_tokens)} tok`);
+        }
+        metaParts.push(`${child.tool_calls} ${child.tool_calls === 1 ? "call" : "calls"}`);
+        return (
+          <li
+            key={child.session_id}
+            className="tl-subagents__item"
+            style={depth > 0 ? { paddingLeft: `${depth * 14}px` } : undefined}
+            data-spawn-depth={depth}
+          >
+            <Link className="tl-subagents__link" to={`/timeline/${child.session_id}`}>
+              <span className={`tl-subagents__status tl-subagents__status--${tone}`} aria-hidden="true" />
+              {child.agent_type ? <span className="tl-subagents__badge">{child.agent_type}</span> : null}
+              {child.is_fork ? <span className="tl-subagents__badge tl-subagents__badge--fork">fork</span> : null}
+              <span className="tl-subagents__label">{subagentLabel(child)}</span>
+              <span className="tl-subagents__meta">{metaParts.join(" · ")}</span>
+            </Link>
+          </li>
+        );
+      })}
+    </ul>
+  );
+  // The call's own row already says there is one.
+  if (children.length === 1) return <div className="tl-subagents" data-testid="tool-subagents">{list}</div>;
   return (
     <details className="tl-subagents" data-testid="tool-subagents">
       <summary className="tl-subagents__summary">
         <span className="tl-subagents__count">{summarizeSubagents(children)}</span>
       </summary>
-      <ul className="tl-subagents__list">
-        {treeRows.map(({ child, depth }) => {
-          const tone = subagentLiveTone(child);
-          const metaParts: string[] = [tone];
-          if (child.duration_ms != null && child.duration_ms > 0) {
-            metaParts.push(formatTurnDuration(child.duration_ms));
-          }
-          if (child.total_tokens != null && child.total_tokens > 0) {
-            metaParts.push(`${formatCompactTokens(child.total_tokens)} tok`);
-          }
-          metaParts.push(`${child.tool_calls} ${child.tool_calls === 1 ? "call" : "calls"}`);
-          return (
-            <li
-              key={child.session_id}
-              className="tl-subagents__item"
-              style={depth > 0 ? { paddingLeft: `${depth * 14}px` } : undefined}
-              data-spawn-depth={depth}
-            >
-              <Link className="tl-subagents__link" to={`/timeline/${child.session_id}`}>
-                <span className={`tl-subagents__status tl-subagents__status--${tone}`} aria-hidden="true" />
-                {child.agent_type ? <span className="tl-subagents__badge">{child.agent_type}</span> : null}
-                {child.is_fork ? <span className="tl-subagents__badge tl-subagents__badge--fork">fork</span> : null}
-                <span className="tl-subagents__label">{subagentLabel(child)}</span>
-                <span className="tl-subagents__meta">{metaParts.join(" · ")}</span>
-              </Link>
-            </li>
-          );
-        })}
-      </ul>
+      {list}
     </details>
   );
 }

@@ -13,6 +13,7 @@ import {
   getToolIntentLabel,
   getToolSummary,
   getToolTargetText,
+  isAgentLaunchInteraction,
   isHumanInteraction,
   isLivePreviewTimelineItem,
   isToolIntentAuthored,
@@ -178,6 +179,23 @@ export function liveStep(items: readonly TimelineItem[], state: LiveStepState): 
   let index = items.length - 1;
   while (index >= 0 && items[index].kind === "reasoning") index -= 1;
   return { kind: "thinking", calls: [], sinceMs: latest(index >= 0 ? endOf(items[index]) : null, state.turnStartMs), label: state.thinkingLabel ?? null };
+}
+
+/**
+ * The step as a line above a list of the agents at work. The list names them,
+ * so a call that only started one is not repeated, and with nothing else going
+ * the line says what the list is.
+ */
+export function liveStepBesideAgents(step: LiveStep | null, agentCount: number): LiveStep | null {
+  if (agentCount === 0 || step?.kind === "thinking" || step?.kind === "writing") return step;
+  const calls = step?.calls ?? [];
+  const others = calls.filter((call) => !isAgentLaunchInteraction(call));
+  // A launch the roster has not caught up with is still the line's to show.
+  if (calls.length - others.length > agentCount) return step;
+  if (step && others.length > 0) return { ...step, calls: others, sinceMs: at(others[0].callEvent?.timestamp ?? others[0].timestamp) };
+  const agents = `${agentCount} subagent${agentCount === 1 ? "" : "s"}`;
+  // Each agent has its own clock.
+  return { kind: "background", calls: [], sinceMs: null, label: step ? `Waiting on ${agents}` : `${agents} running` };
 }
 
 export interface CallText {
