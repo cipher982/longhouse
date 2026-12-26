@@ -19,6 +19,10 @@ use longhouse_catalog_core::provider_facts::{
     ValidatedProviderFact, TASK_FACT_KINDS, TERMINAL_DELEGATION_STATUSES, TURN_ENDING_KINDS,
     TURN_PENDING_BACKGROUND,
 };
+use longhouse_catalog_core::runtime_events::{
+    DELEGATION_COUNT_LIMIT, DELEGATION_DEFAULT_FRESHNESS_MS, DELEGATION_TERMINAL_CLOCK_SKEW_SECS,
+};
+use longhouse_catalog_core::state_reducer::MAX_DELEGATION_VALUE_JSON_BYTES;
 use longhouse_catalog_core::time::{
     format_python_utc_iso, format_sqlite_naive_utc, parse_sqlite_utc,
 };
@@ -42,10 +46,6 @@ use crate::store_visibility_ws::{
 use crate::writer_runtime::CatalogWriteStore;
 
 const LAUNCH_RECEIPT_RETENTION_DAYS: i64 = 30;
-const DELEGATION_DEFAULT_FRESHNESS_MS: i64 = 120_000;
-const DELEGATION_COUNT_LIMIT: usize = 64;
-const MAX_DELEGATION_VALUE_JSON_BYTES: usize = 65_536;
-const DELEGATION_TERMINAL_CLOCK_SKEW_SECS: i64 = 5;
 
 fn opt_str<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     obj.get(key)
@@ -2550,5 +2550,53 @@ impl CatalogWriteStore {
                 "commit_seq": commit_seq.to_string(),
             }))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn helpers_still_running_stay_believed_after_one_of_them_finishes() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE live_session_state (session_id TEXT PRIMARY KEY, updated_commit_seq INT, \
+             updated_at TEXT, delegation_run_id TEXT, delegation_count INT, \
+             delegation_valid_until TEXT, delegation_sources_json TEXT)",
+        )
+        .unwrap();
+        let now = Utc::now();
+        let last_seen = now - Duration::minutes(40);
+        let clip = json!({"claude": {
+            "observed_at": format_python_utc_iso(last_seen),
+            "valid_until": format_python_utc_iso(last_seen + Duration::minutes(30)),
+            "count": 2,
+            "items": [{"id": "done", "kind": "subagent"}, {"id": "still-going", "kind": "subagent"}],
+        }});
+        conn.execute(
+            "INSERT INTO live_session_state VALUES ('s', 1, '', 'run', 2, '', ?1)",
+            [clip.to_string()],
+        )
+        .unwrap();
+        let payload = json!({"task_id": "done", "status": "completed"});
+        let fact = ValidatedProviderFact {
+            kind: "delegation.task_notification".to_string(),
+            at: now,
+            source_position: 1,
+            payload: payload.as_object().unwrap().clone(),
+        };
+        let writes =
+            reconcile_delegation_from_task_notifications(&conn, "s", &[fact], Some(2), now).unwrap();
+        assert_eq!(writes, 1);
+        let (count, valid_until): (i64, String) = conn
+            .query_row(
+                "SELECT delegation_count, delegation_valid_until FROM live_session_state",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+        assert!(parse_sqlite_utc(&valid_until).unwrap() > now + Duration::minutes(29));
     }
 }

@@ -1623,7 +1623,8 @@ mod tests {
                 status TEXT NOT NULL,
                 error_json TEXT,
                 command_json TEXT,
-                updated_at TEXT
+                updated_at TEXT,
+                session_id TEXT
             );
             CREATE TABLE live_console_turns (
                 id TEXT PRIMARY KEY,
@@ -2058,6 +2059,24 @@ mod tests {
             1,
             "a sending message no live turn owns is still swept"
         );
+        let error: Value = serde_json::from_str(&receipt(&db).1.unwrap()).unwrap();
+        assert_eq!(error["code"], "delivery_unknown", "a late delivered reply may still correct it");
+
+        // A claim runs the same sweep for its own session.
+        let conn = Connection::open(&db).unwrap();
+        let stale = format_sqlite_naive_utc(Utc::now() - Duration::seconds(100));
+        conn.execute(
+            "UPDATE live_session_input_receipts \
+             SET session_id = 'sess-1', status = 'delivering', error_json = NULL, updated_at = ?1",
+            [&stale],
+        )
+        .unwrap();
+        let sweep = |session| {
+            crate::store_inputs::fail_stale_delivering_receipts(&conn, Some(session), -1, Utc::now())
+                .unwrap()
+        };
+        assert_eq!((sweep("another-session"), sweep("sess-1")), (0, 1));
+        assert!(receipt(&db).1.unwrap().contains("delivery_unknown"));
         drop(writer);
         std::fs::remove_dir_all(dir).unwrap();
     }

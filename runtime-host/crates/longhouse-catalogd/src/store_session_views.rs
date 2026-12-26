@@ -9,6 +9,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{DateTime, Duration, Utc};
+use longhouse_catalog_core::envelope::SESSION_READ_DELEGATION_FACT_LIMIT;
+use longhouse_catalog_core::inputs::MAX_DELIVERY_AGE_SECS;
 use longhouse_catalog_core::launch::{
     managed_local_resume_run_id, project_live_launch_result,
 };
@@ -34,7 +36,7 @@ use crate::store_console::live_thread_source_path;
 use crate::store_directed_prefs::session_explicitly_belongs_to_owner;
 use crate::store_inputs::{
     console_turn_state_is_fresh, console_turns_with_reporting_run, open_run_holds_live_ownership,
-    TurnBrief,
+    fail_stale_delivering_receipts, TurnBrief,
 };
 use crate::store_launch_facts::{
     attach_live_catalog_control_for_launch, upsert_live_launch_readiness, AttachControlArgs,
@@ -44,11 +46,7 @@ use crate::store_visibility_ws::{
     console_turn_from_row, live_console_turn_dto, ConsoleTurnRow, CONSOLE_TURN_COLS,
 };
 
-// NOTE: the core constant of the same name is 90 s; this local copy sweeps at 180 s.
-const DELIVERING_STALE_AFTER_SECS: i64 = 180;
-const MAX_DELIVERY_AGE_SECS: i64 = 30 * 60;
 const ACTIVE_TURN_EXPIRY_REFRESH_STEP_SECS: i64 = 5 * 60;
-const SESSION_READ_DELEGATION_FACT_LIMIT: usize = 256;
 
 fn encode_sqlite_dt(raw: Option<&str>) -> Value {
     match raw.and_then(parse_sqlite_utc) {
@@ -75,22 +73,6 @@ fn receipt_error_code(error_json: Option<&str>) -> Option<String> {
     } else {
         Some(code.to_string())
     }
-}
-
-fn stale_delivering_error_payload(raw_error_json: Option<&str>) -> Value {
-    let mut attempts: i64 = 0;
-    if let Some(raw) = raw_error_json {
-        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(raw) {
-            if let Some(a) = map.get("attempts").and_then(Value::as_i64) {
-                attempts = a;
-            }
-        }
-    }
-    json!({
-        "attempts": attempts,
-        "message": "session input delivery timed out before settling",
-        "reason": "delivery_timeout",
-    })
 }
 
 pub(crate) fn project_session_state_from_conn(
@@ -310,51 +292,6 @@ fn load_active_console_turn(
         .map_err(StoreError::from)
 }
 
-fn sweep_stale_delivering_for_session(
-    conn: &Connection,
-    session_id: &str,
-    observed_at: DateTime<Utc>,
-) -> Result<usize, StoreError> {
-    let obs_ts = format_sqlite_naive_utc(observed_at);
-    let cutoff_ts =
-        format_sqlite_naive_utc(observed_at - Duration::seconds(DELIVERING_STALE_AFTER_SECS));
-    let mut rows_to_fail: Vec<(String, Option<String>)> = Vec::new();
-    {
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, error_json FROM live_session_input_receipts \
-                 WHERE session_id = ?1 AND status = 'delivering' AND updated_at < ?2 \
-                   AND id NOT IN ( \
-                       SELECT receipt_id FROM live_console_turns \
-                       WHERE state IN ('starting', 'active', 'draining') \
-                         AND receipt_id IS NOT NULL \
-                   ) \
-                 ORDER BY updated_at ASC, id ASC",
-            )
-            .map_err(StoreError::from)?;
-        let rows = stmt
-            .query_map(params![session_id, cutoff_ts], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
-            })
-            .map_err(StoreError::from)?;
-        for r in rows {
-            rows_to_fail.push(r.map_err(StoreError::from)?);
-        }
-    }
-    for (rid, raw_err) in &rows_to_fail {
-        let payload = stale_delivering_error_payload(raw_err.as_deref());
-        let err_str = serde_json::to_string(&payload).unwrap_or_default();
-        conn.execute(
-            "UPDATE live_session_input_receipts \
-             SET status = 'failed', error_json = ?1, updated_at = ?2 \
-             WHERE id = ?3",
-            params![err_str, obs_ts, rid],
-        )
-        .map_err(StoreError::from)?;
-    }
-    Ok(rows_to_fail.len())
-}
-
 /// Keeps queued receipts alive while a turn runs. Directed input to a target
 /// mid-turn used to expire at `MAX_DELIVERY_AGE_SECS` because OMP turns run for
 /// hours; the expiry only counts time the session could have taken the input.
@@ -395,7 +332,7 @@ fn expire_stale_receipts_for_session(
     session_id: &str,
     observed_at: DateTime<Utc>,
 ) -> Result<usize, StoreError> {
-    let swept = sweep_stale_delivering_for_session(conn, session_id, observed_at)?;
+    let swept = fail_stale_delivering_receipts(conn, Some(session_id), -1, observed_at)?;
     let obs_ts = format_sqlite_naive_utc(observed_at);
     let cutoff_ts = format_sqlite_naive_utc(observed_at - Duration::seconds(MAX_DELIVERY_AGE_SECS));
     let mut rows_to_expire: Vec<(String, i64)> = Vec::new();
@@ -1980,7 +1917,7 @@ impl CatalogWriteStore {
             // changes). So we release sp_claim_input after sweep+extend so those
             // updates persist just like Python's db.commit() inside extend/sweep.
             if is_steerable_activity_state(activity_state.as_deref()) {
-                let _ = sweep_stale_delivering_for_session(conn, session_id, observed_at)?;
+                let _ = fail_stale_delivering_receipts(conn, Some(session_id), -1, observed_at)?;
                 let _ = extend_active_turn_receipts_for_session(conn, session_id, observed_at)?;
                 conn.execute_batch("RELEASE sp_claim_input")
                     .map_err(StoreError::from)?;

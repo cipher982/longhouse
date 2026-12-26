@@ -16,8 +16,11 @@ use crate::transcript::call_text;
 pub const CATALOG_RUNTIME_APPLY_LIMIT: usize = 1024;
 pub const MANAGED_SESSION_LEASE_SOURCE: &str = "engine_attached_lease";
 pub const MANAGED_CODEX_FRESHNESS_MS: i64 = 15 * 60 * 1000;
+/// How long background work stays believed after its last evidence. Every writer of a
+/// delegation clip uses this one: a second copy at 2 minutes once made sessions with
+/// helpers still running go quiet after one of them finished.
 pub const DELEGATION_DEFAULT_FRESHNESS_MS: i64 = 30 * 60 * 1000;
-pub const DELEGATION_TERMINAL_CLOCK_SKEW_SECS: i64 = 60;
+pub const DELEGATION_TERMINAL_CLOCK_SKEW_SECS: i64 = 5;
 pub const DELEGATION_KIND_LIMIT: usize = 8;
 pub const DELEGATION_COUNT_LIMIT: usize = 256;
 pub const RUNTIME_FAILURES_KEPT: usize = 8;

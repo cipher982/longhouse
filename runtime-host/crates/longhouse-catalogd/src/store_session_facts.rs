@@ -23,11 +23,11 @@ use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 
 use crate::store::{CatalogReadStore, StoreError};
+use crate::store_reads_extra::MACHINE_ENROLLMENT_LIMIT;
 use crate::store_directed_prefs::{owner_is_active, resolve_session_owners};
 
 mod current;
 
-const MACHINE_ENROLLMENT_LIMIT: i64 = 128;
 const MAX_CONTINUATION_CHAIN_DEPTH: usize = 64;
 
 // The first agent handoffs were stored as continuations. Interpret each

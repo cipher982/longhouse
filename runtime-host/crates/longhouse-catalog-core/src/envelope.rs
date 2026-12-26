@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 const ENVELOPE_DOMAIN: &[u8] = b"longhouse-envelope-v2\0";
-const SESSION_READ_DELEGATION_FACT_LIMIT: usize = 64;
+pub const SESSION_READ_DELEGATION_FACT_LIMIT: usize = 256;
 
 #[derive(Debug, Clone)]
 pub struct EnvelopeIdentity<'a> {

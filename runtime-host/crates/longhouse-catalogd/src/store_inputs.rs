@@ -651,6 +651,48 @@ fn receipt_dto(
     }))
 }
 
+/// Fail receipts still delivering after `DELIVERING_STALE_AFTER_SECS`, in one session or
+/// in all of them, unless a live Console turn owns the receipt. A negative limit is no limit.
+pub(crate) fn fail_stale_delivering_receipts(
+    conn: &Connection,
+    session_id: Option<&str>,
+    limit: i64,
+    observed_at: DateTime<Utc>,
+) -> Result<usize, StoreError> {
+    let obs_ts = format_sqlite_naive_utc(observed_at);
+    let cutoff_ts =
+        format_sqlite_naive_utc(observed_at - Duration::seconds(DELIVERING_STALE_AFTER_SECS));
+    let session_filter = if session_id.is_some() { "session_id = ?3" } else { "?3 IS NULL" };
+    let stale: Vec<(String, Option<String>)> = conn
+        .prepare(&format!(
+            "SELECT id, error_json FROM live_session_input_receipts \
+             WHERE {session_filter} AND status = 'delivering' AND updated_at < ?1 \
+               AND id NOT IN ( \
+                   SELECT receipt_id FROM live_console_turns \
+                   WHERE state IN ('starting', 'active', 'draining') \
+                     AND receipt_id IS NOT NULL \
+               ) \
+             ORDER BY updated_at ASC, id ASC \
+             LIMIT ?2"
+        ))
+        .map_err(StoreError::from)?
+        .query_map(params![cutoff_ts, limit, session_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(StoreError::from)?
+        .collect::<Result<_, _>>()
+        .map_err(StoreError::from)?;
+    for (id, raw_err) in &stale {
+        let payload = stale_delivering_error_payload(raw_err.as_deref());
+        conn.execute(
+            "UPDATE live_session_input_receipts \
+             SET status = 'failed', error_json = ?1, updated_at = ?2 \
+             WHERE id = ?3",
+            params![serde_json::to_string(&payload).unwrap_or_default(), obs_ts, id],
+        )
+        .map_err(StoreError::from)?;
+    }
+    Ok(stale.len())
+}
+
 impl CatalogWriteStore {
     pub fn create_input_attachment(
         &mut self,
@@ -1009,56 +1051,15 @@ impl CatalogWriteStore {
 
     pub fn sweep_stale_delivering_inputs(&mut self, limit: i64) -> Result<Value, StoreError> {
         let observed_at = Utc::now();
-        let obs_ts = format_sqlite_naive_utc(observed_at);
-        let cutoff_ts = format_sqlite_naive_utc(
-            observed_at - Duration::seconds(DELIVERING_STALE_AFTER_SECS),
-        );
         self.with_write_tx(|conn| {
-            let mut rows_to_fail: Vec<(String, Option<String>)> = Vec::new();
-            {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT id, error_json FROM live_session_input_receipts \
-                         WHERE status = 'delivering' AND updated_at < ?1 \
-                           AND id NOT IN ( \
-                               SELECT receipt_id FROM live_console_turns \
-                               WHERE state IN ('starting', 'active', 'draining') \
-                                 AND receipt_id IS NOT NULL \
-                           ) \
-                         ORDER BY updated_at ASC, id ASC \
-                         LIMIT ?2",
-                    )
-                    .map_err(StoreError::from)?;
-                let rows = stmt
-                    .query_map(params![cutoff_ts, limit.max(1)], |r| {
-                        Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
-                    })
-                    .map_err(StoreError::from)?;
-                for r in rows {
-                    rows_to_fail.push(r.map_err(StoreError::from)?);
-                }
-            }
-            if rows_to_fail.is_empty() {
-                let cseq = Self::current_commit_seq(conn)?;
-                return Ok(json!({
-                    "swept": 0,
-                    "commit_seq": cseq.to_string(),
-                }));
-            }
-            for (rid, raw_err) in &rows_to_fail {
-                let payload = stale_delivering_error_payload(raw_err.as_deref());
-                let err_str = serde_json::to_string(&payload).unwrap_or_default();
-                conn.execute(
-                    "UPDATE live_session_input_receipts \
-                     SET status = 'failed', error_json = ?1, updated_at = ?2 \
-                     WHERE id = ?3",
-                    params![err_str, obs_ts, rid],
-                )
-                .map_err(StoreError::from)?;
-            }
-            let commit_seq = Self::advance_commit_seq(conn, observed_at)?;
+            let swept = fail_stale_delivering_receipts(conn, None, limit.max(1), observed_at)?;
+            let commit_seq = if swept == 0 {
+                Self::current_commit_seq(conn)?
+            } else {
+                Self::advance_commit_seq(conn, observed_at)?
+            };
             Ok(json!({
-                "swept": rows_to_fail.len(),
+                "swept": swept,
                 "commit_seq": commit_seq.to_string(),
             }))
         })

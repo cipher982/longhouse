@@ -27,7 +27,7 @@ pub const MAX_VALUE_JSON_BYTES: usize = 16 * 1024;
 // scalar facts. A heartbeat with an over-budget value is refused whole. A 20-task
 // registry once overflowed a shared 4 KiB cap and turned the whole parent runtime
 // batch into an HTTP 500.
-pub const MAX_DELEGATION_VALUE_JSON_BYTES: usize = 64 * 1024;
+pub const MAX_DELEGATION_VALUE_JSON_BYTES: usize = 256 * 1024;
 /// How long a control attachment stamp counts as a live claim on a provider
 /// thread. Age says when a claim expires; it never proves an execution ended
 /// (`ended_at` needs terminal evidence or an explicit owner replacement).

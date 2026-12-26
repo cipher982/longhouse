@@ -15,7 +15,7 @@ use crate::dto::{
 use crate::store::{CatalogReadStore, StoreError};
 
 const DEVICE_TOKEN_LIMIT_PER_OWNER: i64 = 1_000;
-const MACHINE_ENROLLMENT_LIMIT: i64 = 1_000;
+pub(crate) const MACHINE_ENROLLMENT_LIMIT: i64 = 1_000;
 const PROJECTOR_STUCK_FAILURES: i64 = 10;
 
 impl CatalogReadStore {
