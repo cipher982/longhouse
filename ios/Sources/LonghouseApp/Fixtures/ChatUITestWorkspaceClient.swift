@@ -132,7 +132,7 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
     static let machineOfflineName = "machine-offline"
 
     func sessionContinuationTargets(id: String) async throws -> SessionContinuationTargetsResponse {
-        if fixtureName == Self.machineOfflineName {
+        if fixtureName.hasPrefix(Self.machineOfflineName) {
             func elsewhere(_ id: String, cwd: String, mechanism: String) -> SessionContinuationTarget {
                 SessionContinuationTarget(
                     deviceId: id, machineName: id, online: true, isOrigin: false,
@@ -743,6 +743,8 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
             return "Fix iOS chat scroll position (question)"
         case machineOfflineName:
             return "Machine Offline"
+        case "machine-offline-background":
+            return "Machine Offline (background)"
         case "background-tasks":
             return "Background Tasks"
         case "background-tasks-sheet":
@@ -788,7 +790,7 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
         let isCheckout = title == titleForFixture("marketing-checkout")
         let isMarketing = isInventory || isCheckout || title == titleForFixture("marketing")
         let isEndedCodexHelm = title == titleForFixture("ended-codex-helm")
-        let isMachineOffline = title == titleForFixture(machineOfflineName)
+        let isMachineOffline = title.hasPrefix(titleForFixture(machineOfflineName))
         let isHelmChannelReconcile = title == titleForFixture("helm-channel-reconcile")
         let isClaudeFidelity = title == titleForFixture("claude-fidelity")
         let isConsoleToolbar = title.hasPrefix("Fix iOS chat scroll position")
@@ -960,6 +962,14 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
             ]
             detail.pendingBackgroundAgentCount = 2
             detail.stateFacts.delegation = Self.claudeFidelityDelegation()
+        }
+        if title == titleForFixture("machine-offline-background") {
+            detail.stateFacts.delegation = SessionDelegationFacts(
+                state: "pending", count: 5, kinds: ["shell": 5], source: "ui_fixture",
+                observedAt: Self.claudeFidelityTimestamp(secondsAgo: 2),
+                validUntil: Self.claudeFidelityTimestamp(secondsAgo: -3600), items: nil,
+                summary: "5 commands running"
+            )
         }
         if isBackgroundCompletionReceipts {
             detail.inputReceipts = Self.backgroundCompletionReceipts()

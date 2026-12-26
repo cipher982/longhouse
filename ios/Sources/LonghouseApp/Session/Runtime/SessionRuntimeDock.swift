@@ -96,6 +96,9 @@ struct SessionRuntimeDock<Content: View>: View {
     var goalTurnCount: Int? = nil
     /// Sends the per-provider end-goal message/command when the user taps "End goal".
     var onEndGoal: ((String) async -> Void)? = nil
+    /// MachineOfflineNotice stands where the composer was and says the machine is
+    /// unreachable, so the dock does not say it a second time.
+    var offlineNoticeShown = false
     /// Tapping the status opens the session details.
     var onShowDetails: () -> Void = {}
     /// Lays out the composer around the status control.
@@ -281,12 +284,6 @@ struct SessionRuntimeDock<Content: View>: View {
 
     private var delegationSummaryLabel: String? { delegation.label }
 
-    /// MachineOfflineNotice stands where the composer was and says the machine is
-    /// unreachable, so the dock does not say it a second time.
-    private var offlineNoticeShown: Bool {
-        detail.controlBlock == .machineOffline && !SessionComposerControlState.isVisible(for: detail)
-    }
-
     private var evidenceDeadlineKey: String {
         "\(detail.id):\(detail.stateFacts.primary?.key ?? ""):\(detail.stateFacts.workClaimValidUntil ?? "")"
     }
@@ -449,7 +446,8 @@ struct SessionRuntimeDock<Content: View>: View {
             .toolbarTarget()
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(standsAlone ? accessibilityLabel : summary)
+        // The session's own label only when this work is the session's headline.
+        .accessibilityLabel(standsAlone && delegation.replacesHeadline ? accessibilityLabel : summary)
         .accessibilityHint("Show named background work")
         .accessibilityIdentifier("session-runtime-background-summary")
     }

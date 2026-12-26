@@ -1003,7 +1003,7 @@ final class SessionChatComposerUITests: SessionChatUITestCase {
         let attic = app.buttons["session-continue-on-attic"]
         XCTAssertTrue(laptop.waitToExist(timeout: Self.patient(5)))
         XCTAssertTrue(laptop.label.contains("Full history"), laptop.label)
-        XCTAssertTrue(attic.label.contains("Summary only"), attic.label)
+        XCTAssertTrue(attic.label.contains("New chat from a summary"), attic.label)
         XCTAssertTrue(attic.label.contains("No folder for this project"), attic.label)
         XCTAssertLessThan(laptop.frame.minY, attic.frame.minY, "a machine with the project's folder comes first")
         attachScreenshot(app, named: "machine-offline-sheet")
@@ -1018,6 +1018,26 @@ final class SessionChatComposerUITests: SessionChatUITestCase {
         XCTAssertTrue(app.staticTexts["On laptop"].waitToExist(timeout: Self.patient(5)))
         XCTAssertTrue(app.keyboards.firstMatch.waitToExist(timeout: Self.patient(5)))
         attachScreenshot(app, named: "machine-offline-composer")
+    }
+
+    func testOfflineMachineKeepsTheWayToItsBackgroundWork() {
+        let app = launchChatFixture(name: "machine-offline-background", eventCount: 4, appearance: .dark)
+        let background = app.buttons["session-runtime-background-summary"]
+        XCTAssertTrue(background.waitToExist(timeout: Self.webTranscriptTimeout))
+        XCTAssertTrue(background.label.contains("5 commands"), background.label)
+        XCTAssertTrue(app.descendants(matching: .any)["session-machine-offline"].exists)
+        XCTAssertFalse(app.buttons["session-runtime-status"].exists)
+        attachScreenshot(app, named: "machine-offline-background")
+
+        app.buttons["session-continue-elsewhere"].tap()
+        let attic = app.buttons["session-continue-on-attic"]
+        XCTAssertTrue(attic.waitToExist(timeout: Self.patient(5)))
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'may carry on'")).firstMatch.exists)
+        attic.tap()
+        XCTAssertTrue(app.staticTexts["On attic"].waitToExist(timeout: Self.patient(5)))
+        XCTAssertTrue(app.staticTexts["Summary only"].exists)
+        XCTAssertTrue(app.buttons["session-runtime-status"].exists, "the composer has its own status back")
+        attachScreenshot(app, named: "machine-offline-background-composer")
     }
 }
 

@@ -14,15 +14,16 @@ enum ContinuationMachineCopy {
         "\(machineName ?? "This machine") is offline"
     }
 
-    /// An ended terminal run takes no reply when its machine returns; it can be continued.
+    /// An ended terminal run takes no reply when its machine returns, and only that
+    /// machine can say whether it resumes, so the notice promises neither.
     static func offlineDetail(endedHelmRun: Bool, mayStillBeWorking: Bool) -> String {
-        if endedHelmRun { return "You can continue here when it's back." }
+        if endedHelmRun { return "This session's run has ended." }
         let reply = "You can reply here when it's back."
         return mayStillBeWorking ? "\(reply) The agent may still be working." : reply
     }
 
     static func history(for target: SessionContinuationTarget) -> String {
-        target.mechanism == "native_fork" ? "Full history" : "Summary only"
+        target.mechanism == "native_fork" ? "Full history" : "New chat from a summary"
     }
 
     static func folder(for target: SessionContinuationTarget) -> String {
@@ -55,10 +56,10 @@ enum ContinuationMachineCopy {
         return path.isEmpty ? homeFolder : path
     }
 
-    static func originalSessionNote(machineName: String?, runEnded: Bool, machineOffline: Bool) -> String {
+    static func originalSessionNote(machineName: String?, workFinished: Bool, machineOffline: Bool) -> String {
         let name = machineName ?? "the original machine"
         let stays = "The original session stays on \(name)."
-        if runEnded { return stays }
+        if workFinished { return stays }
         return machineOffline
             ? "\(stays) Unfinished work there may carry on when it reconnects."
             : "\(stays) Unfinished work there keeps going."
@@ -72,7 +73,7 @@ struct ContinuationMachineSheet: View {
     let targets: [SessionContinuationTarget]
     let originMachineName: String?
     let originCwd: String?
-    let runEnded: Bool
+    let workFinished: Bool
     let machineOffline: Bool
     let onSelect: (SessionContinuationTarget) -> Void
 
@@ -92,7 +93,7 @@ struct ContinuationMachineSheet: View {
                     }
                 } footer: {
                     Text(ContinuationMachineCopy.originalSessionNote(
-                        machineName: originMachineName, runEnded: runEnded, machineOffline: machineOffline
+                        machineName: originMachineName, workFinished: workFinished, machineOffline: machineOffline
                     ))
                         .foregroundStyle(Ember.textSecondary)
                 }

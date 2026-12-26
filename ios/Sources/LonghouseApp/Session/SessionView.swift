@@ -599,7 +599,8 @@ struct SessionView: View {
                     targets: viewModel.otherAvailableContinuationTargets,
                     originMachineName: detail.targetMachineName,
                     originCwd: detail.cwd,
-                    runEnded: isRunEnded(detail),
+                    // Between Console turns the run has ended while its background work may not have.
+                    workFinished: isRunEnded(detail) && !hasBackgroundWork(detail),
                     machineOffline: detail.controlBlock == .machineOffline,
                     onSelect: { target in
                         machineSheetChoice = target
@@ -818,6 +819,7 @@ struct SessionView: View {
                         attachments: []
                     )
                 } : nil,
+                offlineNoticeShown: showsOfflineNotice(detail),
                 onShowDetails: { isShowingDetails = true }
             ) { status in
                 composer(status: status)
@@ -1049,7 +1051,7 @@ struct SessionView: View {
             // An unreachable machine's last known activity is not news; the footer names
             // the machine instead. Background work stays, since this is the way to its list.
             if composerUnavailable,
-               detail.controlBlock != .machineOffline || SessionDelegationSummary(detail: detail, asOf: Date()).label != nil {
+               !showsOfflineNotice(detail) || hasBackgroundWork(detail) {
                 status
             }
             if handoffTarget != nil && (detail.stateFacts.primary?.key == "provider_error"
@@ -1311,7 +1313,7 @@ struct SessionView: View {
         VStack(alignment: .leading, spacing: 10) {
             // The status directly above already names every other state. Repeating
             // that label here as a heading said the same words twice.
-            if detail.controlBlock == .machineOffline {
+            if showsOfflineNotice(detail) {
                 MachineOfflineNotice(
                     machineName: detail.targetMachineName,
                     endedHelmRun: detail.stateFacts.mode == "helm" && isRunEnded(detail),
@@ -1377,6 +1379,17 @@ struct SessionView: View {
             }
             .presentationDetents([.medium, .large])
         }
+    }
+
+    /// The notice replaces the composer, so picking another machine takes it away.
+    private func showsOfflineNotice(_ detail: SessionDetail) -> Bool {
+        detail.controlBlock == .machineOffline
+            && !SessionComposerControlState.isVisible(for: detail)
+            && !viewModel.isRelocationSelected
+    }
+
+    private func hasBackgroundWork(_ detail: SessionDetail) -> Bool {
+        SessionDelegationSummary(detail: detail, asOf: Date()).label != nil
     }
 
     private func isRunEnded(_ detail: SessionDetail) -> Bool {
