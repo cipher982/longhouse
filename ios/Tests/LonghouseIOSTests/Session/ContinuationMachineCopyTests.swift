@@ -47,11 +47,11 @@ struct ContinuationMachineCopyTests {
         #expect(!note(finished: false, offline: false).contains("reconnects"))
     }
 
-    @Test func theOfflineNoticePromisesOnlyWhatTheSessionCanDo() {
+    @Test func theOfflineNoticeAddsALineOnlyForANewFact() {
         typealias Copy = ContinuationMachineCopy
         #expect(Copy.offlineTitle(machineName: "studio") == "studio is offline")
-        #expect(Copy.offlineDetail(endedHelmRun: false, mayStillBeWorking: false) == "You can reply here when it's back.")
-        #expect(Copy.offlineDetail(endedHelmRun: false, mayStillBeWorking: true).hasSuffix("The agent may still be working."))
+        #expect(Copy.offlineDetail(endedHelmRun: false, mayStillBeWorking: false) == nil)
+        #expect(Copy.offlineDetail(endedHelmRun: false, mayStillBeWorking: true) == "The agent may still be working.")
         #expect(Copy.offlineDetail(endedHelmRun: true, mayStillBeWorking: true) == "This session's run has ended.")
     }
 }

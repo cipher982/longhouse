@@ -14,12 +14,10 @@ enum ContinuationMachineCopy {
         "\(machineName ?? "This machine") is offline"
     }
 
-    /// An ended terminal run takes no reply when its machine returns, and only that
-    /// machine can say whether it resumes, so the notice promises neither.
-    static func offlineDetail(endedHelmRun: Bool, mayStillBeWorking: Bool) -> String {
+    /// A second line only for a fact the title does not already carry.
+    static func offlineDetail(endedHelmRun: Bool, mayStillBeWorking: Bool) -> String? {
         if endedHelmRun { return "This session's run has ended." }
-        let reply = "You can reply here when it's back."
-        return mayStillBeWorking ? "\(reply) The agent may still be working." : reply
+        return mayStillBeWorking ? "The agent may still be working." : nil
     }
 
     static func history(for target: SessionContinuationTarget) -> String {
@@ -144,8 +142,7 @@ struct ContinuationMachineSheet: View {
     }
 }
 
-/// Replaces the status line when the session's machine is unreachable: one fact and
-/// what it means for replying.
+/// Replaces the status line when the session's machine is unreachable.
 struct MachineOfflineNotice: View {
     let machineName: String?
     let endedHelmRun: Bool
@@ -161,9 +158,13 @@ struct MachineOfflineNotice: View {
                 Text(ContinuationMachineCopy.offlineTitle(machineName: machineName))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Ember.text)
-                Text(ContinuationMachineCopy.offlineDetail(endedHelmRun: endedHelmRun, mayStillBeWorking: mayStillBeWorking))
-                    .font(.footnote)
-                    .foregroundStyle(Ember.textSecondary)
+                if let detail = ContinuationMachineCopy.offlineDetail(
+                    endedHelmRun: endedHelmRun, mayStillBeWorking: mayStillBeWorking
+                ) {
+                    Text(detail)
+                        .font(.footnote)
+                        .foregroundStyle(Ember.textSecondary)
+                }
             }
             .fixedSize(horizontal: false, vertical: true)
         }
