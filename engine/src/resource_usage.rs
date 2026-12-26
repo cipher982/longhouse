@@ -285,7 +285,7 @@ fn measure_process(_pid: u32) -> CumulativeSample {
         sampled_at: Instant::now(),
         cpu_user_ns: None,
         cpu_system_ns: None,
-        disk_write_bytes: read_proc_write_bytes(),
+        disk_write_bytes: None,
         wakeups: None,
         phys_footprint_bytes: read_proc_vm_rss(),
     };
@@ -294,8 +294,18 @@ fn measure_process(_pid: u32) -> CumulativeSample {
         let usage = unsafe { usage.assume_init() };
         sample.cpu_user_ns = timeval_to_nanos(usage.ru_utime);
         sample.cpu_system_ns = timeval_to_nanos(usage.ru_stime);
+        sample.disk_write_bytes = oublock_to_bytes(usage.ru_oublock);
     }
     sample
+}
+
+/// Bytes this process itself sent to storage. `/proc/self/io` `write_bytes` is not that:
+/// the kernel adds a child's total to it when the child is reaped, so the engine was
+/// charged for every build and agent it launched. `RUSAGE_SELF` keeps children apart
+/// and still counts threads that have exited. Linux reports it in 512-byte blocks.
+#[cfg(target_os = "linux")]
+fn oublock_to_bytes(blocks: libc::c_long) -> Option<u64> {
+    u64::try_from(blocks).ok()?.checked_mul(512)
 }
 
 #[cfg(target_os = "linux")]
@@ -305,18 +315,6 @@ fn timeval_to_nanos(value: libc::timeval) -> Option<u64> {
     seconds
         .checked_mul(1_000_000_000)?
         .checked_add(microseconds.checked_mul(1_000)?)
-}
-
-#[cfg(target_os = "linux")]
-fn read_proc_write_bytes() -> Option<u64> {
-    let mut buffer = [0; 4096];
-    let contents = read_proc_text("/proc/self/io", &mut buffer)?;
-    contents.lines().find_map(|line| {
-        line.strip_prefix("write_bytes:")?
-            .trim()
-            .parse::<u64>()
-            .ok()
-    })
 }
 
 #[cfg(target_os = "linux")]
@@ -476,6 +474,41 @@ mod tests {
                 .saturating_duration_since(sampler.engine_samples.front().unwrap().sampled_at)
                 <= HISTORY_WINDOW
         );
+    }
+
+    /// A child's writes land in our `/proc/self/io` once it is reaped. They are its own.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_reaped_childs_writes_are_not_charged_to_this_process() {
+        const CHILD_BYTES: u64 = 32 * 1024 * 1024;
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let children = || {
+            let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+            unsafe { libc::getrusage(libc::RUSAGE_CHILDREN, usage.as_mut_ptr()) };
+            oublock_to_bytes(unsafe { usage.assume_init() }.ru_oublock).unwrap()
+        };
+        let own = || {
+            measure_process(std::process::id())
+                .disk_write_bytes
+                .unwrap()
+        };
+        let (own_before, children_before) = (own(), children());
+        let status = std::process::Command::new("dd")
+            .args([
+                "if=/dev/zero",
+                "bs=1M",
+                "count=32",
+                "conv=fsync",
+                "status=none",
+            ])
+            .arg(format!("of={}", dir.path().join("child").display()))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        if children() - children_before < CHILD_BYTES {
+            return; // a filesystem that accounts no block writes (tmpfs) proves nothing
+        }
+        assert!(own() - own_before < CHILD_BYTES / 2);
     }
 
     #[cfg(target_os = "macos")]
