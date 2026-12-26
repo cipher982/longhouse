@@ -381,7 +381,7 @@ def run_stop_cell_in(pas: Any, plan: StopPlan, *, ready_timeout: float, drivers:
         _wait(lambda: requests("after") >= 1, REPLY_WAIT_S)
 
         def answered() -> bool:
-            obs["follow_rows"] = judge_served(plan, served_rows(api, sid), sent="TTAFTER", answer="TTAFTEROK")
+            obs["follow_rows"] = judge_served(plan.nonce, served_rows(api, sid), sent="TTAFTER", answer="TTAFTEROK")
             return obs["follow_rows"][0]
 
         _wait(answered, SERVED_WAIT_S)

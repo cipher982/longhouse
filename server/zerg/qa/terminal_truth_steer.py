@@ -290,13 +290,11 @@ def served_rows(api: RuntimeApi, sid: str) -> list[dict[str, Any]]:
     return []
 
 
-def judge_served(plan: SteerPlan, rows: Sequence[dict[str, Any]], *, sent: str = "TTSTEER", answer: str = "TTSTEEROK") -> tuple[bool, str]:
+def judge_served(nonce: str, rows: Sequence[dict[str, Any]], *, sent: str = "TTSTEER", answer: str = "TTSTEEROK") -> tuple[bool, str]:
     """The message shows once, as a user message, and the one reply to it is served after it."""
 
-    sent_at = [i for i, r in enumerate(rows) if r.get("role") == "user" and f"{sent}{plan.nonce}" in str(r.get("content_text") or "")]
-    reply_at = [
-        i for i, r in enumerate(rows) if r.get("role") == "assistant" and f"{answer}{plan.nonce}" in str(r.get("content_text") or "")
-    ]
+    sent_at = [i for i, r in enumerate(rows) if r.get("role") == "user" and f"{sent}{nonce}" in str(r.get("content_text") or "")]
+    reply_at = [i for i, r in enumerate(rows) if r.get("role") == "assistant" and f"{answer}{nonce}" in str(r.get("content_text") or "")]
     ok = len(sent_at) == 1 and len(reply_at) == 1 and reply_at[0] > sent_at[0]
     return ok, f"user rows={len(sent_at)} reply rows={len(reply_at)} of {len(rows)} events"
 
@@ -416,7 +414,7 @@ def _follow_up(
     def shown() -> bool:
         nonlocal rows
         rows = served_rows(api, sid)
-        return judge_served(plan, rows, sent="TTFOLLOW", answer="TTFOLLOWOK")[0]
+        return judge_served(plan.nonce, rows, sent="TTFOLLOW", answer="TTFOLLOWOK")[0]
 
     ok = _wait(shown, SERVED_WAIT_S)
     checks.append(
@@ -424,7 +422,7 @@ def _follow_up(
             "served",
             "the served transcript shows it once, then one reply to it",
             ok,
-            judge_served(plan, rows, sent="TTFOLLOW", answer="TTFOLLOWOK")[1],
+            judge_served(plan.nonce, rows, sent="TTFOLLOW", answer="TTFOLLOWOK")[1],
         )
     )
     end = send(api, sid, plan.end, intent="auto")
@@ -689,10 +687,10 @@ def run_steer_cell_in(pas: Any, plan: SteerPlan, *, ready_timeout: float, driver
         def shown() -> bool:
             nonlocal rows
             rows = served_rows(api, sid)
-            return judge_served(plan, rows)[0]
+            return judge_served(plan.nonce, rows)[0]
 
         ok = _wait(shown, SERVED_WAIT_S)
-        checks.append(("served", "the served transcript shows the steer once, then one reply to it", ok, judge_served(plan, rows)[1]))
+        checks.append(("served", "the served transcript shows the steer once, then one reply to it", ok, judge_served(plan.nonce, rows)[1]))
         notice = STEER_NOTICE.get(provider)
         if notice is not None:
             checks.append(("display_only", "the terminal copy of the steer never reaches the model", *notice_kept_from_model(plan, notice)))
