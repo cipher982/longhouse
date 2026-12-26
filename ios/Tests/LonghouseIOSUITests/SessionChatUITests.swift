@@ -786,6 +786,7 @@ final class SessionChatComposerUITests: SessionChatUITestCase {
         XCTAssertEqual(model.frame.midY, stop.frame.midY, accuracy: 2)
         XCTAssertLessThan(composer.frame.midY, status.frame.minY)
         XCTAssertLessThan(stop.frame.maxY - composer.frame.minY, 90)
+        XCTAssertGreaterThanOrEqual(stop.frame.minX - model.frame.maxX, 11, "the model crowds Stop")
 
         // An armed Stop takes the model's place instead of crowding it.
         stop.tap()

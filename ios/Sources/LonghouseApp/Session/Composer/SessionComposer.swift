@@ -638,8 +638,13 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                         .padding(.leading, -10)
                 }
                 status
+                // Room for the longer states: background work, a lost connection, "Idle 5m ago".
                 Spacer(minLength: 4)
-                if target { targetControl(modelChip: modelChip) }
+                if target {
+                    targetControl(modelChip: modelChip)
+                        // A thumb going for Stop must not open the model picker.
+                        .padding(.trailing, 8)
+                }
                 trailingAction(stopLabel: stopLabel, hasContent: hasContent, inputVisible: inputVisible, sendIsEnabled: sendIsEnabled)
             }
             .frame(minHeight: 34)
