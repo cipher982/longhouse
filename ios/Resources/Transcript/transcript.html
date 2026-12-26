@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-OML42TbrSP2Ks1VMeeFZ4tTgX8vCajDXWbctGTN1A5g='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-LhAiAePsGwgosZntF6rUy2+YeQhLBolc0wg6YqyBDxI='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -683,9 +683,9 @@ del {
   background:
     linear-gradient(to right, var(--page) 40%, transparent) left / 28px 100% no-repeat local,
     linear-gradient(to left, var(--page) 40%, transparent) right / 28px 100% no-repeat local,
-    linear-gradient(to right, var(--edge), transparent) left / 16px 100% no-repeat scroll,
-    linear-gradient(to left, var(--edge), transparent) right / 16px 100% no-repeat scroll;
-  --edge: color-mix(in srgb, var(--text) 22%, transparent);
+    linear-gradient(to right, var(--edge), transparent) left / 10px 100% no-repeat scroll,
+    linear-gradient(to left, var(--edge), transparent) right / 10px 100% no-repeat scroll;
+  --edge: color-mix(in srgb, var(--text) 12%, transparent);
 }
 
 table {
@@ -711,6 +711,10 @@ th.prose, td.prose {
   overflow-wrap: break-word;
   min-width: 10em;
   max-width: 22em;
+}
+
+th.long, td.long {
+  min-width: 18em;
 }
 
 th {
@@ -5665,6 +5669,7 @@ summary:has(> .run-dot) {
 		});
 	}
 	var PROSE_CELL_CHARS = 20;
+	var LONG_PROSE_CELL_CHARS = 80;
 	function tableToHtml(rows) {
 		if (rows.length < 2 || !isTableSeparator(rows[1])) return rows.map((r) => paragraphHtml([r])).join("");
 		const aligns = parseAligns(rows[1]);
@@ -5674,8 +5679,9 @@ summary:has(> .run-dot) {
 			return header.map((_, i) => inlineMarkdown(cells[i] ?? ""));
 		});
 		const shown = (cell) => cell.replace(/<[^>]*>/g, "").length;
-		const prose = header.map((_, i) => [header, ...body].some((cells) => shown(cells[i]) > PROSE_CELL_CHARS));
-		const cellAttrs = (i) => (prose[i] ? " class=\"prose\"" : "") + (aligns[i] ? ` align="${aligns[i]}"` : "");
+		const longest = header.map((_, i) => Math.max(...[header, ...body].map((cells) => shown(cells[i]))));
+		const columnClass = (i) => longest[i] > LONG_PROSE_CELL_CHARS ? " class=\"prose long\"" : longest[i] > PROSE_CELL_CHARS ? " class=\"prose\"" : "";
+		const cellAttrs = (i) => columnClass(i) + (aligns[i] ? ` align="${aligns[i]}"` : "");
 		const h = "<thead><tr>" + header.map((c, i) => `<th${cellAttrs(i)}>${c}</th>`).join("") + "</tr></thead>";
 		let b = "<tbody>";
 		for (const cells of body) b += "<tr>" + cells.map((c, i) => `<td${cellAttrs(i)}>${c}</td>`).join("") + "</tr>";

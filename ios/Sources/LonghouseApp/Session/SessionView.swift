@@ -56,6 +56,9 @@ struct SessionView: View {
     @State private var bugReportSessionToOpen: String?
     @State private var branchedSessionRoute: SessionRoute?
     @State private var isShowingBranchSheet = false
+    @State private var isShowingMachineSheet = false
+    /// Applied once the sheet has closed: the composer it reveals takes the keyboard.
+    @State private var machineSheetChoice: SessionContinuationTarget?
     @State private var bugReportScreenshot: Data?
     @State private var bugReportContextJSON = Data("{}".utf8)
     @State private var editingClientRequestId: String?
@@ -582,6 +585,43 @@ struct SessionView: View {
                 SessionDetailsSheet(detail: detail, connection: viewModel.realtimeConnection)
             }
         }
+        // On the chrome, not the footer: choosing a machine swaps the footer for the composer.
+        .sheet(isPresented: $isShowingMachineSheet, onDismiss: {
+            guard let target = machineSheetChoice else { return }
+            machineSheetChoice = nil
+            chooseContinuationTarget(target)
+            composerFocused = true
+        }) {
+            if let detail = viewModel.detail {
+                ContinuationMachineSheet(
+                    targets: viewModel.otherAvailableContinuationTargets,
+                    originMachineName: detail.targetMachineName,
+                    originCwd: detail.cwd,
+                    runEnded: isRunEnded(detail),
+                    onSelect: { target in
+                        machineSheetChoice = target
+                        isShowingMachineSheet = false
+                    }
+                )
+                .task { await viewModel.loadContinuationTargets(sessionId: sessionId, appState: appState) }
+            }
+        }
+    }
+
+    private func chooseContinuationTarget(_ target: SessionContinuationTarget) {
+        viewModel.selectContinuationTarget(target)
+        composerModelChoiceVersion += 1
+        composerEffortChoiceVersion += 1
+        if target.isOrigin {
+            composerModelWasChosen = false
+            composerEffortWasChosen = false
+            synchronizeComposerModelFromSessionIfUnchosen()
+        } else {
+            composerModel = nil
+            composerModelWasChosen = true
+            composerEffort = nil
+            composerEffortWasChosen = false
+        }
     }
 
     // One trailing glyph. The title keeps the bar; the once-per-session
@@ -1003,7 +1043,8 @@ struct SessionView: View {
     private func composer(status: AnyView) -> some View {
         if let detail = viewModel.detail {
             let composerUnavailable = !SessionComposerControlState.isVisible(for: detail) && !viewModel.isRelocationSelected
-            if composerUnavailable { status }
+            // An unreachable machine's last known activity is not news; the footer names the machine instead.
+            if composerUnavailable, detail.controlBlock != .machineOffline { status }
             if handoffTarget != nil && (detail.stateFacts.primary?.key == "provider_error"
                 || detail.stateFacts.primary?.key == "provider_auth_required"
                 || detail.stateFacts.primary?.key == "provider_model_unavailable"
@@ -1123,21 +1164,7 @@ struct SessionView: View {
             relocatedTargetUnavailableReason: viewModel.relocatedTargetUnavailableReason,
             selectedContinuationCwd: viewModel.selectedContinuationCwd,
             continuationErrorMessage: viewModel.continuationErrorMessage,
-            onSelectContinuationTarget: { target in
-                viewModel.selectContinuationTarget(target)
-                composerModelChoiceVersion += 1
-                composerEffortChoiceVersion += 1
-                if target.isOrigin {
-                    composerModelWasChosen = false
-                    composerEffortWasChosen = false
-                    synchronizeComposerModelFromSessionIfUnchosen()
-                } else {
-                    composerModel = nil
-                    composerModelWasChosen = true
-                    composerEffort = nil
-                    composerEffortWasChosen = false
-                }
-            },
+            onSelectContinuationTarget: { chooseContinuationTarget($0) },
             onSelectContinuationCwd: { cwd in
                 viewModel.selectContinuationCwd(cwd)
             },
@@ -1270,14 +1297,16 @@ struct SessionView: View {
     // explanatory row. Copy comes straight from the capability model, with no
     // invented state strings (canSendLive remains the hard gate upstream).
     //
-    // It is a strip, not a form: two lines of reason and a row of small
-    // buttons. The branch prompt opens in a sheet, so an ended session keeps
-    // its transcript on screen.
+    // It is a strip, not a form: two lines of reason, one primary action and a
+    // row of small buttons. The branch prompt and the machine choice open in
+    // sheets, so the transcript stays on screen.
     private func unavailableComposerFooter(detail: SessionDetail) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            // The status directly above already names this state. Repeating that
-            // label here as a heading said the same words twice.
-            if let message = detail.controlHealthMessage {
+        VStack(alignment: .leading, spacing: 10) {
+            // The status directly above already names every other state. Repeating
+            // that label here as a heading said the same words twice.
+            if detail.controlBlock == .machineOffline {
+                MachineOfflineNotice(machineName: detail.targetMachineName)
+            } else if let message = detail.controlHealthMessage {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: detail.controlBlockIcon)
                         .font(.footnote)
@@ -1289,6 +1318,7 @@ struct SessionView: View {
                     Spacer(minLength: 0)
                 }
             }
+            footerPrimaryAction(detail: detail)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) { footerActions(detail: detail) }
                 VStack(alignment: .leading, spacing: 6) { footerActions(detail: detail) }
@@ -1340,45 +1370,36 @@ struct SessionView: View {
         detail.stateFacts.runLifecycle == "ended" || detail.isClosed
     }
 
+    /// Staying on this machine wins when it is on offer; another machine is then
+    /// the smaller button in `footerActions`.
+    private func branchesHere(_ detail: SessionDetail) -> Bool {
+        isRunEnded(detail) && detail.stateFacts.branch.isAvailable
+    }
+
     @ViewBuilder
-    private func footerActions(detail: SessionDetail) -> some View {
-        if !viewModel.otherAvailableContinuationTargets.isEmpty,
-           (detail.runtimeDisplay.hostState == "offline" || detail.runtimeDisplay.hostState == "stale"),
-           detail.stateFacts.runLifecycle != "ended" {
-            Text("Starting elsewhere won’t stop the original session. Work may resume when that machine reconnects.")
-                .font(.footnote)
-                .foregroundStyle(Ember.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        ForEach(viewModel.otherAvailableContinuationTargets) { target in
-            Button {
-                viewModel.selectContinuationTarget(target)
-                composerModelChoiceVersion += 1
-                composerEffortChoiceVersion += 1
-                composerModel = nil
-                composerModelWasChosen = true
-                composerEffort = nil
-                composerEffortWasChosen = false
-                composerFocused = true
-            } label: {
-                Label("Continue on \(target.machineName)", systemImage: "arrow.right.circle.fill")
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(Ember.gold)
-            .accessibilityIdentifier("session-continue-on-\(target.deviceId)")
-        }
+    private func footerPrimaryAction(detail: SessionDetail) -> some View {
         // Resume hands back a command to type on the laptop, the wrong shape
         // for a phone. Branching starts a new session that forks the provider's
         // conversation and leaves this one alone.
-        if isRunEnded(detail), detail.stateFacts.branch.isAvailable {
-            Button {
-                isShowingBranchSheet = true
-            } label: {
-                Label("Continue here", systemImage: "arrow.branch")
+        if branchesHere(detail) {
+            FooterPrimaryButton(title: "Continue here") { isShowingBranchSheet = true }
+                .accessibilityIdentifier("session-branch-open")
+        } else if !viewModel.otherAvailableContinuationTargets.isEmpty {
+            FooterPrimaryButton(title: ContinuationMachineCopy.buttonTitle(for: viewModel.otherAvailableContinuationTargets)) {
+                isShowingMachineSheet = true
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Ember.gold)
-            .accessibilityIdentifier("session-branch-open")
+            .accessibilityIdentifier("session-continue-elsewhere")
+        }
+    }
+
+    @ViewBuilder
+    private func footerActions(detail: SessionDetail) -> some View {
+        if branchesHere(detail), !viewModel.otherAvailableContinuationTargets.isEmpty {
+            Button(ContinuationMachineCopy.buttonTitle(for: viewModel.otherAvailableContinuationTargets)) {
+                isShowingMachineSheet = true
+            }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("session-continue-elsewhere")
         }
         if detail.stateFacts.resume.isAvailable {
             Button {

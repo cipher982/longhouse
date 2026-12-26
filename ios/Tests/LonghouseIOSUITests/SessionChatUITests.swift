@@ -988,6 +988,33 @@ final class SessionChatComposerUITests: SessionChatUITestCase {
         XCTAssertTrue(transcriptElement(app).waitToExist(timeout: Self.patient(8)))
         attachScreenshot(app, named: "ended-codex-helm-child")
     }
+
+    func testOfflineMachineOffersOneActionAndSaysWhereEachMachineWouldWork() {
+        for appearance in [Appearance.light, .dark] {
+            let app = launchChatFixture(name: "machine-offline", eventCount: 4, appearance: appearance)
+            let elsewhere = app.buttons["session-continue-elsewhere"]
+            XCTAssertTrue(elsewhere.waitToExist(timeout: Self.webTranscriptTimeout))
+            XCTAssertTrue(app.descendants(matching: .any)["session-machine-offline"].label.contains("studio is offline"))
+            XCTAssertFalse(app.descendants(matching: .any)["session-runtime-status"].exists)
+            waitForRenderedTranscript(app)
+            attachScreenshot(app, named: "machine-offline-footer-\(appearance.rawValue)")
+
+            elsewhere.tap()
+            let laptop = app.buttons["session-continue-on-laptop"]
+            let attic = app.buttons["session-continue-on-attic"]
+            XCTAssertTrue(laptop.waitToExist(timeout: Self.patient(5)))
+            XCTAssertTrue(laptop.label.contains("Full history"), laptop.label)
+            XCTAssertTrue(attic.label.contains("Summary only"), attic.label)
+            XCTAssertTrue(attic.label.contains("No folder for this project"), attic.label)
+            attachScreenshot(app, named: "machine-offline-sheet-\(appearance.rawValue)")
+
+            laptop.tap()
+            XCTAssertTrue(app.textViews["session-chat-composer"].waitToExist(timeout: Self.patient(5)))
+            XCTAssertTrue(app.staticTexts["On laptop"].waitToExist(timeout: Self.patient(5)))
+            XCTAssertTrue(app.keyboards.firstMatch.waitToExist(timeout: Self.patient(5)))
+            attachScreenshot(app, named: "machine-offline-composer-\(appearance.rawValue)")
+        }
+    }
 }
 
 /// The transcript stays pinned to its latest row through updates, streaming and the keyboard.

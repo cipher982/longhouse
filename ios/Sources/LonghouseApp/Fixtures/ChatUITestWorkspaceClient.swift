@@ -129,7 +129,25 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
         nextEventID = (seedEvents.compactMap(\.legacyNumericId).max() ?? 0) + 1
     }
 
+    static let machineOfflineName = "machine-offline"
+
     func sessionContinuationTargets(id: String) async throws -> SessionContinuationTargetsResponse {
+        if fixtureName == Self.machineOfflineName {
+            func elsewhere(_ id: String, cwd: String, mechanism: String) -> SessionContinuationTarget {
+                SessionContinuationTarget(
+                    deviceId: id, machineName: id, online: true, isOrigin: false,
+                    mechanism: mechanism, defaultCwd: cwd, workspaces: [],
+                    providerAvailable: true, unavailableReason: nil
+                )
+            }
+            return SessionContinuationTargetsResponse(
+                provider: "claude", originDeviceId: "studio", originMachineName: "studio",
+                targets: [
+                    elsewhere("attic", cwd: "~", mechanism: "handoff_brief"),
+                    elsewhere("laptop", cwd: "/home/example/git/zerg/longhouse", mechanism: "native_fork"),
+                ]
+            )
+        }
         guard fixtureName.hasPrefix(Self.consoleToolbarName) else {
             return SessionContinuationTargetsResponse(
                 provider: "", originDeviceId: nil, originMachineName: nil, targets: []
@@ -723,6 +741,8 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
             return "Fix iOS chat scroll position (background)"
         case "console-toolbar-question":
             return "Fix iOS chat scroll position (question)"
+        case machineOfflineName:
+            return "Machine Offline"
         case "background-tasks":
             return "Background Tasks"
         case "background-tasks-sheet":
@@ -768,6 +788,7 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
         let isCheckout = title == titleForFixture("marketing-checkout")
         let isMarketing = isInventory || isCheckout || title == titleForFixture("marketing")
         let isEndedCodexHelm = title == titleForFixture("ended-codex-helm")
+        let isMachineOffline = title == titleForFixture(machineOfflineName)
         let isHelmChannelReconcile = title == titleForFixture("helm-channel-reconcile")
         let isClaudeFidelity = title == titleForFixture("claude-fidelity")
         let isConsoleToolbar = title.hasPrefix("Fix iOS chat scroll position")
@@ -800,7 +821,7 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
             lastActivityAt: events.last?.timestamp,
             displayPhase: isEndedCodexHelm ? "Ended" : (isWorkingSession ? "Thinking" : "Idle"),
             activeTool: nil,
-            homeLabel: isEndedCodexHelm ? "misleading-home" : "MacBook",
+            homeLabel: isEndedCodexHelm ? "misleading-home" : (isMachineOffline ? "studio" : "MacBook"),
             originLabel: isEndedCodexHelm ? "misleading-origin" : "UI test",
             capabilities: SessionCapabilities(
                 canFollowUp: true,
@@ -829,7 +850,7 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
                 controlPath: "managed",
                 activityRecency: isEndedCodexHelm ? "historical" : "live",
                 lifecycle: isEndedCodexHelm ? "ended" : "open",
-                hostState: "online",
+                hostState: isMachineOffline ? "offline" : "online",
                 terminalReason: isEndedCodexHelm ? "provider_exit" : nil,
                 pauseRequest: isConsoleQuestion ? Self.consoleQuestion(sessionID: sessionID) : nil
             ),
@@ -837,11 +858,11 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
                 wrappedValue: SessionStateFacts(
                     contractVersion: 1,
                     presentationPolicyVersion: 1,
-                    mode: isConsoleToolbar ? "console" : "helm",
+                    mode: isConsoleToolbar || isMachineOffline ? "console" : "helm",
                     dispositionState: "open",
                     dispositionCloseReason: nil,
                     launchState: nil,
-                    runLifecycle: isEndedCodexHelm ? "ended" : "running",
+                    runLifecycle: isEndedCodexHelm || isMachineOffline ? "ended" : "running",
                     activityState: isEndedCodexHelm ? "ended" : (isClaudeFidelity ? "running" : (isWorkingSession ? "thinking" : "quiescent")),
                     activityRawKind: nil,
                     activityTool: isClaudeFidelity ? "Bash" : nil,
@@ -855,10 +876,12 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
                     unread: false,
                     lastResultAt: nil,
                     lastResultOutcome: nil,
-                    startTurn: isEndedCodexHelm ? unavailable : available,
+                    startTurn: isMachineOffline
+                        ? SessionStateAction(state: "unavailable", reason: "machine_offline")
+                        : (isEndedCodexHelm ? unavailable : available),
                     sendInput: isEndedCodexHelm
                         ? SessionStateAction(state: "unavailable", reason: "run_ended")
-                        : available,
+                        : (isMachineOffline ? unavailable : available),
                     interrupt: isConsoleToolbar && !isConsoleWorking ? unavailable : available,
                     terminate: available,
                     reattach: unavailable,

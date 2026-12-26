@@ -676,9 +676,9 @@ del {
   background:
     linear-gradient(to right, var(--page) 40%, transparent) left / 28px 100% no-repeat local,
     linear-gradient(to left, var(--page) 40%, transparent) right / 28px 100% no-repeat local,
-    linear-gradient(to right, var(--edge), transparent) left / 16px 100% no-repeat scroll,
-    linear-gradient(to left, var(--edge), transparent) right / 16px 100% no-repeat scroll;
-  --edge: color-mix(in srgb, var(--text) 22%, transparent);
+    linear-gradient(to right, var(--edge), transparent) left / 10px 100% no-repeat scroll,
+    linear-gradient(to left, var(--edge), transparent) right / 10px 100% no-repeat scroll;
+  --edge: color-mix(in srgb, var(--text) 12%, transparent);
 }
 
 table {
@@ -704,6 +704,10 @@ th.prose, td.prose {
   overflow-wrap: break-word;
   min-width: 10em;
   max-width: 22em;
+}
+
+th.long, td.long {
+  min-width: 18em;
 }
 
 th {

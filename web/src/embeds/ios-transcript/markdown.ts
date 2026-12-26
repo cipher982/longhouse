@@ -335,6 +335,9 @@ export function parseAligns(sepLine: string): string[] {
 // A cell longer than this is a sentence that wraps; a shorter one is a label
 // or a value and stays on one line.
 const PROSE_CELL_CHARS = 20;
+// A cell longer than this gets a wider column: at the narrow width it ran a dozen
+// lines tall beside empty neighbours.
+const LONG_PROSE_CELL_CHARS = 80;
 
 // Render accumulated table rows (first is header, second is separator) to HTML.
 export function tableToHtml(rows: string[]): string {
@@ -350,8 +353,10 @@ export function tableToHtml(rows: string[]): string {
   });
   // Width follows the text a cell shows, not its markup or a link's address.
   const shown = (cell: string) => cell.replace(/<[^>]*>/g, "").length;
-  const prose = header.map((_, i) => [header, ...body].some((cells) => shown(cells[i]) > PROSE_CELL_CHARS));
-  const cellAttrs = (i: number) => (prose[i] ? ' class="prose"' : "") + (aligns[i] ? ` align="${aligns[i]}"` : "");
+  const longest = header.map((_, i) => Math.max(...[header, ...body].map((cells) => shown(cells[i]))));
+  const columnClass = (i: number) =>
+    longest[i] > LONG_PROSE_CELL_CHARS ? ' class="prose long"' : longest[i] > PROSE_CELL_CHARS ? ' class="prose"' : "";
+  const cellAttrs = (i: number) => columnClass(i) + (aligns[i] ? ` align="${aligns[i]}"` : "");
 
   const h = "<thead><tr>" + header.map((c, i) => `<th${cellAttrs(i)}>${c}</th>`).join("") + "</tr></thead>";
 

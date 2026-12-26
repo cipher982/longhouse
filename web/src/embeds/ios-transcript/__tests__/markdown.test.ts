@@ -64,6 +64,13 @@ describe("markdownToHtml", () => {
     );
   });
 
+  it("gives a column of long prose more width than a column of short prose", () => {
+    const long = "Neo4j (property graph), Cognee (open-source memory layer), AWS Context (separate evaluation), Malloy";
+    const html = markdownToHtml(`| Area | Shortlist | Cost |\n|---|---|---|\n| Graph | ${long} | Consumption based pricing |`);
+    expect(html).toContain('<td>Graph</td><td class="prose long">');
+    expect(html).toContain('<td class="prose">Consumption based pricing</td>');
+  });
+
   it("does not turn a lone pipe line into a table", () => {
     expect(markdownToHtml("run `ls | wc -l` now")).toBe("<p>run <code>ls | wc -l</code> now</p>");
     expect(markdownToHtml("a|b\nplain")).toBe("<p>a|b<br>plain</p>");
