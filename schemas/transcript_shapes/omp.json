@@ -1755,6 +1755,26 @@
      "xdev-mount-notice": {
       "classification": "extension:message",
       "keys": []
+     },
+     "tool-roster-notice": {
+      "classification": "extension:message (hidden note to the model: which tools were added, removed or changed)",
+      "keys": []
+     },
+     "tool-command-mount-notice": {
+      "classification": "extension:message",
+      "keys": []
+     },
+     "eval-prelude-notice": {
+      "classification": "extension:message",
+      "keys": []
+     },
+     "mcp-instructions-notice": {
+      "classification": "extension:message",
+      "keys": []
+     },
+     "skill-notice": {
+      "classification": "extension:message",
+      "keys": []
      }
     }
    ],
