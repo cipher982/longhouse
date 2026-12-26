@@ -108,6 +108,20 @@ struct SessionDelegationSummaryTests {
         #expect(!summary.replacesHeadline)
     }
 
+    /// A bare count beside a list that names the same agents says them twice.
+    @Test
+    func aCountOfListedAgentsIsNotRepeated() {
+        var detail = ChatUITestWorkspaceClient.makeDetail(
+            sessionID: "ui-test-chat-session", events: [], title: ChatUITestWorkspaceClient.titleForFixture("basic")
+        )
+        detail.stateFacts.delegation = nil
+        detail.pendingBackgroundAgentCount = 2
+        #expect(SessionDelegationSummary(detail: detail, asOf: Date()).label == "Waiting for 2 background agents to finish")
+        let listed = SessionDelegationSummary(detail: detail, listsAgents: true, asOf: Date())
+        #expect(listed.label == nil)
+        #expect(listed.hasListedAgents)
+    }
+
     @Test
     func besideAgentsKeepsWhatTheTranscriptCannotList() throws {
         let commands = pending([task("sh", kind: "shell")])

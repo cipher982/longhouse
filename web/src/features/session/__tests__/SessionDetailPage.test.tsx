@@ -682,6 +682,15 @@ describe("SessionDetailPage", () => {
     expect(screen.getByText("Audit fixtures")).toBeVisible();
   });
 
+  it.each([["running", false], ["done", true]] as const)("a bare count of agents beside a %s listed one: shown %s", (status, shown) => {
+    mockWorkspaceState({
+      session: makeSession({ pending_background_agent_count: 2 }), model: buildTimelineModel([]),
+      workers: [{ key: "a", title: "Audit fixtures", depth: 0, status }],
+    });
+    renderSessionDetailPage();
+    expect(Boolean(screen.queryByText(/2 agents running/))).toBe(shown);
+  });
+
   describe("deleting a session", () => {
     async function openDeleteConfirm(user: ReturnType<typeof userEvent.setup>) {
       mockWorkspaceState({ session: makeSession(), model: buildTimelineModel([]) });

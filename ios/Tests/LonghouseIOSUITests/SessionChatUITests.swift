@@ -706,8 +706,9 @@ final class SessionChatUITests: SessionChatUITestCase {
         })
         let label = anchor.label
         let y = anchor.frame.minY
-        let latest = app.staticTexts["Assistant fixture message 19: streaming-style response with enough body to exercise row layout."]
-        assertNotVisible(latest, in: app)
+        // The transcript ends with the agents at work.
+        let end = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Checking release v0.1.80 tag")).firstMatch
+        assertNotVisible(end, in: app)
         attachScreenshot(app, named: "subagent-chat")
         openRoster()
         let childID = "019fc50b-2222-4222-8222-222222222222"

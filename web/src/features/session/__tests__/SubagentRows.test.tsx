@@ -231,6 +231,6 @@ describe("launched agents", () => {
 
   it("does not repeat a name the row already says", () => {
     render(<TestRouter><LaunchedAgents summary="Agent Worker a" onShowAll={() => {}} agents={[worker("a")]} /></TestRouter>);
-    expect(screen.getByRole("link", { name: "Open transcript" })).toHaveAttribute("href", "/timeline/a");
+    expect(screen.getByRole("link", { name: "Open transcript: Worker a" })).toHaveAttribute("href", "/timeline/a");
   });
 });

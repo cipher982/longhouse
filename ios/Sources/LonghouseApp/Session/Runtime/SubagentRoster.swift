@@ -224,6 +224,13 @@ struct SubagentRoster {
     }
 }
 
+extension SubagentRoster {
+    /// Whether the transcript's last line has agents at work to list.
+    func listsAgents(at now: Date) -> Bool {
+        entries.contains { $0.status(at: now).isActive }
+    }
+}
+
 extension SessionDelegationFacts {
     /// The background work the transcript's live line does not list (web's
     /// `workBesideAgents`): commands, monitors, tasks, and an agent whose state

@@ -810,6 +810,7 @@ struct SessionView: View {
                 onHostUpdateClock: { viewModel.tickHostUpdateClock(at: $0) },
                 onOpenSubagent: { openSubagent($0) },
                 turnStartedAt: turnStartedAt,
+                listsAgents: viewModel.roster.listsAgents(at: Date()),
                 goalTurnCount: goalTurnCount,
                 onEndGoal: detail.canSendLive && detail.activePauseRequest == nil ? { text in
                     _ = await viewModel.sendResult(
@@ -1056,7 +1057,7 @@ struct SessionView: View {
             // An unreachable machine's last known activity is not news; the footer names
             // the machine instead. Background work stays, since this is the way to its list.
             if composerUnavailable,
-               !showsOfflineNotice(detail) || SessionDelegationSummary(detail: detail, asOf: Date()).label != nil {
+               !showsOfflineNotice(detail) || SessionDelegationSummary(detail: detail, listsAgents: viewModel.roster.listsAgents(at: Date()), asOf: Date()).label != nil {
                 status
             }
             if handoffTarget != nil && (detail.stateFacts.primary?.key == "provider_error"
@@ -1394,7 +1395,7 @@ struct SessionView: View {
     }
 
     private func hasBackgroundWork(_ detail: SessionDetail) -> Bool {
-        let summary = SessionDelegationSummary(detail: detail, asOf: Date())
+        let summary = SessionDelegationSummary(detail: detail, listsAgents: viewModel.roster.listsAgents(at: Date()), asOf: Date())
         return summary.label != nil || summary.hasListedAgents
     }
 

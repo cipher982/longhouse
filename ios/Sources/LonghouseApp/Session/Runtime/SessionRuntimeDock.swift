@@ -92,6 +92,8 @@ struct SessionRuntimeDock<Content: View>: View {
     /// dock's clock counts from here (the turn), matching web; without it the
     /// clock falls back to when the current state began.
     var turnStartedAt: Date? = nil
+    /// The transcript lists agents at work.
+    var listsAgents = false
     /// Assistant turns counted since `detail.goal?.at` began.
     var goalTurnCount: Int? = nil
     /// Sends the per-provider end-goal message/command when the user taps "End goal".
@@ -244,6 +246,7 @@ struct SessionRuntimeDock<Content: View>: View {
                 facts: detail.stateFacts.delegation?.besideAgents(asOf: evidenceNow),
                 provider: detail.provider,
                 pendingBackgroundAgentCount: delegation.hasListedAgents ? nil : detail.pendingBackgroundAgentCount,
+                hasListedAgents: delegation.hasListedAgents,
                 asOf: evidenceNow,
                 onOpenSubagent: { childSessionId in
                     pendingChildSessionId = childSessionId
@@ -277,7 +280,7 @@ struct SessionRuntimeDock<Content: View>: View {
 
     /// What the background work shows; SessionDelegationSummary decides it.
     private var delegation: SessionDelegationSummary {
-        SessionDelegationSummary(detail: detail, asOf: evidenceNow)
+        SessionDelegationSummary(detail: detail, listsAgents: listsAgents, asOf: evidenceNow)
     }
 
     /// The served label is about the agents alone ("Waiting on 2 subagents"),
@@ -815,10 +818,12 @@ struct SessionDelegationSummary {
         return "\(count) running"
     }
 
-    init(detail: SessionDetail, asOf now: Date) {
+    /// `listsAgents`: the roster names agents at work, which a bare count
+    /// (`pendingBackgroundAgentCount`) would only repeat.
+    init(detail: SessionDetail, listsAgents: Bool = false, asOf now: Date) {
         let reported = detail.stateFacts.delegation
         let facts = reported?.besideAgents(asOf: now)
-        hasListedAgents = facts != reported
+        hasListedAgents = listsAgents || facts != reported
         let pendingAgents = hasListedAgents ? nil : detail.pendingBackgroundAgentCount
         let presentation = Self.presentation(of: facts, asOf: now)
         let label: String?

@@ -28,6 +28,7 @@ import { getProviderLabel } from "@/shared/lib/providers";
 import { ProviderGlyph } from "@/shared/ui/ProviderGlyph";
 import { SessionContextPane } from "./SessionContextPane";
 import { AgentRows } from "./SubagentRows";
+import { isActiveWorker } from "./subagentRoster";
 import { SessionInfoDrawer } from "./SessionInfoDrawer";
 import { SessionOverflowMenu } from "./SessionOverflowMenu";
 import { RenderTelemetryPanel } from "./RenderTelemetryPanel";
@@ -575,7 +576,8 @@ function SessionDetailWorkspaceRoute({
     capabilities: branchSourceSession.capabilities,
     origin_kind: branchSourceSession.origin_kind,
     session_state: branchSourceSession.session_state,
-    pending_background_agent_count: branchSourceSession.pending_background_agent_count,
+    // A bare count beside the transcript's list of the same agents says them twice.
+    pending_background_agent_count: workspace.workers?.some(isActiveWorker) ? 0 : branchSourceSession.pending_background_agent_count,
     checklist: branchSourceSession.checklist,
     goal: branchSourceSession.goal,
   };

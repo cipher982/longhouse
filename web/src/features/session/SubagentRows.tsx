@@ -17,10 +17,10 @@ const NAMES_SHOWN = 3;
 const LONGEST_RUN_S = 86_400;
 
 /** Opens an agent's own transcript; its back arrow returns here. */
-function AgentLink({ sessionId, className, children }: { sessionId: string; className?: string; children: ReactNode }) {
+function AgentLink({ sessionId, className, label, children }: { sessionId: string; className?: string; label?: string; children: ReactNode }) {
   const { pathname } = useLocation();
   return (
-    <Link className={className} to={`/timeline/${sessionId}`} state={{ from: pathname }}>
+    <Link className={className} aria-label={label} to={`/timeline/${sessionId}`} state={{ from: pathname }}>
       {children}
     </Link>
   );
@@ -101,7 +101,9 @@ export function LaunchedAgents({ agents, summary, onShowAll }: {
         const tone = subagentLiveTone(agent);
         return (
           <span key={agent.session_id} className="tl-launched__agent">
-            <AgentLink sessionId={agent.session_id}>{summary.includes(name) ? "Open transcript" : name}</AgentLink>
+            {summary.includes(name)
+              ? <AgentLink sessionId={agent.session_id} label={`Open transcript: ${name}`}>Open transcript</AgentLink>
+              : <AgentLink sessionId={agent.session_id}>{name}</AgentLink>}
             {tone === "failed" || tone === "cancelled" ? <span className={`tl-launched__${tone}`}> {tone}</span> : null}
           </span>
         );

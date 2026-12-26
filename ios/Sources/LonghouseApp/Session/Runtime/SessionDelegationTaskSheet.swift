@@ -5,6 +5,8 @@ struct SessionDelegationTaskSheet: View {
     let provider: String?
     let facts: SessionDelegationFacts?
     let pendingBackgroundAgentCount: Int?
+    /// Agents run too, in the transcript's list and not here.
+    let hasListedAgents: Bool
     let onOpenSubagent: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -17,12 +19,14 @@ struct SessionDelegationTaskSheet: View {
         facts: SessionDelegationFacts?,
         provider: String? = nil,
         pendingBackgroundAgentCount: Int? = nil,
+        hasListedAgents: Bool = false,
         asOf: Date,
         onOpenSubagent: @escaping (String) -> Void
     ) {
         self.provider = provider
         self.facts = facts
         self.pendingBackgroundAgentCount = pendingBackgroundAgentCount
+        self.hasListedAgents = hasListedAgents
         self.onOpenSubagent = onOpenSubagent
         _sheetNow = State(initialValue: asOf)
     }
@@ -148,6 +152,9 @@ struct SessionDelegationTaskSheet: View {
             }
         } else if facts == nil, let pending = pendingBackgroundAgentCount, pending > 0 {
             waitingBackgroundAgentsCard(count: pending)
+        } else if facts == nil, hasListedAgents {
+            // The last command ended while this was open.
+            onlyAgentsState
         } else {
             unknownState
         }
@@ -172,6 +179,18 @@ struct SessionDelegationTaskSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityIdentifier("session-runtime-background-waiting")
+    }
+
+    private var onlyAgentsState: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Only subagents are running", systemImage: "checkmark.circle")
+                .font(.headline)
+            Text("They are listed at the end of the transcript.")
+                .font(.body)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityIdentifier("session-runtime-background-only-agents")
     }
 
     private var emptyState: some View {
