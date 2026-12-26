@@ -700,7 +700,7 @@ fn evaluate_input_outcome(
             "hookSpecificOutput".to_string(),
             json!({
                 "hookEventName": "SessionStart",
-                "additionalContext": session_start_awareness(),
+                "additionalContext": crate::session_note::text(),
             }),
         );
     }
@@ -2565,23 +2565,6 @@ fn longhouse_home() -> anyhow::Result<PathBuf> {
     Ok(PathBuf::from(std::env::var("HOME")?).join(".longhouse"))
 }
 
-/// The session-start awareness note, from the coordination contract
-/// (`schemas/coordination_contract.yml`, rendered by the generator) so the
-/// engine hook and the shipper-installed hook cannot say different things.
-fn session_start_awareness() -> String {
-    static NOTE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    NOTE.get_or_init(|| {
-        let contract: serde_json::Value =
-            serde_json::from_str(include_str!("coordination_contract.generated.json"))
-                .expect("the generated coordination contract is valid JSON");
-        contract["session_start"]
-            .as_str()
-            .expect("the coordination contract carries session_start")
-            .to_string()
-    })
-    .clone()
-}
-
 fn coordination_bootstrap_enabled() -> bool {
     !matches!(
         std::env::var("LONGHOUSE_COORDINATION_BOOTSTRAP")
@@ -2608,19 +2591,6 @@ fn presence_is_in_scope(transcript: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The engine hook and the shipper hook share one awareness note: the
-    /// coordination contract's session_start, byte for byte.
-    #[test]
-    fn session_start_awareness_is_the_contract_text() {
-        let contract: serde_json::Value =
-            serde_json::from_str(include_str!("coordination_contract.generated.json")).unwrap();
-        assert_eq!(
-            session_start_awareness(),
-            contract["session_start"].as_str().unwrap()
-        );
-        assert!(session_start_awareness().contains("`peers`"));
-    }
 
     fn retained_native_lifecycle_rows() -> Vec<Value> {
         include_str!(concat!(

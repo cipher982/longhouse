@@ -448,7 +448,7 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
         }
     }
     let _ = initial_settings.save(&run_dir);
-    let args = build_omp_args(
+    let mut args = build_omp_args(
         launch_model.as_deref(),
         launch_effort.as_deref(),
         config.profile.as_deref(),
@@ -457,6 +457,8 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
         Some(config_overlay.as_path()),
         no_ui,
     );
+    let note = crate::session_note::write_omp_extension(&run_dir)?;
+    args.extend(["-e".to_string(), note.to_string_lossy().into_owned()]);
     // RPC stdin: see `console_rpc`. The prompt and a later steer are written
     // there; stdout still goes to the file the monitors tail.
     let rpc_stdin = run_dir.join(crate::console_rpc::RPC_STDIN);

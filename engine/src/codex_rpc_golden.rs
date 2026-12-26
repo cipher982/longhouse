@@ -8,10 +8,12 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-/// Replace the crate version and scratch paths so captures compare across
-/// builds and runs.
+/// Replace the crate version, scratch paths and the session note so captures
+/// compare across builds, runs and wording changes.
 pub(crate) fn normalize_text(text: &str, scratch: &[&Path]) -> String {
     let mut text = text.replace(env!("CARGO_PKG_VERSION"), "<version>");
+    let note = Value::from(crate::session_note::text()).to_string();
+    text = text.replace(note.trim_matches('"'), "<session note>");
     for path in scratch {
         text = text.replace(&path.display().to_string(), "<scratch>");
     }

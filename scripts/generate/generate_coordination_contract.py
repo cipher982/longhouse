@@ -36,6 +36,8 @@ OMP_BEGIN = "// BEGIN GENERATED COORDINATION CONTRACT (scripts/generate/generate
 OMP_END = "// END GENERATED COORDINATION CONTRACT"
 
 TOOL_NAMES = ("search_sessions", "recall", "recall_context", "peers", "tail", "send", "inbox", "reply")
+# Claude Code cuts an MCP server's instructions at 2 KB.
+MCP_INSTRUCTIONS_MAX_CHARS = 2048
 DELIVERY_STATES = ("stored", "queued", "delivering", "delivered", "steered", "expired", "failed", "cancelled", "unknown")
 PENDING_STATES = ("retrying", "stopped", "unknown")
 
@@ -68,15 +70,23 @@ def load_contract() -> dict:
         section = payload.get(key) or {}
         if set(section) != set(states):
             _fail(f"{key} must define exactly {', '.join(states)}")
-    if not str(payload.get("session_start") or "").strip():
-        _fail("session_start must be set")
+    for key in ("session_start", "coordination"):
+        if not str(payload.get(key) or "").strip():
+            _fail(f"{key} must be set")
+    session_start = str(payload["session_start"]).strip()
+    named = [name for name in TOOL_NAMES if f"`{name}" in session_start]
+    if named:
+        _fail(f"session_start names {', '.join(named)}, which a Console session does not have")
+    instructions = f"{session_start} {str(payload['coordination']).strip()}"
+    if len(instructions) > MCP_INSTRUCTIONS_MAX_CHARS:
+        _fail(f"session_start plus coordination is {len(instructions)} characters, over {MCP_INSTRUCTIONS_MAX_CHARS}")
     vectors = (payload.get("peers_line") or {}).get("vectors") or []
     if not vectors:
         _fail("peers_line needs vectors")
     return {
         "version": payload["version"],
-        "instructions": str(payload["instructions"]).strip(),
-        "session_start": str(payload["session_start"]).strip(),
+        "instructions": instructions,
+        "session_start": session_start,
         "tools": rendered_tools,
         "peers_line": payload["peers_line"],
         "registration_pending": payload["registration_pending"],

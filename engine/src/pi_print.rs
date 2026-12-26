@@ -254,12 +254,14 @@ pub async fn start_pi_print_turn(config: PiPrintRunConfig) -> Result<PiPrintRunS
         }
     }
 
-    let args = build_pi_args(
+    let mut args = build_pi_args(
         config.provider.as_deref(),
         effective_model.as_deref(),
         effective_effort.as_deref(),
         &target,
     );
+    let note = crate::session_note::write_pi_extension(&run_dir)?;
+    args.extend(["-e".to_string(), note.to_string_lossy().into_owned()]);
     // RPC mode reads commands from stdin. Pi opens this FIFO read-write itself,
     // so it never sees EOF: the turn survives a Machine Agent restart exactly
     // as the print-mode turn did, and a steer can be written at any time.

@@ -735,6 +735,21 @@ describe("coordination contract", () => {
     }
   });
 
+  it("adds the contract's instructions to the main session's system prompt, not a subagent's", () => {
+    const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+    registerExtension({
+      on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) =>
+        handlers.set(name, handler),
+      registerTool: () => undefined,
+    });
+    const start = handlers.get("before_agent_start")!;
+    const event = { reason: "prompt", systemPrompt: ["base"] };
+    expect(start(event, {})).toEqual({
+      systemPrompt: ["base", contract.instructions],
+    });
+    expect(start(event, { agent: { kind: "sub" } })).toBeUndefined();
+  });
+
   it("registers exactly the contract's tools, descriptions and schemas", () => {
     const tools = new Map<string, RegisteredTool>();
     registerExtension({

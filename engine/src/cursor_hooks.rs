@@ -157,13 +157,14 @@ pub fn lifecycle(event: &str) {
         println!("{{}}");
         return;
     };
+    let answer = lifecycle_answer(event, &payload);
     let session_id = owner.session_id;
     let launch_id = owner.channel["launch_id"]
         .as_str()
         .unwrap_or_default()
         .to_owned();
     if session_id.is_empty() || conversation.is_empty() || launch_id.is_empty() {
-        println!("{{}}");
+        println!("{answer}");
         return;
     }
     let root = home().join("managed-local/cursor-helm");
@@ -177,7 +178,7 @@ pub fn lifecycle(event: &str) {
     if claim.get("session_id").and_then(Value::as_str) != Some(&session_id)
         || claim.get("launch_id").and_then(Value::as_str) != Some(&launch_id)
     {
-        println!("{{}}");
+        println!("{answer}");
         return;
     }
     let now = Utc::now().to_rfc3339();
@@ -199,7 +200,7 @@ pub fn lifecycle(event: &str) {
                 &now,
             ))
     {
-        println!("{{}}");
+        println!("{answer}");
         return;
     }
     let phase = match event {
@@ -304,7 +305,18 @@ pub fn lifecycle(event: &str) {
     if emit_warp_event {
         emit_warp_lifecycle_notification(event, &session_id, cwd_hint, &payload);
     }
-    println!("{{}}");
+    println!("{answer}");
+}
+
+/// What the hook answers Cursor. A session Longhouse launched, Console or Helm,
+/// is told so at its start; a background agent answers its parent, not the user.
+fn lifecycle_answer(event: &str, payload: &Value) -> Value {
+    if event == "sessionStart"
+        && payload.get("is_background_agent").and_then(Value::as_bool) != Some(true)
+    {
+        return json!({"additional_context": crate::session_note::text()});
+    }
+    json!({})
 }
 
 fn should_emit_warp_event(root: &Path, session_id: &str, event: &str, payload: &Value) -> bool {
@@ -652,6 +664,22 @@ mod tests {
     use super::*;
 
     #[cfg(unix)]
+    #[test]
+    fn a_launched_session_is_told_so_at_its_start_and_a_background_agent_is_not() {
+        let start = |background: bool| {
+            lifecycle_answer("sessionStart", &json!({"is_background_agent": background}))
+        };
+        assert_eq!(
+            start(false),
+            json!({"additional_context": crate::session_note::text()})
+        );
+        assert_eq!(start(true), json!({}));
+        assert_eq!(
+            lifecycle_answer("beforeSubmitPrompt", &json!({})),
+            json!({})
+        );
+    }
+
     #[test]
     fn configure_keeps_the_hooks_file_mode() {
         use std::os::unix::fs::PermissionsExt;

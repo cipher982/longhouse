@@ -116,14 +116,15 @@
     "{\"id\":7,\"method\":\"golden/unsupported\",\"params\":{}}",
     "{\"error\":{\"code\":-32601,\"message\":\"Unsupported client method\"},\"id\":\"srv-bad\"}",
     "{\"method\":\"golden/notify\",\"params\":{\"n\":1}}",
-    "{\"id\":8,\"method\":\"thread/start\",\"params\":{\"approvalPolicy\":\"never\",\"cwd\":\"<scratch>\",\"sandbox\":\"read-only\"}}",
-    "{\"id\":9,\"method\":\"turn/start\",\"params\":{\"input\":[{\"text\":\"prompt for steer\",\"type\":\"text\"}],\"model\":\"gpt-golden\",\"threadId\":\"thr-golden\"}}",
-    "{\"id\":10,\"method\":\"turn/steer\",\"params\":{\"expectedTurnId\":\"turn-1\",\"input\":[{\"text\":\"steer text\",\"type\":\"text\"}],\"threadId\":\"thr-golden\"}}",
+    "{\"id\":8,\"method\":\"config/read\",\"params\":{\"cwd\":\"<scratch>\"}}",
+    "{\"id\":9,\"method\":\"thread/start\",\"params\":{\"approvalPolicy\":\"never\",\"cwd\":\"<scratch>\",\"developerInstructions\":\"Prefer Bun.\\n\\n<session note>\",\"sandbox\":\"read-only\"}}",
+    "{\"id\":10,\"method\":\"turn/start\",\"params\":{\"input\":[{\"text\":\"prompt for steer\",\"type\":\"text\"}],\"model\":\"gpt-golden\",\"threadId\":\"thr-golden\"}}",
+    "{\"id\":11,\"method\":\"turn/steer\",\"params\":{\"expectedTurnId\":\"turn-1\",\"input\":[{\"text\":\"steer text\",\"type\":\"text\"}],\"threadId\":\"thr-golden\"}}",
     "{\"id\":\"srv-turn\",\"result\":{\"answers\":{}}}",
-    "{\"id\":11,\"method\":\"turn/start\",\"params\":{\"input\":[{\"text\":\"prompt for interrupt\",\"type\":\"text\"}],\"model\":\"gpt-golden\",\"threadId\":\"thr-golden\"}}",
-    "{\"id\":12,\"method\":\"turn/interrupt\",\"params\":{\"threadId\":\"thr-golden\",\"turnId\":\"turn-2\"}}",
+    "{\"id\":12,\"method\":\"turn/start\",\"params\":{\"input\":[{\"text\":\"prompt for interrupt\",\"type\":\"text\"}],\"model\":\"gpt-golden\",\"threadId\":\"thr-golden\"}}",
+    "{\"id\":13,\"method\":\"turn/interrupt\",\"params\":{\"threadId\":\"thr-golden\",\"turnId\":\"turn-2\"}}",
     "{\"id\":\"srv-turn\",\"result\":{\"permissions\":{\"network\":{\"hosts\":[\"example.com\"]}},\"scope\":\"turn\"}}",
-    "{\"id\":13,\"method\":\"golden/badJson\",\"params\":{}}",
-    "{\"id\":14,\"method\":\"golden/bye\",\"params\":{}}"
+    "{\"id\":14,\"method\":\"golden/badJson\",\"params\":{}}",
+    "{\"id\":15,\"method\":\"golden/bye\",\"params\":{}}"
   ]
 }

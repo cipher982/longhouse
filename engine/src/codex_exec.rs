@@ -2905,6 +2905,41 @@ fn ensure_fork_produced_a_new_thread(
     Ok(())
 }
 
+/// The user's own `developer_instructions` followed by Longhouse's session note.
+///
+/// `developerInstructions` on a thread replaces the configured value, so the
+/// configured one is read back first, as Codex resolves it for this folder.
+/// When it cannot be read the thread opens without the note: losing the note is
+/// better than dropping what the user wrote.
+async fn developer_instructions(
+    rpc: &mut AppServerRpc,
+    sink: &CodexExecRuntimeSink,
+    projection: &mut AppServerProjection,
+    config: &CodexExecRunConfig,
+) -> Option<String> {
+    let params = json!({"cwd": config.cwd.to_string_lossy()});
+    match rpc.request("config/read", params, sink, projection).await {
+        Ok(response) => Some(with_session_note(
+            response["config"]["developer_instructions"].as_str(),
+        )),
+        Err(error) => {
+            eprintln!(
+                "[codex-exec] session note skipped session={} run={}: {error:#}",
+                config.session_id, config.run_id
+            );
+            None
+        }
+    }
+}
+
+fn with_session_note(configured: Option<&str>) -> String {
+    let note = crate::session_note::text();
+    match configured.map(str::trim).filter(|text| !text.is_empty()) {
+        Some(configured) => format!("{configured}\n\n{note}"),
+        None => note.to_string(),
+    }
+}
+
 // A stock local Codex daemon retains its writer for 60 seconds after
 // terminal exit. Only a definite refusal to open the requested thread is
 // retryable. The prompt is sent once, after admission, by turn/start.
@@ -2954,6 +2989,9 @@ async fn start_app_server_thread(
         .or(config.resume_thread_id.as_deref())
     {
         thread_params["threadId"] = Value::String(thread_id.to_string());
+    }
+    if let Some(instructions) = developer_instructions(rpc, sink, projection, config).await {
+        thread_params["developerInstructions"] = Value::String(instructions);
     }
     let thread_open_started = Instant::now();
     let mut thread_open_attempts = 1u32;
@@ -5708,6 +5746,17 @@ mod tests {
     }
 
     #[test]
+    fn the_session_note_follows_the_users_own_developer_instructions() {
+        let note = crate::session_note::text();
+        assert_eq!(with_session_note(None), note);
+        assert_eq!(with_session_note(Some("  ")), note);
+        assert_eq!(
+            with_session_note(Some("Prefer Bun.")),
+            format!("Prefer Bun.\n\n{note}")
+        );
+    }
+
+    #[test]
     fn a_fork_that_returns_the_parent_thread_is_refused() {
         let parent = "dddddddd-1111-2222-3333-444455556666";
         let error = ensure_fork_produced_a_new_thread(Some(parent), parent)
@@ -6695,6 +6744,8 @@ for line in sys.stdin:
         emit({"id": msg["id"], "result": {"userAgent": "fake/1"}})
     elif method == "initialized":
         pass
+    elif method == "config/read":
+        emit({"id": msg["id"], "result": {"config": {}, "origins": {}}})
     elif method == "thread/resume":
         if msg.get("params", {}).get("threadId") != "provider-thread":
             sys.exit(8)
@@ -6874,6 +6925,8 @@ for line in sys.stdin:
         emit({"id": msg["id"], "result": {"userAgent": "fake/1"}})
     elif method == "initialized":
         pass
+    elif method == "config/read":
+        emit({"id": msg["id"], "result": {"config": {}, "origins": {}}})
     elif method in ("thread/start", "thread/resume", "thread/fork"):
         thread_result = {"thread": {
             "id": "provider-thread", "path": "/tmp/fake-codex-rollout.jsonl"
@@ -7616,6 +7669,8 @@ for line in sys.stdin:
         emit({"id": msg["id"], "result": {"userAgent": "fake/1"}})
     elif method == "initialized":
         pass
+    elif method == "config/read":
+        emit({"id": msg["id"], "result": {"config": {}, "origins": {}}})
     elif method == "thread/start":
         emit({"id": msg["id"], "result": {"thread": {
             "id": "provider-thread", "path": "/tmp/fake-codex-rollout.jsonl"
@@ -8975,6 +9030,8 @@ elif method == "golden/badJson":
     sys.stdout.write("{not json\n")
     sys.stdout.flush()
     emit({"id":msg["id"], "result":{"ok":"recovered"}})
+elif method == "config/read":
+    emit({"id": msg["id"], "result": {"config": {"developer_instructions": "Prefer Bun."}, "origins": {}}})
 elif method == "thread/start":
     emit({"method": "thread/started", "params": {"thread": {"id": "thr-golden"}}})
     emit({"id": msg["id"], "result": {"thread": {"id": "thr-golden", "path": "/tmp/golden-rollout.jsonl"}}})
@@ -9245,6 +9302,8 @@ for raw in sys.stdin:
     method = msg.get("method")
     if method == "initialize":
         print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {}}), flush=True)
+    elif method == "config/read":
+        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"config": {}, "origins": {}}}), flush=True)
     elif method == "thread/start":
         print(json.dumps({
             "jsonrpc": "2.0",

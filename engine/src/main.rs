@@ -136,6 +136,7 @@ mod request_id;
 mod resource_usage;
 mod runtime_http;
 mod scheduler;
+mod session_note;
 mod ship_trace;
 mod shipping;
 mod shipping_stats;

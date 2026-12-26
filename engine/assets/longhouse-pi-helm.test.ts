@@ -1,5 +1,5 @@
 import { describe, expect, it, mock } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -117,6 +117,24 @@ describe("Pi coordination child-session fence", () => {
       .execute("s", { session_id: "x", text: "hi", client_request_id: "1" }, new AbortController().signal, undefined, ctxFor(join(channelDir, "sessions", "main", "child.jsonl")));
     expect(child.isError).toBe(true);
     expect(child.content[0].text).toContain("Native subagents");
+  });
+});
+
+describe("session instructions", () => {
+  it("puts the contract's instructions in the main session's system prompt, not a child's", () => {
+    const handlers = new Map<string, (event: any, ctx: unknown) => unknown>();
+    registerExtension({
+      on: (name: string, handler: (event: any, ctx: unknown) => unknown) => handlers.set(name, handler),
+      registerTool: () => undefined,
+    } as never);
+    const contract = JSON.parse(readFileSync(join(import.meta.dir, "..", "src", "coordination_contract.generated.json"), "utf8"));
+    const sectionsFor = (ctx: unknown) => {
+      const event = { systemPromptOptions: { sections: {} as Record<string, string> } };
+      handlers.get("before_agent_start")!(event, ctx);
+      return event.systemPromptOptions.sections;
+    };
+    expect(sectionsFor({})).toEqual({ longhouse: contract.instructions });
+    expect(sectionsFor({ agent: { kind: "sub" } })).toEqual({});
   });
 });
 

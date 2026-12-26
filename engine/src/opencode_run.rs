@@ -427,7 +427,7 @@ fn prompt_body(config: &OpenCodeRunConfig) -> Result<Value> {
     // Attachment-only turns send no blank text part.
     let text = config.prompt.trim();
     let parts = crate::opencode_control::prompt_parts(text, &images)?;
-    let mut body = json!({ "parts": parts });
+    let mut body = json!({ "parts": parts, "system": crate::session_note::text() });
     if let Some(model) = effective_opencode_model(config) {
         let resolved = model_ref(&model).with_context(|| {
             format!("OpenCode model {model:?} must be in 'provider/model' format")
@@ -2250,7 +2250,9 @@ async fn submit_steer(
         Ok(parts) => parts,
         Err(error) => return Submission::Refused(format!("{error:#}")),
     };
-    let mut body = json!({"messageID": steer_id, "parts": parts});
+    // The newest user message's `system` applies, so a steer repeats the note.
+    let mut body =
+        json!({"messageID": steer_id, "parts": parts, "system": crate::session_note::text()});
     if let Some(model) = model.and_then(model_ref) {
         body["model"] = model;
     }
@@ -3418,6 +3420,7 @@ mod tests {
         assert_eq!(body["parts"][0]["text"], "hello");
         assert_eq!(body["model"]["providerID"], "openrouter");
         assert_eq!(body["variant"], "high");
+        assert_eq!(body["system"], crate::session_note::text());
         // A re-posted id appends to the stored message, so none is ever sent.
         assert!(body.get("messageID").is_none());
     }
