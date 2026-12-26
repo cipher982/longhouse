@@ -170,8 +170,8 @@ class NoHostedRunnerTests(unittest.TestCase):
     # Workflows (None: every job) or single jobs that must run on a GitHub-hosted runner:
     # verify-machine-upgrade needs fresh, never-used machines; pull requests from forks must
     # never reach a self-hosted runner; release signing runs in the release-signing
-    # environment, the one place the signing key exists; and every macOS job a release or
-    # TestFlight waits on runs on a hosted Mac, so no release depends on the wisp bench.
+    # environment, the one place the signing key exists; and every macOS job a CLI release waits
+    # on runs on a hosted Mac. TestFlight asks for a hosted Mac first and falls back to wisp.
     HOSTED_RUNNER_JOBS = {
         "verify-machine-upgrade.yml": None,
         "pull-request.yml": None,

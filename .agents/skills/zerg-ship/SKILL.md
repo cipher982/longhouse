@@ -75,7 +75,7 @@ Every agent shares one GitHub request budget, and watchers have exhausted it. Us
 ## iOS
 
 Every `ios/` change ends with `make ios-ship SHA=<full sha on main>`, from any host. It publishes
-to David's internal TestFlight group from hosted Macs and prints four facts, each read from the
+to David's internal TestFlight group and prints four facts, each read from the
 system that knows it. `make ios-status SHA=<full sha>` prints them again.
 
 - **Tested:** the commit's iOS job in CI.
@@ -86,6 +86,11 @@ system that knows it. `make ios-status SHA=<full sha>` prints them again.
 TestFlight installs the build by itself, so do not wait for Installed or Running, and do not ask
 David to do anything. The exception is the line saying the TestFlight invitation was never
 accepted: relay it once. Several commits in a row need one `ios-ship`, for the last.
+
+A GitHub Mac builds it. When GitHub has none free for five minutes, `ios-ship` moves the build
+to `wisp` and says so, so run it and let it finish; a GitHub Mac shortage is not a blocker to
+report. It names the machine that is missing: repeat its words, never guess that wisp or a
+laptop is offline.
 
 No laptop is involved. `make phone-deploy` installs a development build at once through the Mac
 the phone is paired with, for debugging on the device or when David asks for it. That Mac being

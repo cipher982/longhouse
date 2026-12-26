@@ -4,8 +4,9 @@
     make ios-ship SHA=<full sha>      publish to the internal TestFlight group, then report
     make ios-status SHA=<full sha>    report only
 
-TestFlight is the delivery: it builds on hosted Macs and reaches the phone
-anywhere, so no laptop has to be awake. A build being published is not a build
+TestFlight is the delivery: it reaches the phone anywhere, so no laptop has to be
+awake. A GitHub Mac builds it, or wisp when GitHub has had none free for five
+minutes. A build being published is not a build
 on the phone, and that difference has fooled agents before, so each step is read
 from the system that knows it and none is inferred from the one before:
 
@@ -30,6 +31,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -39,6 +41,9 @@ MACHINE_DIR = Path.home() / ".longhouse" / "machine"
 # Every agent shares one GitHub request budget; a build takes about ten minutes.
 POLL_SECONDS = 45
 DEADLINE_SECONDS = 90 * 60
+GITHUB_MAC, WISP = "macos-26", "wisp"
+# A free GitHub Mac takes the job within seconds. With none, GitHub fails the run after 15 minutes.
+MAC_WAIT_SECONDS = 5 * 60
 
 
 class ShipError(RuntimeError):
@@ -65,6 +70,7 @@ class Run:
     status: str
     conclusion: str
     url: str
+    public: bool = False
 
     @property
     def active(self) -> bool:
@@ -79,9 +85,9 @@ def parse_runs(payload: list[dict]) -> list[Run]:
     """TestFlight runs, newest first. A dry run publishes nothing, and its title says so."""
     runs = []
     for row in payload:
-        title = re.fullmatch(r"TestFlight ([0-9a-f]{40})", row["displayTitle"])
+        title = re.fullmatch(r"(Public )?TestFlight ([0-9a-f]{40})", row["displayTitle"])
         if title:
-            runs.append(Run(row["databaseId"], title[1], row["status"], row.get("conclusion") or "", row["url"]))
+            runs.append(Run(row["databaseId"], title[2], row["status"], row.get("conclusion") or "", row["url"], bool(title[1])))
     return runs
 
 
@@ -171,9 +177,51 @@ def report(sha: str) -> None:
     line("Running", running, running_note)
 
 
-def dispatch(sha: str) -> None:
+def github_mac_wait(run: Run) -> float:
+    """Seconds this run has waited for a Mac that GitHub has not supplied; 0 when it waits for anything else."""
+    if run.status != "queued":
+        return 0
+    for job in json.loads(sh("gh", "api", f"repos/{REPO}/actions/runs/{run.id}/jobs", "--jq", ".jobs")):
+        if job["status"] == "queued" and GITHUB_MAC in job["labels"]:
+            return time.time() - datetime.fromisoformat(job["created_at"]).timestamp()
+    return 0
+
+
+def wisp_runner() -> str:
+    """`online`, `offline`, or why that could not be read. Asked of GitHub, which hands out the job."""
+    try:
+        return sh("gh", "api", "--paginate", f"repos/{REPO}/actions/runners", "--jq", f'.runners[]|select(.name=="{WISP}")|.status') or "not registered"
+    except ShipError as exc:
+        return f"unreadable ({exc})"
+
+
+def move_to_wisp(runs: list[Run], going: Run) -> str | None:
+    """When GitHub has no Mac for the run that holds the queue, let wisp build instead. Returns what to say."""
+    # GitHub runs one TestFlight job at a time, so at most one run waits for a Mac; the others are `pending`.
+    stuck = next((run for run in runs if run.status == "queued"), None)
+    waited = github_mac_wait(stuck) if stuck else 0
+    if waited < MAC_WAIT_SECONDS:
+        return None
+    said = f"GitHub has had no Mac free for {MAC_WAIT_SECONDS // 60} minutes"
+    if stuck.public:
+        return f"{said}, for a public beta build; leaving that one to whoever started it"
+    if (state := wisp_runner()) != "online":
+        return f"{said}, and the wisp runner is {state}; still waiting for GitHub"
+    if not contains(going.sha, stuck.sha):
+        return f"{said}, for another commit's build: {stuck.url}"
+    try:
+        sh("gh", "run", "cancel", str(stuck.id), "-R", REPO)
+    except ShipError:
+        return None  # it got a Mac or ended meanwhile; the next listing says which
+    if stuck.id != going.id:
+        return f"{said}; cancelled {stuck.url}, because the run behind it contains it"
+    dispatch(stuck.sha, WISP)
+    return f"{said}; building on wisp instead"
+
+
+def dispatch(sha: str, mac: str = GITHUB_MAC) -> None:
     before = {run.id for run in testflight_runs()}
-    sh("gh", "workflow", "run", WORKFLOW, "-R", REPO, "--ref", "main", "-f", f"source_sha={sha}", "-f", "internal_only=true")
+    sh("gh", "workflow", "run", WORKFLOW, "-R", REPO, "--ref", "main", "-f", f"source_sha={sha}", "-f", "internal_only=true", "-f", f"mac={mac}")
     for _ in range(12):
         time.sleep(10)
         if any(run.id not in before and contains(run.sha, sha) for run in testflight_runs()):
@@ -190,6 +238,8 @@ def ship(sha: str) -> None:
     if not active_run(runs, sha):
         dispatch(sha)
     followed: Run | None = None
+    said: str | None = None
+    handed_over = False
     deadline = time.monotonic() + DEADLINE_SECONDS
     while time.monotonic() < deadline:
         runs = testflight_runs()
@@ -200,10 +250,18 @@ def ship(sha: str) -> None:
             # A replaced run ends "cancelled" with the newer one already listed
             # above; nothing active and nothing published means it failed.
             last = next((run for run in runs if contains(run.sha, sha)), None)
+            # Another agent moving it to wisp cancels first and dispatches seconds later.
+            if last and last.conclusion == "cancelled" and not handed_over:
+                handed_over = True
+                time.sleep(POLL_SECONDS)
+                continue
             raise ShipError(f"the TestFlight run ended {last.conclusion}: {last.url}" if last else "the TestFlight run is gone")
         if followed is None or followed.id != going.id:
             print(f"ios-ship: following {going.url}", flush=True)
             followed = going
+        if (note := move_to_wisp(runs, going)) and note != said:
+            print(f"ios-ship: {note}", flush=True)
+            said = note
         time.sleep(POLL_SECONDS)
     raise ShipError(f"no build after {DEADLINE_SECONDS // 60} minutes")
 

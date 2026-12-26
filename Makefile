@@ -380,7 +380,7 @@ ios-ship: ## Ship an iOS change to David's phone through TestFlight, from any ho
 ios-status: ## Whether an iOS commit is tested, available, installed and running on David's phone (SHA=<sha>, default origin/main)
 	@scripts/ops/ios_ship.py status $(SHA)
 
-testflight: ## Publish a main revision to the public TestFlight beta, only when David asks; his own phone is make ios-ship (SHA=<sha>, default HEAD; INTERNAL_ONLY=1 skips the public beta and Apple review; WHATS_NEW="tester note"; DRY_RUN=1 archives and exports only)
+testflight: ## Publish a main revision to the public TestFlight beta, only when David asks; his own phone is make ios-ship (SHA=<sha>, default HEAD; INTERNAL_ONLY=1 skips the public beta and Apple review; WHATS_NEW="tester note"; DRY_RUN=1 archives and exports only; MAC=wisp builds there)
 	@scripts/ops/testflight-ship.sh $(SHA)
 
 testflight-status: ## TestFlight builds, review state and public link (needs ASC_API_* in the environment)
