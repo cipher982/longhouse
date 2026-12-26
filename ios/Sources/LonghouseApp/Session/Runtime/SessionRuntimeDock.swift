@@ -281,6 +281,12 @@ struct SessionRuntimeDock<Content: View>: View {
 
     private var delegationSummaryLabel: String? { delegation.label }
 
+    /// MachineOfflineNotice stands where the composer was and says the machine is
+    /// unreachable, so the dock does not say it a second time.
+    private var offlineNoticeShown: Bool {
+        detail.controlBlock == .machineOffline && !SessionComposerControlState.isVisible(for: detail)
+    }
+
     private var evidenceDeadlineKey: String {
         "\(detail.id):\(detail.stateFacts.primary?.key ?? ""):\(detail.stateFacts.workClaimValidUntil ?? "")"
     }
@@ -390,7 +396,7 @@ struct SessionRuntimeDock<Content: View>: View {
     private func statusControl(asOf now: Date) -> some View {
         let state = ledger(asOf: now)
         let summary = delegationSummaryLabel
-        let summaryIsHeadline = delegation.replacesHeadline && summary != nil
+        let summaryIsHeadline = (delegation.replacesHeadline || offlineNoticeShown) && summary != nil
             && !detail.canDraftBeforeSendReady && providerStartingLabel == nil
         return HStack(spacing: 10) {
             if summaryIsHeadline {
@@ -648,6 +654,8 @@ struct SessionRuntimeDock<Content: View>: View {
 
     private func exceptionReason(_ state: SessionLedgerEvidence) -> String? {
         switch state {
+        case .uncertain where offlineNoticeShown:
+            return nil
         case .uncertain:
             // The state now has exactly two causes -- a window the reader's
             // clock retired, and a host we observed go quiet -- and each one

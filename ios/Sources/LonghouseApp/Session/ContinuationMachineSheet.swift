@@ -14,16 +14,26 @@ enum ContinuationMachineCopy {
         "\(machineName ?? "This machine") is offline"
     }
 
-    static let offlineDetail = "You can reply here when it's back."
+    /// An ended terminal run takes no reply when its machine returns; it can be continued.
+    static func offlineDetail(endedHelmRun: Bool, mayStillBeWorking: Bool) -> String {
+        if endedHelmRun { return "You can continue here when it's back." }
+        let reply = "You can reply here when it's back."
+        return mayStillBeWorking ? "\(reply) The agent may still be working." : reply
+    }
 
     static func history(for target: SessionContinuationTarget) -> String {
         target.mechanism == "native_fork" ? "Full history" : "Summary only"
     }
 
+    static func folder(for target: SessionContinuationTarget) -> String {
+        let folder = abbreviated(target.defaultCwd)
+        return folder == homeFolder ? "Home folder" : folder
+    }
+
     /// The server falls back to the home folder when the machine has no folder for
     /// this project. A session that itself ran in the home folder has nothing to miss.
     static func lacksProjectFolder(_ target: SessionContinuationTarget, originCwd: String?) -> Bool {
-        guard target.defaultCwd.isEmpty || target.defaultCwd == homeFolder else { return false }
+        guard abbreviated(target.defaultCwd) == homeFolder else { return false }
         guard let originCwd else { return false }
         return abbreviated(originCwd) != homeFolder
     }
@@ -36,6 +46,8 @@ enum ContinuationMachineCopy {
 
     /// `/Users/name/git/app` and `/home/name/git/app` both read `~/git/app`.
     static func abbreviated(_ path: String) -> String {
+        var path = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        while path.count > 1, path.hasSuffix("/") { path.removeLast() }
         let parts = path.split(separator: "/")
         if path.hasPrefix("/"), parts.count >= 2, parts[0] == "Users" || parts[0] == "home" {
             return ([homeFolder] + parts.dropFirst(2).map(String.init)).joined(separator: "/")
@@ -43,10 +55,13 @@ enum ContinuationMachineCopy {
         return path.isEmpty ? homeFolder : path
     }
 
-    static func originalSessionNote(machineName: String?, runEnded: Bool) -> String {
+    static func originalSessionNote(machineName: String?, runEnded: Bool, machineOffline: Bool) -> String {
         let name = machineName ?? "the original machine"
         let stays = "The original session stays on \(name)."
-        return runEnded ? stays : "\(stays) Unfinished work there may carry on when it reconnects."
+        if runEnded { return stays }
+        return machineOffline
+            ? "\(stays) Unfinished work there may carry on when it reconnects."
+            : "\(stays) Unfinished work there keeps going."
     }
 }
 
@@ -58,6 +73,7 @@ struct ContinuationMachineSheet: View {
     let originMachineName: String?
     let originCwd: String?
     let runEnded: Bool
+    let machineOffline: Bool
     let onSelect: (SessionContinuationTarget) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -75,7 +91,9 @@ struct ContinuationMachineSheet: View {
                             .accessibilityIdentifier("session-continue-on-\(target.deviceId)")
                     }
                 } footer: {
-                    Text(ContinuationMachineCopy.originalSessionNote(machineName: originMachineName, runEnded: runEnded))
+                    Text(ContinuationMachineCopy.originalSessionNote(
+                        machineName: originMachineName, runEnded: runEnded, machineOffline: machineOffline
+                    ))
                         .foregroundStyle(Ember.textSecondary)
                 }
                 .listRowBackground(Ember.raised)
@@ -100,13 +118,17 @@ struct ContinuationMachineSheet: View {
                 Text(target.machineName)
                     .font(.body.weight(.semibold))
                     .foregroundStyle(Ember.text)
-                Text("\(ContinuationMachineCopy.abbreviated(target.defaultCwd)) · \(ContinuationMachineCopy.history(for: target))")
+                Text("\(ContinuationMachineCopy.folder(for: target)) · \(ContinuationMachineCopy.history(for: target))")
                     .font(.footnote)
                     .foregroundStyle(Ember.textSecondary)
                 if lacksFolder {
-                    Label("No folder for this project", systemImage: "exclamationmark.triangle")
-                        .font(.footnote)
-                        .foregroundStyle(Ember.signalAttentionText)
+                    // Not a Label: a List gives a Label's icon its own wide column.
+                    HStack(spacing: 5) {
+                        Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
+                        Text("No folder for this project")
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(Ember.signalAttentionText)
                 }
             }
             Spacer(minLength: 0)
@@ -125,6 +147,8 @@ struct ContinuationMachineSheet: View {
 /// what it means for replying.
 struct MachineOfflineNotice: View {
     let machineName: String?
+    let endedHelmRun: Bool
+    let mayStillBeWorking: Bool
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -136,7 +160,7 @@ struct MachineOfflineNotice: View {
                 Text(ContinuationMachineCopy.offlineTitle(machineName: machineName))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Ember.text)
-                Text(ContinuationMachineCopy.offlineDetail)
+                Text(ContinuationMachineCopy.offlineDetail(endedHelmRun: endedHelmRun, mayStillBeWorking: mayStillBeWorking))
                     .font(.footnote)
                     .foregroundStyle(Ember.textSecondary)
             }
@@ -159,11 +183,18 @@ struct FooterPrimaryButton: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Ember.textInverse)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity, minHeight: 44)
                 .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .background(Ember.goldFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(DimsWhenPressed())
+    }
+
+    private struct DimsWhenPressed: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.opacity(configuration.isPressed ? 0.7 : 1)
+        }
     }
 }

@@ -166,6 +166,8 @@ struct SessionView: View {
         }
         .onChange(of: sessionId) { _, _ in
             isShowingSubagents = false
+            isShowingMachineSheet = false
+            machineSheetChoice = nil
             composerModel = nil
             composerModelSessionId = nil
             composerModelWasChosen = false
@@ -598,6 +600,7 @@ struct SessionView: View {
                     originMachineName: detail.targetMachineName,
                     originCwd: detail.cwd,
                     runEnded: isRunEnded(detail),
+                    machineOffline: detail.controlBlock == .machineOffline,
                     onSelect: { target in
                         machineSheetChoice = target
                         isShowingMachineSheet = false
@@ -1043,8 +1046,12 @@ struct SessionView: View {
     private func composer(status: AnyView) -> some View {
         if let detail = viewModel.detail {
             let composerUnavailable = !SessionComposerControlState.isVisible(for: detail) && !viewModel.isRelocationSelected
-            // An unreachable machine's last known activity is not news; the footer names the machine instead.
-            if composerUnavailable, detail.controlBlock != .machineOffline { status }
+            // An unreachable machine's last known activity is not news; the footer names
+            // the machine instead. Background work stays, since this is the way to its list.
+            if composerUnavailable,
+               detail.controlBlock != .machineOffline || SessionDelegationSummary(detail: detail, asOf: Date()).label != nil {
+                status
+            }
             if handoffTarget != nil && (detail.stateFacts.primary?.key == "provider_error"
                 || detail.stateFacts.primary?.key == "provider_auth_required"
                 || detail.stateFacts.primary?.key == "provider_model_unavailable"
@@ -1305,7 +1312,11 @@ struct SessionView: View {
             // The status directly above already names every other state. Repeating
             // that label here as a heading said the same words twice.
             if detail.controlBlock == .machineOffline {
-                MachineOfflineNotice(machineName: detail.targetMachineName)
+                MachineOfflineNotice(
+                    machineName: detail.targetMachineName,
+                    endedHelmRun: detail.stateFacts.mode == "helm" && isRunEnded(detail),
+                    mayStillBeWorking: detail.ledgerEvidence(asOf: Date()) == .uncertain
+                )
             } else if let message = detail.controlHealthMessage {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: detail.controlBlockIcon)
@@ -1319,11 +1330,13 @@ struct SessionView: View {
                 }
             }
             footerPrimaryAction(detail: detail)
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { footerActions(detail: detail) }
-                VStack(alignment: .leading, spacing: 6) { footerActions(detail: detail) }
+            if offersMachineAsSecondary(detail) || detail.stateFacts.resume.isAvailable {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { footerActions(detail: detail) }
+                    VStack(alignment: .leading, spacing: 6) { footerActions(detail: detail) }
+                }
+                .controlSize(.small)
             }
-            .controlSize(.small)
             // Gate on the run, not the disposition. Exiting a terminal ends the
             // run but never closes the session, so this line was suppressed for
             // exactly the sessions that needed it: an ended Helm session showed
@@ -1376,6 +1389,10 @@ struct SessionView: View {
         isRunEnded(detail) && detail.stateFacts.branch.isAvailable
     }
 
+    private func offersMachineAsSecondary(_ detail: SessionDetail) -> Bool {
+        branchesHere(detail) && !viewModel.otherAvailableContinuationTargets.isEmpty
+    }
+
     @ViewBuilder
     private func footerPrimaryAction(detail: SessionDetail) -> some View {
         // Resume hands back a command to type on the laptop, the wrong shape
@@ -1394,7 +1411,7 @@ struct SessionView: View {
 
     @ViewBuilder
     private func footerActions(detail: SessionDetail) -> some View {
-        if branchesHere(detail), !viewModel.otherAvailableContinuationTargets.isEmpty {
+        if offersMachineAsSecondary(detail) {
             Button(ContinuationMachineCopy.buttonTitle(for: viewModel.otherAvailableContinuationTargets)) {
                 isShowingMachineSheet = true
             }

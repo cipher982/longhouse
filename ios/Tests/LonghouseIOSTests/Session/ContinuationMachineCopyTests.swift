@@ -20,13 +20,15 @@ struct ContinuationMachineCopyTests {
         let attic = target("attic", cwd: "~")
         let laptop = target("laptop", cwd: "/home/a/git/x")
         #expect(ContinuationMachineCopy.lacksProjectFolder(attic, originCwd: "/Users/a/git/x"))
+        #expect(ContinuationMachineCopy.lacksProjectFolder(target("b", cwd: ""), originCwd: "/Users/a/git/x"))
+        #expect(ContinuationMachineCopy.lacksProjectFolder(target("b", cwd: "/home/b/"), originCwd: "/Users/a/git/x"))
         #expect(!ContinuationMachineCopy.lacksProjectFolder(laptop, originCwd: "/Users/a/git/x"))
         #expect(ContinuationMachineCopy.ordered([attic, laptop], originCwd: "/Users/a/git/x").map(\.deviceId) == ["laptop", "attic"])
     }
 
     @Test func aSessionInTheHomeFolderHasNoProjectFolderToMiss() {
         let attic = target("attic", cwd: "~")
-        for home in [nil, "~", "/Users/a", "/home/a/"] as [String?] {
+        for home in [nil, "~", "~/", "/Users/a", "/home/a/"] as [String?] {
             #expect(!ContinuationMachineCopy.lacksProjectFolder(attic, originCwd: home))
         }
     }
@@ -36,8 +38,20 @@ struct ContinuationMachineCopyTests {
         #expect(ContinuationMachineCopy.history(for: target("a", cwd: "~", mechanism: "handoff_brief")) == "Summary only")
         #expect(ContinuationMachineCopy.abbreviated("/Users/a/git/x") == "~/git/x")
         #expect(ContinuationMachineCopy.abbreviated("/srv/x") == "/srv/x")
-        #expect(ContinuationMachineCopy.originalSessionNote(machineName: "studio", runEnded: true)
-            == "The original session stays on studio.")
-        #expect(ContinuationMachineCopy.originalSessionNote(machineName: "studio", runEnded: false).contains("may carry on"))
+        #expect(ContinuationMachineCopy.folder(for: target("a", cwd: "~")) == "Home folder")
+        func note(ended: Bool, offline: Bool) -> String {
+            ContinuationMachineCopy.originalSessionNote(machineName: "studio", runEnded: ended, machineOffline: offline)
+        }
+        #expect(note(ended: true, offline: true) == "The original session stays on studio.")
+        #expect(note(ended: false, offline: true).contains("when it reconnects"))
+        #expect(!note(ended: false, offline: false).contains("reconnects"))
+    }
+
+    @Test func theOfflineNoticePromisesOnlyWhatTheSessionCanDo() {
+        typealias Copy = ContinuationMachineCopy
+        #expect(Copy.offlineTitle(machineName: "studio") == "studio is offline")
+        #expect(Copy.offlineDetail(endedHelmRun: false, mayStillBeWorking: false) == "You can reply here when it's back.")
+        #expect(Copy.offlineDetail(endedHelmRun: false, mayStillBeWorking: true).hasSuffix("The agent may still be working."))
+        #expect(!Copy.offlineDetail(endedHelmRun: true, mayStillBeWorking: true).contains("reply"))
     }
 }
