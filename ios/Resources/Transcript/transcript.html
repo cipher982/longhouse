@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-Y8trVYedRW+XdPBnhQnr1OlpBV3CsWFK1AqMnNmlGKA='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-UkIs5FTZVqFaYewl3CSLmzuebCGwOYMv0gUq1ZwVxv8='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -1404,7 +1404,7 @@ details.trail .tool-meta {
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 40px;
+  min-height: 44px;
   padding: 0 2px;
   border: 0;
   background: none;
@@ -1438,7 +1438,7 @@ button.live-agent:active {
 .live-more > summary {
   display: flex;
   align-items: center;
-  min-height: 40px;
+  min-height: 44px;
   padding: 0 2px 0 19px;
   color: var(--secondary);
   font-size: 13px;
@@ -1595,6 +1595,7 @@ summary:has(> .run-dot) {
 
 .task-notice-dot.status-expired,
 .task-notice-dot.status-running,
+.subagent-dot.status-starting,
 .subagent-dot.status-running {
   background: #e2a452;
 }
@@ -3297,12 +3298,12 @@ summary:has(> .run-dot) {
 	function agentRow(agent, nowMs) {
 		const startedMs = agent.startedAt ? parseUTC(agent.startedAt).getTime() : NaN;
 		const status = escapeHtml$1(agent.status);
-		const inner = `<span class="subagent-dot status-${status}" aria-hidden="true"></span><span class="live-agent-title">${escapeHtml$1(agent.title)}</span>` + (agent.status === "running" ? "" : `<span class="live-note">${status}</span>`) + (isStaleRunningStart(startedMs, nowMs) ? "" : `<span class="live-clock" data-started-at-ms="${Math.round(startedMs)}">${formatRunningElapsed(startedMs, nowMs)}</span>`);
+		const inner = `<span class="subagent-dot status-${status}" aria-hidden="true"></span><span class="live-agent-title">${escapeHtml$1(agent.title)}</span><span class="${agent.status === "running" ? "sr-only" : "live-note"}">${status}</span>` + (isStaleRunningStart(startedMs, nowMs) ? "" : `<span class="live-clock" data-started-at-ms="${Math.round(startedMs)}">${formatRunningElapsed(startedMs, nowMs)}</span>`);
 		return agent.sessionId ? `<li><button type="button" class="live-agent" data-subagent-session="${escapeHtml$1(agent.sessionId)}">${inner}</button></li>` : `<li><div class="live-agent">${inner}</div></li>`;
 	}
 	function agentList(agents, nowMs) {
 		const cut = agents.length <= 7 ? agents.length : AGENTS_SHOWN;
-		const list = (shown) => `<ul class="live-agents">${shown.map((agent) => agentRow(agent, nowMs)).join("")}</ul>`;
+		const list = (shown) => `<ul class="live-agents" aria-label="Subagents at work">${shown.map((agent) => agentRow(agent, nowMs)).join("")}</ul>`;
 		const more = agents.length - cut;
 		return list(agents.slice(0, cut)) + (more > 0 ? `<details class="live-more" data-open-key="live-agents"><summary>${more} more</summary>${list(agents.slice(cut))}</details>` : "");
 	}

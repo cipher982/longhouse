@@ -29,6 +29,7 @@ import type {
 } from "@/shared/session/model";
 import { AgentHandoffDialog } from "./AgentHandoffDialog";
 import { evaluateComposerSlash } from "@/shared/session/slashCommands";
+import { activityEvidenceIsLive } from "@/shared/session/activityEvidence";
 import { isSessionClosed, sessionModelUnavailable } from "@/shared/session/sessionRuntime";
 import { getProviderLabel } from "@/shared/lib/providers";
 import { useMediaQuery } from "@/shared/hooks/useMediaQuery";
@@ -485,9 +486,13 @@ export function SessionChat({
     session.session_state.run?.lifecycle === "ended" &&
     session.session_state.delegation?.state === "pending" &&
     (session.session_state.delegation.count ?? 0) > 0;
-  // The background line above the composer carries Stop for parked work. With
-  // only subagents running there is no such line, so the composer has it.
-  const stopIsInComposer = parkedBackgroundWork && !workBesideAgents(session.session_state.delegation, activityNowMs);
+  // The background line above the composer carries Stop for parked work, while
+  // its report is live. With only subagents running there is no such line, and
+  // a lapsed one offers nothing, so the composer has it.
+  const stopIsInComposer =
+    parkedBackgroundWork &&
+    (!workBesideAgents(session.session_state.delegation, activityNowMs) ||
+      !activityEvidenceIsLive(session.session_state.delegation, activityNowMs));
   const interruptActionLabel = parkedBackgroundWork ? "Stop background work" : "Stop";
   // Images ride whichever intent the action uses (send, steer or follow up).
   const attachmentInputEnabled = attachImagesEnabled;

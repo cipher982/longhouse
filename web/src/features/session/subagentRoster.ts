@@ -53,6 +53,8 @@ export type Worker = {
   /** What it is doing now, while it is active. */
   step?: string | null;
   startedAt?: string | null;
+  /** How long a finished one took. */
+  durationMs?: number | null;
 };
 
 export function isActiveWorker(worker: Worker) {
@@ -179,6 +181,7 @@ export function subagentRoster(
       step,
       depth,
       startedAt: task?.started_at || task?.first_observed_at || child.started_at,
+      durationMs: progress?.duration_ms ?? child.duration_ms,
     });
   }
   // An assignment may arrive before the child's first committed transcript.
@@ -195,6 +198,7 @@ export function subagentRoster(
       step: activeStatus(status) && status !== "queued" ? task.native_progress?.last_intent || task.native_progress?.step_label || task.native_progress?.current_tool : null,
       depth: Math.max(0, (task.spawn_depth ?? 1) - 1),
       startedAt: task.started_at || task.first_observed_at,
+      durationMs: task.native_progress?.duration_ms,
     });
   }
   // Historical spawn evidence alone proves neither completion nor activity.
@@ -211,24 +215,30 @@ export function subagentRoster(
 
 /**
  * The background work the transcript's live line does not list: commands,
- * monitors and tasks. An agent there brings the work it owns with it. A report
- * past its window comes back whole, because the live line then lists no one.
+ * monitors, tasks, and an agent whose state nobody knows. What a listed agent
+ * runs itself stays too: its line does not say so. A report past its window
+ * comes back whole, because the live line then lists no one.
  */
 export function workBesideAgents(delegation: Delegation, now: number): Delegation {
   if (delegation?.state !== "pending" || !activityEvidenceIsLive(delegation, now)) return delegation;
   const items = delegation.items ?? [];
-  const agents = new Set(items.filter(isWorkerTask).map(task => normalizeAgentKey(task.id)));
-  if (agents.size === 0) return delegation;
-  const rest = items.filter(task => !isWorkerTask(task) && !agents.has(normalizeAgentKey(task.parent_agent_id)));
+  if (!items.some(task => isWorkerTask(task) && activeStatus(taskStatus(task)))) return delegation;
+  const rest = items.filter(task => {
+    if (!isWorkerTask(task)) return !task.internal;
+    const status = taskStatus(task);
+    return !activeStatus(status) && !terminal(status);
+  });
   const count = Math.max(rest.length, (delegation.count ?? 0) - (items.length - rest.length));
   if (count === 0) return undefined;
+  const kinds: Record<string, number> = {};
+  for (const task of rest) kinds[task.kind] = (kinds[task.kind] ?? 0) + 1;
   return {
     ...delegation,
     count,
     items: rest,
     recent_items: delegation.recent_items?.filter(task => !isWorkerTask(task)),
-    // Both counted the agents.
-    kinds: {},
+    kinds,
+    // The server's line counted the agents.
     summary: null,
   };
 }

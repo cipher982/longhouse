@@ -277,6 +277,18 @@ final class SessionViewModel: ObservableObject {
         self.askRetryBase = askRetryBase
     }
 
+    /// A fresh model over the same server, stream and stores, for a session
+    /// opened from this one.
+    func forAnotherSession() -> SessionViewModel {
+        SessionViewModel(
+            apiFactory: apiFactory,
+            streamFactory: streamFactory,
+            enableRealtime: enableRealtime,
+            snapshotStore: snapshotStore,
+            pendingInputStore: pendingInputStore
+        )
+    }
+
     func start(sessionId: String, appState: AppState) async {
         let normalizedServerURL = TranscriptSnapshot.normalizedServerURL(appState.serverURL)
         let authGeneration = SharedAuthStore.authGeneration(for: normalizedServerURL)

@@ -107,8 +107,13 @@ describe("renderTranscript with a served projection", () => {
         render({ projection: { items: narrated, work: { ...work, working: false, waiting: true, agents: [agent(1), agent(2, { status: "waiting", sessionId: null })] } } });
         expect(line().querySelector(".live-text")!.textContent).toBe("Waiting on 2 subagents");
         expect(line().querySelector(".live-line .live-note")).toBeNull();
-        expect(rows().map((row) => row.textContent)).toEqual([expect.stringMatching(/^Agent 12:0\d$/), expect.stringMatching(/^Agent 2waiting2:0\d$/)]);
+        expect(rows().map((row) => row.textContent)).toEqual([expect.stringMatching(/^Agent 1running2:0\d$/), expect.stringMatching(/^Agent 2waiting2:0\d$/)]);
         expect(rows().map((row) => row.dataset.subagentSession)).toEqual(["child-1", undefined]);
+        const postMessage = vi.fn();
+        vi.stubGlobal("webkit", { messageHandlers: { longhouse: { postMessage } } });
+        rows()[0].click();
+        expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "openSubagent", sessionId: "child-1" }));
+        vi.unstubAllGlobals();
       });
 
       it("keeps the agent's own step above the list, outside its disclosure", () => {

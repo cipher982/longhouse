@@ -1073,7 +1073,7 @@ export const scenarios: Scenario[] = [
       // The picture this scenario leaves: three at work.
       await show([agent(0), agent(1), agent(2, "waiting")]);
       await h.settle(3);
-      return [le("gap from bottom", gap, 2, "pt"), le("tap height missing", Math.max(0, 40 - short), 0.5, "pt"), le("sideways overflow", wide, 0, "pt")];
+      return [le("gap from bottom", gap, 2, "pt"), le("tap height missing", Math.max(0, 44 - short), 0.5, "pt"), le("sideways overflow", wide, 0, "pt")];
     },
   },
 ];

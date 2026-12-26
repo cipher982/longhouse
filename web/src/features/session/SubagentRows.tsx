@@ -2,7 +2,9 @@ import { useState, type CSSProperties, type ReactNode } from "react";
 import { Link, useLocation } from "react-router";
 import { flattenSubagentTree, subagentLabel, subagentLiveTone } from "@/shared/session/model/subagents";
 import type { SubagentChild } from "@/shared/session/model";
+import { formatTurnDuration } from "@/shared/session/model";
 import { useWallClock } from "@/shared/hooks/useWallClock";
+import { useWindowActivity } from "@/shared/hooks/useWindowActivity";
 import { instantMs, serverTimeMs } from "@/shared/lib/dateUtils";
 import { formatElapsedClock } from "./sessionHeaderState";
 import { isActiveWorker, type Worker } from "./subagentRoster";
@@ -11,6 +13,8 @@ import "./subagent-rows.css";
 /** A wide fan-out may not push the conversation off the screen. */
 const ROWS_SHOWN = 6;
 const NAMES_SHOWN = 3;
+/** An older start is some earlier run's, not this one's. */
+const LONGEST_RUN_S = 86_400;
 
 /** Opens an agent's own transcript; its back arrow returns here. */
 function AgentLink({ sessionId, className, children }: { sessionId: string; className?: string; children: ReactNode }) {
@@ -25,18 +29,20 @@ function AgentLink({ sessionId, className, children }: { sessionId: string; clas
 function AgentRow({ worker, nowMs }: { worker: Worker; nowMs: number }) {
   const active = isActiveWorker(worker);
   const startedMs = instantMs(worker.startedAt);
-  const seconds = active && Number.isFinite(startedMs) ? Math.max(0, (serverTimeMs(nowMs) - startedMs) / 1_000) : null;
-  // "Waiting for the bench" already says it waits.
-  const saysStatus = worker.status === "running" || worker.step?.toLowerCase().startsWith(worker.status);
-  const note = active
-    ? [saysStatus ? null : worker.status, worker.step].filter(Boolean).join(" · ")
-    : worker.status === "unknown" ? "no recent update" : worker.status;
+  const seconds = Number.isFinite(startedMs) ? Math.max(0, (serverTimeMs(nowMs) - startedMs) / 1_000) : Infinity;
+  const clock = active
+    ? seconds <= LONGEST_RUN_S ? formatElapsedClock(seconds) : null
+    : worker.durationMs ? formatTurnDuration(worker.durationMs) : null;
+  const status = worker.status === "unknown" ? "no recent update" : worker.status;
+  // "Waiting for the bench" already says it waits, where the step is drawn.
+  const isSaid = active && worker.step?.toLowerCase().startsWith(status);
   const content = (
     <>
       <span className="tl-agent__dot" aria-hidden="true" />
       <span className="tl-agent__title">{worker.title}</span>
-      <span className="tl-agent__step">{note}</span>
-      {seconds != null ? <span className="tl-agent__clock">{formatElapsedClock(seconds)}</span> : null}
+      <span className={worker.status === "running" ? "sr-only" : `tl-agent__status${isSaid ? " is-said" : ""}`}>{status}</span>
+      <span className="tl-agent__step">{active ? worker.step : null}</span>
+      {clock ? <span className="tl-agent__clock">{clock}</span> : null}
     </>
   );
   return (
@@ -49,9 +55,16 @@ function AgentRow({ worker, nowMs }: { worker: Worker; nowMs: number }) {
 }
 
 /** One line per agent: what it is, what it is doing, how long it has run. */
-export function AgentRows({ workers, label }: { workers: readonly Worker[]; label: string }) {
+export function AgentRows({ workers, label, stoppedAtMs = null }: {
+  workers: readonly Worker[];
+  label: string;
+  /** The machine's last word, once it is out of reach: no clock runs past it. */
+  stoppedAtMs?: number | null;
+}) {
   const [showsAll, setShowsAll] = useState(false);
-  const nowMs = Math.max(Date.now(), useWallClock(workers.some(isActiveWorker)));
+  const interval = useWindowActivity() === "ambient" ? 15_000 : 1_000;
+  const wallMs = Math.max(Date.now(), useWallClock(stoppedAtMs === null && workers.some(isActiveWorker), interval));
+  const nowMs = stoppedAtMs ?? wallMs;
   if (workers.length === 0) return null;
   // One more row costs what the button that hides it would.
   const cut = showsAll || workers.length <= ROWS_SHOWN + 1 ? workers.length : ROWS_SHOWN;

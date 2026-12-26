@@ -1066,7 +1066,10 @@ describe("SessionChat", () => {
     await waitFor(() => expect(closeCalls).toBe(1));
   });
 
-  it("keeps Stop in the composer when parked work is only subagents", async () => {
+  it.each([
+    ["only subagents", 60_000, [{ id: "a1", kind: "subagent", status: "running", description: "Audit fixtures" }], false],
+    ["a lapsed report of commands", -1_000, [{ id: "s1", kind: "shell", status: "running", description: "Run tests" }], true],
+  ])("keeps Stop in the composer when parked work is %s", async (_name, validForMs, items, hasLine) => {
     const user = userEvent.setup();
     const interrupts: string[] = [];
     requestMock.mockImplementation((path: string) => {
@@ -1089,16 +1092,16 @@ describe("SessionChat", () => {
           }),
           run: { id: "parked-run", lifecycle: "ended", started_at: now, ended_at: now },
           delegation: {
-            state: "pending", count: 1, kinds: { subagent: 1 }, blocks_parent: false,
-            items: [{ id: "a1", kind: "subagent", status: "running", description: "Audit fixtures" }],
-            observed_at: now, valid_until: new Date(Date.now() + 60_000).toISOString(),
+            state: "pending", count: 1, kinds: {}, blocks_parent: false,
+            items,
+            observed_at: now, valid_until: new Date(Date.now() + validForMs).toISOString(),
           },
         },
         capabilities: { control_label: "console", can_interrupt_active_turn: false } as SessionChatTarget["capabilities"],
       }),
     });
-    // The transcript lists the agent, so there is no background line to hold it.
-    expect(screen.queryByTestId("session-background-work-toggle")).toBeNull();
+    // The transcript lists the agent, so no background line holds Stop; a lapsed one offers none.
+    expect(Boolean(screen.queryByTestId("session-background-work-toggle"))).toBe(hasLine);
     await user.click(await screen.findByRole("button", { name: "Stop background work" }));
     await waitFor(() => expect(interrupts).toHaveLength(1));
   });

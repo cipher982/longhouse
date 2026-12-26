@@ -50,13 +50,7 @@ struct SubagentRosterView: View {
                 SessionView(
                     sessionId: route.sessionId,
                     fallbackTitle: route.fallbackTitle,
-                    viewModel: SessionViewModel(
-                        apiFactory: model.apiFactory,
-                        streamFactory: model.streamFactory,
-                        enableRealtime: model.enableRealtime,
-                        snapshotStore: model.snapshotStore,
-                        pendingInputStore: model.pendingInputStore
-                    ),
+                    viewModel: model.forAnotherSession(),
                     onOpenSubagent: { path.append(SessionRoute(sessionId: $0, fallbackTitle: "Subagent")) },
                     onOpenSession: { path.append(SessionRoute(sessionId: $0, fallbackTitle: "Session")) }
                 )

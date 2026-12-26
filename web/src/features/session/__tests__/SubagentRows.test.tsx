@@ -156,7 +156,18 @@ describe("workBesideAgents", () => {
   it("is nothing when only agents run, and the rest when something else does", () => {
     expect(workBesideAgents(registry([agent]), 1_999)).toBeUndefined();
     expect(workBesideAgents(registry([agent, command]), 1_999)).toMatchObject({ count: 1, items: [command], summary: null });
-    expect(workBesideAgents(registry([agent, { ...command, parent_agent_id: "a" }]), 1_999)).toBeUndefined();
+  });
+
+  it("keeps everything the live line does not show", () => {
+    // A command an agent runs, and an agent nobody can place.
+    const owned = { ...command, parent_agent_id: "a" };
+    const vague = { id: "v", kind: "agent", status: "on it" };
+    expect(workBesideAgents(registry([agent, owned, vague]), 1_999)).toMatchObject({ count: 2, items: [owned, vague], kinds: { shell: 1, agent: 1 } });
+    // No agent at work: the line lists none, so nothing is taken away.
+    const over = registry([{ ...agent, status: "completed" }, owned]);
+    expect(workBesideAgents(over, 1_999)).toBe(over);
+    // The provider's own plumbing is not the reader's.
+    expect(workBesideAgents(registry([agent, { ...command, internal: true }]), 1_999)).toBeUndefined();
   });
 
   it("leaves alone what the transcript cannot list: no agents, an expired report, more than it names", () => {
@@ -179,11 +190,24 @@ describe("agent rows", () => {
       row("c", { status: "queued", sessionId: null }),
     ]} /></TestRouter>);
     const [a, b, c] = screen.getAllByTestId("subagent-row");
-    expect(a).toHaveTextContent(/^Worker aReading parser\.rs2:0\d$/);
+    expect(a).toHaveTextContent(/^Worker arunningReading parser\.rs2:0\d$/);
     expect(a.querySelector("a")).toHaveAttribute("href", "/timeline/a");
-    expect(b).toHaveTextContent(/^Worker bWaiting for the bench$/);
+    expect(b).toHaveTextContent(/^Worker bwaitingWaiting for the bench$/);
     expect(c).toHaveTextContent(/^Worker cqueued$/);
     expect(c.querySelector("a")).toBeNull();
+  });
+
+  it("stops the clock at the machine's last word, and shows none for an old start", () => {
+    const start = Date.now() - 600_000;
+    render(<TestRouter><AgentRows label="Agents" stoppedAtMs={start + 65_000} workers={[
+      row("a", { startedAt: new Date(start).toISOString() }),
+      row("b", { startedAt: new Date(start - 3 * 86_400_000).toISOString() }),
+      row("c", { status: "done", durationMs: 125_000 }),
+    ]} /></TestRouter>);
+    const [a, b, c] = screen.getAllByTestId("subagent-row");
+    expect(a).toHaveTextContent(/1:05$/);
+    expect(b).toHaveTextContent(/^Worker brunning$/);
+    expect(c).toHaveTextContent(/^Worker cdone2m 5s$/);
   });
 
   it("holds a wide fan-out to a few rows until asked", () => {

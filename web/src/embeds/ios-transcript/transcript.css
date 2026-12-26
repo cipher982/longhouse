@@ -1397,7 +1397,7 @@ details.trail .tool-meta {
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 40px;
+  min-height: 44px;
   padding: 0 2px;
   border: 0;
   background: none;
@@ -1431,7 +1431,7 @@ button.live-agent:active {
 .live-more > summary {
   display: flex;
   align-items: center;
-  min-height: 40px;
+  min-height: 44px;
   padding: 0 2px 0 19px;
   color: var(--secondary);
   font-size: 13px;
@@ -1588,6 +1588,7 @@ summary:has(> .run-dot) {
 
 .task-notice-dot.status-expired,
 .task-notice-dot.status-running,
+.subagent-dot.status-starting,
 .subagent-dot.status-running {
   background: #e2a452;
 }

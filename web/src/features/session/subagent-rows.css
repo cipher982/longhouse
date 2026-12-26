@@ -57,6 +57,12 @@ a.tl-agent__line:hover .tl-agent__title {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.tl-agent__status {
+  flex: none;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+.tl-agent__status.is-said { display: none; }
 .tl-agent__step {
   flex: 1 1 0;
   min-width: 0;
@@ -65,8 +71,8 @@ a.tl-agent__line:hover .tl-agent__title {
   font-size: 13px;
   color: var(--color-text-secondary);
 }
-.tl-agent[data-status="failed"] .tl-agent__step,
-.tl-agent[data-status="blocked"] .tl-agent__step { color: var(--status); }
+.tl-agent[data-status="failed"] .tl-agent__status,
+.tl-agent[data-status="blocked"] .tl-agent__status { color: var(--status); }
 .tl-agent__clock {
   flex: none;
   font: 13px/28px var(--font-family-mono);
@@ -136,8 +142,10 @@ a.tl-agent__line:hover .tl-agent__title {
 .tl-launched__failed { color: var(--color-intent-error); }
 
 @media (max-width: 640px) {
-  /* A phone's line has room for the name and the clock. */
-  .tl-agent__step { flex: 0 0 0; margin-right: auto; }
+  /* A phone's line has room for the name, a status and the clock. */
+  .tl-agent__step { display: none; }
+  .tl-agent__status.is-said { display: inline; }
+  .tl-agent__clock { margin-left: auto; }
   .tl-live .tl-agent__line::before { display: none; }
   .tl-work:has(> .tl-launched) > .tl-work__head { max-width: 100%; }
   .tl-launched { flex-basis: 100%; padding-left: 32px; }

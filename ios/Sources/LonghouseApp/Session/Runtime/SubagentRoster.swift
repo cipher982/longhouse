@@ -225,29 +225,31 @@ struct SubagentRoster {
 }
 
 extension SessionDelegationFacts {
-    /// The background work the transcript's live line does not list: commands,
-    /// monitors and tasks (web's `workBesideAgents`). An agent there brings the
-    /// work it owns with it. A report past its window comes back whole, because
-    /// the live line then lists no one. Nil when only agents run.
+    /// The background work the transcript's live line does not list (web's
+    /// `workBesideAgents`): commands, monitors, tasks, and an agent whose state
+    /// nobody knows. What a listed agent runs itself stays too: its line does
+    /// not say so. A report past its window comes back whole, because the live
+    /// line then lists no one. Nil when only agents run.
     func besideAgents(asOf now: Date) -> SessionDelegationFacts? {
         guard state == "pending", isValid(asOf: now), let items else { return self }
-        let agents = Set(items.filter(\.isRosterWorker).compactMap { Subagents.normalizedAgentKey($0.id) })
-        guard !agents.isEmpty else { return self }
+        guard items.contains(where: { $0.isRosterWorker && SubagentRoster.Status(task: $0).isActive }) else { return self }
         let rest = items.filter { task in
-            !task.isRosterWorker && !(Subagents.normalizedAgentKey(task.parentAgentId).map(agents.contains) ?? false)
+            guard task.isRosterWorker else { return !task.isInternal }
+            let status = SubagentRoster.Status(task: task)
+            return !status.isActive && !status.terminal
         }
         let left = max(rest.count, (count ?? 0) - (items.count - rest.count))
         guard left > 0 else { return nil }
         return SessionDelegationFacts(
             state: state,
             count: left,
-            // `kinds` and `summary` counted the agents.
-            kinds: nil,
+            kinds: Dictionary(rest.map { ($0.kind, 1) }, uniquingKeysWith: +),
             source: source,
             observedAt: observedAt,
             validUntil: validUntil,
             items: rest.isEmpty ? nil : rest,
             recentItems: recentItems?.filter { !$0.isRosterWorker },
+            // `summary` counted the agents.
             blocksParent: blocksParent
         )
     }

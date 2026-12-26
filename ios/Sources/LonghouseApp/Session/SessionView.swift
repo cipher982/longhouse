@@ -8,7 +8,8 @@ struct SessionView: View {
     let fallbackTitle: String
     let fallbackSubtitle: String?
     let onTranscriptDiagnostics: ((RenderBeaconReporter.WebKitDiagnostics) -> Void)?
-    /// Pushes a worker transcript. Owned by the navigation stack, not this view.
+    /// Pushes a worker transcript on the owning navigation stack. Without one
+    /// (a machine's page), this view pushes it itself.
     var onOpenSubagent: ((String) -> Void)? = nil
     /// Opens a newly created Console route from an in-session handoff.
     var onOpenSession: ((String) -> Void)? = nil
@@ -289,6 +290,7 @@ struct SessionView: View {
                 sessionId: route.sessionId,
                 fallbackTitle: route.fallbackTitle,
                 fallbackSubtitle: route.fallbackSubtitle,
+                viewModel: viewModel.forAnotherSession(),
                 onTranscriptDiagnostics: onTranscriptDiagnostics,
                 onOpenSubagent: onOpenSubagent,
                 onOpenSession: onOpenSession
@@ -788,6 +790,14 @@ struct SessionView: View {
         return count > 0 ? count : nil
     }
 
+    private func openSubagent(_ childSessionId: String) {
+        if let onOpenSubagent {
+            onOpenSubagent(childSessionId)
+        } else {
+            branchedSessionRoute = SessionRoute(sessionId: childSessionId, fallbackTitle: "Subagent")
+        }
+    }
+
     @ViewBuilder
     private var runtimeDock: some View {
         if let detail = viewModel.detail {
@@ -798,7 +808,7 @@ struct SessionView: View {
                 hostUpdateState: viewModel.hostUpdateState,
                 hostUpdateNow: viewModel.hostUpdateNow,
                 onHostUpdateClock: { viewModel.tickHostUpdateClock(at: $0) },
-                onOpenSubagent: onOpenSubagent,
+                onOpenSubagent: { openSubagent($0) },
                 turnStartedAt: turnStartedAt,
                 goalTurnCount: goalTurnCount,
                 onEndGoal: detail.canSendLive && detail.activePauseRequest == nil ? { text in
@@ -960,7 +970,7 @@ struct SessionView: View {
                     onRefresh: {
                         await viewModel.reload(sessionId: sessionId, appState: appState)
                     },
-                    onOpenSubagent: onOpenSubagent,
+                    onOpenSubagent: { openSubagent($0) },
                     onEditSubmittedInput: { clientRequestId in
                         guard let pending = viewModel.pendingInput(
                             clientRequestId: clientRequestId,

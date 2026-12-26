@@ -37,7 +37,7 @@ function agentRow(agent: LiveAgent, nowMs: number): string {
   const inner =
     `<span class="subagent-dot status-${status}" aria-hidden="true"></span>` +
     `<span class="live-agent-title">${escapeHtml(agent.title)}</span>` +
-    (agent.status === "running" ? "" : `<span class="live-note">${status}</span>`) +
+    `<span class="${agent.status === "running" ? "sr-only" : "live-note"}">${status}</span>` +
     (isStaleRunningStart(startedMs, nowMs)
       ? ""
       : `<span class="live-clock" data-started-at-ms="${Math.round(startedMs)}">${formatRunningElapsed(startedMs, nowMs)}</span>`);
@@ -49,7 +49,7 @@ function agentRow(agent: LiveAgent, nowMs: number): string {
 function agentList(agents: readonly LiveAgent[], nowMs: number): string {
   // One more row costs what the line that hides it would.
   const cut = agents.length <= AGENTS_SHOWN + 1 ? agents.length : AGENTS_SHOWN;
-  const list = (shown: readonly LiveAgent[]) => `<ul class="live-agents">${shown.map((agent) => agentRow(agent, nowMs)).join("")}</ul>`;
+  const list = (shown: readonly LiveAgent[]) => `<ul class="live-agents" aria-label="Subagents at work">${shown.map((agent) => agentRow(agent, nowMs)).join("")}</ul>`;
   const more = agents.length - cut;
   return (
     list(agents.slice(0, cut)) +

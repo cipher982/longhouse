@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 import { fireEvent, render as renderClosed, screen, within } from "@testing-library/react";
+import { subagentRoster } from "../subagentRoster";
 import { openWork } from "./openWork";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
@@ -1808,6 +1809,7 @@ describe("TimelinePane turn footers", () => {
         selectedKey={null}
         onSelectKey={vi.fn()}
         liveness={liveness}
+        workers={subagentRoster([], [], liveness!.facts!.delegation, Date.now())}
       />,
     );
 
@@ -1820,9 +1822,13 @@ describe("TimelinePane turn footers", () => {
     expect(details.open).toBe(true);
     expect(details).toHaveTextContent("Failed · Audit");
     expect(turnEnd.textContent).not.toContain("Worked for 0s");
-    // Live background work is the status strip's, never a card in the transcript.
-    expect(screen.queryByTestId("session-timeline-background-work")).toBeNull();
-    expect(screen.queryByText("Audit ingest routes")).toBeNull();
+    // The agents still at work are listed under the live line, and only there.
+    const line = screen.getByTestId("session-live-line");
+    expect(line).toHaveTextContent("2 subagents running");
+    expect(within(line).getAllByTestId("subagent-row").map((row) => row.textContent)).toEqual([
+      expect.stringContaining("Billing review"), expect.stringContaining("Security review"),
+    ]);
+    expect(screen.getAllByText("Audit ingest routes")).toHaveLength(1);
   });
 
   it("does not mislabel a background shell command as a pending background agent on the tail turn-end", () => {

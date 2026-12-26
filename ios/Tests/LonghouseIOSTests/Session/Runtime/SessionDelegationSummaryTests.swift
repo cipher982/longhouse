@@ -80,9 +80,9 @@ struct SessionDelegationSummaryTests {
         #expect(stale.label == "Background · Last observed: 2 commands running (1 left by a finished agent)")
     }
 
-    private func task(_ id: String, kind: String, parent: String? = nil) -> SessionDelegationTask {
+    private func task(_ id: String, kind: String, status: String = "running", parent: String? = nil) -> SessionDelegationTask {
         SessionDelegationTask(
-            id: id, kind: kind, status: "running", description: id, firstObservedAt: nil,
+            id: id, kind: kind, status: status, description: id, firstObservedAt: nil,
             startedAt: nil, lastActivityAt: nil, sessionId: nil, parentAgentId: parent
         )
     }
@@ -100,7 +100,7 @@ struct SessionDelegationSummaryTests {
         var detail = ChatUITestWorkspaceClient.makeDetail(
             sessionID: "ui-test-chat-session", events: [], title: ChatUITestWorkspaceClient.titleForFixture("basic")
         )
-        detail.stateFacts.delegation = pending([task("agent-a", kind: "subagent"), task("sh", kind: "shell", parent: "a")])
+        detail.stateFacts.delegation = pending([task("agent-a", kind: "subagent")])
         let summary = SessionDelegationSummary(detail: detail, asOf: Date())
         #expect(summary.label == nil)
         #expect(summary.count == nil)
@@ -115,6 +115,16 @@ struct SessionDelegationSummaryTests {
         // An expired report lists no one in the transcript, so it stays whole.
         let agents = pending([task("a", kind: "subagent")])
         #expect(agents.besideAgents(asOf: .distantFuture) == agents)
+        // No agent at work, so nothing is listed and nothing is taken away.
+        let over = pending([task("a", kind: "subagent", status: "completed"), task("sh", kind: "shell", parent: "a")])
+        #expect(over.besideAgents(asOf: Date()) == over)
+        // A command an agent runs, and an agent nobody can place, are not on its line.
+        let mixed = pending([
+            task("a", kind: "subagent"), task("sh", kind: "shell", parent: "a"), task("v", kind: "agent", status: "on it"),
+        ])
+        let left = try #require(mixed.besideAgents(asOf: Date()))
+        #expect(left.items?.map(\.id) == ["sh", "v"])
+        #expect(left.kinds == ["shell": 1, "agent": 1])
         // The registry can count more than it names.
         let more = try #require(pending([task("a", kind: "subagent")], count: 3).besideAgents(asOf: Date()))
         #expect(more.count == 2)
