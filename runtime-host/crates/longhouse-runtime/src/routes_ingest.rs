@@ -1921,12 +1921,15 @@ impl Drop for TempSpoolGuard {
 /// The host renders a witnessed Claude byte-range envelope itself: inline at
 /// ingest, or through the render shadow when ingest could not.
 fn host_render_eligible(parsed: &ParsedEnvelope) -> bool {
-    parsed.provider == "claude"
-        && parsed.range_kind == "byte_offset"
-        && parsed
-            .provider_facts
-            .iter()
-            .any(|f| is_envelope_witness(parsed, f))
+    parsed.provider == "claude" && parsed.range_kind == "byte_offset" && carries_witness(parsed)
+}
+
+/// The render shadow can rebuild any witnessed envelope, whatever its provider.
+fn carries_witness(parsed: &ParsedEnvelope) -> bool {
+    parsed
+        .provider_facts
+        .iter()
+        .any(|f| is_envelope_witness(parsed, f))
 }
 
 fn is_envelope_witness(parsed: &ParsedEnvelope, fact: &Value) -> bool {
@@ -2834,9 +2837,12 @@ pub async fn commit_storage_v2_envelope_handler(
     // A witnessed envelope the timeline does not serve yet: ingest could not
     // render it, or rendered it into a generation that does not cover the
     // served one (a new normalizer revision). The render shadow takes the
-    // session now instead of on its sweep.
+    // session now instead of on its sweep, which skips a session it checked in
+    // the last half hour. This is not `host_render_eligible`: only Claude renders
+    // inline, but every provider's turns wait on the shadow after a revision
+    // change (on 2026-12-26 Codex and Antigravity turns were hidden for 25 min).
     if created
-        && host_render_eligible(&parsed)
+        && carries_witness(&parsed)
         && committed.get("render_served") == Some(&Value::Bool(false))
     {
         state
@@ -5642,9 +5648,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// A witnessed Claude envelope that commits without a served render (here
-    /// no normalizer could render it) asks the render shadow for its session,
-    /// so the shadow renders it now rather than on its next sweep.
+    /// A witnessed envelope that commits without a served render (here no
+    /// normalizer could render it) asks the render shadow for its session, so the
+    /// shadow renders it now rather than on its next sweep, whatever the provider.
     #[tokio::test]
     async fn an_unserved_witnessed_envelope_asks_the_render_shadow_for_its_session() {
         use crate::context::{HostContext, HostContextConfig};
@@ -5669,30 +5675,34 @@ mod tests {
         let app = router().with_state(state.clone());
 
         let line = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n";
-        let mut envelope = transcript_envelope(&state.ingest.archive_tenant_id, "claude", line);
-        envelope["facts"] = json!([{
-            "kind": "capture.witness",
-            "at": "2026-12-14T17:00:00Z",
-            "source_position": 0,
-            "payload": {},
-        }]);
-        let committed = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/agents/storage/v2/envelopes")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .header("x-longhouse-storage-lane", "live")
-                    .body(Body::from(envelope.to_string()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(committed.status(), StatusCode::OK);
-        assert_eq!(
-            state.projectors.take_urgent_shadow_sessions(10),
-            [envelope["session_id"].as_str().unwrap().to_string()]
-        );
+        for provider in ["claude", "codex", "antigravity"] {
+            let mut envelope = transcript_envelope(&state.ingest.archive_tenant_id, provider, line);
+            envelope["facts"] = json!([{
+                "kind": "capture.witness",
+                "at": "2026-12-14T17:00:00Z",
+                "source_position": 0,
+                "payload": {},
+            }]);
+            let committed = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/agents/storage/v2/envelopes")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header("x-longhouse-storage-lane", "live")
+                        .body(Body::from(envelope.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(committed.status(), StatusCode::OK);
+            assert_eq!(
+                state.projectors.take_urgent_shadow_sessions(10),
+                [envelope["session_id"].as_str().unwrap().to_string()],
+                "{provider}"
+            );
+        }
 
         drop(state);
         drop(tenant);
