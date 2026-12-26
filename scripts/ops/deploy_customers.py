@@ -6,8 +6,7 @@
 Release moves the canary and dogfood on every push and never the customers. This runs nightly and takes the newest
 commit of main, newer than the one the customers run, that has all of:
 
-  - a deployment to dogfood that succeeded at least a day ago, with dogfood still on it or on a later commit
-    (the control plane refuses anything less by itself);
+  - a deployment to dogfood that succeeded, with dogfood still on it or on a later commit;
   - green CI on it or on a later commit (a push drops the CI run of the commit before it);
   - a passed canary deploy and smoke;
   - no failed Hosted Live QA or engine compatibility since the commit the customers run. Release runs those two only
@@ -23,9 +22,6 @@ import argparse
 import os
 import subprocess
 import sys
-from datetime import datetime
-from datetime import timedelta
-from datetime import timezone
 from pathlib import Path
 from typing import Any
 from typing import Callable
@@ -37,7 +33,6 @@ import release_plan as plan  # noqa: E402
 import server_deploy  # noqa: E402
 
 RELEASE_WORKFLOW_PATH = ".github/workflows/release.yml"
-SOAK = timedelta(hours=24)
 MAX_COMMITS = 200
 
 
@@ -60,13 +55,12 @@ def verdict(kind: str, sha: str, *, store: Any, github: Callable[..., Any]) -> s
 class Evidence:
     """Everything the choice reads, so a test can stand in for all of it."""
 
-    def __init__(self, *, commits: list[str], dogfood: list[dict[str, Any]], dogfood_sha: str | None, now: datetime,
+    def __init__(self, *, commits: list[str], dogfood: list[dict[str, Any]], dogfood_sha: str | None,
                  verdict: Callable[[str, str], str | None], ci_state: Callable[[str], str],
                  is_ancestor: Callable[[str, str], bool]) -> None:
         self.commits = commits  # newest first, down to but without the commit the customers run
         self.dogfood = dogfood
         self.dogfood_sha = dogfood_sha
-        self.now = now
         self.verdict = verdict
         self.is_ancestor = is_ancestor
         self._ci_state = ci_state
@@ -77,20 +71,15 @@ class Evidence:
             self._green_from = next((i for i, sha in enumerate(self.commits) if self._ci_state(sha) == "success"), len(self.commits))
         return self._green_from <= index
 
-    def soaked(self, sha: str) -> dict[str, Any] | None:
-        """The dogfood deployment that put `sha` there a day or more ago."""
-        for deployment in self.dogfood:
-            if deployment["source_sha"] == sha and deployment["status"] == "succeeded":
-                finished = datetime.fromisoformat(deployment["finished_at"].replace("Z", "+00:00"))
-                if self.now - (finished if finished.tzinfo else finished.replace(tzinfo=timezone.utc)) >= SOAK:
-                    return deployment
-        return None
+    def on_dogfood(self, sha: str) -> dict[str, Any] | None:
+        """The deployment that put `sha` on dogfood."""
+        return next((d for d in self.dogfood if d["source_sha"] == sha and d["status"] == "succeeded"), None)
 
     def why_not(self, index: int) -> str | None:
         """The first reason the commit may not go to customers, cheapest question first."""
         sha = self.commits[index]
-        if self.soaked(sha) is None:
-            return "it has not run on dogfood for a day"
+        if self.on_dogfood(sha) is None:
+            return "it has not run on dogfood"
         if self.dogfood_sha is None or (sha != self.dogfood_sha and not self.is_ancestor(sha, self.dogfood_sha)):
             return "dogfood no longer runs it or a later commit"
         if not self.ci_green(index):
@@ -135,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
     store = ci_receipts.store_from_environment()
     evidence = Evidence(
         commits=commits, dogfood=dogfood, dogfood_sha=running_sha(control_plane.get("/api/servers/dogfood"), dogfood),
-        now=datetime.now(timezone.utc), verdict=lambda kind, sha: verdict(kind, sha, store=store, github=plan.gh_json),
+        verdict=lambda kind, sha: verdict(kind, sha, store=store, github=plan.gh_json),
         ci_state=plan.ci_state, is_ancestor=plan.is_ancestor,
     )
     sha, notes = choose(evidence, only)
@@ -149,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
     schema = plan.paths.schema_changes(plan.ROOT, current, sha) if current else ["the running commit is unknown"]
     print(f"{'would move' if args.dry_run else 'moving'} customers to {sha}" + (f"; copies databases first ({'; '.join(schema)})" if schema else ""), flush=True)
     if not args.dry_run:
-        server_deploy.deploy("customers", image=evidence.soaked(sha)["image"], sha=sha, schema_affecting=bool(schema),
+        server_deploy.deploy("customers", image=evidence.on_dogfood(sha)["image"], sha=sha, schema_affecting=bool(schema),
                              reason=f"customers move to {sha[:12]} (run {os.environ.get('GITHUB_RUN_ID', 'by hand')})")
     return 0
 

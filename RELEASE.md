@@ -5,7 +5,7 @@
 | Destination | Trigger | How to check |
 |---|---|---|
 | Hosted web app and API | Release compares the served commit with the target. A change to the image can restart the server even if the web bundle is unchanged. | Read the Release summary for matching files. Run `make deploy-status` for live commits. |
-| Hosted customers, and the image a new signup starts on | Deploy Customers, nightly: their server moves to the newest commit that has run on dogfood for a day and passed its checks. | Read the workflow summary; it says why each newer commit was passed over. |
+| Hosted customers, and the image a new signup starts on | Deploy Customers, nightly: their server moves to the newest commit that has run on dogfood and passed its checks. | Read the workflow summary; it says why each newer commit was passed over. |
 | Development machines | With `make dogfood-autorefresh` enabled, the timer reads the served commit and rebuilds when local inputs changed. An agent-only change waits for a later hosted deployment or an explicit refresh. | Run `make dogfood-autorefresh STATUS=1` on the machine. The last handled commit can be newer than the last install. |
 | CLI binaries, runtime daemons and macOS app | Cut Release checks for package changes nightly. It goes live as soon as it is built, signed and verified; the installer and Machine Agents follow it. | Check the release tag and the machine’s `longhouse build-identity`. |
 | iOS | `make ios-ship` publishes a main revision to the internal TestFlight group. `make testflight` also publishes it to the public beta. | `make ios-status` says whether a commit is tested, available, installed and running; `make testflight-status` lists builds and groups. |

@@ -8,9 +8,6 @@ import io
 import os
 import sys
 import unittest
-from datetime import datetime
-from datetime import timedelta
-from datetime import timezone
 from pathlib import Path
 from unittest import mock
 
@@ -21,7 +18,6 @@ import deploy_customers as customers  # noqa: E402
 import server_deploy as tool  # noqa: E402
 
 IMAGE, OLD = "ghcr.io/x/longhouse-runtime@sha256:" + "a" * 64, "ghcr.io/x/longhouse-runtime@sha256:" + "b" * 64
-NOW = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)
 ENV = {"CONTROL_PLANE_URL": "https://control.test", "CONTROL_PLANE_ADMIN_TOKEN": "t"}
 
 
@@ -67,7 +63,7 @@ class DeployTests(unittest.TestCase):
             _, error = deploy(self.ON_OLD, (202, deployment("queued")), (200, end))
             self.assertIn(end["error"], error)
         self.assertIn("newer deployment", deploy(self.ON_OLD, (202, deployment("queued")), (200, deployment("superseded")))[1])
-        self.assertIn("has not run on dogfood", deploy(self.ON_OLD, (409, {"detail": "has not run on dogfood"}))[1])
+        self.assertIn("another repository", deploy(self.ON_OLD, (409, {"detail": "image is from another repository"}))[1])
 
     def test_a_server_on_the_image_is_left_alone_unless_it_is_leaving_it_or_this_is_a_rollback(self) -> None:
         self.assertEqual(len(deploy((200, {"image": IMAGE, "deployment": deployment("succeeded")}))[0].calls), 1)
@@ -90,16 +86,16 @@ class RetryTests(unittest.TestCase):
         self.assertLess(sum(slept), api.RETRY_SECONDS + api.RETRY_DELAY_MAX)
 
 
-def soaked(sha: str, hours: float = 30, status: str = "succeeded") -> dict:
-    return {"source_sha": sha, "status": status, "image": f"image-{sha}", "finished_at": (NOW - timedelta(hours=hours)).isoformat()}
+def on_dogfood(sha: str, status: str = "succeeded") -> dict:
+    return {"source_sha": sha, "status": status, "image": f"image-{sha}"}
 
 
 def evidence(commits: str, *, dogfood=None, receipts=None, green: str | None = None, dogfood_sha: str | None = None, ancestor=True):
-    """One letter per commit, newest first. Every commit soaked, green and through the canary unless said otherwise."""
+    """One letter per commit, newest first. Every commit ran on dogfood, green and through the canary unless said otherwise."""
     receipts = {**{("canary", sha): "passed" for sha in commits}, **(receipts or {})}
     return customers.Evidence(
-        commits=list(commits), dogfood=[soaked(sha) for sha in commits] if dogfood is None else dogfood,
-        dogfood_sha=dogfood_sha or commits[0], now=NOW, verdict=lambda kind, sha: receipts.get((kind, sha)),
+        commits=list(commits), dogfood=[on_dogfood(sha) for sha in commits] if dogfood is None else dogfood,
+        dogfood_sha=dogfood_sha or commits[0], verdict=lambda kind, sha: receipts.get((kind, sha)),
         ci_state=lambda sha: "success" if sha in (commits if green is None else green) else "pending",
         is_ancestor=lambda older, newer: ancestor,
     )
@@ -114,8 +110,8 @@ class CustomersTests(unittest.TestCase):
         self.assertIsNone(self.pick("dcba", dogfood=[]))
         self.assertEqual(self.pick("dcba", only="b"), "b")
 
-    def test_a_commit_needs_a_day_on_dogfood_from_a_deployment_that_worked(self) -> None:
-        rows = [soaked("d", hours=3), soaked("c", status="rolled_back"), soaked("b")]
+    def test_a_commit_needs_a_dogfood_deployment_that_worked(self) -> None:
+        rows = [on_dogfood("c", status="rolled_back"), on_dogfood("b")]
         self.assertEqual(self.pick("dcba", dogfood=rows), "b")
 
     def test_dogfood_must_still_run_it_or_a_later_commit(self) -> None:

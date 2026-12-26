@@ -1,7 +1,7 @@
 name: Deploy Customers
 
 # The only path that moves the customers' server, and with it every customer and the image new signups start on.
-# Release never does. Every night it takes the newest commit of main that has run on dogfood for a day and passed its
+# Release never does. Every night it takes the newest commit of main that has run on dogfood and passed its
 # checks; scripts/ops/deploy_customers.py holds the rules. A move restarts the one server, so all customers lose their
 # connection for a few seconds, once a night at most and never during the working day in North America.
 #

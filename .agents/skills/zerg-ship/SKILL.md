@@ -109,7 +109,7 @@ State the full SHA and the commits it sweeps in.
   SHA=<its commit> REASON="..."` (`ARGS=--rollback` to go back). A deployment moves a whole server;
   no tenant has an image of its own. Never deploy over SSH or Compose.
 - Customers: `deploy-customers.yml` moves them every night to the newest commit that has run on
-  dogfood for a day and passed its checks. By hand it is a dry run unless `-f dry_run=false`;
+  dogfood and passed its checks. By hand it is a dry run unless `-f dry_run=false`;
   `-f sha=<full sha>` names one commit, only when David asked for it. The summary says why a commit
   was passed over.
 - CLI release: automatic and nightly. `make release` cuts one by hand; never bump manifests

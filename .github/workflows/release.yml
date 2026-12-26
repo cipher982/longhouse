@@ -21,7 +21,7 @@ run-name: Release ${{ inputs.sha || github.sha }}
 # schema range (dogfood-sensitive-paths.toml schema_paths, or a catalogd *_GENERATION marker) waits in Plan for green
 # CI on the exact SHA and takes the gated lane. A red main after a fast deploy is fixed forward (ship watch and the
 # CI fixer); the control plane puts the old image back when a tenant does not serve on the new one. Customers never move
-# from here: deploy-customers.yml moves their server every night to the newest commit that has run on dogfood for a day
+# from here: deploy-customers.yml moves their server every night to the newest commit that has run on dogfood
 # with a passed canary receipt and no failed QA or engine-compat receipt (all recorded by this workflow).
 #
 # One release at a time, never cancelled mid-run. GitHub keeps only the newest pending run, so a newer push replaces

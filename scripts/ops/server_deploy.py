@@ -7,7 +7,7 @@
 The control plane (CONTROL_PLANE_URL, CONTROL_PLANE_ADMIN_TOKEN) does the move: it stops the server, starts the new
 image, opens every tenant, and puts the old image (and, with --schema-affecting, the old databases) back if any of
 them does not serve. This only asks and watches. A server already running the image is left alone, except by
---rollback, which also skips the control plane's quiet period and soak rule.
+--rollback, which also skips the control plane's quiet period.
 
 Exit 0 when the server runs the image, 1 otherwise.
 """
