@@ -246,6 +246,7 @@
         },
         "interrupt": {
           "disposition": "implemented",
+          "reason": "Helm: the turn ends at once and Codex keeps the command it was running, as its own Esc does; `/stop` in its terminal ends those. Console: Longhouse owns the process and ends the command too.",
           "level": "scripted_model",
           "source": "Terminal Truth stop scenarios"
         },
@@ -1394,7 +1395,7 @@
           "disposition": "implemented",
           "reason": "Console (antigravity.turn_interrupt): the engine marks the claim cancel-requested, writes the ACP `session/cancel` notification, and kills the process group if the running prompt has not resolved within 5 s (the process is turn-scoped, so a kill loses nothing the transcript has not already recorded). Live on 1.5.9, agy honoured a cancel sent during a running tool call in under 0.5 s with `stopReason: cancelled`. Helm (antigravity.interrupt): an `interrupt` message in the hook inbox is claimed at the next PreInvocation or PostInvocation, and the hook answers `terminationBehavior: terminate`. Live on 1.5.9 (print mode with the real hook): the tool call in flight finished, no further model call was made, and agy exited. The interrupt lands at an invocation boundary, so a long tool call delays it (bounded, not immediate); a message not claimed within the control wait is deleted so a stale interrupt never ends a later turn. On 1.5.6 the terminate holds at PostInvocation, but a background task (a command past agy's 10 s foreground window) that finishes in that step still wakes the model: agy appends its completion message to the tool result and calls the model again (Helm lifecycle producer, 2026-12-08). Kill-and-resume is not used for Helm because the TUI is the user's own terminal. Print mode's SIGINT and stream-json stdin (user events only) are not used.",
           "level": "scripted_model",
-          "source": "make prove CELL=antigravity.helm_lifecycle.v1 (antigravity_helm_interrupt)",
+          "source": "Terminal Truth stop scenarios, which hold both modes to serving no turn end: agy writes none for a turn stopped after a tool call (1.6.4). make prove CELL=antigravity.helm_lifecycle.v1 (antigravity_helm_interrupt)",
           "observed_provider_version": "1.5.9"
         },
         "steer_active_turn": {

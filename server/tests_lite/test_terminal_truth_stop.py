@@ -14,7 +14,7 @@ from zerg.qa.terminal_truth_verdicts import CellSpec
 BASH = [{"name": "bash", "input_schema": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}}]
 
 
-def _plan(cell: str = "codex/helm") -> stop.StopPlan:
+def _plan(cell: str = "claude/helm") -> stop.StopPlan:
     return stop.plan_stop_cell(CellSpec(*cell.split("/"), "stop"))
 
 
@@ -115,6 +115,26 @@ def test_every_oracle_must_hold() -> None:
     assert set(breaks) == {stage for stage, *_ in stop.judge_stop(plan, _good())}
     for stage, change in breaks.items():
         assert _failed(plan, {**_good(), **change}) == [stage]
+
+
+def test_codex_helm_must_keep_its_command_running_and_still_end_the_turn() -> None:
+    plan = _plan("codex/helm")
+    kept = {**_good(), "survivors": [(41, "sleep 60.000001")]}
+    assert _failed(plan, kept) == []
+    assert _failed(plan, _good()) == ["tool_gone"]  # it ends the command now: the declaration is stale
+    running = _facts(activity="executing", headline="executing", turn_ends=[], last_turn=None)
+    assert _failed(plan, {**kept, "stopped": running}) == ["served_stopped"]  # a dropped stop still fails
+
+
+@pytest.mark.parametrize("cell", ["antigravity/helm", "antigravity/console"])
+def test_antigravity_must_serve_a_session_at_rest_and_no_turn_end(cell: str) -> None:
+    plan = _plan(cell)
+    silent = {"turn_ends": [], "last_turn": None}
+    good = {**_good(), "stopped": _facts(**silent), "kept": _facts(turn_ends=[], last_turn="completed")}
+    assert _failed(plan, good) == []
+    assert _failed(plan, {**good, "stopped": _facts(**silent, activity="executing")}) == ["served_stopped"]
+    assert _failed(plan, _good()) == ["served_stopped", "still_stopped"]  # it serves an end now: the declaration is stale
+    assert _failed(plan, {}) == [stage for stage, *_ in stop.judge_stop(plan, {})]
 
 
 def test_the_first_message_sent_to_the_model_again_is_a_continued_turn() -> None:

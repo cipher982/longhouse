@@ -197,6 +197,7 @@ providers:
       source: "Terminal Truth Helm cells"
     interrupt:
       disposition: "implemented"
+      reason: "Helm: the turn ends at once and Codex keeps the command it was running, as its own Esc does; `/stop` in its terminal ends those. Console: Longhouse owns the process and ends the command too."
       level: scripted_model
       source: "Terminal Truth stop scenarios"
     steer_active_turn:
@@ -1097,7 +1098,7 @@ providers:
         Helm because the TUI is the user's own terminal. Print mode's SIGINT and
         stream-json stdin (user events only) are not used."
       level: scripted_model
-      source: "make prove CELL=antigravity.helm_lifecycle.v1 (antigravity_helm_interrupt)"
+      source: "Terminal Truth stop scenarios, which hold both modes to serving no turn end: agy writes none for a turn stopped after a tool call (1.6.4). make prove CELL=antigravity.helm_lifecycle.v1 (antigravity_helm_interrupt)"
       observed_provider_version: "1.5.9"
 
     steer_active_turn:

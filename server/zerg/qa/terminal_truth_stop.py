@@ -5,9 +5,9 @@ with a shell command that sleeps for a minute. Once that command runs as a proce
 Stop, the harness posts to the route the web app's Stop button posts to: ``interrupt-live`` for Helm,
 ``turns/current/interrupt`` for Console (iOS uses that one too). Then all of this must hold:
 
-- the sleeping command's process is gone long before it could have finished;
+- the sleeping command's process is gone long before it could have finished (``KEEPS_COMMAND_RUNNING``: Codex Helm keeps it);
 - the served session says the person stopped the turn: its turn end reads interrupted, never completed, the headline is at
-  rest and a Console result reads cancelled;
+  rest and a Console result reads cancelled (``RECORDS_NO_END``: agy leaves no end to serve);
 - the model gets no further request of that turn. The scripted model holds an answer (``continued``) for any request that
   carries the command and is not the follow-up, so a provider that goes on is counted and not left to loop;
 - the session is still usable: the next message is delivered, reaches the model once and is served with one reply.
@@ -66,6 +66,13 @@ SERVED_STOPPED_WAIT_S = 20.0  # the accepted stop to the served session showing 
 # antigravity interrupt). Their command is short and may end by itself; what the stop must do is prevent the next step.
 STOPS_BETWEEN_STEPS = {("antigravity", "helm")}
 BETWEEN_STEPS_SLEEP_S = 6  # inside the 10 s agy keeps a command in the foreground
+# What a provider itself does with a stop, where that is less than the rest do. Each is held to exactly this: a cell that
+# starts doing better fails too, so its entry here and its row in schemas/managed_providers.yml cannot go stale.
+# Codex ends the turn and keeps its background terminals, as Esc does; its own ``/stop`` ends those (0.180.0).
+KEEPS_COMMAND_RUNNING = {("codex", "helm")}
+STILL_RUNNING_AFTER_S = 3.0  # every other provider's command was gone within a second
+# agy writes nothing in its transcript for a turn stopped after a tool call, so no turn end can be served (1.6.4).
+RECORDS_NO_END = {("antigravity", "helm"), ("antigravity", "console")}
 # Requests a provider makes beside the conversation, by words only their prompt has: Claude's guess at the person's next
 # prompt (2.1.358), and OMP's session title, title card and next-prompt guess (19.8.14). They carry the conversation, so
 # without these each one would be counted as the stopped turn going on or as the next message sent twice.
@@ -107,6 +114,14 @@ class StopPlan:
     @property
     def between_steps(self) -> bool:
         return (self.spec.provider, self.spec.mode) in STOPS_BETWEEN_STEPS
+
+    @property
+    def keeps_command(self) -> bool:
+        return (self.spec.provider, self.spec.mode) in KEEPS_COMMAND_RUNNING
+
+    @property
+    def records_no_end(self) -> bool:
+        return (self.spec.provider, self.spec.mode) in RECORDS_NO_END
 
     def turn_id(self, name: str) -> str:
         return f"{self.spec.key}:{name}"
@@ -200,6 +215,28 @@ def served_facts(plan: StopPlan, view: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _wrong_end(plan: StopPlan, ends: Sequence[str]) -> str:
+    """Why these are not the ends the stopped turn should have; empty when they are."""
+
+    if plan.records_no_end:
+        return f"the stopped turn's end reads {list(ends)}, where RECORDS_NO_END says it has none" if ends else ""
+    if not ends or not set(ends) <= STOPPED_OUTCOMES:
+        return f"the stopped turn's end reads {ends or 'nothing'}, not interrupted"
+    return ""
+
+
+def _command_check(plan: StopPlan, survivors: list[Any] | None, gone_s: object) -> tuple[str, str, bool, str]:
+    if plan.keeps_command:
+        name, ok = "the command keeps running, as this provider's own stop leaves it", bool(survivors)
+    else:
+        name = "the command's process is gone" + (
+            " (this provider lets it finish)" if plan.between_steps else ", long before its sleep ends"
+        )
+        ok = survivors == []
+    seen = "never looked" if survivors is None else f"still running: {survivors}"[:400] if survivors else f"gone after {gone_s} s"
+    return ("tool_gone", name, ok, seen)
+
+
 def not_shown_stopped(plan: StopPlan, facts: dict[str, Any]) -> str:
     """Why the served session does not say the person stopped the turn; empty when it does."""
 
@@ -208,9 +245,9 @@ def not_shown_stopped(plan: StopPlan, facts: dict[str, Any]) -> str:
         return "it still shows the turn running"
     if facts.get("headline") not in RESTING_KEYS[plan.spec.mode]:
         return f"its headline is {facts.get('headline')!r}, not at rest"
-    if not ends or not set(ends) <= STOPPED_OUTCOMES:
-        return f"the stopped turn's end reads {ends or 'nothing'}, not interrupted"
-    if facts.get("last_turn") not in STOPPED_OUTCOMES:
+    if fault := _wrong_end(plan, ends):
+        return fault
+    if not plan.records_no_end and facts.get("last_turn") not in STOPPED_OUTCOMES:
         return f"its last turn reads {facts.get('last_turn')!r}, not interrupted"
     if plan.spec.mode == "console" and facts.get("last_result") != "cancelled":
         return f"its result reads {facts.get('last_result')!r}, not cancelled"
@@ -222,7 +259,6 @@ def judge_stop(plan: StopPlan, obs: dict[str, Any]) -> list[tuple[str, str, bool
 
     offered, stop, stopped = obs.get("offered") or {}, obs.get("stop") or {}, obs.get("stopped") or {}
     follow, kept = obs.get("follow") or {}, obs.get("kept") or {}
-    survivors = obs.get("survivors")
     fault = not_shown_stopped(plan, stopped) if stopped else "never read"
     kept_ends = kept.get("turn_ends") or []
     first_before, first_after = obs.get("first_before") or 0, obs.get("first_after") or 0
@@ -244,12 +280,7 @@ def judge_stop(plan: StopPlan, obs: dict[str, Any]) -> list[tuple[str, str, bool
             stop.get("http_status") == 200 and stop.get("dispatched") is True,
             json.dumps(stop)[:400],
         ),
-        (
-            "tool_gone",
-            "the command's process is gone" + (" (this provider lets it finish)" if plan.between_steps else ", long before its sleep ends"),
-            survivors == [],
-            "never looked" if survivors is None else f"still running: {survivors}"[:400] if survivors else f"after {obs.get('gone_s')} s",
-        ),
+        _command_check(plan, obs.get("survivors"), obs.get("gone_s")),
         (
             "served_stopped",
             "the served session says the person stopped the turn",
@@ -271,8 +302,8 @@ def judge_stop(plan: StopPlan, obs: dict[str, Any]) -> list[tuple[str, str, bool
         ("follow_up_served", "the served transcript shows it once, then one reply to it", bool(answered), str(rows_detail)),
         (
             "still_stopped",
-            "after it, the stopped turn still reads interrupted",
-            bool(kept_ends) and set(kept_ends) <= STOPPED_OUTCOMES,
+            "after it, the stopped turn still reads as it did",
+            bool(kept) and not _wrong_end(plan, kept_ends),
             f"turn ends={kept_ends}",
         ),
     ]
@@ -340,7 +371,7 @@ def run_stop_cell_in(pas: Any, plan: StopPlan, *, ready_timeout: float, drivers:
             return not obs["survivors"]
 
         own_end = BETWEEN_STEPS_SLEEP_S if plan.between_steps else 0
-        _wait(tool_gone, TOOL_GONE_WAIT_S + own_end)
+        _wait(tool_gone, STILL_RUNNING_AFTER_S if plan.keeps_command else TOOL_GONE_WAIT_S + own_end)
         obs["gone_s"] = round(time.monotonic() - pressed, 1)
         _wait(lambda: not not_shown_stopped(plan, look("stopped")), SERVED_STOPPED_WAIT_S)
         out["stopped_shown_s"] = round(time.monotonic() - pressed, 1)
