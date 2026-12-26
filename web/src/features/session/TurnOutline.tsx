@@ -6,10 +6,10 @@
  * Turns come from the server's turn index merged with the loaded thread
  * (`mergeTurnOutline`).
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TimelineItem } from "@/shared/session/model";
-import { formatTime } from "@/shared/session/model";
-import { parseUTC } from "@/shared/lib/dateUtils";
+import { parseUTC, serverTimeMs } from "@/shared/lib/dateUtils";
+import { useNowTick } from "@/shared/ui/RelativeTime";
 import type { AgentEventId, SessionTurn } from "@/shared/api/agents";
 import { cleanPromptPreview } from "@/shared/session/promptPreview";
 
@@ -24,15 +24,120 @@ export function turnKeyForEventId(eventId: AgentEventId | string): string {
   return `turn-${eventId}`;
 }
 
+const MINUTE_MS = 60_000;
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+
+/** Minimum gap between consecutive turns before inserting a quiet break divider. */
+export const TURN_BREAK_THRESHOLD_MS = 3 * HOUR_MS;
+
+// Cached formatters: toLocale*String constructs a new Intl.DateTimeFormat per
+// call, which gets expensive across long turn lists (see RelativeTime.tsx).
+const dateFormatters = new Map<string, Intl.DateTimeFormat>();
+function getDateFormatter(
+  key: string,
+  options: Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat {
+  let fmt = dateFormatters.get(key);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat(undefined, options);
+    dateFormatters.set(key, fmt);
+  }
+  return fmt;
+}
+
+function formatDayLabel(date: Date, now: number): string {
+  const diffMs = Math.abs(now - date.getTime());
+  if (diffMs < 6 * DAY_MS) {
+    return getDateFormatter("weekday", { weekday: "short" }).format(date);
+  }
+  const sameYear = date.getFullYear() === new Date(now).getFullYear();
+  return sameYear
+    ? getDateFormatter("month-day", { month: "short", day: "numeric" }).format(date)
+    : getDateFormatter("month-day-year", {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      }).format(date);
+}
+
 /**
- * "13:39" (24-hour, zero-padded): an outline row spends its width on the ask,
- * and a 12-hour clock without a day period would be ambiguous.
+ * Compact relative age for a turn row: "just now", "38m ago", "23h ago",
+ * "1d 4h ago", "12d ago" (hours omitted at 7d+ to stay compact).
  */
-export function formatTurnTime(dateStr: string): string {
+export function formatTurnRelativeAge(
+  dateStr: string,
+  nowMs: number = Date.now(),
+): string {
   const date = parseUTC(dateStr);
-  if (Number.isNaN(date.getTime())) return formatTime(dateStr);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  if (Number.isNaN(date.getTime())) return "";
+  const diffMs = Math.max(0, serverTimeMs(nowMs) - date.getTime());
+  const totalMins = Math.floor(diffMs / MINUTE_MS);
+  if (totalMins < 1) return "just now";
+  if (totalMins < 60) return `${totalMins}m ago`;
+  const totalHours = Math.floor(diffMs / HOUR_MS);
+  if (totalHours < 24) return `${totalHours}h ago`;
+  const days = Math.floor(totalHours / 24);
+  const remHours = totalHours % 24;
+  if (days < 7 && remHours > 0) return `${days}d ${remHours}h ago`;
+  return `${days}d ago`;
+}
+
+/**
+ * Local day + clock anchor ("Thu 2:28 PM") for recent turns, switching to
+ * month + day ("Dec 12 2:28 PM") once a bare weekday would repeat, and adding
+ * the year across calendar years. Returns "" for invalid timestamps.
+ */
+export function formatTurnClock(
+  dateStr: string,
+  nowMs: number = Date.now(),
+): string {
+  const date = parseUTC(dateStr);
+  if (Number.isNaN(date.getTime())) return "";
+  const now = serverTimeMs(nowMs);
+  const time = getDateFormatter("clock", {
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(date);
+  return `${formatDayLabel(date, now)} ${time}`;
+}
+
+function isDifferentLocalDay(a: Date, b: Date): boolean {
+  return (
+    a.getFullYear() !== b.getFullYear() ||
+    a.getMonth() !== b.getMonth() ||
+    a.getDate() !== b.getDate()
+  );
+}
+
+/**
+ * Quiet break divider between turns separated by at least `TURN_BREAK_THRESHOLD_MS`
+ * (e.g. "4h break", "12h break · Fri", "2d 3h break · Mon"). Uses `nowMs` for
+ * the day suffix so older breaks show month + day rather than an ambiguous weekday.
+ */
+export function formatTurnBreak(
+  prevTimestamp: string,
+  nextTimestamp: string,
+  nowMs: number = Date.now(),
+): string | null {
+  const prev = parseUTC(prevTimestamp);
+  const next = parseUTC(nextTimestamp);
+  if (Number.isNaN(prev.getTime()) || Number.isNaN(next.getTime())) return null;
+  const gapMs = next.getTime() - prev.getTime();
+  if (gapMs < TURN_BREAK_THRESHOLD_MS) return null;
+
+  const totalHours = Math.floor(gapMs / HOUR_MS);
+  let duration: string;
+  if (totalHours < 24) {
+    duration = `${totalHours}h break`;
+  } else {
+    const days = Math.floor(totalHours / 24);
+    const remHours = totalHours % 24;
+    duration = days < 7 && remHours > 0 ? `${days}d ${remHours}h break` : `${days}d break`;
+  }
+
+  if (!isDifferentLocalDay(prev, next)) return duration;
+  return `${duration} · ${formatDayLabel(next, serverTimeMs(nowMs))}`;
 }
 
 /** How much of the user's ask is kept for outline rows (CSS ellipsis trims to fit). */
@@ -178,6 +283,7 @@ function TurnList({
   onSelectTurn: (turn: TurnOutlineTurn) => void;
 }) {
   const listRef = useRef<HTMLOListElement | null>(null);
+  const nowMs = useNowTick();
 
   // Keep the current row inside the list's scroll viewport as the transcript
   // scrolls or when the popover opens.
@@ -201,24 +307,54 @@ function TurnList({
 
   return (
     <ol ref={listRef} className="session-turn-outline__list">
-      {turns.map((turn) => {
+      {turns.map((turn, index) => {
         const isRunning = turn.key === runningTurnKey;
         const isCurrent = turn.key === currentTurnKey;
+        const breakLabel =
+          index > 0
+            ? formatTurnBreak(turns[index - 1].timestamp, turn.timestamp, nowMs)
+            : null;
+        const relativeAge = formatTurnRelativeAge(turn.timestamp, nowMs);
+        const clockLabel = formatTurnClock(turn.timestamp, nowMs);
+        const askText = turn.askPreview || "(empty message)";
+        const titlePrefix =
+          clockLabel && relativeAge
+            ? `${clockLabel} (${relativeAge})`
+            : clockLabel || relativeAge;
+        const titleText = titlePrefix ? `${titlePrefix} · ${askText}` : askText;
         return (
-          <li key={turn.key}>
-            <button
-              type="button"
-              className={`session-turn-outline__item${isCurrent ? " is-current" : ""}${isRunning ? " is-running" : ""}`}
-              data-testid="session-turn-outline-item"
-              aria-current={isCurrent ? "true" : undefined}
-              onClick={() => onSelectTurn(turn)}
-              title={`${formatTime(turn.timestamp)} · ${turn.askPreview || "(empty message)"}`}
-            >
-              {isRunning ? <span className="session-turn-outline__ember" aria-hidden="true" /> : null}
-              <span className="session-turn-outline__time">{formatTurnTime(turn.timestamp)}</span>
-              <span className="session-turn-outline__ask">{turn.askPreview || "(empty message)"}</span>
-            </button>
-          </li>
+          <Fragment key={turn.key}>
+            {breakLabel ? (
+              <li
+                className="session-turn-outline__break"
+                data-testid="session-turn-outline-break"
+                aria-hidden="true"
+              >
+                <span>{breakLabel}</span>
+              </li>
+            ) : null}
+            <li>
+              <button
+                type="button"
+                className={`session-turn-outline__item${isCurrent ? " is-current" : ""}${isRunning ? " is-running" : ""}`}
+                data-testid="session-turn-outline-item"
+                aria-current={isCurrent ? "true" : undefined}
+                onClick={() => onSelectTurn(turn)}
+                title={titleText}
+              >
+                <span className="session-turn-outline__ask-row">
+                  {isRunning ? (
+                    <span className="session-turn-outline__ember" aria-hidden="true" />
+                  ) : null}
+                  <span className="session-turn-outline__ask">{askText}</span>
+                </span>
+                <span className="session-turn-outline__meta">
+                  <span className="session-turn-outline__rel">{relativeAge}</span>
+                  <span className="session-turn-outline__clock">{clockLabel}</span>
+                </span>
+              </button>
+            </li>
+          </Fragment>
         );
       })}
     </ol>

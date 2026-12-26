@@ -5,7 +5,9 @@ import type { TimelineItem } from "@/shared/session/model";
 import {
   buildTickMarks,
   deriveTurnOutline,
-  formatTurnTime,
+  formatTurnBreak,
+  formatTurnClock,
+  formatTurnRelativeAge,
   HOVER_OPEN_DELAY_MS,
   MAX_TICK_MARKS,
   mergeTurnOutline,
@@ -47,14 +49,90 @@ function assistantMessageItem(id: number, timestamp: string, text: string): Time
   };
 }
 
-describe("formatTurnTime", () => {
-  it("prints a zero-padded 24-hour clock in local time", () => {
-    for (const iso of ["2026-10-06T13:39:00Z", "2026-10-06T04:05:00Z", "2026-10-06T23:59:00Z"]) {
-      const local = new Date(iso);
-      const expected = `${String(local.getHours()).padStart(2, "0")}:${String(local.getMinutes()).padStart(2, "0")}`;
-      expect(formatTurnTime(iso)).toBe(expected);
-      expect(formatTurnTime(iso)).toMatch(/^([01]\d|2[0-3]):[0-5]\d$/);
-    }
+describe("formatTurnRelativeAge", () => {
+  const now = Date.parse("2026-12-26T20:33:00Z");
+
+  it("formats exact boundaries across seconds, minutes, hours, days, and weeks", () => {
+    expect(formatTurnRelativeAge("2026-12-26T20:32:01Z", now)).toBe("just now");
+    expect(formatTurnRelativeAge("2026-12-26T20:35:00Z", now)).toBe("just now");
+    expect(formatTurnRelativeAge("2026-12-26T20:32:00Z", now)).toBe("1m ago");
+    expect(formatTurnRelativeAge("2026-12-26T19:34:00Z", now)).toBe("59m ago");
+    expect(formatTurnRelativeAge("2026-12-26T19:33:00Z", now)).toBe("1h ago");
+    expect(formatTurnRelativeAge("2026-12-25T21:33:00Z", now)).toBe("23h ago");
+    expect(formatTurnRelativeAge("2026-12-25T20:33:00Z", now)).toBe("1d ago");
+    expect(formatTurnRelativeAge("2026-12-25T16:33:00Z", now)).toBe("1d 4h ago");
+    expect(formatTurnRelativeAge("2026-12-19T21:33:00Z", now)).toBe("6d 23h ago");
+    expect(formatTurnRelativeAge("2026-12-19T20:33:00Z", now)).toBe("7d ago");
+    expect(formatTurnRelativeAge("2026-12-14T15:00:00Z", now)).toBe("12d ago");
+  });
+
+  it("handles naive UTC timestamps and invalid inputs", () => {
+    expect(formatTurnRelativeAge("2026-12-26T19:55:00", now)).toBe("38m ago");
+    expect(formatTurnRelativeAge("not-a-date", now)).toBe("");
+  });
+});
+
+describe("formatTurnClock", () => {
+  const now = Date.parse("2026-12-26T20:33:00Z");
+
+  it("switches from weekday to month+day at 6 days and includes year across years", () => {
+    const recentIso = "2026-12-25T16:16:00Z";
+    const recentDate = new Date(recentIso);
+    const weekday = recentDate.toLocaleDateString(undefined, { weekday: "short" });
+    expect(formatTurnClock(recentIso, now)).toContain(weekday);
+
+    const oldSameYearIso = "2026-12-12T19:28:00Z";
+    const oldSameYearDate = new Date(oldSameYearIso);
+    const monthDay = oldSameYearDate.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    expect(formatTurnClock(oldSameYearIso, now)).toContain(monthDay);
+    expect(formatTurnClock(oldSameYearIso, now)).not.toContain("2026");
+
+    const priorYearIso = "2025-12-12T19:28:00Z";
+    expect(formatTurnClock(priorYearIso, now)).toContain("2025");
+  });
+
+  it("returns empty string for invalid timestamps", () => {
+    expect(formatTurnClock("not-a-date", now)).toBe("");
+  });
+});
+
+describe("formatTurnBreak", () => {
+  const now = new Date(2026, 11, 26, 15, 33, 0).getTime();
+
+  it("returns null for invalid, out-of-order, or under-3h gaps", () => {
+    expect(formatTurnBreak("not-a-date", "2026-12-25T16:59:00Z", now)).toBeNull();
+    expect(formatTurnBreak("2026-12-25T18:00:00Z", "2026-12-25T10:00:00Z", now)).toBeNull();
+    expect(formatTurnBreak("2026-12-25T14:00:00Z", "2026-12-25T16:59:59Z", now)).toBeNull();
+  });
+
+  it("formats exact 3h, same-day, 23h30m, cross-day, and older breaks cleanly", () => {
+    const exact3hStart = new Date(2026, 11, 25, 10, 0, 0).toISOString();
+    const exact3hNext = new Date(2026, 11, 25, 13, 0, 0).toISOString();
+    expect(formatTurnBreak(exact3hStart, exact3hNext, now)).toBe("3h break");
+
+    const prevNight = new Date(2026, 11, 24, 23, 0, 0).toISOString();
+    const nextMorningDate = new Date(2026, 11, 25, 11, 0, 0);
+    const expectedDay = nextMorningDate.toLocaleDateString(undefined, { weekday: "short" });
+    expect(formatTurnBreak(prevNight, nextMorningDate.toISOString(), now)).toBe(
+      `12h break · ${expectedDay}`,
+    );
+
+    // 23h30m stays "23h break" instead of rounding prematurely to "1d break".
+    const nearlyOneDay = new Date(2026, 11, 25, 22, 30, 0);
+    expect(formatTurnBreak(prevNight, nearlyOneDay.toISOString(), now)).toBe(
+      `23h break · ${expectedDay}`,
+    );
+
+    // A 12h break three weeks ago shows month + day, not an ambiguous weekday.
+    const oldPrev = new Date(2026, 11, 3, 23, 0, 0).toISOString();
+    const oldNextDate = new Date(2026, 11, 4, 11, 0, 0);
+    const expectedOldDay = oldNextDate.toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+    });
+    expect(formatTurnBreak(oldPrev, oldNextDate.toISOString(), now)).toBe(
+      `12h break · ${expectedOldDay}`,
+    );
   });
 });
 
@@ -306,5 +384,40 @@ describe("TurnOutline", () => {
 
     await userEvent.click(screen.getByTestId("turn-outline-unpin"));
     expect(onPinnedChange).toHaveBeenCalledWith(false);
+  });
+
+  it("renders relative age, clock anchor, and quiet break dividers for multi-hour gaps", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 26, 15, 33, 0));
+    const multiDayTurns: TurnOutlineTurn[] = [
+      { key: "turn-1", eventId: 1, timestamp: new Date(2026, 11, 24, 14, 28, 0).toISOString(), askPreview: "Start the job" },
+      { key: "turn-2", eventId: 2, timestamp: new Date(2026, 11, 24, 15, 10, 0).toISOString(), askPreview: "Check status" },
+      { key: "turn-3", eventId: 3, timestamp: new Date(2026, 11, 25, 11, 16, 0).toISOString(), askPreview: "Good morning" },
+    ];
+
+    render(
+      <TurnOutline
+        mode="pinned"
+        turns={multiDayTurns}
+        currentTurnKey="turn-3"
+        onSelectTurn={vi.fn()}
+      />,
+    );
+
+    const items = screen.getAllByTestId("session-turn-outline-item");
+    expect(items).toHaveLength(3);
+    expect(items[0]).toHaveTextContent("2d 1h ago");
+    expect(items[2]).toHaveTextContent("1d 4h ago");
+
+    // Only one break divider (between turn-2 and turn-3, 20h across midnight).
+    const breaks = screen.getAllByTestId("session-turn-outline-break");
+    expect(breaks).toHaveLength(1);
+    expect(breaks[0].textContent).toMatch(/^20h break · /);
+
+    // Advancing the shared relative-time clock refreshes displayed ages.
+    act(() => {
+      vi.advanceTimersByTime(60 * 60 * 1000);
+    });
+    expect(screen.getAllByTestId("session-turn-outline-item")[2]).toHaveTextContent("1d 5h ago");
   });
 });
