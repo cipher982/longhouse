@@ -189,6 +189,9 @@ test_scheme() {
   done < <(parallel_arguments "${scheme}")
 
   stage "${scheme}: test-without-building ${filters[*]-}"
+  # -collect-test-diagnostics never: after a failure xcodebuild otherwise gathers a simulator
+  # sysdiagnose, which hung for its full 600 s and pushed a finished run past the job's
+  # timeout (run 51965506199), so the failure read as a cancel.
   if [[ -n "${result_bundle}" ]]; then
     local status=0
     xcodebuild \
@@ -197,6 +200,7 @@ test_scheme() {
       -destination "${DESTINATION}" \
       -derivedDataPath "${DERIVED_DATA_PATH}" \
       -enableCodeCoverage NO \
+      -collect-test-diagnostics never \
       -resultBundlePath "${result_bundle}" \
       ${filters[@]+"${filters[@]}"} \
       test-without-building || status=$?
@@ -209,6 +213,7 @@ test_scheme() {
       -destination "${DESTINATION}" \
       -derivedDataPath "${DERIVED_DATA_PATH}" \
       -enableCodeCoverage NO \
+      -collect-test-diagnostics never \
       ${filters[@]+"${filters[@]}"} \
       test-without-building
   fi
