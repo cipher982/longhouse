@@ -321,6 +321,8 @@ struct SessionDelegationTaskSheet: View {
             .accessibilityHint("Open the child transcript")
         } else {
             row
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("session-runtime-background-task-\(task.id)")
         }
     }
 

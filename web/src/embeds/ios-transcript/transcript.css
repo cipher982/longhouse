@@ -917,7 +917,7 @@ summary::-webkit-details-marker {
 
 /* When a row happened (rowTimes.ts), at the right end of its header or foot. */
 .row-time,
-.live[data-step="rest"] .live-line {
+.live[data-step="rest"]:not(.has-agents) .live-line {
   color: var(--tertiary);
   font-size: 11px;
   font-weight: 400;
@@ -1383,6 +1383,62 @@ details.trail .tool-meta {
   padding-left: 9px;
   border-left: 1.5px solid var(--trace);
   color: var(--tertiary);
+}
+
+/* Who works beside or for the agent: a name and a clock each, tapped to open. */
+.live-agents {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.live-agent {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+}
+
+button.live-agent:active {
+  opacity: 0.6;
+}
+
+.live-agent .subagent-dot {
+  margin: 0 1px;
+}
+
+.live-agent-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.live-agent .live-clock {
+  margin-left: auto;
+  color: var(--secondary);
+}
+
+.live-more > summary {
+  display: flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 0 2px 0 19px;
+  color: var(--secondary);
+  font-size: 13px;
+}
+
+.live-more[open] > summary {
+  display: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

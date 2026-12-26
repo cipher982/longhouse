@@ -73,6 +73,12 @@ struct SubagentRoster {
             child?.startedAt ?? task?.startedAt ?? reference?.at ?? task?.firstObservedAt ?? ""
         }
 
+        /// When the present assignment began: a resumed worker's own first
+        /// record can be hours older.
+        var workingSince: String? {
+            task?.startedAt ?? task?.firstObservedAt ?? child?.startedAt
+        }
+
         var lastActivity: Date? {
             [task?.nativeProgress?.observedAt, task?.lastActivityAt, child?.lastActivityAt,
              child?.metadata?.liveObservedAt, task?.endedAt, startedAt]
@@ -215,6 +221,35 @@ struct SubagentRoster {
             if left == right { return lhs.id < rhs.id }
             return left > right
         }
+    }
+}
+
+extension SessionDelegationFacts {
+    /// The background work the transcript's live line does not list: commands,
+    /// monitors and tasks (web's `workBesideAgents`). An agent there brings the
+    /// work it owns with it. A report past its window comes back whole, because
+    /// the live line then lists no one. Nil when only agents run.
+    func besideAgents(asOf now: Date) -> SessionDelegationFacts? {
+        guard state == "pending", isValid(asOf: now), let items else { return self }
+        let agents = Set(items.filter(\.isRosterWorker).compactMap { Subagents.normalizedAgentKey($0.id) })
+        guard !agents.isEmpty else { return self }
+        let rest = items.filter { task in
+            !task.isRosterWorker && !(Subagents.normalizedAgentKey(task.parentAgentId).map(agents.contains) ?? false)
+        }
+        let left = max(rest.count, (count ?? 0) - (items.count - rest.count))
+        guard left > 0 else { return nil }
+        return SessionDelegationFacts(
+            state: state,
+            count: left,
+            // `kinds` and `summary` counted the agents.
+            kinds: nil,
+            source: source,
+            observedAt: observedAt,
+            validUntil: validUntil,
+            items: rest.isEmpty ? nil : rest,
+            recentItems: recentItems?.filter { !$0.isRosterWorker },
+            blocksParent: blocksParent
+        )
     }
 }
 

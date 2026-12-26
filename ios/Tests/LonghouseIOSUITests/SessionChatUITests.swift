@@ -652,12 +652,11 @@ final class SessionChatUITests: SessionChatUITestCase {
         attachScreenshot(app, named: "turn-footer")
     }
 
-    func testSubagentHistoryIsInSessionActionsWithoutABadge() {
+    func testSubagentHistoryIsInSessionActions() {
         let app = launchChatFixture(name: "subagent-history", eventCount: 20, appearance: .dark)
         waitForRenderedTranscript(app)
         let actions = app.buttons["Session actions"]
         XCTAssertTrue(actions.waitToExist(timeout: Self.patient(5)))
-        XCTAssertFalse(app.buttons["session-subagents"].exists)
         attachScreenshot(app, named: "subagent-idle-chat")
         actions.tap()
         let history = app.buttons["session-subagents-menu-item"]
@@ -669,12 +668,33 @@ final class SessionChatUITests: SessionChatUITestCase {
         XCTAssertTrue(app.staticTexts["2 finished"].exists)
     }
 
+    /// Agents at work close the transcript, one line each, and a tap opens one.
+    func testSubagentsAtWorkAreListedInTheTranscript() {
+        let app = launchChatFixture(name: "subagent-roster", eventCount: 4, appearance: .dark)
+        waitForRenderedTranscript(app)
+        let running = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Checking release v0.1.80 tag")).firstMatch
+        XCTAssertTrue(running.waitToExist(timeout: Self.webTranscriptTimeout))
+        let waiting = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Waiting on Claude terminal-truth")).firstMatch
+        XCTAssertTrue(waiting.exists)
+        XCTAssertTrue(app.staticTexts["2 subagents running"].exists)
+        XCTAssertFalse(app.staticTexts["Run the smoke suite"].exists, "a finished agent is history")
+        attachScreenshot(app, named: "subagents-inline")
+        running.tap()
+        let child = "Worker session 019fc50b-2222-4222-8222-222222222222"
+        XCTAssertTrue(app.staticTexts[child].waitToExist(timeout: Self.webTranscriptTimeout))
+    }
+
     func testSubagentRosterPreservesReadingPositionAndOpensChild() throws {
         let app = launchChatFixture(name: "subagent-roster", eventCount: 20, appearance: .dark)
         waitForRenderedTranscript(app)
-        let badge = app.buttons["session-subagents"]
-        XCTAssertTrue(badge.waitToExist(timeout: Self.webTranscriptTimeout))
-        XCTAssertEqual(badge.label, "2 active subagents")
+        let actions = app.buttons["Session actions"]
+        XCTAssertTrue(actions.waitToExist(timeout: Self.patient(5)))
+        func openRoster() {
+            actions.tap()
+            let entry = app.buttons["session-subagents-menu-item"]
+            XCTAssertTrue(entry.waitToExist(timeout: Self.webTranscriptTimeout))
+            entry.tap()
+        }
         let transcript = transcriptElement(app)
         let from = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
         let to = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
@@ -689,7 +709,7 @@ final class SessionChatUITests: SessionChatUITestCase {
         let latest = app.staticTexts["Assistant fixture message 19: streaming-style response with enough body to exercise row layout."]
         assertNotVisible(latest, in: app)
         attachScreenshot(app, named: "subagent-chat")
-        badge.tap()
+        openRoster()
         let childID = "019fc50b-2222-4222-8222-222222222222"
         let worker = app.buttons["session-subagent-\(childID)"]
         XCTAssertTrue(worker.waitToExist(timeout: Self.patient(5)))
@@ -702,12 +722,12 @@ final class SessionChatUITests: SessionChatUITestCase {
         XCTAssertTrue(app.staticTexts["History"].exists)
         attachScreenshot(app, named: "subagent-roster")
         back.tap()
-        XCTAssertTrue(badge.waitToExist(timeout: Self.patient(5)))
+        XCTAssertTrue(actions.waitToExist(timeout: Self.patient(5)))
         let restored = app.staticTexts[label]
         XCTAssertTrue(restored.waitToExist(timeout: Self.webTranscriptTimeout))
         XCTAssertEqual(restored.frame.minY, y, accuracy: 3)
         attachScreenshot(app, named: "subagent-return")
-        badge.tap()
+        openRoster()
         XCTAssertTrue(worker.waitToExist(timeout: Self.patient(5)))
         worker.tap()
         XCTAssertTrue(app.staticTexts["Worker session \(childID)"].waitToExist(timeout: Self.webTranscriptTimeout))
@@ -1169,8 +1189,8 @@ final class SessionChatBackgroundTaskUITests: SessionChatUITestCase {
     }
 
     /// The summary sits under the parent's own headline ("Idle" stays), counts the work,
-    /// and its sheet opens the exact child transcript.
-    func testBackgroundTaskSheetOpensExactChildTranscript() {
+    /// and its sheet lists them. The agent beside them is the transcript's, and opens there.
+    func testBackgroundTaskSheetLeavesAgentsToTheTranscript() {
         let app = launchChatFixture(name: "background-tasks", eventCount: 3)
         let summary = app.buttons["session-runtime-background-summary"]
         XCTAssertTrue(summary.waitToExist(timeout: Self.webTranscriptTimeout))
@@ -1178,13 +1198,16 @@ final class SessionChatBackgroundTaskUITests: SessionChatUITestCase {
             app.buttons["session-runtime-status"].label.contains("Idle"),
             "the summary must not replace the parent's headline"
         )
-        XCTAssertTrue(summary.label.contains("1 agent"))
-        XCTAssertTrue(summary.label.contains("1 command"))
+        XCTAssertFalse(summary.label.contains("agent"), summary.label)
+        XCTAssertTrue(summary.label.contains("1 command"), summary.label)
         summary.tap()
-        let childTask = app.buttons["session-runtime-background-task-agent-1"]
-        XCTAssertTrue(childTask.waitToExist(timeout: Self.patient(5)))
+        XCTAssertTrue(app.descendants(matching: .any)["session-runtime-background-task-shell-1"].waitToExist(timeout: Self.patient(5)))
+        XCTAssertFalse(app.descendants(matching: .any)["session-runtime-background-task-agent-1"].exists)
         attachScreenshot(app, named: "background-task-sheet")
-        childTask.tap()
+        app.buttons["Done"].tap()
+        let agent = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Review the exact child transcript")).firstMatch
+        XCTAssertTrue(agent.waitToExist(timeout: Self.webTranscriptTimeout))
+        agent.tap()
 
         let childID = "019fc50b-1111-4111-8111-111111111111"
         XCTAssertTrue(app.staticTexts["Child transcript"].waitToExist(timeout: Self.patient(5)))
@@ -1206,22 +1229,22 @@ final class SessionChatBackgroundTaskUITests: SessionChatUITestCase {
     /// still fit the screen. The default-size row is measured first, so the test fails if
     /// the larger size never took effect.
     func testBackgroundTaskSheetRemainsReadableAtAccessibilitySize() {
-        let defaultHeight = backgroundAgentRowFrame(contentSize: nil).height
-        let frame = backgroundAgentRowFrame(contentSize: "UICTContentSizeCategoryAccessibilityXXXL")
+        let defaultHeight = backgroundRowFrame(contentSize: nil).height
+        let frame = backgroundRowFrame(contentSize: "UICTContentSizeCategoryAccessibilityXXXL")
         XCTAssertGreaterThan(frame.height, defaultHeight * 1.5, "the row did not grow with the text size (default \(defaultHeight))")
         XCTAssertGreaterThanOrEqual(frame.minX, 0)
     }
 
-    private func backgroundAgentRowFrame(contentSize: String?) -> CGRect {
+    private func backgroundRowFrame(contentSize: String?) -> CGRect {
         let app = launchChatFixture(name: "background-tasks", eventCount: 0, dynamicTypeCategory: contentSize)
         let summary = app.buttons["session-runtime-background-summary"]
         XCTAssertTrue(summary.waitToExist(timeout: Self.webTranscriptTimeout))
         summary.tap()
-        let agent = app.buttons["session-runtime-background-task-agent-1"]
-        XCTAssertTrue(agent.waitToExist(timeout: Self.patient(5)))
-        XCTAssertLessThanOrEqual(agent.frame.maxX, app.windows.firstMatch.frame.width)
+        let command = app.descendants(matching: .any)["session-runtime-background-task-shell-1"]
+        XCTAssertTrue(command.waitToExist(timeout: Self.patient(5)))
+        XCTAssertLessThanOrEqual(command.frame.maxX, app.windows.firstMatch.frame.width)
         attachScreenshot(app, named: "background-task-sheet-\(contentSize ?? "default")")
-        return agent.frame
+        return command.frame
     }
 
     /// A snapshot that reports no background work removes the summary line, and it stays gone.

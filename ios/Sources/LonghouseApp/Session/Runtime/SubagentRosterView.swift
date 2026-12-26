@@ -1,30 +1,5 @@
 import SwiftUI
 
-struct SubagentBadge: View {
-    let count: Int
-    let open: () -> Void
-
-    var body: some View {
-        Button(action: open) {
-            HStack(spacing: 4) {
-                Image(systemName: "person.2.fill")
-                Text("\(count)").monospacedDigit()
-            }
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(Ember.gold)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(Ember.gold.opacity(0.14), in: Capsule())
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .accessibilityLabel(count == 1 ? "1 active subagent" : "\(count) active subagents")
-        .accessibilityIdentifier("session-subagents")
-    }
-}
-
 struct SubagentRosterView: View {
     @ObservedObject var model: SessionViewModel
     @State private var path: [SessionRoute] = []

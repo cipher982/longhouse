@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent, AgentSessionProjectionItem } from "@/shared/api/agents";
 import { applyReturnContext, readingMemory, renderTranscript, resetTranscriptStateForTesting } from "../render";
 import { setStickToBottom } from "../scroll";
-import type { OverlayRow, TranscriptPayload } from "../types";
+import type { LiveAgent, OverlayRow, TranscriptPayload } from "../types";
 import { servedShellText } from "@/shared/test/servedCallText";
 
 function ev(partial: Partial<AgentEvent> & { id: number; role: string }): AgentSessionProjectionItem {
@@ -95,6 +95,51 @@ describe("renderTranscript with a served projection", () => {
       expect(line().querySelector(".live-prompt")).toBeNull();
       expect(line().querySelector(".live-body")!.textContent).toContain("$ make bench");
       expect(root().querySelector("details.steps")).toBeNull();
+    });
+
+    describe("with subagents at work", () => {
+      const agent = (n: number, over: Partial<LiveAgent> = {}): LiveAgent => ({
+        sessionId: `child-${n}`, title: `Agent ${n}`, status: "running", startedAt: new Date(Date.now() - 125_000).toISOString(), ...over,
+      });
+      const rows = () => [...line().querySelectorAll<HTMLElement>(".live-agent")];
+
+      it("lists each with its clock, says a status only when it is not running, and links only a transcript that arrived", () => {
+        render({ projection: { items: narrated, work: { ...work, working: false, waiting: true, agents: [agent(1), agent(2, { status: "waiting", sessionId: null })] } } });
+        expect(line().querySelector(".live-text")!.textContent).toBe("Waiting on 2 subagents");
+        expect(line().querySelector(".live-line .live-note")).toBeNull();
+        expect(rows().map((row) => row.textContent)).toEqual([expect.stringMatching(/^Agent 12:0\d$/), expect.stringMatching(/^Agent 2waiting2:0\d$/)]);
+        expect(rows().map((row) => row.dataset.subagentSession)).toEqual(["child-1", undefined]);
+      });
+
+      it("keeps the agent's own step above the list, outside its disclosure", () => {
+        render({ projection: { items: [...narrated.slice(0, 2), running], work: { ...work, agents: [agent(1)] } } });
+        expect(line().querySelector(".live-text")!.textContent).toBe("Run the benchmark");
+        expect(rows()).toHaveLength(1);
+        expect(rows()[0].closest("details")).toBeNull();
+      });
+
+      it("counts them at rest, where a message sent now still starts the agent's work", () => {
+        const overlay: OverlayRow[] = [{ row: { id: "sent-beside-agents", kind: "submitted", body: "also the docs" }, createdAtMs: Date.parse("2026-11-15T10:01:00Z"), phase: "queued" }];
+        const projection = { items: narrated, overlay, work: { ...work, working: false, agents: [agent(1)] } };
+        render({ projection: { ...projection, overlay: [] } });
+        render({ projection });
+        expect(line().dataset.step).toBe("rest");
+        expect(line().querySelector(".live-text")!.textContent).toBe("1 subagent running");
+        expect(root().lastElementChild).toBe(line());
+      });
+
+      it("holds a wide fan-out to six rows until asked, and stays open through an update", () => {
+        const many = (count: number) => Array.from({ length: count }, (_, i) => agent(i + 1));
+        const show = (count: number) => render({ projection: { items: narrated, work: { ...work, working: false, waiting: true, agents: many(count) } } });
+        show(7);
+        expect(line().querySelector(".live-more")).toBeNull();
+        show(12);
+        const more = () => line().querySelector<HTMLDetailsElement>(".live-more")!;
+        expect(more().querySelector("summary")!.textContent).toBe("6 more");
+        more().open = true;
+        show(13);
+        expect(more().open).toBe(true);
+      });
     });
 
     it("draws `$` before a command nobody described", () => {

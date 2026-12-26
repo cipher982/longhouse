@@ -32,6 +32,7 @@ import type {
   GoalEndPresentation,
   MediaRef,
   OverlayRow,
+  LiveAgent,
   Subagent as EmbedSubagent,
   ToolCall,
   TranscriptItem,
@@ -81,6 +82,7 @@ import {
   LIVE_OUTPUT_LINES,
   liveOutput,
   liveStep,
+  liveStepBesideAgents,
   type LiveStep,
   type LiveStepState,
 } from "./liveStep";
@@ -113,6 +115,8 @@ export interface PresentTranscriptInput {
   overlay?: OverlayRow[];
   /** What native knows of the agent's state; absent where no line closes the transcript. */
   work?: LiveStepState | null;
+  /** Subagents at work, for the live line to list. */
+  agents?: readonly LiveAgent[];
   /** Overlay rows that stand under the live line, by row id. */
   belowLine?: ReadonlySet<string>;
   /** Clock for turn-end copy ("Turn finished 9:15 AM"). */
@@ -1100,10 +1104,22 @@ function placeOverlay(rows: PresentedRow[], overlay: OverlayRow[], where: Overla
 }
 
 /** The line that closes an open session's transcript (`liveStep.ts`), as a row. */
-function liveRow(step: LiveStep | null, provider: string | null | undefined, lastMs: number | null): PresentedTranscriptItem {
+function liveRow(
+  current: LiveStep | null,
+  provider: string | null | undefined,
+  lastMs: number | null,
+  agents: readonly LiveAgent[],
+): PresentedTranscriptItem {
   const row = baseRow(LIVE_LINE_ID, "live");
+  const step = liveStepBesideAgents(current, agents.length);
   if (!step) {
     row.live = { step: "rest", key: "rest", text: "", sinceMs: lastMs, calls: [] };
+    return row;
+  }
+  const listed = agents.length > 0 ? { agents: [...agents] } : {};
+  if (!current) {
+    // The agent itself rests: a message sent now starts its work, so the step stays "rest".
+    row.live = { step: "rest", key: "agents", text: step.label ?? "", calls: [], ...listed };
     return row;
   }
   const [first] = step.calls;
@@ -1115,13 +1131,14 @@ function liveRow(step: LiveStep | null, provider: string | null | undefined, las
     text: said ?? command ?? (step.kind === "writing" ? "Writing" : "Thinking"),
     // A phone's line has room for one: what the step is for, else the command.
     isCommand: said === null && command !== null,
-    note: step.calls.length > 1 ? `+${step.calls.length - 1} more` : step.kind === "background" ? "in background" : null,
+    note: step.calls.length > 1 ? `+${step.calls.length - 1} more` : step.kind === "background" && (first || agents.length === 0) ? "in background" : null,
     sinceMs: step.sinceMs,
     timeoutSeconds: step.kind === "tool" ? declaredTimeoutSeconds(first, provider ?? null) : null,
     calls: step.calls.map((call) => {
       const line = callText(call);
       return { text: line.text, target: getToolTargetText(call), isCommand: line.command !== null, output: liveOutput(call, LIVE_OUTPUT_LINES) };
     }),
+    ...listed,
   };
   return row;
 }
@@ -1228,7 +1245,7 @@ export function presentTranscriptWithTimes(input: PresentTranscriptInput): Prese
   // An empty transcript keeps its own message.
   if (input.work && placed.length + onLine.size > 0) {
     const lastMs = newestTime([...rowTimes.values(), ...overlay.map((entry) => entry.createdAtMs)]);
-    placed = withLiveRow(placed, liveRow(step, input.provider, lastMs), input.belowLine);
+    placed = withLiveRow(placed, liveRow(step, input.provider, lastMs, input.agents ?? []), input.belowLine);
   }
   return { items: collapsingProviderNotifications(placed, rowTimes), rowTimes };
 }

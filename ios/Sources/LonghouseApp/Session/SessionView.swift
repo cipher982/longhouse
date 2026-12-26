@@ -130,11 +130,6 @@ struct SessionView: View {
                             ? viewModel.detail?.goal?.headerChipLabel()
                             : nil
                     )
-                    if viewModel.roster.activeCount > 0 {
-                        SubagentBadge(count: viewModel.roster.activeCount) {
-                            isShowingSubagents = true
-                        }
-                    }
                 }
                 .frame(maxWidth: 260)
             }
@@ -933,7 +928,7 @@ struct SessionView: View {
                     errorMessage: viewModel.errorMessage,
                     sessionUnread: viewModel.detail?.stateFacts.unread == true,
                     sessionActivityState: viewModel.detail?.stateFacts.activityState,
-                    work: .init(detail: viewModel.detail),
+                    work: .init(detail: viewModel.detail, roster: viewModel.roster),
                     sessionActiveCallCount: viewModel.detail?.stateFacts.turn?.activeCallCount,
                     sessionFactsLoaded: viewModel.hasFreshSessionFacts,
                     contentRevision: viewModel.transcriptRevision &+ clockRevision,
@@ -1051,7 +1046,7 @@ struct SessionView: View {
             // An unreachable machine's last known activity is not news; the footer names
             // the machine instead. Background work stays, since this is the way to its list.
             if composerUnavailable,
-               !showsOfflineNotice(detail) || hasBackgroundWork(detail) {
+               !showsOfflineNotice(detail) || SessionDelegationSummary(detail: detail, asOf: Date()).label != nil {
                 status
             }
             if handoffTarget != nil && (detail.stateFacts.primary?.key == "provider_error"
@@ -1389,7 +1384,8 @@ struct SessionView: View {
     }
 
     private func hasBackgroundWork(_ detail: SessionDetail) -> Bool {
-        SessionDelegationSummary(detail: detail, asOf: Date()).label != nil
+        let summary = SessionDelegationSummary(detail: detail, asOf: Date())
+        return summary.label != nil || summary.hasListedAgents
     }
 
     private func isRunEnded(_ detail: SessionDetail) -> Bool {

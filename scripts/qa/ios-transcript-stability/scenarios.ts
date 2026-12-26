@@ -1039,4 +1039,41 @@ export const scenarios: Scenario[] = [
       ];
     },
   },
+  {
+    name: "live_agents",
+    about: "Subagents start, wait and finish under the live line; the transcript stays pinned.",
+    async run(h) {
+      const ev = (role: string, agoS: number, extra: Record<string, unknown>) => {
+        const timestamp = new Date(Date.now() - agoS * 1_000).toISOString();
+        const event = { id: `${role}:${agoS}`, role, timestamp, ...extra };
+        return { kind: "event", session_id: "s", timestamp, event };
+      };
+      const history = Array.from({ length: 12 }, (_, i) => [
+        ev("user", 4_000 - i * 10, { content_text: `Earlier prompt ${i}` }),
+        ev("assistant", 3_995 - i * 10, { content_text: `Earlier reply ${i}. Enough text to fill the screen above the line.` }),
+      ]).flat();
+      const agent = (n: number, status = "running") => ({
+        sessionId: `child-${n}`,
+        title: ["Importer test writer", "Search index auditor", "Changelog drafter"][n] ?? `Reviewer ${n} of a long list of files`,
+        status,
+        startedAt: new Date(Date.now() - (900 - n * 7) * 1_000).toISOString(),
+      });
+      const many = Array.from({ length: 12 }, (_, i) => agent(i));
+      const show = (agents: unknown[]) => h.renderProjection(history, true, null, { working: false, waiting: agents.length > 0, turnStartedAt: null, agents });
+      let gap = 0;
+      for (const agents of [[], [agent(0)], [agent(0), agent(1), agent(2, "waiting")], many, [agent(0), agent(1)], []]) {
+        await show(agents);
+        await h.settle(3);
+        gap = Math.max(gap, await h.page.evaluate(() => Math.max(0, document.documentElement.scrollHeight - window.innerHeight - window.scrollY)));
+      }
+      await show(many);
+      await h.settle(3);
+      const short = await h.page.evaluate(() => Math.min(...[...document.querySelectorAll("button.live-agent")].map((row) => row.getBoundingClientRect().height).filter(Boolean)));
+      const wide = await h.page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      // The picture this scenario leaves: three at work.
+      await show([agent(0), agent(1), agent(2, "waiting")]);
+      await h.settle(3);
+      return [le("gap from bottom", gap, 2, "pt"), le("tap height missing", Math.max(0, 40 - short), 0.5, "pt"), le("sideways overflow", wide, 0, "pt")];
+    },
+  },
 ];

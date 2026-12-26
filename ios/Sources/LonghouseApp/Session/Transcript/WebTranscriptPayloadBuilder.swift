@@ -38,14 +38,23 @@ extension WebTranscriptView {
             let startedAt: String?
         }
 
+        /// A subagent at work, for the list under the live line.
+        struct Agent: Hashable, Encodable, Sendable {
+            let sessionId: String?
+            let title: String
+            let status: String
+            let startedAt: String?
+        }
+
         let working: Bool
         let waiting: Bool
         let turnStartedAt: String?
         let thinkingLabel: String?
         let registryObservedAt: String?
         let tasks: [Task]
+        let agents: [Agent]
 
-        init?(detail: SessionDetail?, asOf now: Date = Date()) {
+        init?(detail: SessionDetail?, roster: SubagentRoster = SubagentRoster(), asOf now: Date = Date()) {
             guard let detail, !detail.isClosed else { return nil }
             let facts = detail.stateFacts
             let isWorking = detail.ledgerEvidence(asOf: now) == .working
@@ -57,6 +66,17 @@ extension WebTranscriptView {
             registryObservedAt = facts.delegation?.state == "unknown" ? nil : facts.delegation?.observedAt
             tasks = (facts.delegation?.items ?? []).map {
                 Task(id: $0.id, status: $0.status, description: $0.description, startedAt: $0.startedAt ?? $0.firstObservedAt)
+            }
+            // The roster is newest first; a list that grows at its end keeps its rows still.
+            agents = roster.entries.reversed().compactMap { entry in
+                let status = entry.status(at: now)
+                guard status.isActive else { return nil }
+                return Agent(
+                    sessionId: entry.sessionId,
+                    title: entry.title,
+                    status: status.rawValue.lowercased(),
+                    startedAt: entry.workingSince
+                )
             }
         }
     }

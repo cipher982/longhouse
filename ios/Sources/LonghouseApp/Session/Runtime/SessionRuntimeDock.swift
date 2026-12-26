@@ -241,9 +241,9 @@ struct SessionRuntimeDock<Content: View>: View {
             }
         ) {
             SessionDelegationTaskSheet(
-                facts: detail.stateFacts.delegation,
+                facts: detail.stateFacts.delegation?.besideAgents(asOf: evidenceNow),
                 provider: detail.provider,
-                pendingBackgroundAgentCount: detail.pendingBackgroundAgentCount,
+                pendingBackgroundAgentCount: delegation.hasListedAgents ? nil : detail.pendingBackgroundAgentCount,
                 asOf: evidenceNow,
                 onOpenSubagent: { childSessionId in
                     pendingChildSessionId = childSessionId
@@ -278,6 +278,12 @@ struct SessionRuntimeDock<Content: View>: View {
     /// What the background work shows; SessionDelegationSummary decides it.
     private var delegation: SessionDelegationSummary {
         SessionDelegationSummary(detail: detail, asOf: evidenceNow)
+    }
+
+    /// The served label is about the agents alone ("Waiting on 2 subagents"),
+    /// which the transcript's last line says.
+    private var waitsOnListedAgents: Bool {
+        detail.stateFacts.primary?.key == "delegated_work" && delegation.hasListedAgents
     }
 
     private var delegationPresentation: SessionDelegationSummary.Presentation { delegation.presentation }
@@ -368,7 +374,9 @@ struct SessionRuntimeDock<Content: View>: View {
     }
 
     private var elapsedStart: Date? {
-        guard isOpen && detail.isSessionExecuting && !detail.isWaitingOnBackgroundWork else { return nil }
+        guard isOpen && detail.isSessionExecuting else { return nil }
+        // Waiting on subagents is still the turn: the transcript says on whom.
+        guard !detail.isWaitingOnBackgroundWork || delegation.hasListedAgents else { return nil }
         // A turn older than a day is not this turn (a resumed or quiet
         // session); fall back to the state's own start rather than a blank.
         let now = SessionClock.serverTime(Date())
@@ -469,7 +477,7 @@ struct SessionRuntimeDock<Content: View>: View {
             HStack(spacing: 5) {
                 // "Thinking" and the running command are the transcript's last line; only a
                 // state the transcript does not show is named beside the clock.
-                if turnLabel(for: state) == nil { Text(headline(for: state)).lineLimit(1) }
+                if turnLabel(for: state) == nil, !waitsOnListedAgents { Text(headline(for: state)).lineLimit(1) }
                 turnClock(asOf: now)
             }
         } else if finishedNoticeIsVisible {
@@ -638,6 +646,7 @@ struct SessionRuntimeDock<Content: View>: View {
             // "Needs approval" for a plan or permission), one label with web.
             return detail.runtimeHeadline
         default:
+            if waitsOnListedAgents { return detail.isSessionExecuting ? "Working" : "Idle" }
             if detail.stateFacts.primary?.key == "delegated_work",
                let summary = delegationSummaryLabel {
                 return summary
@@ -795,6 +804,9 @@ struct SessionDelegationSummary {
     let replacesHeadline: Bool
     /// Pieces of work going on now; nil when that is not known.
     let count: Int?
+    /// Subagents run too. The transcript lists them under its last line, so
+    /// nothing here counts them.
+    let hasListedAgents: Bool
     /// The summary in the width of a toolbar: "5 running".
     var shortLabel: String? {
         guard label != nil else { return nil }
@@ -804,11 +816,15 @@ struct SessionDelegationSummary {
     }
 
     init(detail: SessionDetail, asOf now: Date) {
-        let presentation = Self.presentation(of: detail.stateFacts.delegation, asOf: now)
+        let reported = detail.stateFacts.delegation
+        let facts = reported?.besideAgents(asOf: now)
+        hasListedAgents = facts != reported
+        let pendingAgents = hasListedAgents ? nil : detail.pendingBackgroundAgentCount
+        let presentation = Self.presentation(of: facts, asOf: now)
         let label: String?
         switch presentation {
         case .absent:
-            if let pending = detail.pendingBackgroundAgentCount, pending > 0 {
+            if let pending = pendingAgents, pending > 0 {
                 label = "Waiting for \(pending) background \(pending == 1 ? "agent" : "agents") to finish"
             } else {
                 label = nil
@@ -830,13 +846,13 @@ struct SessionDelegationSummary {
         self.presentation = presentation
         self.label = label
         switch presentation {
-        case .absent: count = detail.pendingBackgroundAgentCount.flatMap { $0 > 0 ? $0 : nil }
+        case .absent: count = pendingAgents.flatMap { $0 > 0 ? $0 : nil }
         case .unknown: count = nil
         case .known(let facts): count = facts.items?.count ?? facts.count
         }
         if detail.activePauseRequest != nil {
             replacesHeadline = false
-        } else if detail.stateFacts.primary?.key == "delegated_work" {
+        } else if detail.stateFacts.primary?.key == "delegated_work", !hasListedAgents {
             replacesHeadline = true
         } else if let label,
                   detail.runtimeHeadline.trimmingCharacters(in: .whitespacesAndNewlines)

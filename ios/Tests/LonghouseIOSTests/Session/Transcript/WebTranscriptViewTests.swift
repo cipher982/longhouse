@@ -115,6 +115,33 @@ final class WebTranscriptViewTests: XCTestCase {
         XCTAssertTrue(projection["work"] is NSNull)
     }
 
+    /// The live line lists the roster's active agents, oldest first; finished ones are history.
+    func testWorkCarriesOnlyActiveAgents() throws {
+        func task(_ id: String, status: String, startedAt: String) -> SessionDelegationTask {
+            SessionDelegationTask(
+                id: id, kind: "subagent", status: status, description: "Agent \(id)", firstObservedAt: nil,
+                startedAt: startedAt, lastActivityAt: nil, sessionId: "child-\(id)"
+            )
+        }
+        let facts = SessionDelegationFacts(
+            state: "pending", count: 3, kinds: nil, source: nil, observedAt: "2026-12-09T19:23:00Z",
+            validUntil: "2099-01-01T00:00:00Z",
+            items: [
+                task("late", status: "waiting", startedAt: "2026-12-09T19:10:00Z"),
+                task("early", status: "running", startedAt: "2026-12-09T19:00:00Z"),
+                task("over", status: "completed", startedAt: "2026-12-09T18:00:00Z"),
+            ]
+        )
+        let detail = ChatUITestWorkspaceClient.makeDetail(
+            sessionID: "ui-test-chat-session", events: [], title: ChatUITestWorkspaceClient.titleForFixture("basic")
+        )
+        let work = try XCTUnwrap(WebTranscriptView.TranscriptWork(detail: detail, roster: SubagentRoster(facts: facts)))
+        XCTAssertEqual(work.agents.map(\.title), ["Agent early", "Agent late"])
+        XCTAssertEqual(work.agents.map(\.status), ["running", "waiting"])
+        XCTAssertEqual(work.agents.first?.sessionId, "child-early")
+        XCTAssertEqual(work.agents.first?.startedAt, "2026-12-09T19:00:00Z")
+    }
+
     func testOverlayDropsSubmittedInputWhenDurableEventHasSameSessionInputId() {
         let rows = WebTranscriptView.overlayRows(
             projectionItems: [projectionItem(makeUserEvent(

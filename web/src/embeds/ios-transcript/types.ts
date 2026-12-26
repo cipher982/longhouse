@@ -87,6 +87,16 @@ export interface AttachmentSummary {
   thumbDataUrl?: string | null;
 }
 
+/** A subagent at work, as native's roster resolves it. */
+export interface LiveAgent {
+  /** Its own transcript; absent until that arrives. */
+  sessionId?: string | null;
+  title: string;
+  /** Said only when it is not simply running: queued, waiting, blocked. */
+  status: string;
+  startedAt?: string | null;
+}
+
 /** What the agent is on right now (shared/session/model/liveStep.ts). */
 export interface LiveRow {
   step: "tool" | "writing" | "background" | "thinking" | "rest";
@@ -99,6 +109,8 @@ export interface LiveRow {
   sinceMs?: number | null;
   timeoutSeconds?: number | null;
   calls: { text: string | null; target: string | null; isCommand: boolean; output: string | null }[];
+  /** Subagents at work, listed under the line. */
+  agents?: LiveAgent[];
 }
 
 export interface TranscriptItem {
@@ -207,6 +219,7 @@ export interface TranscriptWork {
   /** The registry of background work: when it was read, and what it lists. */
   registryObservedAt?: string | null;
   tasks?: { id: string; status: string; description?: string | null; startedAt?: string | null }[];
+  agents?: LiveAgent[];
 }
 
 /** Served events and native state: the renderer builds the rows. */

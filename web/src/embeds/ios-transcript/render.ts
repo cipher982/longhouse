@@ -227,6 +227,7 @@ function presentProjection(projection: TranscriptProjection, clock: ReaderClock)
     provider: projection.provider,
     overlay: projection.overlay,
     work: liveState(projection),
+    agents: projection.work?.agents,
     belowLine: sendsBelowLine(projection),
     liteBodies: lite
       ? {

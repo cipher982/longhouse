@@ -35,11 +35,13 @@ struct SessionDelegationSummaryTests {
     @Test
     func reportedWorkIsCountedUnderTheParentHeadline() {
         let summary = summary(ofFixture: "background-tasks")
-        #expect(summary.label == "Background · 1 agent · 1 command")
+        // The transcript lists the agent; the toolbar has the command.
+        #expect(summary.label == "Background · 1 command")
+        #expect(summary.hasListedAgents)
         #expect(!summary.presentation.isUnknown)
         #expect(!summary.replacesHeadline, "the parent's own headline stays primary")
-        #expect(summary.count == 2)
-        #expect(summary.shortLabel == "2 running")
+        #expect(summary.count == 1)
+        #expect(summary.shortLabel == "1 running")
     }
 
     /// The server counts each piece of work once: a finished agent's leftover
@@ -52,7 +54,12 @@ struct SessionDelegationSummaryTests {
             title: ChatUITestWorkspaceClient.titleForFixture("background-tasks")
         )
         var facts = try #require(detail.stateFacts.delegation)
-        facts.summary = "2 commands running (1 left by a finished agent)"
+        facts = SessionDelegationFacts(
+            state: "pending", count: 2, kinds: ["shell": 2], source: "claude_hook",
+            observedAt: facts.observedAt, validUntil: facts.validUntil,
+            items: facts.items?.filter { $0.kind == "shell" },
+            summary: "2 commands running (1 left by a finished agent)"
+        )
         detail.stateFacts.delegation = facts
         let summary = SessionDelegationSummary(detail: detail, asOf: Date())
         #expect(summary.label == "Background · 2 commands running (1 left by a finished agent)")
@@ -71,6 +78,48 @@ struct SessionDelegationSummaryTests {
         let stale = SessionDelegationSummary(detail: detail, asOf: Date())
         #expect(stale.presentation.isUnknown)
         #expect(stale.label == "Background · Last observed: 2 commands running (1 left by a finished agent)")
+    }
+
+    private func task(_ id: String, kind: String, parent: String? = nil) -> SessionDelegationTask {
+        SessionDelegationTask(
+            id: id, kind: kind, status: "running", description: id, firstObservedAt: nil,
+            startedAt: nil, lastActivityAt: nil, sessionId: nil, parentAgentId: parent
+        )
+    }
+
+    private func pending(_ items: [SessionDelegationTask], count: Int? = nil) -> SessionDelegationFacts {
+        SessionDelegationFacts(
+            state: "pending", count: count ?? items.count, kinds: nil, source: nil, observedAt: "2026-12-09T19:23:00Z",
+            validUntil: "2099-01-01T00:00:00Z", items: items, summary: "served"
+        )
+    }
+
+    /// The transcript lists agents at work, so the toolbar is left with nothing to say.
+    @Test
+    func onlySubagentsShowNoSummary() {
+        var detail = ChatUITestWorkspaceClient.makeDetail(
+            sessionID: "ui-test-chat-session", events: [], title: ChatUITestWorkspaceClient.titleForFixture("basic")
+        )
+        detail.stateFacts.delegation = pending([task("agent-a", kind: "subagent"), task("sh", kind: "shell", parent: "a")])
+        let summary = SessionDelegationSummary(detail: detail, asOf: Date())
+        #expect(summary.label == nil)
+        #expect(summary.count == nil)
+        #expect(summary.hasListedAgents)
+        #expect(!summary.replacesHeadline)
+    }
+
+    @Test
+    func besideAgentsKeepsWhatTheTranscriptCannotList() throws {
+        let commands = pending([task("sh", kind: "shell")])
+        #expect(commands.besideAgents(asOf: Date()) == commands)
+        // An expired report lists no one in the transcript, so it stays whole.
+        let agents = pending([task("a", kind: "subagent")])
+        #expect(agents.besideAgents(asOf: .distantFuture) == agents)
+        // The registry can count more than it names.
+        let more = try #require(pending([task("a", kind: "subagent")], count: 3).besideAgents(asOf: Date()))
+        #expect(more.count == 2)
+        #expect(more.items == nil)
+        #expect(more.summary == nil)
     }
 
     @Test
