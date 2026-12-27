@@ -49,6 +49,8 @@ ENGINE_WORKSPACE_FEATURES := --features longhouse-engine/qa-fault-injection
 # Test builds only; scripts/build/rustc-parallel.py says why.
 TEST_RUSTC := RUSTC_WRAPPER="$(CURDIR)/scripts/build/rustc-parallel.py"
 test-engine test-engine-single test-engine-projection-failure lint-engine ensure-engine-test-bins test-runtime-host: export RUSTC_WRAPPER = $(CURDIR)/scripts/build/rustc-parallel.py
+# rustc's state from an earlier run makes these builds two to three times faster in CI (RUST_STATE in scripts/qa/test-isolation.py).
+test-engine test-e2e-engine lint-engine test-runtime-host: export CARGO_INCREMENTAL = 1
 # The synthetic shipper benches build CARGO_PROFILE (release when unset). When
 # that is the engine test profile they take its features too, so in
 # test-shipper-pipeline they run the engine test-shipper-e2e just built instead
@@ -59,7 +61,7 @@ BENCH_FEATURES := $(if $(filter $(ENGINE_TEST_PROFILE),$(BENCH_PROFILE)),$(ENGIN
 
 PERF_PROOF_OUTPUT ?= artifacts/perf-proof/perf-proof.json
 
-.PHONY: ios-transcript-stability help check-push-readiness install-precommit-autofix dev dev-demo stop test test-backend-single test-session-state test-session-propagation-sla test-ios test-ios-perf test-ios-session-open profile-ios-live-cold benchmark-ios-transcript ios-marketing test-mobile-chat test-mobile-chat-stress test-mobile-chat-replay test-ios-helper test-frontend test-engine test-codex-console-warm-canary test-claude-console-live-canary test-cursor-console-live-canary test-omp-console-live-canary test-opencode-console-live-canary test-opencode-console-product-e2e test-console-served-state-e2e test-cursor-helm-gate0 test-cursor-helm-product-e2e test-e2e test-e2e-core qa-landing-live public-site hero-frames test-e2e-a11y test-e2e-single test-ci test-full install-engine validate validate-web-api-routes validate-web-layout validate-web-polls validate-dockerignore-copies validate-codemap validate-ios-transcript generate-ios-transcript validate-ws validate-sdk validate-ios-api validate-provider-brands validate-tool-tiers validate-makefile validate-build-identity validate-build-scripts validate-public-surface validate-managed-codex-contract validate-managed-session-contract validate-session-state-contract validate-phase-contract generate-phase-contract generate-managed-identity validate-managed-identity validate-qa-scripts validate-ops-scripts validate-managed-provider-contracts validate-coordination-contract validate-provider-capabilities generate-provider-capabilities validate-provider-census validate-transcript-shape-vectors provider-parity validate-session-state-fault-matrix validate-session-state-deep-health validate-no-python-device-path validate-ship-monitor validate-ship-register prepush-gate regen-ws generate-sdk generate-ios-api generate-provider-brands generate-provider-census qa-live hosted-shipper-mixed-bench render-shadow-proof qa-unmanaged render-canary cold-open-probe session-propagation-sla transcript-latency managed-claude-truth-probe managed-claude-poc deploy-server deploy-status launch-readiness funnel recall-eval ship-watch ship ci-sha prove release release-watch ui-capture ui-gallery ui-sweep test-ui-sweep test-transcript-stability test-ios-transcript-stability test-web-transcript-stability web-send-handoff test-web-send-handoff web-history-scroll test-web-history-scroll session-replay test-session-replay import-bench landing-screenshots demo-render qa-remote-scene qa-ui-workbench qa-ui-baseline qa-ui-baseline-update qa-ui-baseline-mobile qa-visual-compare test-shipper-e2e engine-compat test-engine-compat test-shipper-synthetic-bench test-shipper-pipeline test-managed-launch-lifecycle test-e2e-engine test-e2e-signal test-runtime-host ensure-engine-test-bins test-install test-hosted-instance test-runtime-packaging-macos test-e2e-onboarding test-readmes test-codex-bridge-e2e test-hooks onboarding-funnel launch-gate-local lint-test-patterns import-smoke ensure-js-deps ensure-playwright-browser demo-db menubar-harness qa-oss dogfood dogfood-refresh dogfood-check dogfood-autorefresh observability-up observability-down send-timeline
+.PHONY: ios-transcript-stability help check-push-readiness install-precommit-autofix dev dev-demo stop test test-backend-single test-session-state test-session-propagation-sla test-ios test-ios-perf test-ios-session-open profile-ios-live-cold benchmark-ios-transcript ios-marketing test-mobile-chat test-mobile-chat-stress test-mobile-chat-replay test-ios-helper test-frontend test-engine test-codex-console-warm-canary test-claude-console-live-canary test-cursor-console-live-canary test-omp-console-live-canary test-opencode-console-live-canary test-opencode-console-product-e2e test-console-served-state-e2e test-cursor-helm-gate0 test-cursor-helm-product-e2e test-e2e test-e2e-core qa-landing-live public-site hero-frames test-e2e-a11y test-e2e-single test-ci test-full install-engine validate validate-web-api-routes validate-web-layout validate-web-polls validate-dockerignore-copies validate-codemap validate-ios-transcript generate-ios-transcript validate-ws validate-sdk validate-ios-api validate-provider-brands validate-tool-tiers validate-makefile validate-build-identity validate-build-scripts validate-public-surface validate-managed-codex-contract validate-managed-session-contract validate-session-state-contract validate-phase-contract generate-phase-contract generate-managed-identity validate-managed-identity validate-qa-scripts validate-ops-scripts validate-managed-provider-contracts validate-coordination-contract validate-provider-capabilities generate-provider-capabilities validate-provider-census validate-transcript-shape-vectors provider-parity validate-session-state-fault-matrix validate-session-state-deep-health validate-no-python-device-path validate-ship-monitor validate-ship-register prepush-gate regen-ws generate-sdk generate-ios-api generate-provider-brands generate-provider-census qa-live hosted-shipper-mixed-bench render-shadow-proof qa-unmanaged render-canary cold-open-probe session-propagation-sla transcript-latency managed-claude-truth-probe managed-claude-poc deploy-server deploy-status launch-readiness funnel recall-eval ship-watch ship ci-sha prove release release-watch ui-capture ui-gallery ui-sweep test-ui-sweep test-transcript-stability test-ios-transcript-stability test-web-transcript-stability web-send-handoff test-web-send-handoff web-history-scroll test-web-history-scroll test-web-history-scroll-images session-replay test-session-replay import-bench landing-screenshots demo-render qa-remote-scene qa-ui-workbench qa-ui-baseline qa-ui-baseline-update qa-ui-baseline-mobile qa-visual-compare test-shipper-e2e engine-compat test-engine-compat test-shipper-synthetic-bench test-shipper-pipeline test-managed-launch-lifecycle test-e2e-engine test-e2e-signal test-runtime-host ensure-engine-test-bins test-install test-hosted-instance test-runtime-packaging-macos test-e2e-onboarding test-readmes test-codex-bridge-e2e test-hooks onboarding-funnel launch-gate-local lint-test-patterns import-smoke ensure-js-deps ensure-playwright-browser demo-db menubar-harness qa-oss dogfood dogfood-refresh dogfood-check dogfood-autorefresh observability-up observability-down send-timeline
 .PHONY: lint-frontend lint-engine validate-web-dead-code build-runtime-host ensure-runtime-host-test-bins
 .PHONY: terminal-truth terminal-truth-selfcheck terminal-truth-mutations terminal-truth-all terminal-truth-engine web-paint
 .PHONY: test-opencode-console-steer-live-canary
@@ -504,7 +506,7 @@ ensure-runtime-host-test-bins: ## @internal Build Rust runtime-host binaries wit
 		rh_target="$(CURDIR)/runtime-host/target"; \
 	fi; \
 	if [ ! -x "$$rh_target/ci-test/longhouse-server" ] || [ ! -x "$$rh_target/ci-test/longhouse-catalogd" ] || [ ! -x "$$rh_target/ci-test/longhouse-searchd" ]; then \
-		(cd runtime-host && $(TEST_RUSTC) CARGO_TARGET_DIR="$$rh_target" cargo build --locked --profile ci-test --bin longhouse-server --bin longhouse-catalogd --bin longhouse-searchd); \
+		(cd runtime-host && $(TEST_RUSTC) CARGO_INCREMENTAL=1 CARGO_TARGET_DIR="$$rh_target" cargo build --locked --profile ci-test --bin longhouse-server --bin longhouse-catalogd --bin longhouse-searchd); \
 	fi
 
 ensure-engine-test-bins: ## @internal Build the engine's binaries as every engine lane runs them (one profile, one feature set)
@@ -1116,7 +1118,7 @@ validate-makefile: ## @internal Verify .PHONY vs documented targets
 		case " $$phony " in *" $$t "*) ;; *) echo "Not in .PHONY: $$t"; failed=1 ;; esac; \
 	done; \
 	web="$$( $(MAKE) --no-print-directory -n test-transcript-stability | grep '^bun scripts/ui/frontend.ts ' )"; \
-	for t in test-web-history-scroll test-web-send-handoff test-ios-transcript-stability test-web-transcript-stability; do \
+	for t in test-web-history-scroll test-web-history-scroll-images test-web-send-handoff test-ios-transcript-stability test-web-transcript-stability; do \
 		case " $$web " in *" $$t "*) ;; *) echo "Missing CI replay: $$t"; failed=1 ;; esac; \
 	done; \
 	exit $$failed
@@ -1272,12 +1274,12 @@ ui-sweep: ## Open every menu on every fixture page/scene at desktop, wide, short
 
 test-ui-sweep: ## @internal ui-sweep in the isolated test container (the CI lane; ARGS=--viewports=mobile shards it); report and frames land in artifacts/ui-sweep
 	@$(MAKE) --no-print-directory ensure-playwright-browser
-	@bun scripts/ui/ui-gallery.ts --sweep --jobs=4 --output=artifacts/ui-sweep $(ARGS)
+	@bun scripts/ui/ui-gallery.ts --sweep --jobs=8 --output=artifacts/ui-sweep $(ARGS)
 
 # One isolated guest and one web bundle. CI runs the iOS replay alone when only native code changed.
 test-transcript-stability: ## Replay streaming/prepend stability checks for web and iOS
 	@$(MAKE) --no-print-directory ensure-js-deps
-	@bun scripts/ui/frontend.ts test-web-history-scroll test-web-send-handoff test-ios-transcript-stability test-web-transcript-stability
+	@bun scripts/ui/frontend.ts test-web-history-scroll test-web-send-handoff test-web-history-scroll-images test-ios-transcript-stability test-web-transcript-stability
 
 test-ios-transcript-stability: ## @internal ios-transcript-stability in the isolated test container (the CI lane; its image carries Playwright WebKit); evidence lands in artifacts/ios-transcript-stability
 	@$(MAKE) --no-print-directory ensure-js-deps
@@ -1302,7 +1304,11 @@ web-history-scroll: ## Scroll a long web transcript up without clicking and leav
 
 test-web-history-scroll: ## @internal web-history-scroll in the isolated test container; evidence lands in artifacts/web-history-scroll
 	@$(MAKE) --no-print-directory ensure-js-deps
-	@bun scripts/qa/web-history-scroll.ts --out=artifacts/web-history-scroll
+	@bun scripts/qa/web-history-scroll.ts --skip=scroll_up_images --out=artifacts/web-history-scroll
+
+test-web-history-scroll-images: ## @internal the longest scenario of web-history-scroll, beside the others in test-transcript-stability
+	@$(MAKE) --no-print-directory ensure-js-deps
+	@bun scripts/qa/web-history-scroll.ts --only=scroll_up_images --out=artifacts/web-history-scroll-images
 
 session-replay: ## Replay whole turns on the web session page and judge every frame: nothing vanishes, moves, doubles or piles up (ONLY=a,b FAULTS=none,late_rows|all TAPE=file STRIPS=1 REPORT=1 OUT=dir)
 	@$(MAKE) --no-print-directory ensure-js-deps

@@ -789,7 +789,7 @@ def memory_backed_tmp(target: str) -> list[str]:
 # The Runtime Host binaries every server-backed lane compiles first (about 55 s, in eight CI jobs of one run).
 # CI's runner pods share a disk, so the first lane to build them keeps them there for the others and for later
 # commits: two of three main runs change nothing they are built from.
-RUNTIME_HOST_BUILD_CACHE = Path(os.environ.get("LONGHOUSE_CI_BUILD_CACHE_DIR", "/ci-cache/test-builds"))
+BUILD_CACHE = Path(os.environ.get("LONGHOUSE_CI_BUILD_CACHE_DIR", "/ci-cache/test-builds"))
 RUNTIME_HOST_BUILDS_KEPT = 8
 GUEST_RUNTIME_HOST_BUILD = "/work/.build/runtime-host-target/ci-test"
 RUNTIME_HOST_BINARIES = ("longhouse-catalogd", "longhouse-searchd", "longhouse-server")
@@ -800,7 +800,7 @@ RUNTIME_HOST_BUILD_INPUTS = ("runtime-host/", "config/", "schemas/", "server/zer
 
 def runtime_host_build(archive: Path, image_id: str) -> Path | None:
     """Where the binaries for this exact source, recipe and image are kept, or None off the CI host."""
-    root = RUNTIME_HOST_BUILD_CACHE
+    root = BUILD_CACHE
     if not root.parent.is_dir() or not os.access(root.parent, os.W_OK):
         return None
     recipe = re.search(r"^ensure-runtime-host-test-bins:.*?(?=^\S|\Z)", (ROOT / "Makefile").read_text(), re.MULTILINE | re.DOTALL)
@@ -851,6 +851,28 @@ def prune_runtime_host_builds(root: Path) -> None:
             used[build] = build.stat().st_mtime
     for stale in sorted(used, key=used.__getitem__, reverse=True)[RUNTIME_HOST_BUILDS_KEPT:]:
         shutil.rmtree(stale, ignore_errors=True)
+        stale.with_name(f".{stale.name}.lock").unlink(missing_ok=True)
+
+
+# Lanes that need the binaries before anything else. test-e2e-engine is not one: it compiles the engine meanwhile.
+RUNTIME_HOST_TARGETS = frozenset({"test-e2e-core", "test-managed-launch-lifecycle", "test-shipper-e2e", "qa-oss"})
+
+
+def build_runtime_host_once(entry: Path) -> None:
+    """The jobs of one run start together: the first builds a missing entry in a guest of its own, the others wait."""
+    import fcntl
+
+    if entry.is_dir():
+        return
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    with entry.with_name(f".{entry.name}.lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return  # Built meanwhile, or it does not compile and this lane's own log should say so.
+        if not entry.is_dir():
+            subprocess.run([sys.executable, __file__, "--target", "ensure-runtime-host-test-bins"], check=False)
 
 
 def give_runtime_host_build(name: str, entry: Path) -> None:
@@ -865,6 +887,64 @@ def give_runtime_host_build(name: str, entry: Path) -> None:
             with path.open("rb") as data:
                 archive.addfile(member, data)
     docker("cp", "-", f"{name}:{GUEST_RUNTIME_HOST_BUILD}", input=packed.getvalue())
+
+
+# Where rustc leaves what it knows about the last build of our crates. Only that is kept, never cargo's own record of
+# what is fresh: every crate still compiles, and rustc reuses only the parts whose inputs it finds unchanged.
+RUST_STATE = {
+    "test-engine": "/work/.build/cargo-target/ci-test",
+    "test-e2e-engine": "/work/.build/cargo-target/ci-test",
+    "lint-engine": "/work/.build/cargo-target/ci-test",
+    "test-runtime-host": "/work/.build/runtime-host-target/ci-debug",
+    "ensure-runtime-host-test-bins": GUEST_RUNTIME_HOST_BUILD,
+}
+RUST_STATE_REFRESH_SECONDS = 6 * 3600  # Two gigabytes a lane, and a day of commits changes little of it.
+
+
+def rust_state(target: str, image_id: str) -> Path | None:
+    """Where the compiler state of this lane is kept, or None off the CI host. The image holds the toolchain."""
+    if target not in RUST_STATE or not BUILD_CACHE.parent.is_dir() or not os.access(BUILD_CACHE.parent, os.W_OK):
+        return None
+    return BUILD_CACHE / f"rust-state-{target}-{image_id.removeprefix('sha256:')[:16]}.tar"
+
+
+def settle_rust_state(name: str, target: str, state: Path, *, given: bool, passed: bool) -> None:
+    """After a main run: keep the state of a passing build once the kept one has aged, and drop one a failing build
+    used, in case it is what broke the compiler."""
+    if os.environ.get("LONGHOUSE_KEEP_RUST_STATE") != "1":
+        return
+    if not passed:
+        if given:
+            state.unlink(missing_ok=True)
+        return
+    with contextlib.suppress(FileNotFoundError):
+        if time.time() - state.stat().st_mtime < RUST_STATE_REFRESH_SECONDS:
+            return
+    keep_rust_state(name, target, state)
+
+
+def give_rust_state(name: str, target: str, state: Path) -> bool:
+    with contextlib.suppress(FileNotFoundError), state.open("rb") as data:
+        return docker("cp", "-", f"{name}:{RUST_STATE[target]}", stdin=data, check=False).returncode == 0
+    return False
+
+
+def keep_rust_state(name: str, target: str, state: Path) -> None:
+    """Replace the kept state with this build's. Failing costs the next run time, not its verdict."""
+    state.parent.mkdir(parents=True, exist_ok=True)
+    partial = state.with_name(f".{state.name}.{os.getpid()}.{uuid.uuid4().hex}")
+    try:
+        with partial.open("wb") as output:
+            saved = docker("cp", f"{name}:{RUST_STATE[target]}/incremental", "-", check=False, stdout=output)
+        if saved.returncode == 0:
+            partial.rename(state)
+            for old in state.parent.glob(f"rust-state-{target}-*.tar"):
+                if old != state:
+                    old.unlink(missing_ok=True)
+    except OSError as error:
+        print(f"[test-isolation] compiler state not kept: {error}", file=sys.stderr)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 def collect_artifacts(name: str, scratch: Path, destination: Path) -> None:
@@ -1191,8 +1271,10 @@ def run_container(args: argparse.Namespace, options: dict[str, str]) -> int:
             "ALL",
             "--security-opt",
             "no-new-privileges",
+            # Threads count. At 1024 test-e2e-engine's four suites, each with servers and some with browsers, now and
+            # then ran out ("OS can't spawn worker thread").
             "--pids-limit",
-            "1024",
+            "8192",
             "--cpus",
             CONTAINER_CPUS,
             "--memory",
@@ -1213,12 +1295,19 @@ def run_container(args: argparse.Namespace, options: dict[str, str]) -> int:
         with archive.open("rb") as source:
             docker("cp", "-", name + ":/work", stdin=source)
         runtime_host = None if args.image else runtime_host_build(archive, receipt["image_id"])
+        if runtime_host is not None and args.target in RUNTIME_HOST_TARGETS:
+            build_runtime_host_once(runtime_host)
         runtime_host_ready = runtime_host is not None and runtime_host.is_dir()
         if runtime_host_ready:
             give_runtime_host_build(name, runtime_host)
         receipt["runtime_host_build"] = (
             "none" if runtime_host is None else "hit" if runtime_host_ready else "miss"
         )
+        compiler_state = rust_state(args.target, receipt["image_id"])
+        started = time.monotonic()
+        given = compiler_state is not None and give_rust_state(name, args.target, compiler_state)
+        receipt["rust_state"] = "none" if compiler_state is None else "hit" if given else "miss"
+        receipt["rust_state_seconds"] = round(time.monotonic() - started, 1)
         # Not /tmp: a tmpfs mounted there at start would hide it.
         docker("cp", "-", name + ":/opt", input=configuration.getvalue())
         configuration.close()
@@ -1226,7 +1315,8 @@ def run_container(args: argparse.Namespace, options: dict[str, str]) -> int:
             f"[test-isolation] image={receipt['image_ref']} "
             f"id={receipt['image_id']} preparation={receipt['image_preparation_seconds']:.3f}s "
             f"cache={receipt['image_cache']} source={receipt['image_source']} "
-            f"runtime-host-build={receipt['runtime_host_build']}",
+            f"runtime-host-build={receipt['runtime_host_build']} "
+            f"rust-state={receipt['rust_state']} ({receipt['rust_state_seconds']}s)",
             flush=True,
         )
         print(
@@ -1248,6 +1338,8 @@ def run_container(args: argparse.Namespace, options: dict[str, str]) -> int:
         receipt["exit_code"] = code
         if code == 0 and runtime_host is not None and not runtime_host.is_dir():
             keep_runtime_host_build(name, scratch, runtime_host)
+        if compiler_state is not None:
+            settle_rust_state(name, args.target, compiler_state, given=given, passed=code == 0)
         return code
     except KeyboardInterrupt:
         receipt["exit_code"] = 128 + (interrupted or signal.SIGINT)

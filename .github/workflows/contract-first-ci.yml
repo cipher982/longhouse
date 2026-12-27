@@ -40,6 +40,8 @@ env:
   # guest gets 8 CPUs / 8 GiB, the most a runner pod may use.
   LONGHOUSE_TEST_CPUS: "8"
   LONGHOUSE_TEST_MEMORY: "8g"
+  # Only main's runs write the compiler state every run starts from (RUST_STATE in scripts/qa/test-isolation.py).
+  LONGHOUSE_KEEP_RUST_STATE: ${{ github.ref == 'refs/heads/main' && '1' || '' }}
   # CI receipts live in the CI receipt object store (scripts/ops/ci_receipts.py).
   CI_RECEIPTS_S3_ENDPOINT: ${{ secrets.CI_RECEIPTS_S3_ENDPOINT }}
   CI_RECEIPTS_S3_BUCKET: ${{ secrets.CI_RECEIPTS_S3_BUCKET }}
@@ -396,8 +398,8 @@ jobs:
     runs-on: ci-fast
     # Opens every menu on every fixture scene and fails when one
     # lands off-screen, covered or clipped (scripts/ui/popover-sweep.ts). A
-    # browser check verifies after the fact. One job per viewport, four captures at
-    # a time on 8 CPUs: under two minutes each.
+    # browser check verifies after the fact. One job per viewport, eight captures at
+    # a time on 8 CPUs, since a capture mostly waits: about a minute each.
     #
     # A push sweeps short (a laptop window with the browser's bars, where menus
     # have the least room) and mobile; desktop and wide wait for the nightly.

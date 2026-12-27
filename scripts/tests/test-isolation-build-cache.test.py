@@ -52,7 +52,7 @@ def test_the_key_follows_the_source_and_the_image() -> None:
         cache = root / "cache" / "test-builds"
         cache.parent.mkdir()
         build = isolation["runtime_host_build"]
-        build.__globals__["RUNTIME_HOST_BUILD_CACHE"] = cache
+        build.__globals__["BUILD_CACHE"] = cache
 
         def entry(image: str = "sha256:a", **files: str) -> Path:
             archive = root / "source.tar"
@@ -70,7 +70,7 @@ def test_the_key_follows_the_source_and_the_image() -> None:
         assert base != entry(**{"runtime-host/src.rs": "one", "config/tool-tiers.json": "{}"})
         assert base != entry("sha256:b", **{"runtime-host/src.rs": "one"})
 
-        build.__globals__["RUNTIME_HOST_BUILD_CACHE"] = root / "absent" / "test-builds"
+        build.__globals__["BUILD_CACHE"] = root / "absent" / "test-builds"
         assert entry(**{"runtime-host/src.rs": "one"}) is None, "only a host with the shared CI disk keeps builds"
 
 
@@ -87,7 +87,58 @@ def test_two_jobs_can_prune_at_once() -> None:
         assert sorted(path.name for path in root.iterdir() if path.is_dir()) == sorted(f"runtime-host-{age}" for age in range(kept))
 
 
+def test_the_kept_compiler_state_is_mains_and_is_dropped_by_a_failure() -> None:
+    with tempfile.TemporaryDirectory() as temp:
+        state = Path(temp) / "rust-state-test-engine-0123.tar"
+        settle = isolation["settle_rust_state"]
+        kept: list[Path] = []
+        settle.__globals__["keep_rust_state"] = lambda _name, _target, path: kept.append(path)
+
+        def run(**outcome: bool) -> list[Path]:
+            kept.clear()
+            settle("guest", "test-engine", state, **outcome)
+            return list(kept)
+
+        os.environ.pop("LONGHOUSE_KEEP_RUST_STATE", None)
+        assert run(given=False, passed=True) == [], "an agent's run must not replace main's state"
+        os.environ["LONGHOUSE_KEEP_RUST_STATE"] = "1"
+        assert run(given=False, passed=True) == [state]
+        state.touch()
+        assert run(given=True, passed=True) == [], "fresh state is not written again"
+        os.utime(state, (0, 0))
+        assert run(given=True, passed=True) == [state]
+        run(given=True, passed=False)
+        assert not state.exists(), "a failing build must not leave the state it used to the next one"
+
+
+def test_one_job_builds_a_missing_runtime_host_and_the_others_wait() -> None:
+    import threading
+    import time
+
+    with tempfile.TemporaryDirectory() as temp:
+        entry = Path(temp) / "builds" / "runtime-host-0123"
+        once = isolation["build_runtime_host_once"]
+        builds: list[list[str]] = []
+
+        class Build:
+            @staticmethod
+            def run(command: list[str], **_kwargs) -> None:
+                builds.append(command)
+                time.sleep(0.2)
+                entry.mkdir()
+
+        once.__globals__["subprocess"] = Build
+        jobs = [threading.Thread(target=once, args=(entry,)) for _ in range(4)]
+        for job in jobs:
+            job.start()
+        for job in jobs:
+            job.join()
+        assert len(builds) == 1 and builds[0][-1] == "ensure-runtime-host-test-bins"
+
+
 if __name__ == "__main__":
+    test_the_kept_compiler_state_is_mains_and_is_dropped_by_a_failure()
+    test_one_job_builds_a_missing_runtime_host_and_the_others_wait()
     test_two_jobs_can_prune_at_once()
     test_every_file_the_build_embeds_is_part_of_the_key()
     test_the_key_follows_the_source_and_the_image()
