@@ -2129,6 +2129,8 @@ class ThreadedServer(ThreadingHTTPServer):
             "emitted_calls": emitted_calls,
             "observed_task_notification_ids": task_ids,
         }
+        if expected := os.environ.get("TT_OBSERVE_TEXT"):
+            entry["observed_text"] = expected in all_text
         with self._receipt_lock:
             self._ledger_turns.append(entry)
 

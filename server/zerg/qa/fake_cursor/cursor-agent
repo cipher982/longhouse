@@ -303,7 +303,7 @@ class Conversation:
         self.write_store()
 
     # -- messages
-    def add_preamble(self) -> None:
+    def add_preamble(self, context: str = "") -> None:
         """A new conversation opens with Cursor's system prompt and its user-role context message."""
 
         if self.messages:
@@ -311,7 +311,7 @@ class Conversation:
         self.messages.append(
             {
                 "role": "system",
-                "content": SYSTEM_PROMPT,
+                "content": SYSTEM_PROMPT + ("\n" + context if context else ""),
                 "providerOptions": {"cursor": {"systemPromptFingerprint": {"mode": "1", "agentType": "cli"}}},
             }
         )
@@ -430,7 +430,10 @@ class Hooks:
         self.conversation = conversation
         self.model = model
         try:
-            config = json.loads((conversation.cwd / ".cursor" / "hooks.json").read_text())
+            hooks = conversation.cwd / ".cursor" / "hooks.json"
+            if not hooks.exists():
+                hooks = cursor_home() / "hooks.json"
+            config = json.loads(hooks.read_text())
         except (OSError, ValueError):
             config = {}
         self.entries: dict[str, list[dict[str, Any]]] = {
@@ -615,9 +618,11 @@ class Generation:
         """beforeSubmitPrompt (unless it fired when the line was queued), then the prompt joins the conversation. False
         when a hook blocked it."""
 
+        if not self.conversation.messages:
+            reply = self.hooks.fire("sessionStart", None, session_id=self.conversation.id, is_background_agent=False, composer_mode="agent")
+            self.conversation.add_preamble(reply.get("additional_context", ""))
         if not announced and not announce(self.hooks, self.surface, self.id, prompt):
             return False
-        self.conversation.add_preamble()
         self.conversation.add_prompt(prompt)
         self._flush()
         return True
@@ -794,7 +799,6 @@ def run_print(options: dict[str, Any], prompt: str) -> int:
     surface.emit(
         {"type": "system", "subtype": "init", "apiKeySource": "login", "cwd": str(cwd), "model": "Auto", "permissionMode": "default"}
     )
-    hooks.fire("sessionStart", None, session_id=conversation.id, is_background_agent=False, composer_mode="agent")
     generation = Generation(conversation, hooks, surface, model=model, force=bool(options.get("force")), interactive=False)
     signal.signal(signal.SIGINT, lambda *_: generation.interrupt())
     signal.signal(signal.SIGTERM, lambda *_: generation.interrupt())

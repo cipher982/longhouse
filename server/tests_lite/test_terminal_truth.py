@@ -343,6 +343,22 @@ def test_the_two_message_check_wants_a_reset_a_complete_first_message_and_the_to
     assert tt.preview_segments(["a", "a b", "c", "c d"]) == [["a", "a b"], ["c", "c d"]]
 
 
+def test_every_managed_launch_has_a_startup_context_check() -> None:
+    from zerg.provider_contract.managed_provider_contracts import all_managed_provider_contracts
+    from zerg.qa.terminal_truth_providers import FAKE_PROVIDERS
+    from zerg.qa.terminal_truth_providers import PROVIDERS
+
+    cells = {(cell.provider, cell.mode) for cell in tt.declared_cells(tt.load_expectations())}
+    for contract in all_managed_provider_contracts():
+        if contract.support_tier != "launch":
+            continue
+        assert contract.provider in PROVIDERS or contract.provider in FAKE_PROVIDERS
+        if contract.console_adapter:
+            assert (contract.provider, "console") in cells
+        if contract.managed_transport:
+            assert (contract.provider, "helm") in cells
+
+
 def test_expectations_come_from_the_ledger() -> None:
     expectations = tt.load_expectations()
     assert expectations[("claude", "helm")].live_reply_text == "expected"

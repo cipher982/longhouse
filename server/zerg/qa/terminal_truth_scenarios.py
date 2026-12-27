@@ -701,6 +701,15 @@ def run_cell_in(
         spans.mark("provider stopped")
     obs.model_requests_served = pas.model.served_requests(plan.turn_ids)
     result.diagnostics["model_served_requests_for_cell"] = obs.model_requests_served
+    if obs.model_requests_served and not obs.preflight_error:
+        observed = pas.model.first_request_has_session_note(plan.turn_ids)
+        result.diagnostics["first_request_has_session_note"] = observed
+        if observed is None:
+            obs.preflight_error = "no model request observed for the startup context check"
+        elif observed != (mode != "shadow"):
+            obs.preflight_error = (
+                "Shadow injected Longhouse startup context" if observed else "first model request lacks the Longhouse startup note"
+            )
     stages = judge(obs)
     result.stages = {name: stage.to_json() for name, stage in stages.items()}
     result.first_failed_stage = first_failed_stage(stages)

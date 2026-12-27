@@ -199,6 +199,10 @@ class ScriptedModel:
     def start(self) -> None:
         port_file = self.root / "model.port"
         environment = clean_environ(PYTHONPATH=str(SERVER_ROOT))  # not the caller's shell: no hook URL or token
+        # Only the model observer gets the expected text. The provider must
+        # receive it from its real Longhouse launch path.
+        contract = json.loads((SERVER_ROOT / "zerg/config/coordination_contract.json").read_text())
+        environment["TT_OBSERVE_TEXT"] = contract["session_start"]
         self.process = subprocess.Popen(
             [
                 sys.executable,
@@ -254,6 +258,15 @@ class ScriptedModel:
                 return int(receipt["scripted_model"]["served_requests"])
             return sum(1 for r in receipt["requests"] if r["status"] == "served" and r["matched_turn_id"] in turn_ids)
         return 0
+
+    def first_request_has_session_note(self, turn_ids: Sequence[str]) -> bool | None:
+        """First matching request only, ignoring unrelated setup and title generation."""
+
+        with contextlib.suppress(OSError, ValueError, KeyError):
+            with urllib.request.urlopen(f"{self.endpoint}/_scripted_model/ledger", timeout=5) as response:
+                turns = json.load(response)["turns"]
+            return next((t.get("observed_text") for t in turns if t["turn_id"] in turn_ids), None)
+        return None
 
     def received_requests(self, turn_ids: Sequence[str]) -> int:
         """Requests that reached the model for one of ``turn_ids``, answered yet or not."""
@@ -450,6 +463,16 @@ def _prepare_provider(
             raise RuntimeError("the native longhouse CLI is needed to install the Claude lifecycle hook")
         subprocess.run(
             [str(cli), "claude", "configure", "--claude-dir", penv["CLAUDE_CONFIG_DIR"]],
+            env=penv,
+            check=True,
+            capture_output=True,
+            timeout=60,
+        )
+    if provider == "cursor" and "console" in modes:
+        if cli is None:
+            raise RuntimeError("the native longhouse CLI is needed to install the Cursor lifecycle hook")
+        subprocess.run(
+            [str(cli), "cursor", "configure", "--cursor-dir", str(home / ".cursor")],
             env=penv,
             check=True,
             capture_output=True,
