@@ -206,22 +206,26 @@ function readOwner(lock) {
   }
 }
 
-function inspectLock(lock, staleMs) {
+// A stale verdict moves whatever is at the lock path, so it must still be the
+// lock that was judged: its holder may have released it (holders release before
+// they exit) and the next one taken it while we looked.
+export function inspectLock(lock, staleMs, isAlive = pidAlive) {
   const owner = readOwner(lock);
   if (!owner) {
     // mkdir succeeded but owner.json is not written yet (or the writer died).
+    // A lock that is already gone was released; it is not an old one.
     const age = mtimeAge(lock);
-    return { owner: null, stale: age > 10_000, reason: "lock has no owner", age };
+    return { owner: null, stale: Number.isFinite(age) && age > 10_000, reason: "lock has no owner", age };
   }
   const age = Date.now() - owner.startedAt;
   // A brand-new owner may not have beaten yet: measure from its start, not "never".
   const beatFile = path.join(lock, "heartbeat");
   const heartbeat = fs.existsSync(beatFile) ? mtimeAge(beatFile) : age;
-  if (!pidAlive(owner.pid)) return { owner, stale: true, reason: `owner pid ${owner.pid} is dead`, age };
-  if (heartbeat > staleMs) {
-    return { owner, stale: true, reason: `owner pid ${owner.pid} stopped heartbeating ${Math.round(heartbeat / 1000)}s ago`, age };
-  }
-  return { owner, stale: false, reason: "", age };
+  let reason = "";
+  if (!isAlive(owner.pid)) reason = `owner pid ${owner.pid} is dead`;
+  else if (heartbeat > staleMs) reason = `owner pid ${owner.pid} stopped heartbeating ${Math.round(heartbeat / 1000)}s ago`;
+  const stale = reason !== "" && readOwner(lock)?.token === owner.token;
+  return { owner, stale, reason, age };
 }
 
 // Only signal a pid when its command line still looks like what we recorded,

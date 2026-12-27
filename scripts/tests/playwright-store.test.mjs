@@ -8,6 +8,7 @@ import path from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
+import { inspectLock } from "../playwright-store.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const STORE_CLI = path.join(ROOT, "scripts/playwright-store.mjs");
@@ -69,6 +70,26 @@ test("eight agents ensuring at once cause exactly one install", async (t) => {
   for (const r of results) assert.equal(r.code, 0, r.out);
   assert.equal(s.installs(), 1);
   assert.ok(!fs.existsSync(s.lock), "lock released");
+});
+
+test("a lock released while being judged is not reclaimed from its next holder", (t) => {
+  const s = sandbox(t);
+  const take = (token) => {
+    fs.mkdirSync(s.lock, { recursive: true });
+    fs.writeFileSync(path.join(s.lock, "owner.json"), JSON.stringify({ token, pid: 1, startedAt: Date.now() }));
+  };
+  const release = () => fs.rmSync(s.lock, { recursive: true, force: true });
+
+  take("first");
+  const overtaken = inspectLock(s.lock, 60_000, () => {
+    release();
+    take("second");
+    return false; // the first holder has exited by now
+  });
+  assert.equal(overtaken.stale, false, "the second holder's lock is not the dead one");
+  assert.equal(inspectLock(s.lock, 60_000, () => false).stale, true, "a holder that died holding it is still reclaimed");
+  release();
+  assert.equal(inspectLock(s.lock, 60_000).stale, false, "a released lock is not an abandoned one");
 });
 
 test("a stalled install is killed, its partial download deleted, the lock released", { timeout: 40_000 }, async (t) => {

@@ -35,10 +35,14 @@ describe("procedural demo stories", () => {
     }
   });
 
-  // ~10s of synchronous expect() calls under full-suite load; the 5s default
-  // timeout trips intermittently on Vitest 4.
+  // Some hundred thousand checks, asserted once: an expect() for each took most
+  // of the timeout, and a busy CI runner ran past it.
   it("satisfies event and terminal invariants across 1,000 stories", () => {
+    const broken: string[] = [];
     for (let ordinal = 0; ordinal < 1_000; ordinal += 1) {
+      const check = (holds: boolean, rule: string) => {
+        if (!holds) broken.push(`story ${ordinal}: ${rule}`);
+      };
       const story = generateDemoStory(`property-${ordinal % 37}`, ordinal);
       const ids = new Set<string>();
       const started = new Set<string>();
@@ -46,14 +50,14 @@ describe("procedural demo stories", () => {
       let sawPassingTest = false;
 
       for (const event of story.events) {
-        expect(event.t).toBeGreaterThanOrEqual(previousTime);
-        expect(ids.has(event.id)).toBe(false);
+        check(event.t >= previousTime, "events are in time order");
+        check(!ids.has(event.id), "event ids are unique");
         ids.add(event.id);
         previousTime = event.t;
         if (event.type === "tool_started") started.add(event.callId);
-        if (event.type === "tool_result") expect(started.has(event.callId)).toBe(true);
+        if (event.type === "tool_result") check(started.has(event.callId), "a tool result follows its start");
         if (event.type === "test_result" && event.passed) sawPassingTest = true;
-        if (event.type === "completed") expect(sawPassingTest).toBe(true);
+        if (event.type === "completed") check(sawPassingTest, "completion follows a passing test");
       }
 
       const { timeline } = story;
@@ -64,20 +68,20 @@ describe("procedural demo stories", () => {
         promptIdleSec: 0,
         promptTypedSec: 0.2,
       });
-      expect(timeline.states.length).toBeGreaterThan(0);
-      expect(timeline.states[0].t).toBe(0);
+      check(timeline.states.length > 0, "the timeline has states");
+      check(timeline.states[0]?.t === 0, "the first state is at zero");
       for (let index = 0; index < timeline.states.length; index += 1) {
         const state = timeline.states[index];
-        expect(state.rows).toHaveLength(14);
-        if (index > 0) expect(state.t).toBeGreaterThanOrEqual(timeline.states[index - 1].t);
+        check(state.rows.length === 14, "a state has 14 rows");
+        check(index === 0 || state.t >= timeline.states[index - 1].t, "states are in time order");
         for (const rowIndex of state.rows) {
-          expect(rowIndex).toBeGreaterThanOrEqual(0);
-          expect(rowIndex).toBeLessThan(timeline.rowPool.length);
-          const width = timeline.rowPool[rowIndex].reduce((sum, run) => sum + run.n, 0);
-          expect(width).toBeLessThanOrEqual(64);
+          check(rowIndex >= 0 && rowIndex < timeline.rowPool.length, "a row is in the pool");
+          const width = timeline.rowPool[rowIndex]?.reduce((sum, run) => sum + run.n, 0);
+          check(width !== undefined && width <= 64, "a row is at most 64 columns");
         }
       }
     }
+    expect(broken.slice(0, 10)).toEqual([]);
   }, 30_000);
 
   it("includes a visible failed test followed by a passing retry", () => {
