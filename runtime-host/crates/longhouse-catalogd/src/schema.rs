@@ -101,9 +101,23 @@ struct DerivedColumn {
     unsafe_reason: Option<&'static str>,
 }
 
-/// All 49 catalog-owned tables in topological creation order,
+/// All catalog-owned tables in topological creation order,
 /// matching `zerg.catalogd.schema._declared_schema_statements()`.
 pub const SCHEMA_TABLES: &[TableSpec] = &[
+    TableSpec {
+        name: "execution_receipts",
+        create_sql: r"CREATE TABLE execution_receipts (
+    owner_id INTEGER NOT NULL,
+    device_id TEXT NOT NULL,
+    journal_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    event_hash TEXT NOT NULL,
+    disposition TEXT NOT NULL,
+    successor_id TEXT,
+    commit_seq TEXT NOT NULL,
+    PRIMARY KEY (owner_id, device_id, journal_id, seq)
+)",
+    },
     TableSpec {
         name: "users",
         create_sql: r"CREATE TABLE users (

@@ -342,7 +342,7 @@ pub fn retry_retained_invocation_close_event(
 
 /// The empty delegation snapshot that follows an `invocation_closed` event,
 /// observed one nanosecond after it so it orders after any earlier snapshot.
-fn delegation_cleared_by(close: &Value) -> Value {
+pub(crate) fn delegation_cleared_by(close: &Value) -> Value {
     let observed_at = close
         .get("occurred_at")
         .and_then(Value::as_str)
@@ -988,7 +988,10 @@ pub async fn post_pending_presence_files(
 }
 
 /// Kinds whose delivery no later event can restate.
-const CRITICAL_RUNTIME_EVENT_KINDS: [&str; 4] = [
+const CRITICAL_RUNTIME_EVENT_KINDS: [&str; 7] = [
+    "wake_signal",
+    "delegation_signal",
+    "invocation_closed",
     "terminal_signal",
     "binding_signal",
     "pause_request",
@@ -1166,6 +1169,8 @@ fn occurred_at_utc(event: &Value) -> Option<DateTime<Utc>> {
 /// One collection pass: the posts to send and the queue age/count observed
 /// from the same file reads used to build those posts.
 pub struct RuntimeEventCollection {
+    pub rejected_count: usize,
+    pub deferred_count: usize,
     pub posts: Vec<PendingRuntimeEventPost>,
     /// Number of valid event objects read during this pass.
     pub inspected_count: usize,
@@ -1378,6 +1383,60 @@ pub fn collect_runtime_event_outbox(dir: &Path) -> Vec<PendingRuntimeEventPost> 
     collect_runtime_event_outbox_pass(dir).posts
 }
 
+// Hooks and old processes can only deposit files. Import before unlink so
+// even a crash between those operations replays the same journal identity.
+pub fn collect_for_replication(
+    dir: &Path,
+) -> (
+    RuntimeEventCollection,
+    Vec<crate::execution_journal::Record>,
+) {
+    let mut pass = collect_runtime_event_outbox_pass(dir);
+    let root = crate::execution_journal::root(dir);
+    let mut durable = Vec::new();
+    pass.posts.retain(|post| {
+        if crate::execution_journal::durable(&post.event) {
+            durable.push(post.clone());
+            false
+        } else {
+            true
+        }
+    });
+    if !durable.is_empty() {
+        let events: Vec<_> = durable.iter().map(|p| p.event.clone()).collect();
+        match crate::execution_journal::append(&root, &events) {
+            Ok(()) => {
+                for post in &durable {
+                    if remove_post_file(post) {
+                        pass.pending_count = pass.pending_count.saturating_sub(1);
+                    }
+                }
+            }
+            Err(error) => {
+                warn!(%error,"Cannot commit execution inbox");
+                pass.pending_count_is_lower_bound = true;
+            }
+        }
+    }
+    let records = match crate::execution_journal::pending(&root, None) {
+        Ok(batch) => {
+            pass.pending_count += batch.count;
+            pass.observed_at = Some(Utc::now());
+            pass.deferred_count = batch.deferred;
+            pass.rejected_count = batch.rejected;
+            pass.inspected_count += batch.records.len();
+            pass.oldest_pending_at = pass.oldest_pending_at.into_iter().chain(batch.oldest).min();
+            batch.records
+        }
+        Err(error) => {
+            warn!(%error,"Cannot read execution journal");
+            pass.pending_count_is_lower_bound = true;
+            Vec::new()
+        }
+    };
+    (pass, records)
+}
+
 pub fn collect_runtime_event_outbox_pass(dir: &Path) -> RuntimeEventCollection {
     collect_runtime_event_outbox_bounded(
         dir,
@@ -1436,6 +1495,8 @@ fn collect_runtime_event_outbox_bounded(
             .then_with(|| observation_order(left).cmp(&observation_order(right)))
     });
     RuntimeEventCollection {
+        rejected_count: 0,
+        deferred_count: 0,
         posts,
         inspected_count,
         pending_count,
@@ -1804,6 +1865,30 @@ fn runtime_event_retry_lane(events: &[PendingRuntimeEventPost]) -> &'static str 
     }
 }
 
+pub(crate) fn foreign_device_rejection(
+    error: &JsonPostError,
+    client: &ShipperClient,
+    event: &Value,
+) -> bool {
+    let JsonPostError::Http {
+        status: 403, body, ..
+    } = error
+    else {
+        return false;
+    };
+    let local = client.machine_name.trim();
+    !local.is_empty()
+        && event
+            .get("device_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_some_and(|id| !id.is_empty() && id != local)
+        && serde_json::from_str::<Value>(body).is_ok_and(|response| {
+            response.pointer("/detail/code").and_then(Value::as_str)
+                == Some("device_token_wrong_machine")
+        })
+}
+
 // A token refresh can repair a 403 for our own events. It cannot authorize
 // a file from another machine. Split mixed batches before deciding per file.
 fn runtime_rejection_status(
@@ -1811,26 +1896,11 @@ fn runtime_rejection_status(
     client: &ShipperClient,
     batch: &[PendingRuntimeEventPost],
 ) -> Option<u16> {
-    if let JsonPostError::Http {
-        status: 403, body, ..
-    } = error
+    if batch
+        .iter()
+        .any(|post| post.path.is_some() && foreign_device_rejection(error, client, &post.event))
     {
-        let response: Value = serde_json::from_str(body).ok()?;
-        let local = client.machine_name.trim();
-        if !local.is_empty()
-            && response.pointer("/detail/code")?.as_str()? == "device_token_wrong_machine"
-            && batch.iter().any(|post| {
-                post.path.is_some()
-                    && post
-                        .event
-                        .get("device_id")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .is_some_and(|id| !id.is_empty() && id != local)
-            })
-        {
-            return Some(403);
-        }
+        return Some(403);
     }
     error.permanent_status_code()
 }
@@ -3677,11 +3747,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn retained_terminal_survives_outbox_failure_reload_and_drain() {
-        use crate::config::ShipperConfig;
-        use crate::pipeline::compressor::CompressionAlgo;
-        use crate::shipping::client::ShipperClient;
-
+    async fn terminal_and_claim_commit_even_with_a_broken_file_inbox() {
         let temp = tempfile::tempdir().unwrap();
         let claims_dir = temp.path().join("claims");
         let registry = crate::turn_claims::TurnClaimRegistry::new(claims_dir.clone());
@@ -3720,61 +3786,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(retained, Some(event.clone()));
-        assert!(!safe_to_retire);
-        assert!(collect_runtime_event_outbox(&outbox).is_empty());
-
-        let reopened = crate::turn_claims::TurnClaimRegistry::new(claims_dir);
+        assert!(safe_to_retire);
+        let reopened = crate::turn_claims::TurnClaimRegistry::new(claims_dir.clone());
         let recovered = reopened.read(&run_id).unwrap();
         assert_eq!(recovered.state, "terminal");
-        assert_eq!(recovered.terminal_event, Some(event.clone()));
-        assert!(!recovered.terminal_event_handed_off);
-        assert_eq!(recovered.invocation_state.as_deref(), Some("closed"));
-        assert_eq!(recovered.pending_count, 2);
-        assert_eq!(
-            reopened.pending_terminal_event(&run_id).unwrap(),
-            Some(event.clone())
-        );
-
-        fs::remove_file(&outbox).unwrap();
-        assert!(retry_retained_terminal_event(&reopened, &outbox, &run_id).unwrap());
-        let recovered = reopened.read(&run_id).unwrap();
-        assert_eq!(recovered.terminal_event, Some(event.clone()));
         assert!(recovered.terminal_event_handed_off);
-        assert!(reopened.pending_terminal_event(&run_id).unwrap().is_none());
-        let queued = collect_runtime_event_outbox(&outbox);
-        assert_eq!(queued.len(), 1);
-        assert_eq!(queued[0].event, event);
-
-        let (addr, requests, server) = spawn_runtime_validation_server().await;
-        let url = format!("http://{addr}");
-        let config =
-            ShipperConfig::default().with_overrides(Some(&url), None, None, None, None, None);
-        let client = ShipperClient::with_compression(&config, CompressionAlgo::Gzip).unwrap();
-        let (sent, kept) = drain_runtime_event_outbox(&outbox, &client).await;
-        server.abort();
-        assert_eq!((sent, kept), (1, 0));
-        let requests = requests
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].0, 204);
-        assert_eq!(requests[0].1["events"][0], event);
-
-        let successor_run_id = uuid::Uuid::new_v4().to_string();
-        reopened
-            .claim(
-                &successor_run_id,
-                &session_id,
-                &thread_id,
-                None,
-                None,
-                "claude",
-            )
-            .unwrap();
-        assert!(!reopened
-            .mark_terminal_event_handed_off(&successor_run_id, &event)
-            .unwrap());
+        assert_eq!(recovered.terminal_event, Some(event.clone()));
+        assert_eq!(crate::execution_journal::all(&claims_dir), vec![event]);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -3863,6 +3881,36 @@ mod tests {
         let saved: Value = serde_json::from_slice(&fs::read(evidence.path()).unwrap()).unwrap();
         assert_eq!(saved["event"], event);
         assert_eq!(saved["status_code"], 403);
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn journal_isolates_foreign_403_and_keeps_local_403_and_missing_receipt() {
+        use crate::execution_journal as journal;
+        let (addr, requests, server) = spawn_runtime_validation_server().await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut client = runtime_test_client(addr);
+        client.machine_name = "local".into();
+        let events = [
+            serde_json::json!({"kind":"terminal_signal","session_id":"a","device_id":"other","tool_name":"wrong-machine"}),
+            serde_json::json!({"kind":"binding_signal","session_id":"a"}),
+            serde_json::json!({"kind":"terminal_signal","session_id":"b","device_id":"local","tool_name":"wrong-machine"}),
+        ];
+        journal::append(dir.path(), &events).unwrap();
+        let batch = journal::pending(dir.path(), None).unwrap();
+        assert_eq!(journal::send(&client, batch.records).await, 1);
+        let batch = journal::pending(dir.path(), Some("a")).unwrap();
+        assert_eq!(batch.rejected, 1);
+        assert_eq!(batch.count, 2);
+        assert_eq!(batch.records[0].event, events[1]);
+        assert_eq!(journal::send(&client, batch.records).await, 0);
+        assert_eq!(journal::pending(dir.path(), None).unwrap().count, 2);
+        assert_eq!(journal::all(dir.path()), events);
+        assert!(requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(code, body)| *code == 204 && body["events"][0]["device_id"] == "local"));
         server.abort();
     }
 

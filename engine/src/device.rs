@@ -207,6 +207,10 @@ struct NativeHeartbeatTransportStatus {
 
 #[derive(Debug, Clone, Serialize)]
 struct NativeRuntimeEventOutboxStatus {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rejected_count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deferred_count: Option<u64>,
     status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pending_count: Option<u64>,
@@ -1948,6 +1952,8 @@ fn collect_managed_launch_recovery(
 fn native_runtime_event_outbox_status(value: Option<&Value>) -> NativeRuntimeEventOutboxStatus {
     let Some(object) = value.and_then(Value::as_object) else {
         return NativeRuntimeEventOutboxStatus {
+            deferred_count: None,
+            rejected_count: None,
             status: "unknown",
             pending_count: None,
             oldest_pending_at: None,
@@ -1999,12 +2005,32 @@ fn native_runtime_event_outbox_status(value: Option<&Value>) -> NativeRuntimeEve
         "backlogged"
     } else {
         match pending_count {
+            Some(0)
+                if object
+                    .get("deferred_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_default()
+                    > 0 =>
+            {
+                "deferred"
+            }
+            Some(0)
+                if object
+                    .get("rejected_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_default()
+                    > 0 =>
+            {
+                "rejected"
+            }
             Some(0) if !lower_bound => "clear",
             Some(count) if count > 0 && oldest_age.is_some() => "pending",
             _ => "unknown",
         }
     };
     NativeRuntimeEventOutboxStatus {
+        deferred_count: object.get("deferred_count").and_then(Value::as_u64),
+        rejected_count: object.get("rejected_count").and_then(Value::as_u64),
         status,
         pending_count,
         oldest_pending_at,
@@ -7459,6 +7485,8 @@ On the Runtime Host, run: uv tool upgrade longhouse",
             observed_at - chrono::Duration::seconds(RUNTIME_EVENT_OUTBOX_STALE_SECONDS as i64 + 1);
         let health = local_health_with_runtime_event_outbox(Some(json!({
             "pending_count": 4,
+            "rejected_count": 2,
+            "deferred_count": 1,
             "pending_count_is_lower_bound": true,
             "inspected_count": 4,
             "saturated": true,
@@ -7468,6 +7496,8 @@ On the Runtime Host, run: uv tool upgrade longhouse",
 
         assert_eq!(health.health_state, "degraded");
         assert_eq!(health.runtime_event_outbox.status, "backlogged");
+        assert_eq!(health.runtime_event_outbox.rejected_count, Some(2));
+        assert_eq!(health.runtime_event_outbox.deferred_count, Some(1));
         assert!(health
             .runtime_event_outbox
             .age_seconds

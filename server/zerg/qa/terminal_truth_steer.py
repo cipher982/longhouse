@@ -45,6 +45,7 @@ import os
 import re
 import secrets
 import shutil
+import sqlite3
 import tempfile
 import time
 from collections.abc import Callable
@@ -441,8 +442,13 @@ def _goal_worker(pas: Any, plan: SteerPlan, sid: str) -> dict[str, Any]:
 
     def started() -> bool:
         nonlocal claim
-        for path in (agent / "turn-claims").glob("*.json"):
-            row = json.loads(path.read_text())
+        db = agent / "turn-claims" / "execution.sqlite3"
+        if not db.is_file():
+            return False
+        with contextlib.closing(sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+            rows = conn.execute("SELECT body FROM runs WHERE json_extract(CAST(body AS TEXT),'$.session_id')=?", (sid,)).fetchall()
+        for (body,) in rows:
+            row = json.loads(body)
             if row.get("session_id") == sid and row.get("provider_thread_id") and row.get("stdout_path"):
                 claim = row
                 with Path(row["stdout_path"]).open() as stream:

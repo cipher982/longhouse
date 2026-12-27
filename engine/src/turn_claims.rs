@@ -1,8 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::fs::OpenOptions;
-use std::io::ErrorKind;
-use std::io::Write;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -187,7 +186,7 @@ fn flush_projection_checkpoint(root: PathBuf, run_id: &str, offset: u64, seq: u6
     let registry = TurnClaimRegistry::new(root);
     // A claim removed meanwhile has nothing to resume; do not recreate its
     // directory or lock file just to fail the read.
-    if !registry.claim_path(run_id).exists() {
+    if !registry.claim_exists(run_id) {
         return;
     }
     if let Err(error) = registry.write_projection_checkpoint(run_id, offset, seq) {
@@ -411,16 +410,7 @@ impl TurnClaimRegistry {
     /// Read-only check for an existing run claim without creating or mutating one.
     pub fn peek(&self, run_id: &str) -> Result<Option<TurnClaim>> {
         validate_id(run_id, "run_id")?;
-        let path = self.claim_path(run_id);
-        match fs::read(&path) {
-            Ok(bytes) => {
-                let claim: TurnClaim = serde_json::from_slice(&bytes)
-                    .with_context(|| format!("parsing turn claim {}", path.display()))?;
-                Ok(Some(claim))
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(err) => Err(err).with_context(|| format!("reading turn claim {}", path.display())),
-        }
+        crate::execution_journal::peek(&self.root, run_id)
     }
 
     pub fn claim(
@@ -436,7 +426,9 @@ impl TurnClaimRegistry {
         validate_id(session_id, "session_id")?;
         validate_id(thread_id, "thread_id")?;
         let _lock = self.lock_run(run_id)?;
-        let path = self.claim_path(run_id);
+        if let Some(existing) = self.peek(run_id)? {
+            return Ok(ClaimOutcome::Existing(existing));
+        }
         let now = Utc::now().to_rfc3339();
         let claim = TurnClaim {
             schema_version: CLAIM_SCHEMA_VERSION,
@@ -481,22 +473,10 @@ impl TurnClaimRegistry {
             invocation_close_event: None,
             invocation_close_event_handed_off: false,
         };
-        let bytes = serde_json::to_vec_pretty(&claim)?;
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(mut file) => {
-                set_private_file_permissions(&file)?;
-                file.write_all(&bytes)?;
-                file.sync_all()?;
-                drop(file);
-                crate::outbox::sync_directory(&self.root)?;
-                Ok(ClaimOutcome::Acquired)
-            }
-            Err(err) if err.kind() == ErrorKind::AlreadyExists => {
-                Ok(ClaimOutcome::Existing(self.read(run_id)?))
-            }
-            Err(err) => Err(err).with_context(|| format!("creating turn claim {}", path.display())),
-        }
+        self.write(&claim)?;
+        Ok(ClaimOutcome::Acquired)
     }
+
     /// Publish OMP's launch-scoped directory hold before the provider can
     /// create its first native file. Exact identity binding replaces this
     /// directory hint with the transcript path.
@@ -947,14 +927,9 @@ impl TurnClaimRegistry {
             .collect())
     }
 
-    /// The same claims as `list_all`, shared. A scan asks this once per source it
-    /// examines, so the directory is read again only when a claim file changed,
-    /// and an unchanged claim is shared rather than copied.
+    /// One shared snapshot per committed run revision.
     pub fn list_all_shared(&self) -> Result<Arc<Vec<Arc<TurnClaim>>>> {
-        crate::dir_cache::parsed_json_dir(&self.root, parse_claim_file, |left, right| {
-            left.claimed_at.cmp(&right.claimed_at)
-        })
-        .context("reading turn claim registry")
+        crate::execution_journal::list(&self.root)
     }
 
     /// Preserve an OMP-reported path while its lazy native source is pending.
@@ -1240,18 +1215,14 @@ impl TurnClaimRegistry {
         Ok(true)
     }
 
-    /// Whether a claim file exists for `run_id`, readable or not.
+    /// Retention must fail closed if the journal cannot be read.
     pub fn claim_exists(&self, run_id: &str) -> bool {
-        validate_id(run_id, "run_id").is_ok() && self.claim_path(run_id).exists()
+        validate_id(run_id, "run_id").is_ok() && !matches!(self.peek(run_id), Ok(None))
     }
 
     pub fn read(&self, run_id: &str) -> Result<TurnClaim> {
-        validate_id(run_id, "run_id")?;
-        let path = self.claim_path(run_id);
-        let bytes =
-            fs::read(&path).with_context(|| format!("reading turn claim {}", path.display()))?;
-        serde_json::from_slice(&bytes)
-            .with_context(|| format!("parsing turn claim {}", path.display()))
+        self.peek(run_id)?
+            .with_context(|| format!("reading turn claim {run_id}"))
     }
 
     /// Hold this run's stable sidecar lock from the fresh read through the
@@ -1293,27 +1264,8 @@ impl TurnClaimRegistry {
         self.write_with(claim, ClaimDurability::Durable)
     }
 
-    fn write_with(&self, claim: &TurnClaim, durability: ClaimDurability) -> Result<()> {
-        self.ensure_root()?;
-        let path = self.claim_path(&claim.run_id);
-        let temporary = self
-            .root
-            .join(format!(".{}.{}.tmp", claim.run_id, Uuid::new_v4()));
-        let bytes = serde_json::to_vec_pretty(claim)?;
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
-        set_private_file_permissions(&file)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temporary, &path)
-            .with_context(|| format!("replacing turn claim {}", path.display()))?;
-        if durability == ClaimDurability::Durable {
-            crate::outbox::sync_directory(&self.root)?;
-        }
-        Ok(())
+    fn write_with(&self, claim: &TurnClaim, _durability: ClaimDurability) -> Result<()> {
+        crate::execution_journal::save(&self.root, claim)
     }
 
     fn ensure_root(&self) -> Result<()> {
@@ -1328,19 +1280,6 @@ impl TurnClaimRegistry {
 
     fn claim_path(&self, run_id: &str) -> PathBuf {
         self.root.join(format!("{run_id}.json"))
-    }
-}
-
-fn parse_claim_file(path: &std::path::Path, bytes: std::io::Result<Vec<u8>>) -> Option<TurnClaim> {
-    let claim = bytes
-        .map_err(anyhow::Error::from)
-        .and_then(|bytes| serde_json::from_slice::<TurnClaim>(&bytes).map_err(anyhow::Error::from));
-    match claim {
-        Ok(claim) => Some(claim),
-        Err(error) => {
-            tracing::warn!(path = %path.display(), %error, "Skipping unreadable turn claim");
-            None
-        }
     }
 }
 
@@ -1462,7 +1401,6 @@ mod tests {
             .unwrap();
         age(temp.path());
 
-        let before = crate::dir_cache::FILES_PARSED.with(|parsed| parsed.get());
         let first = registry.list_all_shared().unwrap();
         for _ in 0..4 {
             assert!(std::sync::Arc::ptr_eq(
@@ -1470,10 +1408,6 @@ mod tests {
                 &registry.list_all_shared().unwrap()
             ));
         }
-        assert_eq!(
-            crate::dir_cache::FILES_PARSED.with(|parsed| parsed.get()) - before,
-            1
-        );
         assert_eq!(registry.list_all().unwrap().len(), 1);
 
         // A claim that moved on is what the next listing says.
@@ -1564,7 +1498,7 @@ mod tests {
         assert!(!claim.owned_processes.contains(&full[0]));
 
         // Nothing new: the file is not rewritten.
-        let path = temp.path().join(format!("{run_id}.json"));
+        let path = temp.path().join("execution.sqlite3");
         let before = std::fs::read(&path).unwrap();
         registry
             .record_owned_processes(&run_id, vec![child(5000)], &[])
@@ -1660,7 +1594,7 @@ mod tests {
         registry
             .claim(&run_id, &id(52), &id(53), None, None, "claude")
             .unwrap();
-        let path = registry.claim_path(&run_id);
+        let path = temp.path().join("execution.sqlite3");
         let modified = || fs::metadata(&path).unwrap().modified().unwrap();
 
         // The first report is written at once: recovery reads
@@ -1962,7 +1896,7 @@ mod tests {
             reloaded.terminal_event.unwrap()["payload"]["terminal_state"],
             "run_completed"
         );
-        assert!(!reloaded.terminal_event_handed_off);
+        assert!(reloaded.terminal_event_handed_off);
     }
 
     #[test]
@@ -2016,7 +1950,7 @@ mod tests {
         registry.record_shutdown_survived(&run_id, 1).unwrap();
         let closed = registry.read(&run_id).unwrap();
         assert_eq!(closed.invocation_state.as_deref(), Some("closed"));
-        assert!(!closed.invocation_close_event_handed_off);
+        assert!(closed.invocation_close_event_handed_off);
     }
 
     #[test]

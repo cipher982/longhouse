@@ -203,7 +203,7 @@ impl DaemonState {
                         "Runtime-event collection was slow"
                     );
                 }
-                if !result.posts.is_empty() {
+                if !result.posts.is_empty() || !result.journal.is_empty() {
                     let retry_due = self
                         .runtime_outbox_retry_after
                         .map(|retry_at| Instant::now() >= retry_at)
@@ -211,7 +211,8 @@ impl DaemonState {
                     if self.runtime_outbox_post_tasks.is_empty() && retry_due {
                         let client = self.client.clone();
                         let runtime_posts = result.posts;
-                        let post_count = runtime_posts.len();
+                        let journal = result.journal;
+                        let post_count = runtime_posts.len() + journal.len();
                         // spawn, not spawn_local: see the presence path
                         // above. This is the live-transcript lane, so a
                         // starved wrapper here shows up as minutes-stale
@@ -220,11 +221,23 @@ impl DaemonState {
                             let join_started = Instant::now();
                             let post_task = tokio::spawn(async move {
                                 let task_started = Instant::now();
-                                let (sent, kept) = outbox::post_pending_runtime_event_files(
-                                    &client,
-                                    runtime_posts,
-                                )
-                                .await;
+                                let journal_count = journal.len();
+                                let ((a, b), c) = tokio::join!(
+                                    outbox::post_pending_runtime_event_files(
+                                        &client,
+                                        runtime_posts
+                                    ),
+                                    crate::execution_journal::send(&client, journal)
+                                );
+                                // Journal rows carry their own retry deadline. A
+                                // single failure must not delay unrelated sessions.
+                                if c < journal_count {
+                                    tracing::debug!(
+                                        remaining = journal_count - c,
+                                        "Journal rows pending or leased"
+                                    );
+                                }
+                                let (sent, kept) = (a + c, b);
                                 (sent, kept, task_started.elapsed().as_millis() as u64)
                             });
                             match post_task.await {
@@ -591,12 +604,10 @@ impl DaemonState {
                 self.outbox_idle_stamps.pending_force_status = true;
             }
         }
-        let force_runtime = force_scan || self.outbox_idle_stamps.pending_force_runtime;
-        let runtime_unchanged_empty = !force_runtime
-            && self.outbox_idle_stamps.runtime_empty.is_some()
-            && self.outbox_idle_stamps.runtime_empty
-                == dir_activity_stamp(&self.runtime_events_outbox_dir);
-        if !runtime_unchanged_empty {
+
+        // A journal append can change only the WAL. Directory metadata alone
+        // cannot certify that replication has caught up.
+        {
             if self.runtime_collect_tasks.is_empty()
                 && self.runtime_outbox_post_tasks.is_empty()
                 && self
@@ -610,9 +621,11 @@ impl DaemonState {
                 self.runtime_collect_tasks.spawn_blocking(move || {
                     let started = Instant::now();
                     let dir_stamp_before = dir_activity_stamp(&runtime_events_outbox_dir);
-                    let pass =
-                        outbox::collect_runtime_event_outbox_pass(&runtime_events_outbox_dir);
+                    let (pass, journal) =
+                        outbox::collect_for_replication(&runtime_events_outbox_dir);
                     let measurement = heartbeat::RuntimeEventOutboxSnapshot {
+                        rejected_count: pass.rejected_count,
+                        deferred_count: pass.deferred_count,
                         pending_count: pass.pending_count,
                         pending_count_is_lower_bound: pass.pending_count_is_lower_bound,
                         inspected_count: pass.inspected_count,
@@ -621,6 +634,7 @@ impl DaemonState {
                         observed_at: pass.observed_at.map(|at| at.to_rfc3339()),
                     };
                     RuntimeCollectResult {
+                        journal,
                         posts: pass.posts,
                         measurement,
                         dir_stamp_before,

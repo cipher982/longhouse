@@ -414,6 +414,12 @@ pub async fn runtime_events_batch_handler(State(state): State<AppState>, req: Re
                 })),
             )
                 .into_response();
+            if let Some(receipt) = val.get("journal_receipt").and_then(Value::as_str) {
+                if let Ok(header) = axum::http::HeaderValue::from_str(receipt) {
+                    resp.headers_mut()
+                        .insert("x-longhouse-journal-receipt", header);
+                }
+            }
             if let Some(seq) = val.get("commit_seq").and_then(|v| {
                 v.as_str()
                     .map(String::from)
@@ -970,12 +976,18 @@ mod tests {
                     .uri("/api/agents/runtime/events/batch")
                     .header("x-agents-token", raw_token)
                     .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(json!({"events": [event]}).to_string()))
+                    .body(Body::from(
+                        json!({"events":[event],"journal":{"id":session_id,"seq":1}}).to_string(),
+                    ))
                     .unwrap(),
             )
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()["x-longhouse-journal-receipt"],
+            format!("{session_id}:1:applied")
+        );
         let marker = tokio::time::timeout(std::time::Duration::from_secs(2), markers.recv())
             .await
             .expect("an accepted canary event publishes a marker")

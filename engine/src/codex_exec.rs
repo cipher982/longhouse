@@ -1611,6 +1611,7 @@ fn start_runtime_turn(config: &CodexExecRunConfig) -> Result<CodexRuntimeTurn> {
         critical_event_rx,
         queued_events,
         sink.outbox_dir.clone(),
+        config.machine_name.clone(),
     ));
     Ok(CodexRuntimeTurn { sink, event_pump })
 }
@@ -5528,6 +5529,24 @@ impl CodexExecRuntimeSink {
         if events.is_empty() {
             return;
         }
+        let durable: Vec<_> = events
+            .iter()
+            .filter(|e| crate::execution_journal::durable(e))
+            .cloned()
+            .collect();
+        if !durable.is_empty() {
+            let root = crate::execution_journal::root(&self.outbox_dir);
+            if let Err(error) = crate::execution_journal::append(&root, &durable) {
+                tracing::error!(%error,"Cannot append Codex event, preserving in hook inbox");
+                for event in durable {
+                    if let Err(error) =
+                        crate::outbox::enqueue_runtime_event(&self.outbox_dir, &event)
+                    {
+                        tracing::error!(%error,"Codex emergency handoff failed");
+                    }
+                }
+            }
+        }
         let count = events.len();
         self.queued_events.fetch_add(count, Ordering::Relaxed);
         if events_are_critical(&events) {
@@ -5597,7 +5616,7 @@ const EVENT_PUMP_DRAIN_BUDGET: Duration =
 /// machine evidence the process is gone, never on a lease expiry.
 fn events_are_critical(events: &[Value]) -> bool {
     events.iter().any(|event| {
-        event_is_state_bearing(event)
+        crate::execution_journal::durable(event)
             || matches!(
                 json_string(event, &["payload", "progress_kind"]).as_deref(),
                 Some("console_live_tool_item")
@@ -5635,7 +5654,19 @@ async fn run_runtime_event_pump(
     mut critical_receiver: mpsc::Receiver<Vec<Value>>,
     queued_events: Arc<AtomicUsize>,
     outbox_dir: PathBuf,
+    machine_name: String,
 ) {
+    let root = crate::execution_journal::root(&outbox_dir);
+    let config = crate::config::ShipperConfig {
+        api_url: api_url.clone(),
+        api_token: Some(api_token.clone()),
+        machine_name,
+        ..Default::default()
+    };
+    let journal_client = crate::shipping::client::ShipperClient::with_compression(
+        &config,
+        crate::pipeline::compressor::CompressionAlgo::Gzip,
+    );
     let http = shared_runtime_event_http_client();
     let url = format!(
         "{}/api/agents/runtime/events/batch",
@@ -5670,7 +5701,30 @@ async fn run_runtime_event_pump(
                 break;
             }
         }
+        let count = events.len();
+        events.retain(|event| !crate::execution_journal::durable(event));
         let event_count = events.len();
+        if count != event_count {
+            queued_events.fetch_sub(count - event_count, Ordering::Relaxed);
+            // The queue only wakes the same ordered replicator the daemon
+            // uses for restart recovery. Never POST the producer's copy.
+            if let Ok(client) = &journal_client {
+                for _ in 0..EVENT_PUMP_MAX_BATCH {
+                    let Ok(batch) = crate::execution_journal::pending(&root, Some(&session_id))
+                    else {
+                        break;
+                    };
+                    if batch.records.is_empty()
+                        || crate::execution_journal::send(client, batch.records).await == 0
+                    {
+                        break;
+                    }
+                }
+            }
+            if events.is_empty() {
+                continue;
+            }
+        }
         if crate::control_channel::live_previews::try_send_preview_events(&events) {
             queued_events.fetch_sub(event_count, Ordering::Relaxed);
             continue;
@@ -5732,57 +5786,12 @@ async fn run_runtime_event_pump(
             let remaining = queued_events
                 .fetch_sub(event_count, Ordering::Relaxed)
                 .saturating_sub(event_count);
-            let spilled = spill_runtime_events(&outbox_dir, &payload);
+
             eprintln!(
-                "[codex-exec] runtime event batch undelivered session={session_id} run={run_id} events={event_count} spilled={spilled} remaining={remaining}"
+                "[codex-exec] runtime event batch undelivered session={session_id} run={run_id} events={event_count} remaining={remaining}"
             );
         }
     }
-}
-
-/// Is losing this event a loss of state rather than a loss of liveness?
-///
-/// Terminal, binding, wake, and delegation signals cannot be reconstructed from previews:
-/// the hosted console turn settles on the terminal signal, the session binds to
-/// its provider thread, and wake/delegation facts drive the parked lifecycle.
-/// Everything else on this channel is preview — the archive ships the same
-/// content durably on its own path — so it may be dropped when delivery fails.
-fn event_is_state_bearing(event: &Value) -> bool {
-    matches!(
-        event.get("kind").and_then(Value::as_str),
-        Some("terminal_signal" | "binding_signal" | "wake_signal" | "delegation_signal")
-    )
-}
-
-/// Hand an undelivered batch's state-bearing events to the daemon's durable
-/// runtime-event outbox.
-///
-/// The direct pump exists for latency, not durability: it retries three times
-/// and then has nowhere to put the batch. Terminal signals travel this path, so
-/// a network blip at end-of-run used to leave the hosted console turn `active`
-/// forever, with no evidence anywhere that the run had finished. The outbox
-/// keeps files until the server accepts them, so the shared drain loop
-/// redelivers what the pump could not.
-///
-/// Only state-bearing events are spilled. Spilling the whole batch would turn a
-/// long outage into thousands of preview files describing a run the archive has
-/// already recorded in full.
-///
-/// Returns the number of events successfully written to disk.
-fn spill_runtime_events(outbox_dir: &std::path::Path, payload: &Value) -> usize {
-    let Some(events) = payload.get("events").and_then(Value::as_array) else {
-        return 0;
-    };
-    let mut spilled = 0usize;
-    for event in events.iter().filter(|event| event_is_state_bearing(event)) {
-        match crate::outbox::enqueue_runtime_event(outbox_dir, event) {
-            Ok(()) => spilled += 1,
-            Err(error) => {
-                eprintln!("[codex-exec] runtime outbox spill failed: {error}");
-            }
-        }
-    }
-    spilled
 }
 
 fn transcript_wake_payload(
@@ -6625,10 +6634,13 @@ for line in sys.stdin:
             critical_rx,
             queued.clone(),
             tempfile::tempdir().unwrap().keep(),
+            "test".into(),
         ));
 
-        tx.try_send(vec![json!({"seq": 1})]).unwrap();
-        tx.try_send(vec![json!({"seq": 2})]).unwrap();
+        tx.try_send(vec![json!({"kind":"phase_signal","seq": 1})])
+            .unwrap();
+        tx.try_send(vec![json!({"kind":"phase_signal","seq": 2})])
+            .unwrap();
         drop(tx);
         drop(critical_tx);
 
@@ -6644,57 +6656,17 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
-    async fn undelivered_terminal_signal_spills_to_the_durable_outbox() {
-        // The hosted console turn only settles when the terminal signal lands.
-        // If the pump exhausts its retries the batch must survive on disk for
-        // the daemon's outbox drain, or the turn stays `active` forever.
-        let outbox = tempfile::tempdir().unwrap();
-        let (tx, rx) = mpsc::channel(EVENT_PUMP_QUEUE_CAPACITY);
-        let (critical_tx, critical_rx) = mpsc::channel(EVENT_PUMP_CRITICAL_CAPACITY);
-        let queued = Arc::new(AtomicUsize::new(1));
-        let pump = tokio::spawn(run_runtime_event_pump(
-            // Unroutable port: every attempt fails, exercising the spill path.
-            "http://127.0.0.1:1".to_string(),
-            "token".to_string(),
-            "session-1".to_string(),
-            "run-1".to_string(),
-            rx,
-            critical_rx,
-            queued.clone(),
-            outbox.path().to_path_buf(),
-        ));
-
-        critical_tx
-            .send(vec![json!({
-                "kind": "terminal_signal",
-                "dedupe_key": "codex-exec:session-1:run-1:terminal",
-                "payload": {"terminal_state": "run_completed"},
-            })])
-            .await
-            .unwrap();
-        // Preview traffic shares the batch but not the durability guarantee:
-        // the archive ships the same content on its own path, so spilling it
-        // would turn a long outage into thousands of redundant files.
-        tx.send(vec![json!({
-            "kind": "progress_signal",
-            "dedupe_key": "console:live:run-1:item-1:1",
-            "payload": {"progress_kind": "bridge_live_transcript_delta"},
-        })])
-        .await
-        .unwrap();
-        drop(tx);
-        drop(critical_tx);
-        tokio::time::timeout(EVENT_PUMP_DRAIN_BUDGET, pump)
-            .await
-            .expect("pump must finish within the drain budget it advertises")
-            .unwrap();
-
-        let spilled = crate::outbox::collect_runtime_event_outbox(outbox.path());
-        assert_eq!(
-            spilled.len(),
-            1,
-            "exactly the terminal signal must survive on disk",
-        );
+    async fn closed_pump_leaves_the_durable_event_in_the_journal() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut sink = runtime_sink(None);
+        sink.outbox_dir = temp.path().join("runtime-events-outbox");
+        let event = json!({"kind":"wake_signal","session_id":"test","dedupe_key":"wake"});
+        sink.post_events(vec![event.clone(), json!({"kind":"phase_signal"})])
+            .await;
+        let batch =
+            crate::execution_journal::pending(&temp.path().join("turn-claims"), None).unwrap();
+        assert_eq!(batch.count, 1);
+        assert_eq!(batch.records[0].event, event);
     }
 
     #[tokio::test]
@@ -6720,7 +6692,9 @@ for line in sys.stdin:
         let (event_tx, _event_rx) = mpsc::channel(1);
         let (critical_event_tx, mut critical_event_rx) =
             mpsc::channel(EVENT_PUMP_CRITICAL_CAPACITY);
+        let temp = tempfile::tempdir().unwrap();
         let sink = CodexExecRuntimeSink {
+            outbox_dir: temp.path().join("runtime-events-outbox"),
             event_tx,
             critical_event_tx,
             queued_events: Arc::new(AtomicUsize::new(0)),
@@ -7466,14 +7440,7 @@ for line in sys.stdin:
 
     fn runtime_outbox_events() -> Vec<Value> {
         let outbox = crate::config::get_agent_runtime_events_outbox_dir().unwrap();
-        fs::read_dir(outbox)
-            .unwrap()
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| path.extension().and_then(|value| value.to_str()) == Some("json"))
-            .filter_map(|path| fs::read(path).ok())
-            .filter_map(|bytes| serde_json::from_slice(&bytes).ok())
-            .collect()
+        crate::execution_journal::all(&crate::execution_journal::root(&outbox))
     }
 
     /// A turn started the moment the previous one reports its terminal must
@@ -8505,7 +8472,15 @@ for line in sys.stdin:
                         break bytes[body_start..body_start + content_length].to_vec();
                     }
                 };
+                let mut receipt = String::new();
                 if let Ok(value) = serde_json::from_slice::<Value>(&body) {
+                    if let Some(j) = value.get("journal") {
+                        receipt = format!(
+                            "x-longhouse-journal-receipt: {}:{}:applied\r\n",
+                            j["id"].as_str().unwrap(),
+                            j["seq"]
+                        );
+                    }
                     let events = value
                         .get("events")
                         .and_then(Value::as_array)
@@ -8514,7 +8489,7 @@ for line in sys.stdin:
                     let _ = tx.send(events);
                 }
                 stream
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                    .write_all(format!("HTTP/1.1 200 OK\r\n{receipt}Content-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}").as_bytes())
                     .await
                     .unwrap();
             }
@@ -8582,13 +8557,9 @@ for line in sys.stdin:
         let claim = registry.read(run_id).unwrap();
         assert_eq!(claim.state, "terminal");
         assert_eq!(claim.result.unwrap()["terminal_state"], "run_cancelled");
-        let event_path = fs::read_dir(&outbox)
-            .unwrap()
-            .flatten()
-            .find(|entry| entry.path().extension().and_then(|value| value.to_str()) == Some("json"))
-            .expect("recovered terminal must be durably queued")
-            .path();
-        let event: Value = serde_json::from_slice(&fs::read(event_path).unwrap()).unwrap();
+        let event = crate::execution_journal::all(&temp.path().join("claims"))
+            .pop()
+            .unwrap();
         assert_eq!(event["kind"], "terminal_signal");
         assert_eq!(event["payload"]["terminal_state"], "run_cancelled");
         assert_eq!(event["payload"]["terminal_reason"], "machine_agent_restart");
@@ -8918,10 +8889,9 @@ for line in sys.stdin:
         let run_id = "22222222-2222-4222-8222-222222222222";
         seed_codex_claim(&registry, run_id, Some(child.id()), Some(start));
 
-        let path = claims_dir.join(format!("{run_id}.json"));
-        let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        value["boot_id"] = json!("different-boot");
-        fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+        let mut claim = registry.read(run_id).unwrap();
+        claim.boot_id = Some("different-boot".into());
+        crate::execution_journal::save(&claims_dir, &claim).unwrap();
 
         assert_eq!(
             reconcile_codex_exec_claims(
@@ -9086,7 +9056,7 @@ for line in sys.stdin:
         child.wait().unwrap();
     }
     #[test]
-    fn terminal_handoff_failure_keeps_status_and_pending_invocation_until_durable() {
+    fn journal_commit_retires_status_even_with_a_broken_file_inbox() {
         let _home_guard = crate::console_adapter::longhouse_home_test_guard();
         let temp = tempfile::tempdir().unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -9124,7 +9094,7 @@ for line in sys.stdin:
                 )
                 .await;
                 let status_dir = crate::status_slot::status_slot_dir(&agent_dir);
-                assert!(crate::status_slot::read_all(&status_dir)
+                assert!(!crate::status_slot::read_all(&status_dir)
                     .iter()
                     .any(|slot| slot.session_id == session_id && slot.run_id == run_id));
                 let claim = registry.read(&run_id).unwrap();
@@ -9144,7 +9114,10 @@ for line in sys.stdin:
                 )
                 .await;
                 assert_eq!(
-                    crate::outbox::collect_runtime_event_outbox(&outbox).len(),
+                    crate::execution_journal::all(&agent_dir.join("turn-claims"))
+                        .iter()
+                        .filter(|e| e["kind"] == "terminal_signal")
+                        .count(),
                     1
                 );
                 assert!(!crate::status_slot::read_all(&status_dir)
@@ -9215,19 +9188,6 @@ for line in sys.stdin:
         let completed = registry.read(&run_id).unwrap();
         let blocked = temp.path().join("blocked-outbox");
         fs::write(&blocked, b"not a directory").unwrap();
-        assert!(!settle_codex_restart_claim(
-            &registry,
-            &blocked,
-            "cinder",
-            &completed,
-            "Machine Agent restarted",
-            false,
-        ));
-        assert_eq!(
-            registry.read(&run_id).unwrap().invocation_state.as_deref(),
-            Some("parked")
-        );
-        fs::remove_file(&blocked).unwrap();
         assert!(settle_codex_restart_claim(
             &registry,
             &blocked,
@@ -9246,14 +9206,7 @@ for line in sys.stdin:
         assert_eq!(reloaded.terminal_event.as_ref(), Some(&original));
         assert_eq!(reloaded.invocation_state.as_deref(), Some("closed"));
         assert_eq!(reloaded.pending_count, 2);
-        let events = fs::read_dir(&blocked)
-            .unwrap()
-            .flatten()
-            .filter(|entry| {
-                entry.path().extension().and_then(|value| value.to_str()) == Some("json")
-            })
-            .map(|entry| serde_json::from_slice::<Value>(&fs::read(entry.path()).unwrap()).unwrap())
-            .collect::<Vec<_>>();
+        let events = crate::execution_journal::all(&temp.path().join("claims"));
         let closing = events
             .iter()
             .find(|event| event["kind"] == "invocation_closed")
@@ -9463,9 +9416,7 @@ for line in sys.stdin:
                 assert_eq!(saved.result.as_ref().unwrap()["terminal_state"], "run_completed");
                 assert!(saved.terminal_event_handed_off);
                 let outbox = crate::config::get_agent_runtime_events_outbox_dir().unwrap();
-                let outcomes = fs::read_dir(&outbox).unwrap().flatten()
-                    .filter_map(|entry| fs::read(entry.path()).ok())
-                    .filter_map(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                let outcomes = crate::execution_journal::captured(&outbox).into_iter()
                     .filter(|event| event["kind"] == "terminal_signal")
                     .collect::<Vec<_>>();
                 assert_eq!(outcomes, vec![original]);
@@ -10646,7 +10597,7 @@ elif method == "turn/steer":
         let (event_tx, mut event_rx) = mpsc::channel(EVENT_PUMP_QUEUE_CAPACITY);
         let mut sink = runtime_sink(None);
         sink.run_id = uuid::Uuid::new_v4().to_string();
-        sink.event_tx = event_tx;
+        sink.critical_event_tx = event_tx;
         registry
             .claim(
                 &sink.run_id,
@@ -10879,7 +10830,7 @@ if method == "initialize":
         let (event_tx, mut event_rx) = mpsc::channel(EVENT_PUMP_QUEUE_CAPACITY);
         let mut sink = runtime_sink(None);
         sink.run_id = uuid::Uuid::new_v4().to_string();
-        sink.event_tx = event_tx;
+        sink.critical_event_tx = event_tx;
         registry
             .claim(
                 &sink.run_id,

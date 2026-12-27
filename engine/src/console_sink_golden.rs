@@ -71,6 +71,9 @@ impl GoldenHome {
     fn capture(&self) -> Value {
         let home = self.temp.path().to_string_lossy().to_string();
         let mut outbox = read_json_files(&self.outbox(), "");
+        outbox.extend(crate::execution_journal::all(
+            &self.agent_dir().join("turn-claims"),
+        ));
         let mut local_phases = read_json_files(&self.agent_dir().join("outbox"), "prs.");
         let mut status = self.status_rows();
         let claim =

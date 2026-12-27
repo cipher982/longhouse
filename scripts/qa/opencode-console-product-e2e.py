@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import sqlite3
 import json
 import os
 import time
@@ -115,12 +117,19 @@ def _start_turn(api_url: str, token: str, session_id: str, message: str, request
     raise RuntimeError("queued Console turn was not assigned a run within 30 seconds")
 
 
+def _claim(run_id: str) -> dict:
+    db = Path.home() / ".longhouse/agent/turn-claims/execution.sqlite3"
+    if not db.is_file():
+        return {}
+    with contextlib.closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as conn:
+        row = conn.execute("SELECT body FROM runs WHERE run=?", (run_id,)).fetchone()
+        return json.loads(row[0]) if row else {}
+
+
 def _wait_for_tool(provider: str, run_id: str, timeout: float = 90) -> dict:
-    claim_path = Path.home() / ".longhouse" / "agent" / "turn-claims" / f"{run_id}.json"
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if claim_path.exists():
-            claim = json.loads(claim_path.read_text(encoding="utf-8"))
+        if claim := _claim(run_id):
             stdout_path = Path(str(claim.get("stdout_path") or ""))
             if stdout_path.is_file():
                 stdout = stdout_path.read_text(encoding="utf-8", errors="replace")
@@ -134,10 +143,9 @@ def _wait_for_tool(provider: str, run_id: str, timeout: float = 90) -> dict:
 
 
 def _wait_for_cancel(run_id: str, timeout: float = 20) -> dict:
-    claim_path = Path.home() / ".longhouse" / "agent" / "turn-claims" / f"{run_id}.json"
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        claim = json.loads(claim_path.read_text(encoding="utf-8"))
+        claim = _claim(run_id)
         if claim.get("state") == "terminal":
             if (claim.get("result") or {}).get("terminal_state") != "run_cancelled":
                 raise RuntimeError(f"interrupt settled incorrectly: {claim}")
@@ -191,15 +199,11 @@ def run(args: argparse.Namespace) -> dict:
         f"product-e2e-{uuid4()}",
     )
     events = _wait_for_assistant_marker(api_url, token, session_id, marker, minimum=2)
-    second_claim = json.loads(
-        (Path.home() / ".longhouse" / "agent" / "turn-claims" / f"{second['run_id']}.json").read_text()
-    )
+    second_claim = _claim(second["run_id"])
     if provider == "opencode":
         # `opencode serve` takes no session on argv: native resume is the second
         # turn's claim bound to the same native session as the first turn's.
-        first_claim = json.loads(
-            (Path.home() / ".longhouse" / "agent" / "turn-claims" / f"{first['run_id']}.json").read_text()
-        )
+        first_claim = _claim(first["run_id"])
         native = second_claim.get("provider_thread_id")
         if not native or native != first_claim.get("provider_thread_id"):
             raise RuntimeError(

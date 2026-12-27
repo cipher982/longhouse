@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -69,6 +70,17 @@ class FidelityBoundaryTests(unittest.TestCase):
     def case(self):
         self.claim_path.write_text(json.dumps(self.claim))
         return gate.fidelity_case(self.report, "codex", "machine", self.root)
+
+    def test_journal_ownership_wins_over_a_stale_file(self):
+        db = sqlite3.connect(self.root / "execution.sqlite3")
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE runs(run TEXT PRIMARY KEY,body BLOB)")
+        db.execute("INSERT INTO runs VALUES(?,?)", (RUN, json.dumps(self.claim).encode()))
+        db.commit()
+        self.claim["session_id"] = OTHER_SESSION
+        _, evidence = self.case()
+        self.assertEqual(evidence["session_id"], SESSION)
+        self.assertEqual(Path(evidence["claim_path"]), self.root / "execution.sqlite3")
 
     def test_manifest_uses_exact_managed_source_without_touching_original_bytes(self):
         case, evidence = self.case()

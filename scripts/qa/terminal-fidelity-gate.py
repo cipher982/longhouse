@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import contextlib
+import sqlite3
 import hashlib
 import json
 import math
@@ -181,8 +183,18 @@ def fidelity_case(report: dict, provider: str, device_id: str, claims: Path) -> 
     marker = report.get("marker")
     if not isinstance(marker, str) or not marker or any(character.isspace() for character in marker):
         raise ValueError("successful Console proof has no exact final reply marker")
-    claim_path = claims / f"{run_id}.json"
-    claim = load(claim_path)
+    claim_path = claims / "execution.sqlite3"
+    if claim_path.is_file():
+        with contextlib.closing(sqlite3.connect(f"{claim_path.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+            row = conn.execute("SELECT body FROM runs WHERE run=?", (run_id,)).fetchone()
+        if not row:
+            raise ValueError("missing execution journal claim")
+        claim = json.loads(row[0])
+        claim_digest = hashlib.sha256(row[0]).hexdigest()
+    else:
+        claim_path = claims / f"{run_id}.json"
+        claim = load(claim_path)
+        claim_digest = digest(claim_path)
     if any(claim.get(key) != expected for key, expected in (("run_id", run_id), ("session_id", session_id), ("provider", provider))):
         raise ValueError("native ownership claim does not match the successful Console run")
     if claim.get("provider_identity_confirmed") is not True or not claim.get("provider_thread_id"):
@@ -200,7 +212,7 @@ def fidelity_case(report: dict, provider: str, device_id: str, claims: Path) -> 
         for key in ("run_id", "session_id", "provider", "provider_thread_id", "provider_identity_confirmed", "source_path", "state")
     }
     evidence.update(
-        terminal_state=terminal_state, claim_path=str(claim_path), claim_sha256=digest(claim_path), source_sha256=digest(source)
+        terminal_state=terminal_state, claim_path=str(claim_path), claim_sha256=claim_digest, source_sha256=digest(source)
     )
     return {"name": f"{device_id}/{provider}", "session_id": session_id, "markers": [marker], "source_path": str(source)}, evidence
 

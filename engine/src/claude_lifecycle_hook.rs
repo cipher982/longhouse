@@ -755,33 +755,18 @@ fn resolve_managed_run_id(
     initial_run_id: Option<&str>,
 ) -> Option<String> {
     let initial_id = initial_run_id?;
-    let Ok(registry) = crate::turn_claims::default_registry() else {
-        return Some(initial_id.to_string());
-    };
-    let Ok(initial_claim) = registry.read(initial_id) else {
-        return Some(initial_id.to_string());
-    };
-    let Some(launch_id) = initial_claim.launch_id.as_deref() else {
-        return Some(initial_id.to_string());
-    };
-    let Ok(claims) = registry.list_all_shared() else {
-        return Some(initial_id.to_string());
-    };
-    let matching = claims.iter().rev().filter(|claim| {
-        claim.provider == "claude"
-            && claim.session_id == managed_session_id
-            && claim.launch_id.as_deref() == Some(launch_id)
-    });
-    if let Some(active) = matching
-        .clone()
-        .find(|claim| claim.state != "terminal" && claim.state != "failed")
-    {
-        return Some(active.run_id.clone());
-    }
-    if let Some(latest) = matching.into_iter().next() {
-        return Some(latest.run_id.clone());
-    }
-    Some(initial_id.to_string())
+    crate::config::get_agent_dir()
+        .ok()
+        .and_then(|dir| {
+            crate::execution_journal::claude_hook_run(
+                &dir.join("turn-claims"),
+                managed_session_id,
+                initial_id,
+            )
+            .ok()
+            .flatten()
+        })
+        .or_else(|| Some(initial_id.to_owned()))
 }
 
 /// Claude executes hooks through a shell, so its direct parent is not reliably
@@ -3757,13 +3742,18 @@ mod tests {
         write_claim(run_1, "terminal", "2026-12-01T19:00:00Z", "launch-1");
         write_claim(run_2, "spawned", "2026-12-01T19:05:00Z", "launch-1");
 
+        // The agent imports the legacy claims before the read-only hook runs.
+        let registry = crate::turn_claims::TurnClaimRegistry::new(claims_dir.clone());
+        assert_eq!(registry.list_all().unwrap().len(), 2);
         let resolved = with_owner(home.path(), "longhouse-console-session", "native", || {
             resolve_managed_run_id("longhouse-console-session", Some(run_1))
         });
         assert_eq!(resolved.as_deref(), Some(run_2));
 
         // Even once run_2 marks terminal right before Stop hook fires, stay on run_2.
-        write_claim(run_2, "terminal", "2026-12-01T19:05:00Z", "launch-1");
+        registry
+            .mark_terminal(run_2, "run_completed", None)
+            .unwrap();
         let resolved_after_stop =
             with_owner(home.path(), "longhouse-console-session", "native", || {
                 resolve_managed_run_id("longhouse-console-session", Some(run_1))

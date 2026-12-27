@@ -4184,15 +4184,9 @@ for _ in sys.stdin:
         }
 
         fn events(&self) -> Vec<Value> {
-            let Ok(outbox) = crate::config::get_agent_runtime_events_outbox_dir() else {
-                return Vec::new();
-            };
-            std::fs::read_dir(outbox)
-                .into_iter()
-                .flatten()
-                .filter_map(|entry| std::fs::read(entry.ok()?.path()).ok())
-                .filter_map(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                .collect()
+            crate::execution_journal::captured(
+                &crate::config::get_agent_runtime_events_outbox_dir().unwrap(),
+            )
         }
     }
 
@@ -5540,14 +5534,7 @@ for _ in sys.stdin:
             tokio::time::sleep(Duration::from_millis(20)).await;
         };
         let outbox = crate::config::get_agent_runtime_events_outbox_dir().unwrap();
-        let events = std::fs::read_dir(&outbox)
-            .map(|entries| {
-                entries
-                    .filter_map(|entry| std::fs::read(entry.ok()?.path()).ok())
-                    .filter_map(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let events = crate::execution_journal::captured(&outbox);
         for (key, previous) in [
             ("LONGHOUSE_HOME", previous_home),
             ("CLAUDE_CONFIG_DIR", previous_config),
@@ -5755,7 +5742,7 @@ for _ in sys.stdin:
         blocker_conn.execute("ROLLBACK", []).unwrap();
     }
     #[test]
-    fn failed_terminal_handoff_keeps_status_until_durable_and_preserves_invocation() {
+    fn journal_commit_retires_status_even_with_a_broken_file_inbox() {
         let _home_guard = crate::console_adapter::longhouse_home_test_guard();
         let temp = tempfile::tempdir().unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -5805,7 +5792,7 @@ for _ in sys.stdin:
                 )
                 .await;
                 let status_dir = crate::status_slot::status_slot_dir(&agent_dir);
-                assert!(crate::status_slot::read_all(&status_dir)
+                assert!(!crate::status_slot::read_all(&status_dir)
                     .iter()
                     .any(|slot| slot.session_id == session_id && slot.run_id == run_id));
                 let claim = registry.read(&run_id).unwrap();
@@ -5815,13 +5802,10 @@ for _ in sys.stdin:
                 let retained_event = claim.terminal_event.clone().expect("retained terminal");
                 assert_eq!(retained_event["run_id"], run_id);
                 assert_eq!(retained_event["payload"]["invocation"]["pending_count"], 2);
-                assert!(!claim.terminal_event_handed_off);
+                assert!(claim.terminal_event_handed_off);
                 let reopened =
                     crate::turn_claims::TurnClaimRegistry::new(agent_dir.join("turn-claims"));
-                assert_eq!(
-                    reopened.pending_terminal_event(&run_id).unwrap(),
-                    Some(retained_event.clone())
-                );
+                assert_eq!(reopened.pending_terminal_event(&run_id).unwrap(), None);
                 assert!(crate::outbox::collect_runtime_event_outbox(&outbox).is_empty());
 
                 std::fs::remove_file(&outbox).unwrap();
@@ -5842,7 +5826,10 @@ for _ in sys.stdin:
                 )
                 .await;
                 assert_eq!(
-                    crate::outbox::collect_runtime_event_outbox(&outbox).len(),
+                    crate::execution_journal::all(&agent_dir.join("turn-claims"))
+                        .iter()
+                        .filter(|e| e["kind"] == "terminal_signal")
+                        .count(),
                     1
                 );
                 assert!(!crate::status_slot::read_all(&status_dir)

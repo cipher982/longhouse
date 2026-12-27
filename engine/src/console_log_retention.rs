@@ -225,12 +225,10 @@ mod tests {
                 "omp",
             )
             .unwrap();
-        let path = root.join(format!("{run_id}.json"));
-        let mut value: serde_json::Value =
-            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        value["state"] = serde_json::json!(state);
-        value["invocation_state"] = serde_json::json!(invocation_state);
-        fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        let mut claim = claims.read(run_id).unwrap();
+        claim.state = state.into();
+        claim.invocation_state = invocation_state.map(str::to_owned);
+        crate::execution_journal::save(root, &claim).unwrap();
     }
 
     fn quadratic_stream(lines: usize) -> Vec<u8> {

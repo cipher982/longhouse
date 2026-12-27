@@ -3470,6 +3470,124 @@ impl CatalogWriteStore {
     }
 }
 
+// The writer transaction covers both the effects and their receipt. A lost
+// response must not replay a wake, a command answer or a terminal transition.
+pub(crate) fn apply_journal_event(
+    conn: &Connection,
+    event: &RuntimeEventInput,
+    owner: i64,
+    journal: Uuid,
+    seq: i64,
+    raw: &str,
+) -> Result<Value, StoreError> {
+    let device = event.device_id.as_deref().unwrap_or_default();
+    let id = journal.to_string();
+    let hash = sha256_hex(raw);
+    let previous: Option<(String, String, String, Option<String>)> = conn
+        .query_row(
+            "SELECT event_hash, disposition, commit_seq, successor_id FROM execution_receipts
+         WHERE owner_id=?1 AND device_id=?2 AND journal_id=?3 AND seq=?4",
+            params![owner, device, id, seq],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    let empty = |status: &str| {
+        json!({"accepted":0,"duplicates":0,"ignored":1,"updated_runtime_keys":[],
+        "journal_receipt":format!("{id}:{seq}:{status}")})
+    };
+    let turn_exists = || -> Result<bool, StoreError> {
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM live_console_turns WHERE run_id=?1 AND session_id=?2 AND thread_id=?3 AND provider=?4 AND device_id=?5)",
+            params![event.run_id,event.session_id,event.thread_id,event.provider,device],
+            |r| r.get(0),
+        )?)
+    };
+    if let Some((digest, status, commit, successor)) = previous {
+        if hash != digest {
+            return Ok(empty("conflict"));
+        }
+        // A terminal can precede its turn. Its runtime projection already
+        // committed, so only complete the missing settlement on retry.
+        if status == "deferred" && turn_exists()? {
+            if let Some(sid) = event.session_id.as_deref() {
+                if session_belongs_to_other_owner(conn, sid, &owner.to_string())? {
+                    return Ok(json!({"forbidden":true}));
+                }
+            }
+            let now = Utc::now();
+            let turns = settle_console_turns_from_runtime(conn, std::slice::from_ref(event), now)?;
+            let commit = CatalogWriteStore::advance_commit_seq(conn, now)?.to_string();
+            let next = turns.first().filter(|t| t["owner_id"] == owner).and_then(|t| t["turn"]["turn_id"].as_str());
+            conn.execute("UPDATE execution_receipts SET disposition='applied', commit_seq=?5, successor_id=?6
+                WHERE owner_id=?1 AND device_id=?2 AND journal_id=?3 AND seq=?4",
+                params![owner,device,id,seq,commit,next])?;
+            let mut result = empty("applied");
+            result["console_next_turns"] = json!(turns);
+            result["commit_seq"] = json!(commit);
+            return Ok(result);
+        }
+        let mut result = empty(&status);
+        result["duplicates"] = json!(1);
+        result["commit_seq"] = json!(commit);
+        // Dispatch happens after commit. Only the currently starting successor
+        // can still need dispatch, never a stale DTO cached with a receipt.
+        if let (Some(successor), Some(thread)) = (successor, event.thread_id.as_ref()) {
+            if let Some(turn) = starting_console_turn_dto(conn, thread, Utc::now())? {
+                if turn["turn_id"] == successor {
+                    result["console_next_turns"] = json!([{"owner_id":owner,"turn":turn}]);
+                }
+            }
+        }
+        return Ok(result);
+    }
+    if !is_known_runtime_event_kind(&event.kind) {
+        return Ok(empty("rejected"));
+    }
+    let terminal = event.kind == "terminal_signal"
+        && matches!(event.payload.get("execution_lifetime").and_then(Value::as_str), Some("one_shot" | "persistent"))
+        && event
+            .payload
+            .get("terminal_state")
+            .and_then(Value::as_str)
+            .and_then(console_turn_outcome_for_run_terminal)
+            .is_some();
+    let delivery = event.payload.get("progress_kind").and_then(Value::as_str)
+        == Some(PROMPT_DELIVERED_PROGRESS_KIND);
+    let deferred = (terminal || delivery)
+        && event.thread_id.is_some()
+        && event.run_id.is_some()
+        && !turn_exists()?;
+    let mut result =
+        CatalogWriteStore::apply_session_runtime(conn, std::slice::from_ref(event), Some(owner))?;
+    if result.get("forbidden").is_some() {
+        return Ok(result);
+    }
+    let status = if deferred {
+        "deferred"
+    } else if !terminal
+        && !delivery
+        && result["ignored"] == 1
+        && !matches!(
+            event.kind.as_str(),
+            "wake_signal" | "invocation_closed" | "delegation_signal" | "binding_signal"
+        ) {
+        "superseded"
+    } else {
+        "applied"
+    };
+    let commit = result["commit_seq"]
+        .as_str()
+        .ok_or_else(|| StoreError::Sqlite("missing runtime commit".into()))?;
+    let successor = result["console_next_turns"]
+        .get(0)
+        .filter(|t| t["owner_id"] == owner)
+        .and_then(|t| t["turn"]["turn_id"].as_str());
+    conn.execute("INSERT INTO execution_receipts(owner_id,device_id,journal_id,seq,event_hash,disposition,commit_seq,successor_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+      params![owner,device,id,seq,hash,status,commit,successor])?;
+    result["journal_receipt"] = json!(format!("{id}:{seq}:{status}"));
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3491,6 +3609,51 @@ mod tests {
             dedupe_key: dedupe_key.to_string(),
             payload: Map::new(),
         }
+    }
+
+    #[test]
+    fn missing_console_turn_applies_runtime_once_and_defers_settlement() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::initialize_catalog_schema_on_conn(&conn).unwrap();
+        let mut ev = runtime_event("run-1", "2026-05-03T01:02:03Z", "key");
+        ev.thread_id = Some("thread".into());
+        ev.session_id = Some("session".into());
+        ev.kind = "terminal_signal".into();
+        ev.payload.insert("terminal_state".into(), json!("run_completed"));
+        ev.payload.insert("execution_lifetime".into(), json!("persistent"));
+        let id = Uuid::new_v4();
+        let response = apply_journal_event(&conn, &ev, 1, id, 1, "a").unwrap();
+        assert_eq!(response["journal_receipt"], format!("{id}:1:deferred"));
+        let retry = apply_journal_event(&conn, &ev, 1, id, 1, "a").unwrap();
+        assert_eq!(retry["journal_receipt"], response["journal_receipt"]);
+        assert!(response["commit_seq"].is_string());
+        assert_eq!(response["commit_seq"], retry["commit_seq"]);
+        assert_eq!(retry["duplicates"], 1);
+    }
+
+    #[test]
+    fn journal_receipt_is_atomic_and_checks_content_on_replay() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::schema::initialize_catalog_schema_on_conn(&conn).unwrap();
+        let mut ev = runtime_event("run-1", "2026-05-03T01:02:03Z", "key");
+        ev.session_id = None;
+        ev.thread_id = None;
+        ev.kind = "progress_signal".into();
+        let id = Uuid::new_v4();
+        let apply =
+            |db: &Connection, raw: &str| apply_journal_event(db, &ev, 1, id, 1, raw).unwrap();
+        let tx = conn.transaction().unwrap();
+        apply(&tx, "a");
+        tx.rollback().unwrap();
+        let first = apply(&conn, "a");
+        assert_eq!(first["duplicates"], 0);
+        let duplicate = apply(&conn, "a");
+        assert_eq!(duplicate["duplicates"], 1);
+        assert_eq!(first["commit_seq"], duplicate["commit_seq"]);
+        assert_eq!(
+            apply(&conn, "b")["journal_receipt"],
+            format!("{id}:1:conflict")
+        );
     }
 
     #[test]

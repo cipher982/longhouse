@@ -2390,13 +2390,7 @@ mod tests {
                 let result = execute_command(&frame, &config).await.unwrap();
                 assert_eq!(result["closed"], true);
                 assert_eq!(result["cleanup"], "complete");
-                if outbox_failure {
-                    assert!(result["error_note"]
-                        .as_str()
-                        .is_some_and(|message| !message.is_empty()));
-                } else {
-                    assert!(result.get("error_note").is_none());
-                }
+                assert!(result.get("error_note").is_none());
                 assert_eq!(result["invocation_id"], launch_id);
                 assert_eq!(result["stopped"][0]["id"], "task-1");
                 assert_eq!(result["stopped"][0]["kind"], "monitor");
@@ -2410,28 +2404,15 @@ mod tests {
                 assert!(crate::console_lifecycle::lookup_launch(&launch_id).is_none());
                 assert!(!crate::process_group::group_is_alive(process_group_id));
                 let outbox = crate::config::get_agent_runtime_events_outbox_dir().unwrap();
-                // The close event is retained in the claim either way; only a
-                // successful outbox handoff marks it handed off. The daemon
-                // replays a retained one until it lands.
                 let retained = closed_claim
                     .invocation_close_event
                     .as_ref()
                     .expect("close event is retained for replay");
                 assert_eq!(retained["kind"], "invocation_closed");
                 assert_eq!(retained["payload"]["reason"], "user_stop");
-                assert_eq!(
-                    closed_claim.invocation_close_event_handed_off,
-                    !outbox_failure
-                );
-                if outbox_failure {
-                    assert!(std::fs::read_dir(outbox).is_err());
-                } else {
-                    let events = std::fs::read_dir(outbox)
-                        .unwrap()
-                        .flatten()
-                        .filter_map(|entry| std::fs::read(entry.path()).ok())
-                        .filter_map(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                        .collect::<Vec<_>>();
+                assert!(closed_claim.invocation_close_event_handed_off);
+                {
+                    let events = crate::execution_journal::captured(&outbox);
                     let closed = events
                         .iter()
                         .find(|event| {

@@ -64,6 +64,8 @@ const ANTIGRAVITY_READINESS_TTL_SECS: i64 = 120;
 /// intentionally not encoded as an empty, healthy queue.
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 pub struct RuntimeEventOutboxSnapshot {
+    pub rejected_count: usize,
+    pub deferred_count: usize,
     pub pending_count: usize,
     /// True when the pass hit a cap or skipped files it could not measure, so
     /// this count is only a lower bound on pending work.
@@ -4951,6 +4953,8 @@ mod tests {
             archive_backlog: ArchiveBacklogSnapshot::default(),
             storage_v2_outbox: StorageV2OutboxSnapshot::default(),
             runtime_event_outbox: RuntimeEventOutboxSnapshot {
+                rejected_count: 0,
+                deferred_count: 0,
                 pending_count: 3,
                 pending_count_is_lower_bound: true,
                 inspected_count: 4,

@@ -454,14 +454,17 @@ fn canonical_provider_name(provider: &str) -> Option<&'static str> {
 /// without flushing all 10,000+ historical settled sources on every Console
 /// turn or session end.
 ///
-/// Non-`.json` lock/temp files are ignored. Readable claim files scope
+/// Ignore lock and WAL changes. Claim files and binding hints scope
 /// invalidation to their named provider (plus exact-path invalidation on
 /// `source_path` so adopting an older >24h source still takes effect
 /// immediately). Deleted or transiently unreadable claim files fall back to
 /// `RecentAll` (24h window) so active sessions are re-checked without wiping
 /// months-old settled history.
 fn classify_claim_file_change(path: &Path) -> ManagedStateInvalidation {
-    if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+    if !matches!(
+        path.extension().and_then(|ext| ext.to_str()),
+        Some("json" | "binding")
+    ) {
         return ManagedStateInvalidation::Ignore;
     }
     let Ok(bytes) = std::fs::read(path) else {

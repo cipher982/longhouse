@@ -2864,7 +2864,7 @@ mod tests {
         let close = retained.invocation_close_event.expect("close retained");
         assert_eq!(close["payload"]["stopped"][0]["id"], "task-1");
         assert_eq!(close["payload"]["cleanup"], "unverified");
-        assert!(!retained.invocation_close_event_handed_off);
+        assert!(retained.invocation_close_event_handed_off);
 
         // The daemon's replay hands off the close with its cleared delegation.
         let outbox = dir.path().join("outbox");
@@ -2872,12 +2872,7 @@ mod tests {
             crate::outbox::retry_retained_invocation_close_event(&registry, &outbox, &run_id)
                 .unwrap()
         );
-        let events = std::fs::read_dir(&outbox)
-            .unwrap()
-            .flatten()
-            .map(|entry| serde_json::from_slice::<Value>(&std::fs::read(entry.path()).unwrap()))
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap();
+        let events = crate::execution_journal::all(&dir.path().join("claims"));
         assert!(events.iter().any(|event| event == &close));
         let cleared = events
             .iter()

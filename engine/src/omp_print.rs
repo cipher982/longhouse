@@ -6860,18 +6860,9 @@ for line in sys.stdin:
     }
 
     fn runtime_events() -> Vec<Value> {
-        // The outbox directory is created by the first enqueued event, so
-        // a poll that runs before OMP's first one finds no directory yet.
-        let directory = crate::config::get_agent_runtime_events_outbox_dir().unwrap();
-        std::fs::read_dir(directory)
-            .into_iter()
-            .flatten()
-            .filter_map(std::result::Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
-            .filter_map(|path| std::fs::read(path).ok())
-            .filter_map(|bytes| serde_json::from_slice(&bytes).ok())
-            .collect()
+        crate::execution_journal::captured(
+            &crate::config::get_agent_runtime_events_outbox_dir().unwrap(),
+        )
     }
 
     async fn wait_for_runtime_event(session_id: &str, kind: &str) -> Value {
@@ -8670,7 +8661,8 @@ for line in sys.stdin:
                 process_group_id: Some(process_group_id),
                 machine_name: "omp-test".into(),
                 local_db_path: Some(temp.path().join("agent.db")),
-                runtime_events_outbox_dir: temp.path().join("runtime-events"),
+                runtime_events_outbox_dir: crate::config::get_agent_runtime_events_outbox_dir()
+                    .unwrap(),
             },
             stdout_path: stdout_path.clone(),
             session_dir,
@@ -9138,15 +9130,14 @@ for line in sys.stdin:
     #[tokio::test]
     async fn a_claim_from_another_boot_does_not_block_a_resume() {
         resume_after(|first| {
-            let claim = crate::config::get_agent_dir()
-                .unwrap()
-                .join("turn-claims")
-                .join(format!("{}.json", unprovable_earlier_claim(first)));
-            let mut recorded: Value =
-                serde_json::from_slice(&std::fs::read(&claim).unwrap()).unwrap();
-            assert!(recorded["boot_id"].is_string(), "{recorded}");
-            recorded["boot_id"] = json!("another-boot");
-            std::fs::write(&claim, recorded.to_string()).unwrap();
+            let root = crate::config::get_agent_dir().unwrap().join("turn-claims");
+            let mut recorded =
+                crate::execution_journal::peek(&root, &unprovable_earlier_claim(first))
+                    .unwrap()
+                    .unwrap();
+            assert!(recorded.boot_id.is_some());
+            recorded.boot_id = Some("another-boot".into());
+            crate::execution_journal::save(&root, &recorded).unwrap();
         })
         .await
         .expect("a claim no process can have survived blocked the resume");

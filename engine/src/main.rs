@@ -65,6 +65,7 @@ mod discovery;
 mod disk_guard;
 mod durability_audit;
 mod error_tracker;
+mod execution_journal;
 mod fault_injection;
 mod flight;
 mod fork_staging;

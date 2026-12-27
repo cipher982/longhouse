@@ -997,6 +997,37 @@ impl ShipperClient {
         .map(|_| ())
     }
 
+    pub(crate) async fn post_journal(
+        &self,
+        body: Vec<u8>,
+    ) -> std::result::Result<String, JsonPostError> {
+        let response = self
+            .post_json_response_for_lane(
+                "/api/agents/runtime/events/batch",
+                "runtime-lifecycle",
+                body,
+                "identity",
+                Some(Duration::from_secs(5)),
+            )
+            .await?;
+        if !response.headers.contains_key("x-longhouse-journal-receipt") {
+            if let Some(commit) = response
+                .headers
+                .get("x-catalog-commit-seq")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse::<u64>().ok())
+            {
+                return Ok(format!("legacy-commit:{commit}"));
+            }
+        }
+        Ok(response
+            .headers
+            .get("x-longhouse-journal-receipt")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned())
+    }
+
     /// POST JSON and decode a JSON response with an optional request timeout.
     pub async fn post_json_decode_with_timeout<T: DeserializeOwned>(
         &self,

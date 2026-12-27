@@ -657,6 +657,7 @@ impl StatusLedger {
 /// because a runtime backlog used to stop Claude presence and local-phase
 /// collection outright: one flooded producer starved every other provider.
 struct RuntimeCollectResult {
+    journal: Vec<crate::execution_journal::Record>,
     posts: Vec<outbox::PendingRuntimeEventPost>,
     measurement: heartbeat::RuntimeEventOutboxSnapshot,
     dir_stamp_before: Option<DirActivityStamp>,
@@ -2020,6 +2021,7 @@ fn record_flight_sample(
     recorder: &FlightRecorder,
     outbox_dir: &Path,
     runtime_events_outbox_dir: &Path,
+    runtime_measurement: &heartbeat::RuntimeEventOutboxSnapshot,
     control_channel_status: &crate::control_channel::ControlChannelStatus,
     ship_stats: &RecentShipStatsTracker,
     machine_name: &str,
@@ -2033,7 +2035,8 @@ fn record_flight_sample(
         "kind": "sample",
         "machine_name": machine_name,
         "outbox": crate::flight::outbox_snapshot(outbox_dir),
-        "runtime_event_outbox": crate::flight::runtime_event_outbox_snapshot(runtime_events_outbox_dir),
+        "runtime_event_inbox_files": crate::flight::runtime_event_outbox_snapshot(runtime_events_outbox_dir),
+        "runtime_event_outbox": runtime_measurement,
         "process": crate::flight::process_snapshot(),
         "disk": crate::flight::disk_snapshot(outbox_dir),
         "control_channel": serde_json::to_value(control_channel_status.snapshot()).ok(),
@@ -2873,10 +2876,20 @@ mod tests {
                         "dedupe_key": format!("test-terminal:{run_id}"),
                         "payload": {"terminal_state": "run_completed"},
                     });
-                    registry
-                        .mark_terminal_with_event(&run_id, "run_completed", None, event.clone())
-                        .expect("retain terminal event")
-                        .expect("event remains pending");
+                    // Simulate an imported pre-journal claim interrupted before file handoff.
+                    let mut legacy = registry.read(&run_id).unwrap();
+                    legacy.state = "terminal".into();
+                    legacy.result = Some(serde_json::json!({"terminal_state":"run_completed"}));
+                    legacy.terminal_event = Some(event.clone());
+                    let root = crate::config::get_agent_dir().unwrap().join("turn-claims");
+                    let db = rusqlite::Connection::open(root.join("execution.sqlite3")).unwrap();
+                    db.execute(
+                        "UPDATE runs SET body=?1 WHERE run=?2",
+                        rusqlite::params![serde_json::to_vec(&legacy).unwrap(), run_id],
+                    )
+                    .unwrap();
+                    db.execute("UPDATE meta SET revision=revision+1", [])
+                        .unwrap();
                     let outbox_dir =
                         crate::config::get_agent_runtime_events_outbox_dir().expect("outbox");
                     std::fs::write(&outbox_dir, b"not a directory").expect("block outbox");
@@ -2994,7 +3007,7 @@ mod tests {
                         .retain_invocation_close_event(&run_id, closing.clone())
                         .unwrap();
                     let reloaded = crate::turn_claims::default_registry().unwrap();
-                    assert!(reloaded
+                    assert!(!reloaded
                         .read(&run_id)
                         .unwrap()
                         .has_pending_runtime_handoff());

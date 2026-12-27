@@ -5124,69 +5124,55 @@ mod tests {
         assert_eq!(detail.as_deref(), Some("restarted after submit"));
     }
 
-    #[tokio::test]
-    async fn opencode_recover_turn_after_prompt_submitted_reports_delivery_unknown() {
-        let _guard = crate::console_adapter::longhouse_home_test_guard();
-        let home = crate::console_sink_golden::GoldenHome::new("opencode-recover-submitted");
-        let run_dir = home.temp.path().join("run");
-        std::fs::create_dir_all(&run_dir).unwrap();
-        // Bind then drop a loopback port so GET /session/.../message fails cleanly.
-        let port = {
-            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-            listener.local_addr().unwrap().port()
-        };
-        let state = ServeState {
-            server_url: format!("http://127.0.0.1:{port}"),
-            username: "opencode".into(),
-            password: "secret".into(),
-            directory: run_dir.to_string_lossy().into_owned(),
-            provider_session_id: Some("ses_submitted".into()),
-            message_ids: Vec::new(),
-            closed: false,
-            model: None,
-            known_message_ids: Vec::new(),
-        };
-        state.save(&run_dir).unwrap();
-        let sink = golden_opencode_sink(&home);
-        let registry = crate::turn_claims::default_registry().unwrap();
-        registry
-            .claim(
-                &sink.run_id,
+    #[test]
+    fn opencode_recover_turn_after_prompt_submitted_reports_delivery_unknown() {
+        let home = crate::console_sink_golden::GoldenHome::new("opencode");
+        home.run(async {
+            let run_dir = home.temp.path().join("run");
+            std::fs::create_dir_all(&run_dir).unwrap();
+            // Bind then drop a loopback port so GET /session/.../message fails cleanly.
+            let port = {
+                let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+                listener.local_addr().unwrap().port()
+            };
+            let state = ServeState {
+                server_url: format!("http://127.0.0.1:{port}"),
+                username: "opencode".into(),
+                password: "secret".into(),
+                directory: run_dir.to_string_lossy().into_owned(),
+                provider_session_id: Some("ses_submitted".into()),
+                message_ids: Vec::new(),
+                closed: false,
+                model: None,
+                known_message_ids: Vec::new(),
+            };
+            state.save(&run_dir).unwrap();
+            let sink = golden_opencode_sink(&home);
+            let registry = crate::turn_claims::default_registry().unwrap();
+            registry.record_prompt_write_intended(&sink.run_id).unwrap();
+            let outbox = sink.run.runtime_events_outbox_dir.clone();
+            let lock = crate::conversation_lock::ConversationLock::acquire(
+                home.temp.path(),
                 &sink.session_id,
-                &sink.thread_id,
-                sink.turn_id.as_deref(),
-                sink.client_request_id.as_deref(),
                 "opencode",
+                None,
             )
             .unwrap();
-        registry.record_prompt_write_intended(&sink.run_id).unwrap();
-        let outbox = sink.run.runtime_events_outbox_dir.clone();
-        let lock = crate::conversation_lock::ConversationLock::acquire(
-            home.temp.path(),
-            &sink.session_id,
-            "opencode",
-            None,
-        )
-        .unwrap();
-        recover_turn(run_dir, sink, lock).await;
-        let events: Vec<Value> = std::fs::read_dir(&outbox)
-            .unwrap()
-            .filter_map(|entry| entry.ok())
-            .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
-            .filter_map(|raw| serde_json::from_str(&raw).ok())
-            .collect();
-        let term = events
-            .iter()
-            .find(|e| e["kind"] == "terminal_signal")
-            .expect("expected terminal_signal in outbox");
-        assert_eq!(term["payload"]["terminal_state"], "run_failed");
-        assert_eq!(term["payload"]["terminal_reason"], "delivery_unknown");
-        assert!(
-            !term["payload"]["stderr_tail"]
-                .as_str()
-                .unwrap_or("")
-                .contains("before the prompt was submitted"),
-            "must not claim prompt was not submitted after prompt_submitted=true"
-        );
+            recover_turn(run_dir, sink, lock).await;
+            let events = crate::execution_journal::captured(&outbox);
+            let term = events
+                .iter()
+                .find(|e| e["kind"] == "terminal_signal")
+                .expect("expected terminal_signal in outbox");
+            assert_eq!(term["payload"]["terminal_state"], "run_failed");
+            assert_eq!(term["payload"]["terminal_reason"], "delivery_unknown");
+            assert!(
+                !term["payload"]["stderr_tail"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("before the prompt was submitted"),
+                "must not claim prompt was not submitted after prompt_submitted=true"
+            );
+        });
     }
 }

@@ -187,6 +187,34 @@ pub async fn try_dispatch_runtime_request(
             ));
         }
     };
+    let journal = if let Some(key) = obj.get("journal") {
+        let id_value = key
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok());
+        let seq = key.get("seq").and_then(Value::as_i64).filter(|s| *s > 0);
+        match (id_value, seq, owner_id, raw_events.as_slice()) {
+            (Some(uuid), Some(seq), Some(owner), [raw])
+                if raw
+                    .get("device_id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|d| !d.trim().is_empty()) =>
+            {
+                Some((uuid, seq, owner, raw.to_string()))
+            }
+            _ => {
+                return Some(error_response(
+                    id,
+                    "invalid_request",
+                    "expected a journal id, sequence and one device event",
+                    false,
+                    None,
+                ))
+            }
+        }
+    } else {
+        None
+    };
     let mut events = Vec::with_capacity(raw_events.len());
     for raw in raw_events {
         match parse_runtime_event(raw) {
@@ -197,6 +225,11 @@ pub async fn try_dispatch_runtime_request(
     let res = ctx
         .writer
         .submit_runtime(deadline_mono_ns, move |conn| {
+            if let Some((uuid, seq, owner, raw)) = journal {
+                return crate::store_runtime::apply_journal_event(
+                    conn, &events[0], owner, uuid, seq, &raw,
+                );
+            }
             crate::writer_runtime::CatalogWriteStore::apply_session_runtime(conn, &events, owner_id)
         })
         .await;

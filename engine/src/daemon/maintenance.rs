@@ -21,6 +21,7 @@ impl DaemonState {
                 recorder,
                 &self.outbox_dir,
                 &self.runtime_events_outbox_dir,
+                &self.latest_runtime_event_outbox,
                 &self.control_channel_status,
                 &self.ship_stats,
                 &config.shipper_config.machine_name,

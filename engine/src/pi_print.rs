@@ -2499,15 +2499,9 @@ if args[:2] == ["--mode", "rpc"]:
     }
 
     fn runtime_events() -> Vec<Value> {
-        let Ok(directory) = crate::config::get_agent_runtime_events_outbox_dir() else {
-            return Vec::new();
-        };
-        std::fs::read_dir(directory)
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| std::fs::read(entry.ok()?.path()).ok())
-            .filter_map(|bytes| serde_json::from_slice(&bytes).ok())
-            .collect()
+        crate::execution_journal::captured(
+            &crate::config::get_agent_runtime_events_outbox_dir().unwrap(),
+        )
     }
 
     fn progress_text_count(events: &[Value], session_id: &str, run_id: &str, text: &str) -> usize {
@@ -3074,7 +3068,7 @@ if args[:2] == ["--mode", "rpc"]:
         }
     }
     #[test]
-    fn failed_terminal_handoff_keeps_status_and_pending_invocation_until_durable() {
+    fn journal_commit_retires_status_even_with_a_broken_file_inbox() {
         let _home_guard = crate::console_adapter::longhouse_home_test_guard();
         let temp = tempfile::tempdir().unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -3125,7 +3119,7 @@ if args[:2] == ["--mode", "rpc"]:
                 )
                 .await;
                 let status_dir = crate::status_slot::status_slot_dir(&agent_dir);
-                assert!(crate::status_slot::read_all(&status_dir)
+                assert!(!crate::status_slot::read_all(&status_dir)
                     .iter()
                     .any(|slot| slot.session_id == session_id && slot.run_id == run_id));
                 let claim = registry.read(&run_id).unwrap();
@@ -3144,7 +3138,10 @@ if args[:2] == ["--mode", "rpc"]:
                 )
                 .await;
                 assert_eq!(
-                    crate::outbox::collect_runtime_event_outbox(&outbox).len(),
+                    crate::execution_journal::all(&agent_dir.join("turn-claims"))
+                        .iter()
+                        .filter(|e| e["kind"] == "terminal_signal")
+                        .count(),
                     1
                 );
                 assert!(!crate::status_slot::read_all(&status_dir)

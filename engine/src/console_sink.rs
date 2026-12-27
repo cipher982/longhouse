@@ -51,7 +51,7 @@ pub fn post_console_turn_start(
             "managed_transport": provider.adapter,
         }
     });
-    if let Err(error) = crate::outbox::enqueue_runtime_event(&outbox, &event) {
+    if let Err(error) = crate::execution_journal::publish(&outbox, &event) {
         eprintln!("[{}] turn start outbox write failed: {error}", provider.tag);
     }
 }
@@ -195,7 +195,7 @@ impl ConsoleRun {
 
     pub fn post_event(&self, event: &Value) {
         if let Err(error) =
-            crate::outbox::enqueue_runtime_event(&self.runtime_events_outbox_dir, event)
+            crate::execution_journal::publish(&self.runtime_events_outbox_dir, event)
         {
             eprintln!(
                 "[{}] runtime outbox write failed: {error}",
@@ -390,7 +390,9 @@ pub fn deliver_terminal(
     } else {
         None
     };
-    let handoff = crate::turn_claims::default_registry().and_then(|registry| {
+    let registry =
+        crate::turn_claims::TurnClaimRegistry::new(crate::execution_journal::root(outbox));
+    let handoff = {
         crate::outbox::retain_and_enqueue_terminal_event(
             &registry,
             outbox,
@@ -399,7 +401,7 @@ pub fn deliver_terminal(
             error,
             event.clone(),
         )
-    });
+    };
     let (direct, durable) = match handoff {
         Ok(result) => result,
         Err(error) => {
@@ -430,7 +432,9 @@ fn recover_terminal(
     error: &anyhow::Error,
 ) -> (Option<Value>, bool) {
     // A prior monitor may have won the race. Replay exactly its result.
-    if let Ok(registry) = crate::turn_claims::default_registry() {
+    {
+        let registry =
+            crate::turn_claims::TurnClaimRegistry::new(crate::execution_journal::root(outbox));
         if let Ok(claim) = registry.read(run) {
             if let Some(retained) = claim.terminal_event {
                 if claim.terminal_event_handed_off {
