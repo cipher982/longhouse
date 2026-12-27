@@ -325,20 +325,20 @@ export async function sweepPopovers(page: Page, shotPrefix?: string): Promise<Po
 
   // Behind a modal dialog there is nothing to click, so do not wait for a click to time out (3 s a
   // trigger): one the scene arrived with stays, and one the sweep opened has had its Escape.
-  let stuckOpen = atLoad.checked > 0;
+  const stuckOpen = new Set(atLoad.overlays);
   const behindModal = async (selector: string, name: string): Promise<boolean> => {
     const cover = async () => {
       const hit = (await page.evaluate(`${TRIGGER_HIT}(${JSON.stringify(selector)})`)) as { state: string; by?: string };
       return hit.state === "modal" ? (hit.by ?? "a dialog") : null;
     };
     let dialog = await cover();
-    for (let attempt = 0; dialog && !stuckOpen && attempt < 20; attempt += 1) {
+    for (let attempt = 0; dialog && !stuckOpen.has(dialog) && attempt < 20; attempt += 1) {
       await page.waitForTimeout(100);
       dialog = await cover();
     }
     if (!dialog) return false;
-    if (!stuckOpen) {
-      stuckOpen = true;
+    if (!stuckOpen.has(dialog)) {
+      stuckOpen.add(dialog);
       report.failures.push({
         trigger: name,
         overlay: dialog,

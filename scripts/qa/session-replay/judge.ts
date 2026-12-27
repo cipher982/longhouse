@@ -154,16 +154,24 @@ export function judge(tape: Tape, { frames, truth, reads, fetchMs }: Played): Ch
   // the read itself, and a frame, so 1.5 s.
   // The limits count time the page was drawing: in a frame that took longer than
   // STALL_MS the machine, not the page, set the pace (a loaded host stalls for seconds).
-  // Nor does the page answer for a read the host took longer over than it was told to.
-  const drawn: number[] = [];
-  frames.forEach((f, i) => drawn.push(i === 0 ? f.t : drawn[i - 1] + Math.min(f.t - frames[i - 1].t, STALL_MS)));
-  const drawnSince = (at: number) => {
+  const drawnSince = (at: number, pageTime = (from: number, to: number) => to - from) => {
     const from = frames.findIndex((f) => f.t > at);
-    return (i: number) => (from < 0 || i < from ? 0 : drawn[i] - drawn[from] + Math.min(frames[from].t - at, STALL_MS));
+    const since: number[] = [];
+    frames.forEach((f, i) => since.push(from < 0 || i < from ? 0 : (i === from ? 0 : since[i - 1]) + Math.min(pageTime(i === from ? at : frames[i - 1].t, f.t), STALL_MS)));
+    return (i: number) => since[i];
   };
-  const hostLate = (from: number, to: number) => reads
-    .filter((read) => read.answered > from && read.asked < to)
-    .reduce((sum, read) => sum + Math.max(0, read.answered - Math.max(read.asked, from) - fetchMs), 0);
+  // Nor does the page answer for time it spent waiting on a read the host owed it (fetchMs is what the host was told to take).
+  const overdue = reads.map((read) => ({ from: read.asked + fetchMs, to: read.answered })).filter((x) => x.to > x.from).sort((a, b) => a.from - b.from);
+  const owedByPage = (from: number, to: number) => {
+    let owed = to - from;
+    let counted = from;
+    for (const x of overdue) {
+      const start = Math.max(x.from, counted);
+      const end = Math.min(x.to, to);
+      if (end > start) { owed -= end - start; counted = end; }
+    }
+    return owed;
+  };
   const quiet: Array<{ t: number; what: string }> = [];
   const claims = truth.filter((x) => x.step.kind === "activity" || x.step.kind === "drop-stream" || x.step.kind === "reconnect");
   let offline = false;
@@ -171,8 +179,8 @@ export function judge(tape: Tape, { frames, truth, reads, fetchMs }: Played): Ch
     if (claim.step.kind !== "activity") { offline = claim.step.kind === "drop-stream"; return; }
     if (claim.step.state === "quiescent" || offline) return;
     const until = claims[i + 1]?.t ?? Infinity;
-    const since = drawnSince(claim.t);
-    frames.forEach((f, n) => { if (!f.live && f.t < until && since(n) > 1_500 + hostLate(claim.t, f.t)) quiet.push({ t: f.t, what: `no live line while working (frame ${Math.round(n > 0 ? f.t - frames[n - 1].t : 0)} ms after one showing "${frames[n - 1]?.live ?? ""}")` }); });
+    const since = drawnSince(claim.t, owedByPage);
+    frames.forEach((f, n) => { if (!f.live && f.t < until && since(n) > 1_500) quiet.push({ t: f.t, what: `no live line while working (frame ${Math.round(n > 0 ? f.t - frames[n - 1].t : 0)} ms after one showing "${frames[n - 1]?.live ?? ""}")` }); });
   });
   add("frames working unseen", quiet.length, 0, "frames", first(quiet));
 
