@@ -16,6 +16,7 @@ _REQUIRED_STRING_FIELDS = (
 )
 _NULLABLE_STRING_FIELDS = ("managed_transport", "control_plane")
 _REQUIRED_BOOL_FIELDS = (
+    "coordination_tools",
     "requires_longhouse_cli",
     "launch_local",
     "reattach",

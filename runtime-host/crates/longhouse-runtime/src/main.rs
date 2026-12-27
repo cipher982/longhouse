@@ -25,6 +25,7 @@ mod live_preview;
 mod normalizer_pool;
 mod object_store;
 mod projectors;
+mod provider_contract;
 #[cfg(test)]
 mod route_inventory;
 mod routes_agents;

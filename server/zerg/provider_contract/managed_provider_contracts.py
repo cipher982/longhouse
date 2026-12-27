@@ -60,6 +60,7 @@ class ManagedProviderContract:
     transcript_binding: bool = True
     can_resume: bool = False
     console_adapter: str | None = None
+    coordination_tools: bool = False
     turn_start: bool = False
     #: Whether this build can branch a conversation, which is a different
     #: upstream surface from resuming one. Declared per provider rather than
@@ -153,6 +154,7 @@ def managed_provider_contract_from_item(item: dict[str, object]) -> ManagedProvi
         transcript_binding=bool(item.get("transcript_binding", True)),
         can_resume=bool(item.get("can_resume", False)),
         console_adapter=(str(item["console_adapter"]) if item.get("console_adapter") else None),
+        coordination_tools=item.get("coordination_tools") is True,
         turn_start=bool(item.get("turn_start", False)),
         fork_thread=bool(item.get("fork_thread", False)),
         machine_control_supports=tuple(str(value) for value in item.get("machine_control_supports") or ()),

@@ -106,8 +106,6 @@ const SIGN_IN_COMMAND_CANCEL: &str = "provider.sign_in.cancel";
 const SIGN_IN_START_TIMEOUT_SECS: u64 = 30;
 const SIGN_IN_ACTION_TIMEOUT_SECS: u64 = 15;
 
-const DIRECTED_INPUT_PROVIDERS: &[&str] = &["claude", "codex", "omp", "opencode", "cursor", "pi"];
-
 // Fields of the engine's heartbeat that readers (machine health, summary,
 // import status) consume. A field the engine sends but this list omits is
 // dropped before catalog persistence: that is why a healthy machine once read
@@ -4034,7 +4032,7 @@ pub async fn coordination_token_handler(
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    if !DIRECTED_INPUT_PROVIDERS.contains(&provider.as_str()) {
+    if !crate::provider_contract::provider_supports_coordination_tools(&provider) {
         return json_err(
             StatusCode::CONFLICT,
             "Session provider has no coordination tools",

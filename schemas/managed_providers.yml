@@ -9,6 +9,8 @@ schema_version: 1
 # engine/src/console_permission.rs and a test requires an entry for every
 # provider here with a console_adapter. Helm adds no permission flag: it passes
 # through the user's own flags and settings. Shadow observes only.
+# coordination_tools opts a provider into managed coordination credentials and
+# directed input. All managed sessions get the startup note independently.
 # Product-surface parity status for every shared transcript signal.
 # Separating surface from provider ingest prevents a signal from reading green
 # when the parser extracts it but catalogd/API/UI never render it.
@@ -97,6 +99,7 @@ providers:
   requires_longhouse_cli: false
   managed_transport: codex_app_server
   console_adapter: codex_exec
+  coordination_tools: true
   control_plane: codex_bridge
   # Which execution owner may report this provider's session process gone,
   # and under which source. The engine stamps these on exact_process_exit
@@ -410,6 +413,7 @@ providers:
   requires_longhouse_cli: false
   managed_transport: claude_channel_bridge
   console_adapter: claude_print
+  coordination_tools: true
   control_plane: claude_channel_bridge
   run_exit_authority:
     process_role: provider
@@ -724,6 +728,7 @@ providers:
   requires_longhouse_cli: false
   managed_transport: opencode_server_bridge
   console_adapter: opencode_run
+  coordination_tools: true
   control_plane: opencode_server_bridge
   run_exit_authority:
     process_role: provider
@@ -982,6 +987,7 @@ providers:
   requires_longhouse_cli: false
   managed_transport: antigravity_hook_inbox
   console_adapter: antigravity_acp
+  coordination_tools: false
   control_plane: antigravity_hook_inbox
   run_exit_authority:
     process_role: provider
@@ -1302,6 +1308,7 @@ providers:
   # for already archived sessions; the Machine Agent no longer executes ACP.
   managed_transport: cursor_helm
   console_adapter: cursor_print
+  coordination_tools: true
   control_plane: cursor_helm
   run_exit_authority:
     process_role: launcher
@@ -1546,6 +1553,7 @@ providers:
   # Helm keeps the stock terminal; Console owns one print invocation per turn.
   managed_transport: pi_helm_channel
   console_adapter: pi_print
+  coordination_tools: true
   control_plane: pi_helm_channel
   run_exit_authority:
     process_role: provider
@@ -1791,6 +1799,7 @@ providers:
   requires_longhouse_cli: false
   managed_transport: omp_helm_channel
   console_adapter: omp_print
+  coordination_tools: true
   control_plane: omp_helm_channel
   run_exit_authority:
     process_role: provider

@@ -20,6 +20,8 @@
 //!   `state.console_dispatcher.dispatch_console_turn(&state, owner_id, &session_id, Some(turn_id))`.
 //! - Every route enforces strict owner scoping (fail closed on 401/403/404).
 
+use crate::provider_contract::{managed_providers, provider_supports_coordination_tools};
+
 mod attachments;
 mod branches;
 mod console;
@@ -173,8 +175,6 @@ pub(super) const CONSOLE_STEER_ATTACHMENTS_CAPABILITY: &str = "console.turn_stee
 pub(super) const EXPORT_NATIVE_STATE_COMMAND: &str = "session.export_native_state";
 pub(super) const ANTIGRAVITY_NATIVE_FORK_CAPABILITY: &str = "antigravity.native_fork";
 
-pub(super) const DIRECTED_INPUT_PROVIDERS: &[&str] =
-    &["claude", "codex", "omp", "opencode", "cursor", "pi"];
 // These providers can restore a new native identity from archived records.
 pub(super) const CROSS_DEVICE_NATIVE_FORK_PROVIDERS: &[&str] =
     &["claude", "codex", "pi", "omp", "opencode", "cursor"];
@@ -476,10 +476,6 @@ pub(crate) fn attachments_supported(provider: &str, mode: &str) -> bool {
     )
 }
 
-/// The generated provider contract (schemas/managed_providers.yml).
-const PROVIDER_CONTRACTS_JSON: &str =
-    include_str!("../../../../../server/zerg/config/managed_provider_contracts.json");
-
 /// `slash_commands.runs_mid_turn` per `(provider, mode)`: the commands a
 /// provider runs inside a running turn without starting one of its own, as
 /// its terminal does (Codex `/goal clear`). A list covers both modes.
@@ -487,8 +483,6 @@ fn runs_mid_turn_entries() -> &'static HashMap<(String, String), Vec<String>> {
     static ENTRIES: std::sync::OnceLock<HashMap<(String, String), Vec<String>>> =
         std::sync::OnceLock::new();
     ENTRIES.get_or_init(|| {
-        let contract: Value =
-            serde_json::from_str(PROVIDER_CONTRACTS_JSON).unwrap_or(Value::Null);
         let strings = |value: Option<&Value>| -> Vec<String> {
             value
                 .and_then(Value::as_array)
@@ -502,7 +496,7 @@ fn runs_mid_turn_entries() -> &'static HashMap<(String, String), Vec<String>> {
                 .unwrap_or_default()
         };
         let mut entries = HashMap::new();
-        for item in contract["providers"].as_array().into_iter().flatten() {
+        for item in managed_providers() {
             let Some(provider) = item["provider"].as_str() else {
                 continue;
             };
@@ -557,10 +551,6 @@ pub(super) fn provider_supports_console(provider: &str) -> bool {
         provider.trim().to_ascii_lowercase().as_str(),
         "claude" | "codex" | "opencode" | "pi" | "omp" | "cursor" | "antigravity"
     )
-}
-
-pub(super) fn provider_supports_coordination_tools(provider: &str) -> bool {
-    DIRECTED_INPUT_PROVIDERS.contains(&provider.trim().to_ascii_lowercase().as_str())
 }
 
 pub(super) use longhouse_catalog_core::session_views::resolve_console_effort;
