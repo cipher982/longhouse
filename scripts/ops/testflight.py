@@ -281,6 +281,13 @@ def cmd_revoke_dev_certs(args: argparse.Namespace) -> None:
     print(json.dumps({"revoked_dev_certs": revoked, "new_not_held": new_not_held, "kept": len(keep)}))
 
 
+def cmd_has_build(args: argparse.Namespace) -> None:
+    app = find_app(load_config())
+    build = find_build(app["id"], args.build, marketing_version())
+    # Apple takes the same number again after it could not process a build.
+    print("yes" if build and build["attributes"]["processingState"] not in ("FAILED", "INVALID") else "no")
+
+
 def cmd_wait_build(args: argparse.Namespace) -> None:
     config = load_config()
     app = find_app(config)
@@ -645,6 +652,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("status").set_defaults(func=cmd_status)
+
+    has = sub.add_parser("has-build", help="whether App Store Connect already holds this build number (yes or no)")
+    has.add_argument("--build", required=True)
+    has.set_defaults(func=cmd_has_build)
 
     wait = sub.add_parser("wait-build")
     wait.add_argument("--build", required=True)

@@ -428,6 +428,15 @@ def main() -> None:
             raise AssertionError("publish must refuse an unprocessed build")
         FAKE.processing = "VALID"
 
+        # 4'. an uploaded build is not uploaded again, unless Apple could not process it
+        for state, expected in (("VALID", "yes"), ("PROCESSING", "yes"), ("INVALID", "no")):
+            FAKE.processing = state
+            out = io.StringIO()
+            with redirect_stdout(out):
+                testflight.cmd_has_build(argparse.Namespace(build="42"))
+            assert out.getvalue().strip() == expected, (state, out.getvalue())
+        FAKE.processing = "VALID"
+
         # 5. the link the landing page advertises is the group's link: a regenerated link fails the publish
         # instead of leaving the Download on iOS buttons pointing at a dead invite.
         advertised = ROOT / "web" / "src" / "features" / "marketing" / "landing" / "links.ts"

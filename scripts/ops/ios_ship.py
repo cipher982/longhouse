@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
-"""Ship an iOS commit to David's phone, and say how far it got.
+"""Ship an iOS commit through TestFlight, and say how far it got.
 
-    make ios-ship SHA=<full sha>      publish to the internal TestFlight group, then report
+    make ios-ship SHA=<full sha>      David's phone: the internal group, then report
+    make testflight SHA=<full sha>    the public beta too; only when David asks
     make ios-status SHA=<full sha>    report only
+    make mac-status                   which Macs are up, and what they are doing
 
-TestFlight is the delivery: it reaches the phone anywhere, so no laptop has to be
-awake. A GitHub Mac builds it, or wisp when GitHub has had none free for five
-minutes. A build being published is not a build
-on the phone, and that difference has fooled agents before, so each step is read
-from the system that knows it and none is inferred from the one before:
+TestFlight reaches the phone anywhere, so no laptop has to be awake. wisp builds,
+in 4 to 5 minutes; a build waits its turn behind a test run. Only when wisp's
+runner is offline does a GitHub Mac build instead: those are often not to be had
+(5 of 11 builds in December 2026 waited over five minutes, two never got one).
+
+A build being published is not a build on the phone, and that difference has
+fooled agents before, so each step is read from the system that knows it and none
+is inferred from the one before:
 
   Tested     the commit's "iOS tests" job in CI
   Available  a finished TestFlight run whose commit contains this one
@@ -17,7 +22,8 @@ from the system that knows it and none is inferred from the one before:
 
 Commits coalesce. A run that already contains the commit is followed rather than
 repeated, and GitHub keeps one run going and one waiting, so a newer commit
-replaces the waiting one and carries the older with it.
+replaces the waiting one and carries the older with it. Two runs of one commit are
+harmless: the second finds the build uploaded and only publishes it.
 """
 
 from __future__ import annotations
@@ -31,7 +37,6 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -41,9 +46,9 @@ MACHINE_DIR = Path.home() / ".longhouse" / "machine"
 # Every agent shares one GitHub request budget; a build takes about ten minutes.
 POLL_SECONDS = 45
 DEADLINE_SECONDS = 90 * 60
+MAX_DISPATCHES = 3
 GITHUB_MAC, WISP = "macos-26", "wisp"
-# A free GitHub Mac takes the job within seconds. With none, GitHub fails the run after 15 minutes.
-MAC_WAIT_SECONDS = 5 * 60
+TITLES = {"TestFlight": "internal", "Public TestFlight": "public", "Dry run": "dry"}
 
 
 class ShipError(RuntimeError):
@@ -58,9 +63,15 @@ def sh(*args: str) -> str:
 
 
 def contains(newer: str, older: str) -> bool:
-    """Whether commit `newer` includes commit `older`."""
-    done = subprocess.run(["git", "merge-base", "--is-ancestor", older, newer], cwd=ROOT, capture_output=True, check=False)
-    return done.returncode == 0
+    """Whether commit `newer` includes commit `older`. Another agent may have landed either since the last fetch."""
+
+    def ask() -> int:
+        return subprocess.run(["git", "merge-base", "--is-ancestor", older, newer], cwd=ROOT, capture_output=True, check=False).returncode
+
+    if (code := ask()) > 1:
+        sh("git", "fetch", "-q", "origin", "main")
+        code = ask()
+    return code == 0
 
 
 @dataclass(frozen=True)
@@ -70,7 +81,7 @@ class Run:
     status: str
     conclusion: str
     url: str
-    public: bool = False
+    kind: str = "internal"
 
     @property
     def active(self) -> bool:
@@ -78,16 +89,20 @@ class Run:
 
     @property
     def published(self) -> bool:
-        return self.conclusion == "success"
+        return self.conclusion == "success" and self.kind != "dry"
+
+    def serves(self, sha: str, kind: str) -> bool:
+        """Whether this run's success is what a `kind` ship of `sha` wants. A public build reaches the internal group too."""
+        return self.kind in {"internal": ("internal", "public")}.get(kind, (kind,)) and contains(self.sha, sha)
 
 
 def parse_runs(payload: list[dict]) -> list[Run]:
-    """TestFlight runs, newest first. A dry run publishes nothing, and its title says so."""
+    """TestFlight runs, newest first. The title says what a run publishes."""
     runs = []
     for row in payload:
-        title = re.fullmatch(r"(Public )?TestFlight ([0-9a-f]{40})", row["displayTitle"])
-        if title:
-            runs.append(Run(row["databaseId"], title[2], row["status"], row.get("conclusion") or "", row["url"], bool(title[1])))
+        title = re.fullmatch(r"(.+) ([0-9a-f]{40})", row["displayTitle"])
+        if title and title[1] in TITLES:
+            runs.append(Run(row["databaseId"], title[2], row["status"], row.get("conclusion") or "", row["url"], TITLES[title[1]]))
     return runs
 
 
@@ -101,7 +116,7 @@ def published_run(runs: list[Run], sha: str) -> Run | None:
 
 
 def active_run(runs: list[Run], sha: str) -> Run | None:
-    return next((run for run in runs if run.active and contains(run.sha, sha)), None)
+    return next((run for run in runs if run.active and run.serves(sha, "internal")), None)
 
 
 def tested(sha: str) -> tuple[bool | None, str]:
@@ -177,107 +192,124 @@ def report(sha: str) -> None:
     line("Running", running, running_note)
 
 
-def github_mac_wait(run: Run) -> float:
-    """Seconds this run has waited for a Mac that GitHub has not supplied; 0 when it waits for anything else."""
-    if run.status != "queued":
-        return 0
-    for job in json.loads(sh("gh", "api", f"repos/{REPO}/actions/runs/{run.id}/jobs", "--jq", ".jobs")):
-        if job["status"] == "queued" and GITHUB_MAC in job["labels"]:
-            return time.time() - datetime.fromisoformat(job["created_at"]).timestamp()
-    return 0
+def jobs_of(run_id: int) -> list[dict]:
+    return json.loads(sh("gh", "api", f"repos/{REPO}/actions/runs/{run_id}/jobs?per_page=100", "--jq", ".jobs"))
 
 
 def wisp_runner() -> str:
-    """`online`, `offline`, or why that could not be read. Asked of GitHub, which hands out the job."""
+    """`idle`, `busy`, `offline`, or why that could not be read. GitHub hands out the jobs, so GitHub is asked."""
+    jq = f'.runners[]|select(.name=="{WISP}")|if .status!="online" then "offline" elif .busy then "busy" else "idle" end'
     try:
-        return sh("gh", "api", "--paginate", f"repos/{REPO}/actions/runners", "--jq", f'.runners[]|select(.name=="{WISP}")|.status') or "not registered"
+        return sh("gh", "api", "--paginate", f"repos/{REPO}/actions/runners?per_page=100", "--jq", jq) or "offline"
     except ShipError as exc:
         return f"unreadable ({exc})"
 
 
-def move_to_wisp(runs: list[Run], going: Run) -> str | None:
-    """When GitHub has no Mac for the run that holds the queue, let wisp build instead. Returns what to say."""
-    # GitHub runs one TestFlight job at a time, so at most one run waits for a Mac; the others are `pending`.
-    stuck = next((run for run in runs if run.status == "queued"), None)
-    waited = github_mac_wait(stuck) if stuck else 0
-    if waited < MAC_WAIT_SECONDS:
-        return None
-    said = f"GitHub has had no Mac free for {MAC_WAIT_SECONDS // 60} minutes"
-    if stuck.public:
-        return f"{said}, for a public beta build; leaving that one to whoever started it"
-    if (state := wisp_runner()) != "online":
-        return f"{said}, and the wisp runner is {state}; still waiting for GitHub"
-    if not contains(going.sha, stuck.sha):
-        return f"{said}, for another commit's build: {stuck.url}"
-    try:
-        sh("gh", "run", "cancel", str(stuck.id), "-R", REPO)
-    except ShipError:
-        return None  # it got a Mac or ended meanwhile; the next listing says which
-    if stuck.id != going.id:
-        return f"{said}; cancelled {stuck.url}, because the run behind it contains it"
-    dispatch(stuck.sha, WISP)
-    return f"{said}; building on wisp instead"
-
-
-def dispatch(sha: str, mac: str = GITHUB_MAC) -> None:
+def dispatch(sha: str, kind: str = "internal", whats_new: str = "") -> str:
+    """Start a run and return the Mac it asks for."""
+    mac = GITHUB_MAC if wisp_runner() == "offline" else WISP
     before = {run.id for run in testflight_runs()}
-    sh("gh", "workflow", "run", WORKFLOW, "-R", REPO, "--ref", "main", "-f", f"source_sha={sha}", "-f", "internal_only=true", "-f", f"mac={mac}")
+    inputs = {"source_sha": sha, "mac": mac, "whats_new": whats_new}
+    inputs |= {"internal_only": str(kind != "public").lower(), "dry_run": str(kind == "dry").lower()}
+    sh("gh", "workflow", "run", WORKFLOW, "-R", REPO, "--ref", "main", *(arg for key, value in inputs.items() for arg in ("-f", f"{key}={value}")))
     for _ in range(12):
         time.sleep(10)
-        if any(run.id not in before and contains(run.sha, sha) for run in testflight_runs()):
-            return
+        if any(run.id not in before and run.serves(sha, kind) for run in testflight_runs()):
+            return mac
     raise ShipError("dispatched, but no run appeared within two minutes")
 
 
-def ship(sha: str) -> None:
-    """Return once a published TestFlight build contains `sha`."""
+def why_queued(run: Run) -> str:
+    """What a queued run waits for. One stranded on a wisp that went offline is cancelled, and ship() starts another."""
+    asked = {label for job in jobs_of(run.id) if job["status"] == "queued" for label in job["labels"]}
+    if GITHUB_MAC in asked:
+        return "waiting for a GitHub Mac, because wisp's runner was offline"
+    if WISP not in asked:
+        return "starting"
+    if (state := wisp_runner()) != "offline":
+        return f"waiting for its turn on wisp, whose runner is {state}"
+    try:
+        sh("gh", "run", "cancel", str(run.id), "-R", REPO)
+    except ShipError:
+        pass  # it started or ended meanwhile; the next listing says which
+    return "wisp's runner went offline; moving to a GitHub Mac"
+
+
+def why_failed(run: Run) -> str:
+    if any(job["conclusion"] in ("cancelled", "failure") and not job["runner_name"] for job in jobs_of(run.id)):
+        return f"GitHub had no Mac free, and wisp's runner was offline: {run.url}"
+    return f"the TestFlight run ended {run.conclusion}: {run.url}"
+
+
+def ship(sha: str, kind: str = "internal", whats_new: str = "") -> None:
+    """Return once a finished run serves `sha`."""
     runs = testflight_runs()
-    if published_run(runs, sha):
-        print("ios-ship: a published TestFlight build already contains this commit")
-        return
-    if not active_run(runs, sha):
-        dispatch(sha)
-    followed: Run | None = None
-    said: str | None = None
-    handed_over = False
+    # A run that failed before now says nothing about this ship. A dry run or a tester note asks for a run of its own.
+    newest = max((run.id for run in runs), default=0)
+    own = kind == "dry" or bool(whats_new)
+    said, dispatched = "", 0
     deadline = time.monotonic() + DEADLINE_SECONDS
     while time.monotonic() < deadline:
-        runs = testflight_runs()
-        if published_run(runs, sha):
+        serving = [run for run in runs if run.serves(sha, kind) and (run.id > newest or not own)]
+        if done := next((run for run in serving if run.conclusion == "success"), None):
+            print(f"ios-ship: done: {done.url}")
             return
-        going = active_run(runs, sha)
-        if going is None:
-            # A replaced run ends "cancelled" with the newer one already listed
-            # above; nothing active and nothing published means it failed.
-            last = next((run for run in runs if contains(run.sha, sha)), None)
-            # Another agent moving it to wisp cancels first and dispatches seconds later.
-            if last and last.conclusion == "cancelled" and not handed_over:
-                handed_over = True
-                time.sleep(POLL_SECONDS)
-                continue
-            raise ShipError(f"the TestFlight run ended {last.conclusion}: {last.url}" if last else "the TestFlight run is gone")
-        if followed is None or followed.id != going.id:
-            print(f"ios-ship: following {going.url}", flush=True)
-            followed = going
-        if (note := move_to_wisp(runs, going)) and note != said:
-            print(f"ios-ship: {note}", flush=True)
-            said = note
-        time.sleep(POLL_SECONDS)
+        going = next((run for run in serving if run.active), None)
+        if going:
+            note = f"following {going.url}"
+            if going.status == "queued":
+                note += f", {why_queued(going)}"
+            if note != said:
+                print(f"ios-ship: {note}", flush=True)
+                said = note
+            time.sleep(POLL_SECONDS)
+        else:
+            # A run that was cancelled was moved off a Mac that went away, or replaced by a commit without this one.
+            ended = next((run for run in serving if run.id > newest and run.conclusion != "cancelled"), None)
+            if ended:
+                raise ShipError(why_failed(ended))
+            if dispatched == MAX_DISPATCHES:
+                raise ShipError(f"{dispatched} runs were cancelled; see https://github.com/{REPO}/actions/workflows/{WORKFLOW}")
+            mac = dispatch(sha, kind, whats_new)
+            dispatched += 1
+            print(f"ios-ship: building on {mac}", flush=True)
+        runs = testflight_runs()
     raise ShipError(f"no build after {DEADLINE_SECONDS // 60} minutes")
+
+
+def mac_status() -> None:
+    """What each Mac is doing now, so nobody has to guess."""
+    probe = "uptime; lockf -kst 0 /tmp/longhouse-bench.lock true && echo 'bench lock free' || echo 'bench lock held: a test or build is running'"
+    seen = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", WISP, probe], capture_output=True, text=True, check=False)
+    said = " | ".join(line.strip() for line in seen.stdout.splitlines()) or f"no answer over ssh: {seen.stderr.strip()[:200]}"
+    print(f"wisp     runner {wisp_runner()}\n         {said}")
+    waiting = []
+    for status in ("queued", "in_progress"):
+        for run_id in json.loads(sh("gh", "run", "list", "-R", REPO, "--status", status, "--limit", "20", "--json", "databaseId", "--jq", "[.[].databaseId]")):
+            waiting += [job for job in jobs_of(run_id) if job["status"] == "queued" and any(label.startswith("macos-") for label in job["labels"])]
+    print(f"GitHub   {len(waiting)} job(s) waiting for a Mac" + "".join(f"\n         {job['name']}, since {job['created_at']}: {job['html_url']}" for job in waiting))
+    print("cinder   David's laptop, never part of shipping")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("ship", "status"))
+    parser.add_argument("command", choices=("ship", "status", "macs"))
     parser.add_argument("sha", nargs="?", default="origin/main")
+    what = parser.add_mutually_exclusive_group()
+    what.add_argument("--public", dest="kind", action="store_const", const="public", default="internal", help="the public beta too, with Apple's review")
+    what.add_argument("--dry-run", dest="kind", action="store_const", const="dry", help="archive and sign only; upload nothing")
+    parser.add_argument("--whats-new", default="", help="note for testers (default: the commit subject)")
     args = parser.parse_args(argv)
     try:
+        if args.command == "macs":
+            mac_status()
+            return 0
         sh("git", "fetch", "-q", "origin", "main")
         sha = sh("git", "rev-parse", "--verify", f"{args.sha}^{{commit}}")
         if args.command == "ship":
             if not contains("origin/main", sha):
                 raise ShipError(f"{sha} is not on main; land it first")
-            ship(sha)
+            ship(sha, args.kind, args.whats_new)
         report(sha)
     except ShipError as exc:
         print(f"ios-ship: {exc}", file=sys.stderr)

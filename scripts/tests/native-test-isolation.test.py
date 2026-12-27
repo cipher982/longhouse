@@ -190,7 +190,7 @@ class NoHostedRunnerTests(unittest.TestCase):
     }
 
     def test_no_workflow_asks_for_a_hosted_runner(self):
-        """Linux jobs run on crunch or cube and bench-only macOS jobs on wisp. Hosted jobs are free on
+        """Linux jobs run on the self-hosted pools and bench-only macOS jobs on wisp. Hosted jobs are free on
         this public repository, but only a job listed above may ask for one."""
 
         offenders = []

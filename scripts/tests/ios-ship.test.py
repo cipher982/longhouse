@@ -25,8 +25,8 @@ def run(run_id: int, sha: str, status: str = "completed", conclusion: str = "suc
     return {"databaseId": run_id, "displayTitle": f"TestFlight {sha}", "status": status, "conclusion": conclusion, "url": f"run/{run_id}"}
 
 
-def beta(run_id: int, sha: str, status: str) -> dict:
-    return {**run(run_id, sha, status, ""), "displayTitle": f"Public TestFlight {sha}"}
+def titled(title: str, row: dict) -> dict:
+    return {**row, "displayTitle": row["displayTitle"].replace("TestFlight", title)}
 
 
 def phone(build: str, delivery: str = "testflight") -> dict:
@@ -58,92 +58,100 @@ class IosShipTest(unittest.TestCase):
         self.assertIn("invitation has to be accepted", note)
 
     def test_dry_runs_and_failures_publish_nothing(self) -> None:
-        dry = {**run(3, NEW), "displayTitle": f"Dry run {NEW}"}
-        runs = ios_ship.parse_runs([dry, run(2, NEW, conclusion="failure"), run(1, OLD)])
-        self.assertEqual([r.id for r in runs], [2, 1])
+        runs = ios_ship.parse_runs([titled("Dry run", run(3, NEW)), run(2, NEW, conclusion="failure"), run(1, OLD)])
+        self.assertEqual([r.kind for r in runs], ["dry", "internal", "internal"])
         self.assertIsNone(ios_ship.published_run(runs, SHA))
 
-    def ship(self, *listings: list[dict]) -> mock.Mock:
+    def ship(self, *listings: list[dict], kind: str = "internal", whats_new: str = "") -> mock.Mock:
         answers = [ios_ship.parse_runs(rows) for rows in listings]
         with (
             mock.patch.object(ios_ship, "testflight_runs", side_effect=answers),
-            mock.patch.object(ios_ship, "dispatch") as dispatch,
+            mock.patch.object(ios_ship, "dispatch", return_value="wisp") as dispatch,
+            mock.patch.object(ios_ship, "why_queued", return_value="queued"),
+            mock.patch.object(ios_ship, "why_failed", return_value="why it failed"),
             mock.patch.object(ios_ship.time, "sleep"),
             mock.patch("builtins.print"),
         ):
-            ios_ship.ship(SHA)
+            ios_ship.ship(SHA, kind, whats_new)
         return dispatch
 
     def test_a_build_or_run_that_contains_the_commit_is_not_repeated(self) -> None:
         self.ship([run(1, NEW)]).assert_not_called()
         self.ship([run(1, NEW, "in_progress", "")], [run(1, NEW)]).assert_not_called()
 
-    def test_an_older_run_does_not_count_and_a_replaced_run_hands_over(self) -> None:
+    def test_a_public_beta_serves_the_phone_but_an_internal_build_is_not_a_public_beta(self) -> None:
+        public = titled("Public TestFlight", run(1, SHA))
+        self.ship([public]).assert_not_called()
+        self.ship([run(1, SHA)], [titled("Public TestFlight", run(2, SHA)), run(1, SHA)], kind="public").assert_called_once_with(SHA, "public", "")
+
+    def test_a_dry_run_and_a_tester_note_always_get_a_run_of_their_own(self) -> None:
+        dry = [titled("Dry run", run(n, SHA)) for n in (2, 1)]
+        self.ship(dry[1:], dry, kind="dry").assert_called_once_with(SHA, "dry", "")
+        public = [titled("Public TestFlight", run(n, SHA)) for n in (2, 1)]
+        self.ship(public[1:], public, kind="public", whats_new="note").assert_called_once_with(SHA, "public", "note")
+
+    def test_an_older_run_does_not_count_and_a_cancelled_run_is_replaced(self) -> None:
         older = run(1, OLD, "in_progress", "")
-        replaced = run(2, SHA, conclusion="cancelled")
-        dispatch = self.ship(
-            [older],
-            [run(2, SHA, "pending", ""), older],
-            [run(3, NEW, "pending", ""), replaced, older],
-            [run(3, NEW), replaced, run(1, OLD)],
-        )
-        dispatch.assert_called_once_with(SHA)
+        cancelled = run(2, SHA, conclusion="cancelled")
+        dispatch = self.ship([older], [run(2, SHA, "queued", ""), older], [cancelled, older], [run(3, SHA), cancelled, older])
+        self.assertEqual(dispatch.call_count, 2)
+        # A newer commit's run that took its place is followed instead.
+        dispatch = self.ship([older], [run(3, NEW, "pending", ""), cancelled, older], [run(3, NEW), cancelled, older])
+        self.assertEqual(dispatch.call_count, 1)
 
-    def test_a_failed_run_is_an_error(self) -> None:
-        with self.assertRaisesRegex(ios_ship.ShipError, "ended failure"):
-            self.ship([], [run(1, SHA, conclusion="failure")])
+    def test_runs_that_keep_being_cancelled_end_in_an_error(self) -> None:
+        listings = [[run(n, SHA, conclusion="cancelled") for n in range(count, 0, -1)] for count in range(4)]
+        with self.assertRaisesRegex(ios_ship.ShipError, "3 runs were cancelled"):
+            self.ship(*listings)
 
-    def test_a_run_another_agent_is_moving_to_wisp_is_waited_for(self) -> None:
-        cancelled = run(1, SHA, conclusion="cancelled")
-        waiting = run(1, SHA, "pending", "")
-        self.ship([waiting], [waiting], [cancelled], [run(2, SHA, "in_progress", ""), cancelled], [run(2, SHA), cancelled]).assert_not_called()
-        with self.assertRaisesRegex(ios_ship.ShipError, "ended cancelled"):
-            self.ship([waiting], [cancelled], [cancelled])
+    def test_a_failed_run_is_an_error_only_when_this_ship_waited_for_it(self) -> None:
+        failed = run(1, SHA, conclusion="failure")
+        with self.assertRaisesRegex(ios_ship.ShipError, "why it failed"):
+            self.ship([], [failed])
+        self.ship([failed], [run(2, SHA), failed]).assert_called_once()
 
-    def move(self, rows: list[dict], *, waited: float = 301, runner: str = "online") -> tuple[str | None, mock.Mock, mock.Mock]:
-        runs = ios_ship.parse_runs(rows)
-        with (
-            mock.patch.object(ios_ship, "github_mac_wait", return_value=waited),
-            mock.patch.object(ios_ship, "wisp_runner", return_value=runner),
-            mock.patch.object(ios_ship, "sh") as sh,
-            mock.patch.object(ios_ship, "dispatch") as dispatch,
-        ):
-            return ios_ship.move_to_wisp(runs, ios_ship.active_run(runs, SHA)), sh, dispatch
-
-    def test_wisp_builds_what_github_has_no_mac_for(self) -> None:
-        said, sh, dispatch = self.move([run(7, SHA, "queued", "")])
-        self.assertIn("building on wisp", said)
-        self.assertEqual(sh.call_args.args[:4], ("gh", "run", "cancel", "7"))
-        dispatch.assert_called_once_with(SHA, "wisp")
-
-    def test_a_short_wait_a_public_beta_and_an_unreachable_wisp_leave_the_run_alone(self) -> None:
-        for rows, kwargs, words in (
-            ([run(7, SHA, "queued", "")], {"waited": 60}, None),
-            ([run(7, SHA, "in_progress", "")], {}, None),
-            ([beta(7, SHA, "queued")], {}, "public beta"),
-            ([run(7, SHA, "queued", "")], {"runner": "offline"}, "wisp runner is offline"),
-        ):
-            said, sh, dispatch = self.move(rows, **kwargs)
-            self.assertEqual(said is None, words is None)
-            self.assertIn(words or "", said or "")
-            sh.assert_not_called()
-            dispatch.assert_not_called()
-
-    def test_a_stuck_older_run_makes_way_for_the_newer_one_behind_it(self) -> None:
-        _, sh, dispatch = self.move([run(8, NEW, "pending", ""), run(7, SHA, "queued", "")])
-        self.assertEqual(sh.call_args.args[3], "7")
-        dispatch.assert_not_called()
-
-    def test_only_a_job_that_asked_github_for_a_mac_waits_for_one(self) -> None:
-        job = {"status": "queued", "labels": ["macos-26"], "created_at": "2026-12-26T22:22:21Z"}
-        queued = ios_ship.parse_runs([run(7, SHA, "queued", "")])[0]
-        now = ios_ship.datetime.fromisoformat("2026-12-26T22:28:21+00:00").timestamp()
-        for change, expected in (({}, 360), ({"labels": ["wisp"]}, 0), ({"status": "in_progress"}, 0)):
+    def test_wisp_builds_unless_its_runner_is_offline(self) -> None:
+        for runner, mac in (("idle", "wisp"), ("busy", "wisp"), ("unreadable (rate limit)", "wisp"), ("offline", "macos-26")):
             with (
-                mock.patch.object(ios_ship, "sh", return_value=ios_ship.json.dumps([{**job, **change}])),
-                mock.patch.object(ios_ship.time, "time", return_value=now),
+                mock.patch.object(ios_ship, "wisp_runner", return_value=runner),
+                mock.patch.object(ios_ship, "testflight_runs", side_effect=[[], ios_ship.parse_runs([run(1, SHA, "queued", "")])]),
+                mock.patch.object(ios_ship, "sh") as sh,
+                mock.patch.object(ios_ship.time, "sleep"),
             ):
-                self.assertEqual(ios_ship.github_mac_wait(queued), expected)
+                self.assertEqual(ios_ship.dispatch(SHA), mac)
+            self.assertIn(f"mac={mac}", sh.call_args.args)
+
+    def test_only_a_run_stranded_on_an_offline_wisp_is_cancelled(self) -> None:
+        queued = ios_ship.parse_runs([run(7, SHA, "queued", "")])[0]
+        for label, runner, cancelled, words in (
+            ("wisp", "busy", False, "its turn on wisp"),
+            ("wisp", "unreadable (rate limit)", False, "its turn on wisp"),
+            ("wisp", "offline", True, "moving to a GitHub Mac"),
+            ("macos-26", "offline", False, "waiting for a GitHub Mac"),
+            ("ubuntu-latest", "offline", False, "starting"),
+        ):
+            with (
+                mock.patch.object(ios_ship, "jobs_of", return_value=[{"status": "queued", "labels": [label]}]),
+                mock.patch.object(ios_ship, "wisp_runner", return_value=runner),
+                mock.patch.object(ios_ship, "sh") as sh,
+            ):
+                self.assertIn(words, ios_ship.why_queued(queued))
+            self.assertEqual(sh.called, cancelled)
+
+    def test_a_failure_names_a_missing_mac_only_when_no_runner_took_the_job(self) -> None:
+        failed = ios_ship.parse_runs([run(7, SHA, conclusion="failure")])[0]
+        skipped = {"conclusion": "skipped", "runner_name": ""}
+        for runner_name, words in (("", "GitHub had no Mac free"), ("wisp", "ended failure")):
+            with mock.patch.object(ios_ship, "jobs_of", return_value=[{"conclusion": "failure", "runner_name": runner_name}, skipped]):
+                self.assertIn(words, ios_ship.why_failed(failed))
+
+
+class ContainsTest(unittest.TestCase):
+    def test_a_commit_landed_since_the_last_fetch_is_fetched(self) -> None:
+        asked = [mock.Mock(returncode=128), mock.Mock(returncode=0)]
+        with mock.patch.object(ios_ship.subprocess, "run", side_effect=asked), mock.patch.object(ios_ship, "sh") as sh:
+            self.assertTrue(ios_ship.contains(NEW, SHA))
+        self.assertEqual(sh.call_args.args[:2], ("git", "fetch"))
 
 
 if __name__ == "__main__":

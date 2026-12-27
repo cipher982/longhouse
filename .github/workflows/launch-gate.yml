@@ -75,7 +75,7 @@ env:
   PIP_EXTRA_INDEX_URL: ""
 
 jobs:
-  # Every job here runs on a self-hosted runner, so this workflow has no pull_request trigger
+  # Jobs here run on self-hosted runners, so this workflow has no pull_request trigger
   # (scripts/tests/workflow-fork-guard.test.py enforces it).
   installer-smoke:
     # Scheduled runs get the public canary below instead: building the pair
@@ -207,11 +207,7 @@ jobs:
   installer-public-canary:
     # Installs what the world actually gets: the latest published release,
     # against the default branch, with no locally built pair.
-    #
-    # Skipped while the public standoff lasts (repo variable LONGHOUSE_PUBLIC_STANDOFF=1; see
-    # "Public standoff" in ~/git/zerg/AGENTS.md). The repo is private by choice, and a stranger's
-    # install with no credentials gets 404 on every release asset. Unset the variable to re-enable.
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_public_canary && vars.LONGHOUSE_PUBLIC_STANDOFF != '1' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_public_canary }}
     env:
       GITHUB_TOKEN: ${{ github.token }}
     strategy:

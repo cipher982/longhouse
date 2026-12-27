@@ -63,7 +63,7 @@ PERF_PROOF_OUTPUT ?= artifacts/perf-proof/perf-proof.json
 .PHONY: test-antigravity-conversation-reset test-claude-conversation-reset test-codex-conversation-reset test-cursor-conversation-reset test-opencode-conversation-reset
 .PHONY: provider-fidelity-coverage test-provider-fidelity-coverage fidelity-coverage-gate
 .PHONY: validate-dogfood-runtime validate-actions-storage validate-workflow-fork-guard validate-release-signing-key validate-terminal-truth-ci test-storage-v2-b2 test-shipper-synthetic-live-bench
-.PHONY: ios-ship ios-status phone-shot phone-deploy phone-logs sim-deploy sim-shot sim-logs simlab-run ios-ui-shot ios-previews
+.PHONY: ios-ship ios-status mac-status phone-shot phone-deploy phone-logs sim-deploy sim-shot sim-logs simlab-run ios-ui-shot ios-previews
 .PHONY: validate-playwright-install validate-public-docs-cli validate-release-install-contract
 .PHONY: validate-deploy-window-probe
 .PHONY: test-engine-single test-engine-omp-helm build-health build-clean
@@ -143,7 +143,7 @@ observability-down: ## Stop the god-view observability stack
 #
 #  make test              backend (server/)          7,000+ tests: 14 min in the default 2-CPU guest on a loaded cube-ws (2026-12-03), less with LONGHOUSE_TEST_CPUS=8 (memory follows, 2 GiB per CPU; ARGS=--shuffle=7 for a seeded order)
 #                         CI runs it on every push to main; before pushing, run the files you touched: make test-backend-single TEST=tests_lite/<file>.py
-#  make test-ios          iOS (ios/)                 ~1m
+#  make test-ios          iOS (ios/), on wisp        ~7m
 #  make test-ios-session-open iOS tap-to-paint benchmark
 #  make test-mobile-chat  mobile chat focused path
 #  make test-ios-helper   iOS helper scripts         ~1s
@@ -380,8 +380,11 @@ ios-ship: ## Ship an iOS change to David's phone through TestFlight, from any ho
 ios-status: ## Whether an iOS commit is tested, available, installed and running on David's phone (SHA=<sha>, default origin/main)
 	@scripts/ops/ios_ship.py status $(SHA)
 
-testflight: ## Publish a main revision to the public TestFlight beta, only when David asks; his own phone is make ios-ship (SHA=<sha>, default HEAD; INTERNAL_ONLY=1 skips the public beta and Apple review; WHATS_NEW="tester note"; DRY_RUN=1 archives and exports only; MAC=wisp builds there)
-	@scripts/ops/testflight-ship.sh $(SHA)
+mac-status: ## Which Macs are up and what they are doing; run it before saying one is offline
+	@scripts/ops/ios_ship.py macs
+
+testflight: ## Publish a main revision to the public TestFlight beta too, only when David asks; his own phone is make ios-ship (SHA=<sha>, default origin/main; WHATS_NEW="tester note"; DRY_RUN=1 archives and signs only)
+	@scripts/ops/ios_ship.py ship $(SHA) $(if $(filter 1,$(DRY_RUN)),--dry-run,--public) $(if $(WHATS_NEW),--whats-new "$(WHATS_NEW)")
 
 testflight-status: ## TestFlight builds, review state and public link (needs ASC_API_* in the environment)
 	@scripts/ops/testflight.py status

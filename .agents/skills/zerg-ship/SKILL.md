@@ -87,17 +87,17 @@ TestFlight installs the build by itself, so do not wait for Installed or Running
 David to do anything. The exception is the line saying the TestFlight invitation was never
 accepted: relay it once. Several commits in a row need one `ios-ship`, for the last.
 
-A GitHub Mac builds it. When GitHub has none free for five minutes, `ios-ship` moves the build
-to `wisp` and says so, so run it and let it finish; a GitHub Mac shortage is not a blocker to
-report. It names the machine that is missing: repeat its words, never guess that wisp or a
-laptop is offline.
+`wisp` builds it, after any test already running there. Only while wisp's runner is offline does a
+GitHub Mac build it. Run it and let it finish: it says what it waits for. Before telling David that
+any Mac is offline or busy, run `make mac-status` and repeat what it prints.
 
 No laptop is involved. `make phone-deploy` installs a development build at once through the Mac
 the phone is paired with, for debugging on the device or when David asks for it. That Mac being
 asleep is normal: never a blocker, never a reason to retry, wait or ask. A development build
 replaces the TestFlight one, so do not use both for the same change.
 
-`make testflight` without `INTERNAL_ONLY=1` goes to the public beta: only when David asks.
+`make testflight SHA=<full sha>` publishes to the public beta: only when David asks. With `DRY_RUN=1`
+it archives and signs, and uploads nothing.
 Apple reviews one public build at a time: a 422 "already in beta review" means the upload
 worked and the internal group has it. Signing and build-number traps are in the header of
 `ios/scripts/testflight-build.sh`; tester text is in `ios/testflight/beta.toml`.

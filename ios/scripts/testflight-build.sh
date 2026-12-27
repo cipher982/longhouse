@@ -95,6 +95,19 @@ fi
 
 echo "testflight-build: version $MARKETING_VERSION build $BUILD_NUMBER team $TEAM_ID" >&2
 
+# The build number is the commit count, so a second build of one commit is the same build, and
+# App Store Connect refuses it. Two agents shipping at once, or a public beta of a commit David's
+# phone already has, need only the publish step.
+if [ "$upload" = 1 ]; then
+  has_build="$(scripts/ops/testflight.py has-build --build "$BUILD_NUMBER")"
+  if [ "$has_build" = yes ]; then
+    echo "testflight-build: build $BUILD_NUMBER is already uploaded" >&2
+    echo "build_number=$BUILD_NUMBER"
+    echo "marketing_version=$MARKETING_VERSION"
+    exit 0
+  fi
+fi
+
 make ios-project >/dev/null
 
 if [ ${#auth_args[@]} -gt 0 ]; then
