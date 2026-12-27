@@ -219,6 +219,11 @@ export function stateTapes(): Tape[] {
       }
       b.say(FINAL).end();
     }),
+    tape("saved_rows_after_reply", "A saved row reaches the page after the reply started streaming (the stream is instant, the read is not): it goes in above the reply, which holds its place in the space the finished work left.", (b) => {
+      for (let i = 1; i <= 6; i++) b.call(bash(i));
+      b.push({ kind: "ingest", items: [row("assistant", b.clock, { content_text: "One more check before I write this up." })] }, 10);
+      b.say(FINAL).end();
+    }),
     tape("every_state", "Every state the server can present, one after another.", (b) => {
       for (const key of presentationKeys()) b.push({ kind: "activity", state: "quiescent", present: key }, 900);
       b.end();

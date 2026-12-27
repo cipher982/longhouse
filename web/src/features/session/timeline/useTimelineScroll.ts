@@ -473,10 +473,13 @@ export function useTimelineScroll({
   // would see the scroller clamp to the shorter transcript and every line on
   // screen drop by the difference, so the space it took stays above the live
   // line (under the rows, where no line closes them) until rows after its work
-  // fill it: the line itself holds still. History loading above never uses it
+  // fill it: the line itself holds still. Only rows below what is already drawn
+  // fill it: a saved row can reach the page after a reply that started
+  // streaming and goes in above it, and taking that row out of the held space
+  // would push the reply down. History loading above never uses it
   // up. This runs before the prepend compensation below reads any layout, so
   // that reads the held height and nothing is clamped first.
-  const windowHoldRef = useRef<{ shown: boolean; height: number; space: number; work: HTMLElement | null; heldAfter: HTMLElement | null; pad: number; below: number }>({
+  const windowHoldRef = useRef<{ shown: boolean; height: number; space: number; work: HTMLElement | null; heldAfter: HTMLElement | null; pad: number; below: number; tail: HTMLElement | null; tailAt: number }>({
     shown: false,
     height: 0,
     space: 0,
@@ -484,6 +487,8 @@ export function useTimelineScroll({
     heldAfter: null,
     pad: 0,
     below: 0,
+    tail: null,
+    tailAt: 0,
   });
   const flatRowsRef = useRef(false);
   flatRowsRef.current = !foldsWork;
@@ -515,6 +520,11 @@ export function useTimelineScroll({
       const work = memo.heldAfter;
       return work?.isConnected && rows.contains(work) ? work.offsetTop + work.offsetHeight : null;
     };
+    // The last row drawn, and how far under the held work it stands.
+    const markTail = (bottom: number) => {
+      memo.tail = (line ? line.previousElementSibling : rows.lastElementChild) as HTMLElement | null;
+      memo.tailAt = memo.tail ? memo.tail.offsetTop - bottom : 0;
+    };
     if (memo.shown && !box && !flat && wasAtBottomRef.current && memo.height > 0) {
       setPad(0);
       memo.pad = 0;
@@ -527,6 +537,7 @@ export function useTimelineScroll({
         setPad(pad);
         memo.pad = pad;
         memo.below = contentBottom() - bottom;
+        markTail(bottom);
         // Reading layout above may have clamped the scroller to the shorter
         // rows; the last recorded position is from before this commit.
         const scroller = scrollContainerRef.current;
@@ -534,9 +545,12 @@ export function useTimelineScroll({
       }
     } else if (memo.pad > 0) {
       const bottom = workBottom();
+      // What went in above the last row moved it down: that is not filling.
+      if (bottom !== null && memo.tail?.isConnected) memo.below += Math.max(0, memo.tail.offsetTop - bottom - memo.tailAt);
       const pad = flat || bottom === null ? 0 : memo.pad - (contentBottom() - bottom - memo.below);
       setPad(Math.max(0, pad));
       if (pad <= 0) memo.pad = 0;
+      if (bottom !== null) markTail(bottom);
     }
     memo.shown = box !== null;
     if (box) {
