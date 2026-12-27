@@ -668,6 +668,22 @@ impl TurnClaimRegistry {
         Ok(claim)
     }
 
+    /// Reset `WriteIntended` back to `Unsent` ONLY when the provider returned
+    /// an explicit protocol refusal (e.g. a JSON-RPC error response to
+    /// `turn/start`) proving it did not accept the prompt. Never call this for
+    /// transport/write errors, EOF, timeouts, or missing turn IDs.
+    pub fn record_prompt_refused(&self, run_id: &str) -> Result<TurnClaim> {
+        let (_lock, mut claim) = self.read_for_update(run_id)?;
+        if matches!(claim.state.as_str(), "claimed" | "spawned")
+            && claim.prompt_fence == PromptFence::WriteIntended
+        {
+            claim.prompt_fence = PromptFence::Unsent;
+            claim.updated_at = Utc::now().to_rfc3339();
+            self.write(&claim)?;
+        }
+        Ok(claim)
+    }
+
     /// Record the starting stdout offset and optional JSON-RPC request ID for
     /// this run's turn-start request on a shared worker.
     pub fn record_turn_start_window(

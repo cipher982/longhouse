@@ -218,6 +218,21 @@ impl std::fmt::Display for CodexTurnInterrupted {
 
 impl std::error::Error for CodexTurnInterrupted {}
 
+/// Codex explicitly refused a JSON-RPC prompt request (e.g. `turn/start` or a
+/// slash command) with an error response, proving the turn was not accepted.
+#[derive(Debug)]
+struct CodexRpcRefusal {
+    message: String,
+}
+
+impl std::fmt::Display for CodexRpcRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for CodexRpcRefusal {}
+
 /// Running Codex Console turns that can take a steer, by Longhouse run id.
 /// Registered once `turn/start` returns the provider turn id and removed when
 /// the turn loop exits, so a run the daemon recovered after a restart (no live
@@ -1679,8 +1694,14 @@ async fn complete_codex_idle(
 ) {
     let _ = invocation.persist_pending_claim();
     if outcome.has_active_turn {
-        sink.post_terminal(
+        let reason = outcome
+            .signal
+            .terminal_reason
+            .as_deref()
+            .unwrap_or(&outcome.signal.terminal_state);
+        sink.post_terminal_with_reason(
             &outcome.signal.terminal_state,
+            reason,
             outcome.signal.exit_code,
             outcome.signal.stderr,
             &invocation.launch_id,
@@ -3735,7 +3756,7 @@ async fn run_codex_invocation(
                 }
             };
             invocation.replace_pending(pending, Vec::new());
-            let idle_signal = completed_idle();
+            let idle_signal = codex_idle_signal_for_run(&current_config.run_id);
             let outcome = invocation
                 .idle(idle_signal)
                 .or_else(|| invocation.finish_pending_user_input())
@@ -3899,7 +3920,38 @@ fn completed_idle() -> IdleSignal {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Choose the idle signal for a finished Codex turn. If a user message was
+/// bound to a running native wake turn (`adopted_parked_invocation &&
+/// start_stdout_offset.is_none()`) and the wake finished before the user steer
+/// was accepted, fail the run honestly instead of reporting `run_completed`
+/// (which the host would project as `delivered`).
+fn codex_idle_signal_for_run(run_id: &str) -> IdleSignal {
+    let Ok(claim) = crate::turn_claims::default_registry().and_then(|r| r.read(run_id)) else {
+        return completed_idle();
+    };
+    if claim.origin.as_deref() == Some("user")
+        && claim.adopted_parked_invocation
+        && claim.start_stdout_offset.is_none()
+        && claim.prompt_fence != crate::turn_claims::PromptFence::Accepted
+    {
+        let reason = match claim.prompt_fence {
+            crate::turn_claims::PromptFence::Unsent => "provider_launch_failed",
+            crate::turn_claims::PromptFence::WriteIntended => "delivery_unknown",
+            crate::turn_claims::PromptFence::Accepted => unreachable!(),
+        };
+        return IdleSignal {
+            terminal_state: "run_failed".to_string(),
+            exit_code: None,
+            stderr: Some(
+                "Codex wake turn completed before the user message was accepted".to_string(),
+            ),
+            terminal_reason: Some(reason),
+        };
+    }
+    completed_idle()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BoundarySource {
     ModelTurn,
     SynchronousCommand,
@@ -4120,19 +4172,25 @@ async fn run_app_server_turn(
     };
     let ran_command = command_request.is_some();
     let message = crate::slash_input::message_text(prompt);
+    let mut awaiting_wake_steer_ack = false;
     let expected_turn_id = if let Some(turn_id) = existing_turn_id {
         // Bound to a running turn (background wake, user-bound wake, or
-        // recovered monitor). A user message bound to a native wake is marked
-        // accepted only after `bind_codex_wake_turn` steers the user's text in;
-        // every other case already has its turn accepted by Codex.
+        // recovered monitor). A user message bound to a native wake has no
+        // `start_stdout_offset` and is marked accepted only when its
+        // `turn/steer` succeeds in the run loop; every other case (including a
+        // recovered parked turn whose `turn/start` response was replayed from
+        // stdout) already has its turn accepted by Codex.
         let is_pending_user_wake = crate::turn_claims::default_registry()
             .and_then(|registry| registry.read(&sink.run_id))
             .is_ok_and(|claim| {
                 claim.origin.as_deref() == Some("user")
                     && claim.adopted_parked_invocation
+                    && claim.start_stdout_offset.is_none()
                     && claim.prompt_fence != crate::turn_claims::PromptFence::Accepted
             });
-        if !is_pending_user_wake {
+        if is_pending_user_wake {
+            awaiting_wake_steer_ack = true;
+        } else {
             if let Ok(registry) = crate::turn_claims::default_registry() {
                 let _ = registry.record_prompt_accepted(&sink.run_id);
             }
@@ -4177,6 +4235,11 @@ async fn run_app_server_turn(
                 });
             }
             Err(error) => {
+                if error.chain().any(|cause| cause.is::<CodexRpcRefusal>()) {
+                    if let Ok(registry) = crate::turn_claims::default_registry() {
+                        let _ = registry.record_prompt_refused(&sink.run_id);
+                    }
+                }
                 if let Some(reply) = start_reply.take() {
                     let _ = reply.send(Err(error.to_string()));
                 }
@@ -4234,6 +4297,11 @@ async fn run_app_server_turn(
         {
             Ok(response) => response,
             Err(error) => {
+                if error.chain().any(|cause| cause.is::<CodexRpcRefusal>()) {
+                    if let Ok(registry) = crate::turn_claims::default_registry() {
+                        let _ = registry.record_prompt_refused(&sink.run_id);
+                    }
+                }
                 if let Some(reply) = start_reply.take() {
                     let _ = reply.send(Err(error.to_string()));
                 }
@@ -4364,6 +4432,17 @@ async fn run_app_server_turn(
                         Some(message) => Err(message),
                         None => Ok(()),
                     };
+                    if method == "turn/steer" && awaiting_wake_steer_ack {
+                        awaiting_wake_steer_ack = false;
+                        if outcome.is_ok() {
+                            if let Ok(registry) = crate::turn_claims::default_registry() {
+                                let _ = registry.record_prompt_accepted(&sink.run_id);
+                            }
+                            sink.post_prompt_delivered().await;
+                        } else if let Ok(registry) = crate::turn_claims::default_registry() {
+                            let _ = registry.record_prompt_refused(&sink.run_id);
+                        }
+                    }
                     // A command run inside the turn changes nothing about it.
                     if outcome.is_ok() && matches!(method.as_str(), "turn/steer" | "turn/interrupt") {
                         sink.post_phase("thinking", None).await;
@@ -4674,7 +4753,7 @@ impl AppServerRpc {
             if jsonrpc::response_id(&value) == Some(id) && value.get("method").is_none() {
                 self.checkpoint();
                 if let Some(message) = jsonrpc::response_error(&value, method) {
-                    anyhow::bail!(message);
+                    return Err(anyhow::Error::new(CodexRpcRefusal { message }));
                 }
                 return Ok(value.get("result").cloned().unwrap_or(Value::Null));
             }
@@ -10496,5 +10575,386 @@ for raw in sys.stdin:
         accepted_wake.turn_start_request_id = None;
         let (_proj, turn_id) = replay_codex_output(&accepted_wake, &stdout_path).unwrap();
         assert_eq!(turn_id.as_deref(), Some("turn-old"));
+    }
+
+    #[tokio::test]
+    async fn codex_user_wake_completing_before_steer_fails_and_accepted_steer_delivers() {
+        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let prev_home = std::env::var_os("LONGHOUSE_HOME");
+        std::env::set_var("LONGHOUSE_HOME", temp.path().join("lh"));
+        let registry = crate::turn_claims::default_registry().unwrap();
+
+        // 1. User-bound wake whose steer never ran (Unsent) or never acked (WriteIntended)
+        //    must produce `run_failed` instead of `run_completed`.
+        for (fence, expected_reason) in [
+            (
+                crate::turn_claims::PromptFence::Unsent,
+                "provider_launch_failed",
+            ),
+            (
+                crate::turn_claims::PromptFence::WriteIntended,
+                "delivery_unknown",
+            ),
+        ] {
+            let run_id = uuid::Uuid::new_v4().to_string();
+            registry
+                .claim(
+                    &run_id,
+                    "11111111-1111-4111-8111-111111111111",
+                    "33333333-3333-4333-8333-333333333333",
+                    None,
+                    None,
+                    "codex",
+                )
+                .unwrap();
+            registry
+                .record_invocation_turn(&run_id, "user", true)
+                .unwrap();
+            if fence == crate::turn_claims::PromptFence::WriteIntended {
+                registry.record_prompt_write_intended(&run_id).unwrap();
+            }
+            let signal = codex_idle_signal_for_run(&run_id);
+            assert_eq!(signal.terminal_state, "run_failed");
+            assert_eq!(signal.terminal_reason.as_deref(), Some(expected_reason));
+        }
+
+        // 2. When the user wake's `turn/steer` succeeds in the run loop right before
+        //    `turn/completed`, the loop records `Accepted` and posts `prompt_delivered`,
+        //    so idle settles cleanly as `run_completed`.
+        use crate::codex_rpc_golden::write_recording_fake;
+        let fake = r#"
+if method == "initialize":
+    emit({"id": msg["id"], "result": {"userAgent": "fake/1"}})
+elif method == "turn/steer":
+    emit({"id": msg["id"], "result": {}})
+    emit({"method": "turn/completed", "params": {"turn": {"id": "turn-wake", "status": "completed"}}})
+"#;
+        let (bin, _raw_log) = write_recording_fake(temp.path(), fake);
+        let mut worker = spawn_initialized_codex_worker(
+            &bin.display().to_string(),
+            Some("never"),
+            Some("read-only"),
+            temp.path(),
+            None,
+            None,
+            None,
+            None,
+            Duration::from_secs(20),
+        )
+        .await
+        .unwrap();
+        let (event_tx, mut event_rx) = mpsc::channel(EVENT_PUMP_QUEUE_CAPACITY);
+        let mut sink = runtime_sink(None);
+        sink.run_id = uuid::Uuid::new_v4().to_string();
+        sink.event_tx = event_tx;
+        registry
+            .claim(
+                &sink.run_id,
+                &sink.session_id,
+                "33333333-3333-4333-8333-333333333333",
+                None,
+                None,
+                "codex",
+            )
+            .unwrap();
+        registry
+            .record_invocation_turn(&sink.run_id, "user", true)
+            .unwrap();
+        registry.record_prompt_write_intended(&sink.run_id).unwrap();
+
+        let starting = ConsoleStartingGuard::new(&sink.run_id);
+        let steer_run_id = sink.run_id.clone();
+        let steer_task = tokio::spawn(async move {
+            steer_codex_console_turn(&steer_run_id, "steered user message", &[]).await
+        });
+        let mut projection = AppServerProjection::default();
+        run_app_server_turn(
+            &mut worker.rpc,
+            "thr-wake",
+            None,
+            &sink,
+            "steered user message",
+            &[],
+            None,
+            None,
+            &mut projection,
+            false,
+            std::time::Instant::now(),
+            None,
+            Some(starting),
+            Some("turn-wake".to_string()),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(steer_task.await.unwrap(), Ok(()));
+        assert_eq!(
+            registry.read(&sink.run_id).unwrap().prompt_fence,
+            crate::turn_claims::PromptFence::Accepted
+        );
+        let signal = codex_idle_signal_for_run(&sink.run_id);
+        assert_eq!(signal.terminal_state, "run_completed");
+        let mut saw_delivered = false;
+        while let Ok(batch) = event_rx.try_recv() {
+            if batch.iter().any(|ev| {
+                ev["payload"]["progress_kind"] == json!(crate::omp_print::PROMPT_DELIVERED_PROGRESS)
+            }) {
+                saw_delivered = true;
+            }
+        }
+        assert!(saw_delivered, "expected prompt_delivered on wake steer ack");
+
+        let _ = shutdown_worker_process_group(&mut worker.child, worker.pgid).await;
+        match prev_home {
+            Some(v) => std::env::set_var("LONGHOUSE_HOME", v),
+            None => std::env::remove_var("LONGHOUSE_HOME"),
+        }
+    }
+
+    #[tokio::test]
+    async fn turn_start_rpc_refusal_resets_fence_to_unsent() {
+        use crate::codex_rpc_golden::write_recording_fake;
+        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let prev_home = std::env::var_os("LONGHOUSE_HOME");
+        std::env::set_var("LONGHOUSE_HOME", temp.path().join("lh"));
+        let registry = crate::turn_claims::default_registry().unwrap();
+
+        let refusal_fake = r#"
+if method == "initialize":
+    emit({"id": msg["id"], "result": {"userAgent": "fake/1"}})
+elif method == "turn/start":
+    emit({"id": msg["id"], "error": {"code": -32600, "message": "model quota refused"}})
+"#;
+        let (bin, _raw_log) = write_recording_fake(temp.path(), refusal_fake);
+        let mut worker = spawn_initialized_codex_worker(
+            &bin.display().to_string(),
+            Some("never"),
+            Some("read-only"),
+            temp.path(),
+            None,
+            None,
+            None,
+            None,
+            Duration::from_secs(20),
+        )
+        .await
+        .unwrap();
+        let mut sink = runtime_sink(None);
+        sink.run_id = uuid::Uuid::new_v4().to_string();
+        registry
+            .claim(
+                &sink.run_id,
+                &sink.session_id,
+                "33333333-3333-4333-8333-333333333333",
+                None,
+                None,
+                "codex",
+            )
+            .unwrap();
+        let mut projection = AppServerProjection::default();
+        let err = run_app_server_turn(
+            &mut worker.rpc,
+            "thr-refuse",
+            None,
+            &sink,
+            "hello",
+            &[],
+            None,
+            None,
+            &mut projection,
+            false,
+            std::time::Instant::now(),
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.chain().any(|cause| cause.is::<CodexRpcRefusal>()));
+        assert_eq!(
+            registry.read(&sink.run_id).unwrap().prompt_fence,
+            crate::turn_claims::PromptFence::Unsent,
+            "explicit JSON-RPC refusal must reset WriteIntended back to Unsent"
+        );
+        let _ = shutdown_worker_process_group(&mut worker.child, worker.pgid).await;
+
+        // Contrast: worker exiting without replying leaves the fence at WriteIntended.
+        let crash_dir = temp.path().join("crash");
+        fs::create_dir_all(&crash_dir).unwrap();
+        let crash_fake = r#"
+import sys
+if method == "initialize":
+    emit({"id": msg["id"], "result": {"userAgent": "fake/1"}})
+elif method == "turn/start":
+    sys.exit(1)
+"#;
+        let (crash_bin, _) = write_recording_fake(&crash_dir, crash_fake);
+        let mut crash_worker = spawn_initialized_codex_worker(
+            &crash_bin.display().to_string(),
+            Some("never"),
+            Some("read-only"),
+            &crash_dir,
+            None,
+            None,
+            None,
+            None,
+            Duration::from_secs(20),
+        )
+        .await
+        .unwrap();
+        sink.run_id = uuid::Uuid::new_v4().to_string();
+        registry
+            .claim(
+                &sink.run_id,
+                &sink.session_id,
+                "33333333-3333-4333-8333-333333333333",
+                None,
+                None,
+                "codex",
+            )
+            .unwrap();
+        let err = run_app_server_turn(
+            &mut crash_worker.rpc,
+            "thr-crash",
+            None,
+            &sink,
+            "hello",
+            &[],
+            None,
+            None,
+            &mut projection,
+            false,
+            std::time::Instant::now(),
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(!err.chain().any(|cause| cause.is::<CodexRpcRefusal>()));
+        assert_eq!(
+            registry.read(&sink.run_id).unwrap().prompt_fence,
+            crate::turn_claims::PromptFence::WriteIntended,
+            "worker crash after turn/start write must stay WriteIntended"
+        );
+        let _ = shutdown_worker_process_group(&mut crash_worker.child, crash_worker.pgid).await;
+
+        match prev_home {
+            Some(v) => std::env::set_var("LONGHOUSE_HOME", v),
+            None => std::env::remove_var("LONGHOUSE_HOME"),
+        }
+    }
+
+    #[tokio::test]
+    async fn recovered_parked_write_intended_turn_confirms_delivery() {
+        use crate::codex_rpc_golden::write_recording_fake;
+        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let prev_home = std::env::var_os("LONGHOUSE_HOME");
+        std::env::set_var("LONGHOUSE_HOME", temp.path().join("lh"));
+        let registry = crate::turn_claims::default_registry().unwrap();
+
+        let fake = r#"
+if method == "initialize":
+    emit({"id": msg["id"], "result": {"userAgent": "fake/1"}})
+    emit({"method": "turn/completed", "params": {"turn": {"id": "turn-recovered", "status": "completed"}}})
+"#;
+        let (bin, _raw_log) = write_recording_fake(temp.path(), fake);
+        let mut worker = spawn_initialized_codex_worker(
+            &bin.display().to_string(),
+            Some("never"),
+            Some("read-only"),
+            temp.path(),
+            None,
+            None,
+            None,
+            None,
+            Duration::from_secs(20),
+        )
+        .await
+        .unwrap();
+        let (event_tx, mut event_rx) = mpsc::channel(EVENT_PUMP_QUEUE_CAPACITY);
+        let mut sink = runtime_sink(None);
+        sink.run_id = uuid::Uuid::new_v4().to_string();
+        sink.event_tx = event_tx;
+        registry
+            .claim(
+                &sink.run_id,
+                &sink.session_id,
+                "33333333-3333-4333-8333-333333333333",
+                None,
+                None,
+                "codex",
+            )
+            .unwrap();
+        registry
+            .mark_spawned_invocation(
+                &sink.run_id,
+                1234,
+                1234,
+                None,
+                CODEX_EXEC_ADAPTER,
+                "launch-rec",
+                Some("thr-rec"),
+                "",
+                "",
+                json!({}),
+            )
+            .unwrap();
+        registry
+            .record_invocation_turn(&sink.run_id, "user", true)
+            .unwrap();
+        // A parked turn records `start_stdout_offset` before writing `turn/start`.
+        registry
+            .record_turn_start_window(&sink.run_id, 128, Some(7))
+            .unwrap();
+        registry.record_prompt_write_intended(&sink.run_id).unwrap();
+
+        let mut projection = AppServerProjection::default();
+        run_app_server_turn(
+            &mut worker.rpc,
+            "thr-rec",
+            None,
+            &sink,
+            "follow-up after restart",
+            &[],
+            None,
+            None,
+            &mut projection,
+            false,
+            std::time::Instant::now(),
+            None,
+            None,
+            Some("turn-recovered".to_string()),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            registry.read(&sink.run_id).unwrap().prompt_fence,
+            crate::turn_claims::PromptFence::Accepted
+        );
+        let mut saw_delivered = false;
+        while let Ok(batch) = event_rx.try_recv() {
+            if batch.iter().any(|ev| {
+                ev["payload"]["progress_kind"] == json!(crate::omp_print::PROMPT_DELIVERED_PROGRESS)
+            }) {
+                saw_delivered = true;
+            }
+        }
+        assert!(
+            saw_delivered,
+            "recovered parked WriteIntended turn must emit prompt_delivered"
+        );
+
+        let _ = shutdown_worker_process_group(&mut worker.child, worker.pgid).await;
+        match prev_home {
+            Some(v) => std::env::set_var("LONGHOUSE_HOME", v),
+            None => std::env::remove_var("LONGHOUSE_HOME"),
+        }
     }
 }
