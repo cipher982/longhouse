@@ -102,13 +102,13 @@ const INIT = `
       gap: list ? list.scrollHeight - list.clientHeight - list.scrollTop : 0, scrollTop: list ? list.scrollTop : 0 };
   }
   function tick() { if (!on) return; frames.push(read()); requestAnimationFrame(tick); }
-  window.__film = { start() { frames = []; t0 = performance.now(); on = true; requestAnimationFrame(tick); }, stop() { on = false; frames.push(read()); return frames; },
+  window.__film = { start() { frames = []; t0 = performance.now(); on = true; requestAnimationFrame(tick); }, stop() { on = false; frames.push(read()); return JSON.stringify(frames); },
     now() { return performance.now() - t0; },
     reads() { return performance.getEntriesByType("resource").filter((e) => new URL(e.name).pathname.endsWith("/workspace") && e.startTime >= t0).map((e) => ({ asked: e.startTime - t0, answered: e.responseEnd - t0 })); } };
   performance.setResourceTimingBufferSize(5000);
 })();`;
 
-type Win = { __stream: { emit(t: string, p: unknown): void; drop(): void; back(): void; restart(epoch: string): void }; __film: { start(): void; stop(): Frame[]; now(): number; reads(): HostRead[] } };
+type Win = { __stream: { emit(t: string, p: unknown): void; drop(): void; back(): void; restart(epoch: string): void }; __film: { start(): void; stop(): string; now(): number; reads(): HostRead[] } };
 
 export class Player {
   context!: BrowserContext;
@@ -404,11 +404,13 @@ export class Player {
     }
     await sleep(this.tailSettleMs);
     if (onMoment) await onMoment("end");
+    // The frames cross as a string: this process is also the host every other playing page reads from, and
+    // Playwright deserializing a long film (10 MB) as objects held it for half a second or more.
     const { frames, reads } = await this.page.evaluate(() => {
       const film = (window as unknown as Win).__film;
       return { frames: film.stop(), reads: film.reads() };
     });
-    return { frames, truth, reads, fetchMs: this.fetchMs };
+    return { frames: JSON.parse(frames) as Frame[], truth, reads, fetchMs: this.fetchMs };
   }
 
   async close() { await this.context?.close(); }
