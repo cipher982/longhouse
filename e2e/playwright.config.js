@@ -21,7 +21,9 @@ const reporters = process.env.VERBOSE
       ["junit", { outputFile: path.join(artifactDir, "junit.xml") }],
     ]
   : [
-      ["./reporters/minimal-reporter.ts", { outputDir: artifactDir }],
+      // Every host and record here is a fixture, so failure text may reach a public CI log. CI discards
+      // errors.txt, and without this a failure there leaves only a test name.
+      ["./reporters/minimal-reporter.ts", { outputDir: artifactDir, printErrors: true }],
       ["html", { open: "never", outputFolder: path.join(artifactDir, "html") }],
       ["junit", { outputFile: path.join(artifactDir, "junit.xml") }],
     ];

@@ -2,7 +2,7 @@ import { expect } from "@playwright/test";
 import { spawn } from "child_process";
 import path from "path";
 import { fileURLToPath } from "url";
-import { randomPort, signalProcessGroup } from "../test-runtime.js";
+import { freePort, signalProcessGroup } from "../test-runtime.js";
 
 const SPAWN_SCRIPT = fileURLToPath(new URL("../spawn-test-backend.js", import.meta.url));
 
@@ -14,8 +14,9 @@ export type RuntimeHost = { url: string; stop: () => Promise<void> };
  */
 export async function startRuntimeHost(
   root: string,
-  { port = randomPort(), env = {} }: { port?: number; env?: Record<string, string> } = {},
+  { port, env = {} }: { port?: number; env?: Record<string, string> } = {},
 ): Promise<RuntimeHost> {
+  port ??= await freePort();
   const child = spawn(process.execPath, [SPAWN_SCRIPT], {
     env: {
       ...process.env,

@@ -3,7 +3,7 @@ import fs from "fs";
 import path from "path";
 import type { APIRequestContext, Page } from "@playwright/test";
 import type { Harness } from "../../../scripts/qa/ios-transcript-stability/lib";
-import { randomPort } from "../../test-runtime.js";
+import { freePort } from "../../test-runtime.js";
 import continuity from "../../../tests/fixtures/transcript-payload/continuity.json" with { type: "json" };
 import { test, expect } from "../fixtures";
 import {
@@ -819,7 +819,7 @@ for (const provider of ["claude", "codex"] as const) {
     try {
       const webkit = await Harness.launch();
       cleanup.push(() => webkit.close());
-      const port = randomPort();
+      const port = await freePort();
       const machineName = `e2e-upgrade-${randomUUID().slice(0, 8)}`;
       const sessionId = provider === "claude"
         ? continuity.claude[0][0].sessionId

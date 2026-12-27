@@ -62,9 +62,11 @@ class MinimalReporter implements Reporter {
   private originalConsoleLog: typeof console.log;
   private originalConsoleWarn: typeof console.warn;
   private suppressedLogs: string[] = [];
+  private printErrors: boolean;
 
-  constructor(options: { outputDir?: string; suppressTestLogs?: boolean } = {}) {
+  constructor(options: { outputDir?: string; suppressTestLogs?: boolean; printErrors?: boolean } = {}) {
     this.outputDir = options.outputDir || 'test-results';
+    this.printErrors = options.printErrors === true;
     this.startTime = new Date();
     this.results = {
       status: 'passed',
@@ -228,6 +230,10 @@ class MinimalReporter implements Reporter {
       const toShow = failed.slice(0, 10);
       toShow.forEach(t => {
         log(`  ${t.file}:${t.line} "${t.title}"`);
+        if (this.printErrors && t.error) {
+          // Enough for the assertion, locator and received value; errors.txt has the rest.
+          for (const line of t.error.message.split('\n').slice(0, 20)) log(`    ${line}`);
+        }
       });
       if (failed.length > 10) {
         log(`  ... and ${failed.length - 10} more`);

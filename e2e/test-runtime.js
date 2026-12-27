@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
+import net from "net";
 
 const SENSITIVE_ENV =
   /^(?:AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AZURE_[A-Z0-9_]+|GOOGLE_[A-Z0-9_]+|GCP_[A-Z0-9_]+|OPENAI_API_KEY|ANTHROPIC_API_KEY|CLAUDE_API_KEY|GEMINI_API_KEY|COHERE_API_KEY|MISTRAL_API_KEY|GROQ_API_KEY|XAI_API_KEY|TOGETHER_API_KEY|DEEPSEEK_API_KEY|HF_TOKEN|HUGGINGFACE_TOKEN|DATABASE_URL|REDIS_URL|PG(?:HOST|PORT|USER|PASSWORD|DATABASE)|LONGHOUSE_API_URL|APP_PUBLIC_URL|PUBLIC_SITE_URL|FERNET_SECRET|[A-Z0-9_]+_(?:API_KEY|TOKEN|SECRET))$/;
@@ -141,6 +142,23 @@ export function parsePort(value, name) {
 
 export function randomPort() {
   return crypto.randomInt(30_000, 60_000);
+}
+
+/**
+ * A port nothing holds right now, chosen by the kernel. A guessed one can already belong to a neighbour's
+ * server or socket, and the Runtime Host then exits at bind and fails whichever test came first.
+ *
+ * @returns {Promise<number>}
+ */
+export function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+  });
 }
 
 export function signalProcessGroup(pid, signal) {
