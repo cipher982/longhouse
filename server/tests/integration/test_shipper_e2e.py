@@ -610,6 +610,12 @@ def _wait_for_log_contains(log_dir: Path, needle: str, *, timeout: float = 60.0)
     raise AssertionError(f"Timed out waiting for engine log to contain {needle!r}\n{last_text}")
 
 
+def _wait_for_startup_scan(log_dir: Path) -> None:
+    # "Daemon ready" is logged before the startup scan runs, and a line appended
+    # during it can ship from the scan, on the repair lane. The seal ends it.
+    _wait_for_log_contains(log_dir, "Sealed durable transcript reconciliation coverage")
+
+
 def _read_engine_logs(log_dir: Path) -> str:
     return "\n".join(path.read_text(errors="replace") for path in sorted(log_dir.glob("engine.log.*")))
 
@@ -902,7 +908,7 @@ def test_connect_daemon_ships_claude_transcript_from_filesystem_watch(server, tm
     )
 
     try:
-        _wait_for_log_contains(log_dir, "Daemon ready")
+        _wait_for_startup_scan(log_dir)
         fixture_text = (FIXTURES_DIR / CLAUDE_FIXTURE).read_text()
         with transcript.open("a") as f:
             f.write(fixture_text.replace(CLAUDE_SESSION_ID, session_id))
@@ -1366,7 +1372,7 @@ def test_connect_daemon_ships_ask_user_answer_append_from_filesystem_watch(serve
     initial_lines, answer_line = _ask_user_transcript_lines(session_id)
 
     try:
-        _wait_for_log_contains(log_dir, "Daemon ready")
+        _wait_for_startup_scan(log_dir)
         with transcript.open("a") as f:
             for line in initial_lines:
                 f.write(json.dumps(line, separators=(",", ":")) + "\n")
@@ -1428,7 +1434,7 @@ def test_connect_daemon_phase_signals_do_not_gate_filesystem_hot_lane(server, tm
     longhouse_home = daemon["longhouse_home"]
 
     try:
-        _wait_for_log_contains(log_dir, "Daemon ready")
+        _wait_for_startup_scan(log_dir)
 
         phases = ["thinking", "running", "blocked", "needs_user", "idle"]
         for index, phase in enumerate(phases):
@@ -1485,7 +1491,7 @@ def test_connect_daemon_waits_for_complete_ask_user_answer_line(server, tmp_path
     initial_lines, answer_line = _ask_user_transcript_lines(session_id)
 
     try:
-        _wait_for_log_contains(log_dir, "Daemon ready")
+        _wait_for_startup_scan(log_dir)
         with transcript.open("a") as f:
             for line in initial_lines:
                 f.write(json.dumps(line, separators=(",", ":")) + "\n")
@@ -1555,7 +1561,7 @@ def test_connect_daemon_ships_codex_transcript_from_filesystem_watch(server, tmp
     transcript.touch()
 
     try:
-        _wait_for_log_contains(log_dir, "Daemon ready")
+        _wait_for_startup_scan(log_dir)
         fixture_text = (FIXTURES_DIR / CODEX_FIXTURE).read_text()
         payload = fixture_text.replace(CODEX_SESSION_ID, session_id)
         with transcript.open("a") as f:
