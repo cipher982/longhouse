@@ -2237,8 +2237,10 @@ async function captureBundle(
   }
 
   if (scene === "launch-unavailable") {
-    await openLaunchSheet(page, "[data-testid='launch-unavailable-providers']");
-    await page.click("[data-testid='launch-signin-codex']");
+    // Picking a signed-out agent from the menu starts its sign-in under the form.
+    await openLaunchSheet(page, "[data-testid='launch-provider-select']");
+    await page.click("[data-testid='launch-provider-select'] summary");
+    await page.click("[data-testid='launch-provider-signin-codex']");
     await page.waitForSelector("[data-testid='launch-signin-panel-codex']", { timeout: 5000 });
   }
 
