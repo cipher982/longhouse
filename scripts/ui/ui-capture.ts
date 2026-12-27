@@ -59,7 +59,7 @@
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-unrecorded-inputs
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-resume
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-ended   # the ended-run notice, resume and branch, no modal
- *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-tones   # one PNG per composer tone
+ *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-tones   # one PNG per composer tone (--tone=idle: only that one)
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-background-notices   # collapsed and expanded PNGs
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-parked-close
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-demo-shell   # the read-only demo's banner under the app bar
@@ -420,6 +420,8 @@ interface Options {
   cssVariant: string | null;
   actions: string[];
   sweep: boolean;
+  /** session-tones: only this tone. */
+  tone: SessionTone | null;
 }
 
 type A11yFormat = "json" | "yaml" | "none";
@@ -461,6 +463,9 @@ function parseArgs(): Options {
   const cssVariant = args.find((a) => a.startsWith("--css-variant="))?.slice("--css-variant=".length) || null;
   const actionArg = args.find((a) => a.startsWith("--action="))?.slice("--action=".length) ?? "";
   const sweep = args.includes("--sweep");
+  const toneArg = args.find((a) => a.startsWith("--tone="))?.slice("--tone=".length);
+  const tone = SESSION_TONES.find((known) => known === toneArg) ?? null;
+  if (toneArg && !tone) throw new Error(`--tone takes ${SESSION_TONES.join(", ")}; got ${toneArg}`);
 
   const timestamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
   const parsedViewport = parseViewport(viewportArg);
@@ -480,6 +485,7 @@ function parseArgs(): Options {
     cssVariant,
     actions: actionArg.split(";").map((step) => step.trim()).filter(Boolean),
     sweep,
+    tone,
   };
 }
 
@@ -2593,7 +2599,7 @@ async function main() {
     // A tone scene renders the same page once per tone into its own frame.
     const frames: Array<{ pageName: PageName; frameName: string; tone: SessionTone }> =
       opts.scene === "session-tones"
-        ? SESSION_TONES.map((tone) => ({ pageName: "session-detail" as const, frameName: `session-detail-${tone}`, tone }))
+        ? SESSION_TONES.filter((tone) => !opts.tone || tone === opts.tone).map((tone) => ({ pageName: "session-detail" as const, frameName: `session-detail-${tone}`, tone }))
         : opts.scene === "session-background-notices" ||
             opts.scene === "session-task-streams" ||
             opts.scene === "session-claude-fidelity" ||

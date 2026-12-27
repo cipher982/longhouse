@@ -23,6 +23,7 @@ import { execSync, spawn, type ChildProcess } from "child_process";
 import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "fs";
 import os from "os";
 import path from "path";
+import { SESSION_TONES } from "../ui-fixtures/sessionDetailStress";
 import { ensureFrontend, REPO_ROOT } from "./frontend";
 
 const VIEWPORTS = {
@@ -35,13 +36,13 @@ const VIEWPORTS = {
 } as const;
 type ViewportKey = keyof typeof VIEWPORTS;
 
-type Job = { page: string; scene: string; variant?: string };
+type Job = { page: string; scene: string; variant?: string; tone?: string };
 
 // Every page/scene pair ui-capture.ts can render from fixtures alone.
 // Settings, profile and integrations have no fixture scene and are left out.
 const JOBS: Job[] = [
-  // First because it is the longest (one page per tone): started last, it would finish alone.
-  { page: "session-detail", scene: "session-tones" },
+  // A capture per tone: as one capture of eight pages it was 76 s of a 77 s sweep.
+  ...SESSION_TONES.map((tone) => ({ page: "session-detail", scene: "session-tones", tone })),
   { page: "session-detail", scene: "session-prose-idle" },
   { page: "session-detail", scene: "session-prose-idle", variant: "terminal" },
   { page: "session-detail", scene: "session-console" },
@@ -95,7 +96,7 @@ function arg(name: string): string | undefined {
 }
 
 function jobKey(job: Job): string {
-  return [job.page, job.scene, job.variant].filter(Boolean).join("--");
+  return [job.page, job.scene, job.variant, job.tone].filter(Boolean).join("--");
 }
 
 const SWEEP = process.argv.includes("--sweep");
@@ -137,6 +138,7 @@ function runCapture(job: Job, viewport: ViewportKey, outDir: string, frontendUrl
     `--output=${dir}`,
     "--no-trace",
     ...(job.variant ? [`--css-variant=${job.variant}`] : []),
+    ...(job.tone ? [`--tone=${job.tone}`] : []),
     ...(SWEEP ? ["--sweep"] : []),
   ];
   const started = Date.now();

@@ -8,7 +8,7 @@
  * cursor, each answered after a fixed delay like a hosted read; images load
  * after the same delay, and every second one fails at once).
  *
- *   bun scripts/qa/web-history-scroll.ts [--only=name,name] [--out=dir] [--delay=ms]
+ *   bun scripts/qa/web-history-scroll.ts [--only=name,name] [--skip=name,name] [--out=dir] [--delay=ms]
  *       [--browser=chromium|webkit] [--real=dir]
  *
  * Inertia: the row under the reader's eye (a third of the way down the
@@ -64,6 +64,7 @@ import { answerTranscript } from "../ui-fixtures/transcriptServer";
 
 const arg = (name: string) => process.argv.find((a) => a.startsWith(`--${name}=`))?.split("=")[1];
 const only = arg("only")?.split(",").filter(Boolean);
+const skip = arg("skip")?.split(",").filter(Boolean) ?? [];
 const DELAY_MS = Number(arg("delay") ?? 350);
 const BROWSER = arg("browser") ?? "chromium";
 // Captured real sessions (scripts/qa/capture-timeline-pages.py writes them;
@@ -793,7 +794,8 @@ if (REAL_DIR) {
   }
 }
 
-const selectedScenarios = selectScenarios(scenarios, only);
+selectScenarios(scenarios, skip.length ? skip : undefined); // A renamed scenario must not run twice.
+const selectedScenarios = selectScenarios(scenarios, only).filter(({ name }) => !skip.includes(name));
 const stopFrontend = await ensureFrontend(BASE_URL, { handleSignals: false, bundled: true });
 const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined;
 const browser =
