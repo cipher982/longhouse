@@ -169,6 +169,9 @@ final class SessionViewModel: ObservableObject {
 
     var pollTask: Task<Void, Never>?
     private var primaryDetailTask: Task<Void, Never>?
+    /// The route generation of a start() that has not returned. It owns that
+    /// open's disk read and ask; its requests may outlast it and own neither.
+    private var openingRouteGeneration: Int?
     /// A native-chrome wake that arrives while the primary request is in
     /// flight gets one coalesced follow-up instead of being lost.
     private var primaryDetailRefreshPending = false
@@ -301,7 +304,7 @@ final class SessionViewModel: ObservableObject {
         realtimePaused = false
         let startGeneration = routeLoadGeneration
         if !sessionChanged,
-           hasPendingAsk || primaryDetailTask != nil {
+           hasPendingAsk || openingRouteGeneration == startGeneration {
             // Scene activation can race the route task. The first opener
             // already owns the disk read and the ask; joining it here would
             // read disk again and ask twice before the UI can settle.
@@ -314,6 +317,12 @@ final class SessionViewModel: ObservableObject {
                 }
             }
             return
+        }
+        openingRouteGeneration = startGeneration
+        defer {
+            if openingRouteGeneration == startGeneration {
+                openingRouteGeneration = nil
+            }
         }
         if sessionChanged {
             readJourney?.finish(.cancel)

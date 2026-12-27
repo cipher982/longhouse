@@ -453,6 +453,30 @@ struct SessionViewModelTests {
     }
 
 
+    /// Only a start() that has not returned owns the ask. The compact detail
+    /// can outlast it, and re-entry then still refreshes the transcript.
+    @Test
+    func reentryRefreshesWhilePrimaryDetailIsStillInFlight() async throws {
+        let before = try makeWorkspace(eventId: 10, content: "Before reentry")
+        let after = try makeWorkspace(eventId: 11, content: "After reentry")
+        let api = FakeSessionWorkspaceClient(workspaces: [before, after])
+        await api.pauseNextDetailResponse()
+        let appState = AppState()
+        appState.serverURL = "https://example.longhouse.ai"
+        let model = SessionViewModel(apiFactory: { _ in api }, enableRealtime: false, pendingInputStore: Self.isolatedPendingInputStore())
+
+        await model.start(sessionId: "session-1", appState: appState)
+        await model.start(sessionId: "session-1", appState: appState)
+
+        await waitForWorkspaceRequestCount(api, atLeast: 2)
+        await waitForCondition("tail refresh applies the transcript") {
+            model.items.map(\.id) == ["event:11"]
+        }
+        #expect(await api.detailRequestCount() == 1)
+        await api.resumePausedDetailResponses()
+        model.stop()
+    }
+
     @Test
     func startRestoresCachedTailThenRefreshesInBackground() async throws {
         let cached = try makeWorkspace(eventId: 20, content: "Cached tail")
