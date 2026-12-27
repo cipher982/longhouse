@@ -398,24 +398,7 @@ function ComposerView({form, discard}: {form: ReturnType<typeof useLaunchForm>; 
                           }}
                         />
                       ))}
-                      {form.filteredElsewhere.length > 0 ? (
-                        <div role="group" aria-labelledby="launch-elsewhere">
-                          <div id="launch-elsewhere" className="launch-machine-group-label">On other machines</div>
-                          {form.filteredElsewhere.map((w) => (
-                            <WorkspaceRow
-                              key={`${w.device_id}:${w.path}`}
-                              workspace={w}
-                              detail={`Starts on ${deviceLabels[w.device_id ?? ""] ?? w.device_id}`}
-                              selected={false}
-                              onPick={() => {
-                                form.chooseElsewhere(w);
-                                close(workspacePickerRef);
-                              }}
-                            />
-                          ))}
-                        </div>
-                      ) : null}
-                      {form.filteredWorkspaces.length + form.filteredElsewhere.length === 0 ? (
+                      {form.filteredWorkspaces.length === 0 ? (
                         <div className="launch-chip__empty">No matching workspaces. Enter a path below.</div>
                       ) : null}
                     </div>

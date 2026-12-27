@@ -195,11 +195,6 @@ export function useLaunchForm({
     staleTime: 15_000,
   });
   const workspaces = useMemo(() => workspacesQuery.data?.workspaces ?? [], [workspacesQuery.data]);
-  // Folders only another machine has. Picking one starts the session there.
-  const elsewhere = useMemo(
-    () => (workspacesQuery.data?.elsewhere ?? []).filter((w) => launchable.some((m) => m.device_id === w.device_id)),
-    [workspacesQuery.data, launchable],
-  );
   // The picker's own query, so the two share one fetch.
   const modelsQuery = useMachineModels(deviceId || null, provider);
   const picked = pickedModels[provider];
@@ -249,12 +244,12 @@ export function useLaunchForm({
       ? `${usual.machine_name} ${usual.online ? "can't start sessions right now" : "is offline"}, using ${selectedMachine.machine_name}.`
       : null;
 
-  const [filteredWorkspaces, filteredElsewhere] = useMemo(() => {
+  const filteredWorkspaces = useMemo(() => {
     const q = workspaceSearch.trim().toLowerCase();
     const matches = (w: Workspace) =>
       [w.path, w.label, w.git_branch, w.git_repo].some((field) => field?.toLowerCase().includes(q));
-    return [workspaces.filter(matches), elsewhere.filter(matches)];
-  }, [workspaces, elsewhere, workspaceSearch]);
+    return workspaces.filter(matches);
+  }, [workspaces, workspaceSearch]);
 
   // Once a draft exists its machine, agent, folder and model hold still: a
   // machine reconnecting, or a launch from the phone, must not retarget it. An agent
@@ -308,16 +303,6 @@ export function useLaunchForm({
     setPickedCwd(path);
     setError(null);
   }, []);
-
-  const chooseElsewhere = useCallback(
-    (workspace: Workspace) => {
-      const machine = launchable.find((m) => m.device_id === workspace.device_id);
-      if (!machine) return;
-      chooseMachine(machine);
-      chooseWorkspace(workspace.path);
-    },
-    [launchable, chooseMachine, chooseWorkspace],
-  );
 
   const submit = useCallback(async () => {
     if ((!canSubmit && !firstInputFailure) || inFlight.current) return;
@@ -455,7 +440,6 @@ export function useLaunchForm({
     workspaces,
     workspacesError: workspacesQuery.isError,
     filteredWorkspaces,
-    filteredElsewhere,
     workspaceSearch,
     setWorkspaceSearch,
     displayName,
@@ -468,7 +452,6 @@ export function useLaunchForm({
     chooseMachine,
     chooseProvider,
     chooseWorkspace,
-    chooseElsewhere,
     submit,
   };
 }

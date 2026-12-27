@@ -1456,25 +1456,27 @@ describe("NewSessionComposer", () => {
     await waitFor(() => expect(screen.getByTestId("launch-submit")).toBeEnabled());
   });
 
-  it("starts a folder only another machine has on that machine", async () => {
-    apiMocks.listMachines.mockResolvedValue({ machines: [machine(), machine({device_id: "laptop", machine_name: "laptop"})] });
+  it("keeps folder choices and manual paths on the selected machine", async () => {
+    apiMocks.listMachines.mockResolvedValue({
+      machines: [machine({ device_id: "laptop", machine_name: "laptop" }), machine({ device_id: "server", machine_name: "server" })],
+    });
     apiMocks.fetchWorkspaceSuggestions.mockImplementation(async (id: string) => ({
       device_id: id,
       workspaces: [{ path: "~", label: "Home" }],
-      elsewhere: id === "laptop" ? [] : [
-        { path: "/Users/me/git/work", label: "~/git/work", device_id: "laptop" },
-        { path: "/srv/gone", label: "/srv/gone", device_id: "asleep" },
-      ],
+      elsewhere: id === "server" ? [{ path: "/Users/me/git/work", label: "~/git/work", device_id: "laptop" }] : [],
     }));
     renderModal();
-    const group = await screen.findByRole("group", { name: "On other machines", hidden: true });
-    expect(group).toHaveTextContent(/~\/git\/work\s*Starts on laptop/);
-    // A machine that cannot start a session offers nothing.
-    expect(group).not.toHaveTextContent("gone");
-    fireEvent.click(screen.getByText("~/git/work"));
-    expect(screen.getByTestId("launch-machine-select").querySelector("summary")).toHaveTextContent("laptop");
-    await waitFor(() => expect(screen.getByTestId("launch-submit")).toBeEnabled());
-    expect(screen.getByTestId("launch-cwd-input")).toHaveValue("/Users/me/git/work");
+    fireEvent.click((await screen.findByTestId("launch-machine-select")).querySelector("summary")!);
+    fireEvent.click(screen.getByRole("option", { name: /server/i }));
+    const picker = screen.getByTestId("launch-workspace-select");
+    fireEvent.click(picker.querySelector("summary")!);
+    await within(picker).findByRole("button", { name: "Home" });
+    expect(picker).not.toHaveTextContent("~/git/work");
+    fireEvent.change(screen.getByTestId("launch-workspace-search"), { target: { value: "work" } });
+    expect(picker).toHaveTextContent("No matching workspaces");
+    fireEvent.change(screen.getByTestId("launch-cwd-input"), { target: { value: "~/git/work" } });
+    expect(screen.getByTestId("launch-machine-select").querySelector("summary")).toHaveTextContent("server");
+    expect(screen.getByTestId("launch-cwd-input")).toHaveValue("~/git/work");
   });
 
   it.each([true, false])("matches home-relative paths without guessing another folder (match %s)", async (match) => {
