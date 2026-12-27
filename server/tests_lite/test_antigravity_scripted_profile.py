@@ -119,7 +119,7 @@ def test_helm_hook_is_the_shipped_script_written_into_the_isolated_home_only(tmp
     assert "wake" in text  # the shipped script wakes the transcript shipper on Stop; a stub would not
     assert script.stat().st_mode & 0o111
     hooks = json.loads((home / ".gemini/config/hooks.json").read_text())
-    assert set(hooks["longhouse-runtime"]) >= {"PreInvocation", "PostInvocation", "Stop"}
+    assert set(hooks["longhouse-runtime"]) >= {"SessionStart", "PreInvocation", "PostInvocation", "Stop"}
     assert str(script).replace("'", "") in json.dumps(hooks)
     with pytest.raises(RuntimeError, match="isolated HOME"):
         _install_antigravity_hook(tmp_path / "other", {"HOME": str(home)})

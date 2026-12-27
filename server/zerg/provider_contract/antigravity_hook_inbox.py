@@ -103,6 +103,9 @@ def _remove_file_if_exists(path: Path) -> None:
 
 def _antigravity_hook_config(command_prefix: str) -> dict:
     return {
+        "SessionStart": [
+            {"type": "command", "command": f"{command_prefix} SessionStart", "timeout": 5},
+        ],
         "PreInvocation": [
             {"type": "command", "command": f"{command_prefix} PreInvocation", "timeout": 5},
         ],

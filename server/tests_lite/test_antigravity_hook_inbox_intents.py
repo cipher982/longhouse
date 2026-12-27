@@ -23,7 +23,15 @@ from zerg.qa.antigravity_hook_fixture import install_hook_resolver
 SESSION_ID = "11111111-1111-4111-8111-111111111111"
 
 
-def _run_hook(tmp_path: Path, event: str, intent: str | None, text: str = "queued text") -> tuple[dict, dict | None]:
+def _run_hook(
+    tmp_path: Path,
+    event: str,
+    intent: str | None,
+    text: str = "queued text",
+    *,
+    managed_id: str | None = SESSION_ID,
+    session_note: str | None = None,
+) -> tuple[dict, dict | None]:
     script = tmp_path / "longhouse-antigravity-hook.sh"
     script.write_text(_ANTIGRAVITY_HOOK_SCRIPT.replace("__LONGHOUSE_HOME__", str(tmp_path)), encoding="utf-8")
     script.chmod(0o755)
@@ -43,7 +51,7 @@ def _run_hook(tmp_path: Path, event: str, intent: str | None, text: str = "queue
         path = inbox / "msg-msg1.json"
         path.write_text(json.dumps(message), encoding="utf-8")
         path.chmod(0o600)
-    install_hook_resolver(tmp_path, SESSION_ID)
+    install_hook_resolver(tmp_path, managed_id, session_note=session_note)
     env = os.environ.copy()
     env.update(
         PATH=f"{tmp_path}:{env['PATH']}",
@@ -89,14 +97,34 @@ def test_no_message_leaves_the_default_response(tmp_path: Path) -> None:
     assert receipt is None
 
 
-def test_session_start_records_idle_state_for_fresh_helm_session(tmp_path: Path) -> None:
-    response, receipt = _run_hook(tmp_path, "SessionStart", None)
-    assert response == {}
+def test_session_start_delivers_system_context_and_records_idle_state(tmp_path: Path) -> None:
+    response, receipt = _run_hook(tmp_path, "SessionStart", None, session_note="session context")
+    assert response == {"injectSteps": [{"systemMessage": {"systemMessage": "session context"}}]}
     assert receipt is None
     state_path = tmp_path / "managed-local" / "antigravity" / "sessions" / f"{SESSION_ID}.json"
     state = json.loads(state_path.read_text(encoding="utf-8"))
     assert state["state"] == "idle"
     assert state["last_hook_event"] == "SessionStart"
+
+
+@pytest.mark.parametrize("session_id", [None, SESSION_ID])
+def test_shadow_and_older_engines_supply_no_helm_context(tmp_path: Path, session_id: str | None) -> None:
+    response, _ = _run_hook(tmp_path, "SessionStart", None, managed_id=session_id)
+    assert response == {}
+
+
+def test_a_native_child_cannot_inherit_its_parent_session_note(tmp_path: Path) -> None:
+    sessions = tmp_path / "managed-local" / "antigravity" / "sessions"
+    sessions.mkdir(parents=True)
+    (sessions / f"{SESSION_ID}.json").write_text(json.dumps({"conversation_id": "parent"}))
+    response, _ = _run_hook(tmp_path, "SessionStart", None, session_note="session context")
+    assert response == {}
+
+
+def test_acp_already_supplies_context_at_the_handshake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LONGHOUSE_ANTIGRAVITY_ACP_MODE", "1")
+    response, _ = _run_hook(tmp_path, "SessionStart", None, session_note="session context")
+    assert response == {}
 
 
 @pytest.mark.parametrize("event", ["PreInvocation", "PostInvocation"])

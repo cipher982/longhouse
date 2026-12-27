@@ -311,7 +311,8 @@ if (os.environ.get("LONGHOUSE_ANTIGRAVITY_ACP_MODE") or "").strip() == "1":
     raise SystemExit(0)
 try:
     with os.fdopen(3) as channel:
-        managed_session_id = json.load(channel)["sessionId"]
+        managed = json.load(channel)
+        managed_session_id = managed["sessionId"]
 except (OSError, ValueError, KeyError, TypeError):
     managed_session_id = ""
 longhouse_home = os.environ.get("LONGHOUSE_HOOK_HOME", "")
@@ -420,6 +421,8 @@ claimed_texts = [
     str(receipt.get("text") or "") for receipt in claimed_receipts if receipt.get("intent") != "interrupt"
 ]
 response = hook_response(event, claimed_texts, inbox_dir, interrupt_requested)
+if event == "SessionStart" and managed_session_id and managed.get("sessionNote"):
+    response = {"injectSteps": [{"systemMessage": {"systemMessage": managed["sessionNote"]}}]}
 print(json.dumps(response, separators=(",", ":")), flush=True)
 if session_id and claimed_receipts:
     last_receipt = claimed_receipts[-1]

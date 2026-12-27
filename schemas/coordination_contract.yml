@@ -37,6 +37,8 @@ version: 1
 # What every agent Longhouse launches is told, with or without the tools below.
 # A Console session has no coordination tools, so name none of them here. Delivery:
 #   - Claude (Helm, Console)   the SessionStart hook (engine/src/claude_lifecycle_hook.rs)
+#   - Antigravity Console      ACP systemPrompt.append on new and resume
+#   - Antigravity Helm         a SessionStart systemMessage from the managed hook
 #   - Cursor                   the sessionStart hook (engine/src/cursor_hooks.rs)
 #   - Codex, OpenCode, Pi and OMP Console   engine/src/session_note.rs
 #   - sessions that hold the tools          the first part of `instructions`

@@ -582,6 +582,9 @@ def onboard_claude(binary: Path, *, home: Path, root: Path, penv: dict[str, str]
 def _antigravity_hook_config(hook_script: Path) -> dict[str, Any]:
     command_prefix = shlex.quote(str(hook_script))
     return {
+        "SessionStart": [
+            {"type": "command", "command": f"{command_prefix} SessionStart", "timeout": 5},
+        ],
         "PreInvocation": [
             {"type": "command", "command": f"{command_prefix} PreInvocation", "timeout": 5},
         ],

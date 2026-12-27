@@ -536,30 +536,28 @@ async fn handshake(
         HANDSHAKE_DEADLINE,
     )
     .await?;
-    let session = match resume_id {
-        Some(id) => {
-            rpc_call(
-                &fifo,
-                stdout_path,
-                SESSION_ID_REQUEST,
-                "session/resume",
-                json!({"sessionId": id, "cwd": cwd, "mcpServers": []}),
-                HANDSHAKE_DEADLINE,
-            )
-            .await?
-        }
-        None => {
-            rpc_call(
-                &fifo,
-                stdout_path,
-                SESSION_ID_REQUEST,
-                "session/new",
-                json!({"cwd": cwd, "mcpServers": []}),
-                HANDSHAKE_DEADLINE,
-            )
-            .await?
-        }
+    // agy scopes client system instructions to the ACP connection. Reapply the
+    // same append on resume so it never becomes part of a user's prompt.
+    let mut params = json!({
+        "cwd": cwd,
+        "mcpServers": [],
+        "_meta": {"antigravity": {"systemPrompt": {"append": crate::session_note::text()}}},
+    });
+    let method = if let Some(id) = resume_id {
+        params["sessionId"] = json!(id);
+        "session/resume"
+    } else {
+        "session/new"
     };
+    let session = rpc_call(
+        &fifo,
+        stdout_path,
+        SESSION_ID_REQUEST,
+        method,
+        params,
+        HANDSHAKE_DEADLINE,
+    )
+    .await?;
     let session_id = session
         .get("sessionId")
         .and_then(Value::as_str)
@@ -4350,6 +4348,16 @@ while True:
                 requests_with_method(&root, "session/set_model")[0]["params"]["modelId"],
                 "gemini-4-hydrogen-low"
             );
+            let params = &requests_with_method(&root, "session/new")[0]["params"];
+            assert_eq!(
+                params["_meta"]["antigravity"]["systemPrompt"]["append"],
+                crate::session_note::text()
+            );
+            assert_eq!(params["mcpServers"], json!([]));
+            assert_eq!(
+                requests_with_method(&root, "session/prompt")[0]["params"]["prompt"],
+                json!([{"type": "text", "text": "child"}])
+            );
             wait_group_exit(summary.process_group_id).await;
             let child: i32 = std::fs::read_to_string(root.join("child.pid"))
                 .unwrap()
@@ -4469,6 +4477,10 @@ while True:
             let resumes = requests_with_method(&root, "session/resume");
             assert_eq!(resumes.len(), 1);
             assert_eq!(resumes[0]["params"]["sessionId"], id);
+            assert_eq!(
+                resumes[0]["params"]["_meta"]["antigravity"]["systemPrompt"]["append"],
+                crate::session_note::text()
+            );
             assert!(requests_with_method(&root, "session/new").is_empty());
             crate::console_lifecycle::stop_test_monitor(&summary.launch_id).await;
         });

@@ -2579,16 +2579,17 @@ fn main() -> anyhow::Result<()> {
                 );
                 return Ok(());
             }
-            let native = if provider == "antigravity" {
+            let (native, session_start) = if provider == "antigravity" {
                 let input: serde_json::Value = serde_json::from_reader(std::io::stdin().lock())?;
-                Some(
-                    input["conversationId"]
-                        .as_str()
-                        .context("missing Antigravity conversation")?
-                        .to_owned(),
+                let id = input["conversationId"]
+                    .as_str()
+                    .context("missing Antigravity conversation")?;
+                (
+                    Some(id.to_owned()),
+                    input["hookEventName"] == "SessionStart",
                 )
             } else {
-                native
+                (native, false)
             };
             let owner = match native {
                 Some(id) => {
@@ -2597,7 +2598,11 @@ fn main() -> anyhow::Result<()> {
                 None => ExecutionOwner::for_process(&home, &provider),
             }
             .context("no matching provider process")?;
-            println!("{}", owner.channel);
+            let mut channel = owner.channel;
+            if session_start {
+                channel["sessionNote"] = serde_json::json!(session_note::text());
+            }
+            println!("{}", channel);
         }
         Commands::ClaudeLifecycleHook => {
             claude_lifecycle_hook::run()?;

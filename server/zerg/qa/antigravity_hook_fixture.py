@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 
-def install_hook_resolver(directory: Path, session_id: str | None) -> Path:
+def install_hook_resolver(directory: Path, session_id: str | None, *, session_note: str | None = None) -> Path:
     """Supply only the engine reply to a hook in an isolated QA home.
 
     These checks exercise the shipped hook, inbox and provider. The real
@@ -26,7 +26,7 @@ if parent.exists() and parent.read_text().strip() != "bash":
 session = {session_id!r}
 if not session or not json.load(sys.stdin).get("conversationId"):
     sys.exit(1)
-print(json.dumps({{"sessionId": session}}))
+print(json.dumps({{"sessionId": session, "sessionNote": {session_note!r}}}))
 """,
         encoding="utf-8",
     )
