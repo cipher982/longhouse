@@ -200,6 +200,7 @@ def _wiped(udid: str) -> None:
         if app.get("ApplicationType") == "User":
             _simctl("uninstall", udid, bundle_id, timeout=60)
     _simctl("keychain", udid, "reset", timeout=60)
+    _simctl("privacy", udid, "reset", "all", timeout=60)
 
 
 def warm_simulator(devices: dict, runtime_id: str) -> str | None:

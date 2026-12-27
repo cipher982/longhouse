@@ -22,7 +22,7 @@ def merge_schemes() -> set[str]:
 
 def ci_lanes() -> list[tuple[list[str], list[tuple[str, str, str]]]]:
     """(schemes, [(scheme, only|skip, id)]) for every entry of the ios-tests matrix."""
-    workflow = (ROOT / ".github/workflows/contract-first-ci.yml").read_text()
+    workflow = (ROOT / ".github/workflows/ios-tests.yml").read_text()
     # The job's text ends at the next job, whichever one that is.
     job = re.split(r"\n  [a-z0-9-]+:\n", workflow.split("\n  ios-tests:\n", 1)[1], maxsplit=1)[0]
     entries = re.findall(

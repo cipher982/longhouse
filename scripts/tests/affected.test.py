@@ -85,6 +85,13 @@ def test_a_makefile_edit_selects_ios_only_through_the_ios_gate_file() -> None:
     assert "ios" in resolve("scripts/qa/native-test-bootstrap.py")["categories"]
 
 
+def test_a_change_to_the_test_guest_runs_every_lane_inside_it() -> None:
+    # Else a broken image, entrypoint, mount or recipe skips the jobs it breaks and reports green.
+    for path in ("Makefile", "docker/test.dockerfile", "scripts/qa/test-isolation.py", "scripts/qa/test-container-entry.py", "scripts/qa/test_boundary.py"):
+        lanes = {"backend", "frontend", "engine", "runtime_host", "e2e", "ui_sweep", "session_replay"}
+        assert lanes <= set(resolve(path)["categories"]), path
+
+
 def test_exclusion_only_filters_are_rejected() -> None:
     with tempfile.TemporaryDirectory(prefix="affected-filters-") as raw:
         path = Path(raw) / "filters.yml"

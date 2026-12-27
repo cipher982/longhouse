@@ -147,8 +147,16 @@ class IosShipTest(unittest.TestCase):
 
 
 class TestedTest(unittest.TestCase):
-    def verdict(self, *rows: tuple[str, str | None]) -> str:
-        answer = [{"status": status, "conclusion": conclusion, "html_url": "url"} for status, conclusion in rows]
+    def verdict(self, *rows: tuple[str, str | None], paths: tuple[str, str | None] = ("completed", "success"), before: tuple = ()) -> str:
+        """`rows`: the newest run's iOS jobs. `before`: those of an older run of the same commit."""
+        answer = [
+            {"name": name, "status": status, "conclusion": conclusion, "html_url": "url", "suite": suite}
+            for suite, name, (status, conclusion) in (
+                *((1, "iOS tests (all)", row) for row in before),
+                (2, "iOS changed paths", paths),
+                *((2, "iOS tests (all)", row) for row in rows),
+            )
+        ]
         with mock.patch.object(ios_ship, "sh", return_value=ios_ship.json.dumps(answer)):
             return ios_ship.tested(SHA)[0]
 
@@ -164,6 +172,15 @@ class TestedTest(unittest.TestCase):
             ("untested", ("completed", "cancelled")),
         ):
             self.assertEqual(self.verdict(*rows), word)
+
+    def test_the_newest_run_answers_for_the_commit(self) -> None:
+        for old in ("cancelled", "failure"):
+            self.assertEqual(self.verdict(("completed", "success"), before=(("completed", old),)), "passed")
+        self.assertEqual(self.verdict(("completed", "failure"), before=(("completed", "success"),)), "failed")
+
+    def test_a_skip_is_proof_only_when_the_paths_were_compared(self) -> None:
+        for word, paths in (("failed", ("completed", "failure")), ("untested", ("completed", "cancelled")), ("running", ("in_progress", None))):
+            self.assertEqual(self.verdict(("completed", "skipped"), paths=paths), word)
 
     def ship(self, *argv: str, results: list[tuple[str, str]], newest: str = SHA) -> tuple[int, mock.Mock]:
         with (

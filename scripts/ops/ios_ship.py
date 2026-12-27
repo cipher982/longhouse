@@ -11,14 +11,14 @@ in 4 to 5 minutes; a build waits its turn behind a test run. Only when wisp's
 runner is offline does a GitHub Mac build instead: those are often not to be had
 (5 of 11 builds in December 2026 waited over five minutes, two never got one).
 
-Nothing is built for TestFlight until CI's iOS tests passed on the commit. wisp runs both,
+Nothing is built for TestFlight until the iOS tests workflow (ios-tests.yml) passed on the commit. wisp runs both,
 one at a time, so the wait costs little: the build would queue behind the tests anyway.
 
 A build being published is not a build on the phone, and that difference has
 fooled agents before, so each step is read from the system that knows it and none
 is inferred from the one before:
 
-  Tested     the commit's "iOS tests" job in CI passed, or CI skipped it because the app
+  Tested     the commit's "iOS tests" run passed, or skipped the tests because the app
              did not change since a commit that passed
   Available  a finished TestFlight run whose commit contains this one
   Installed  the phone has reported this build (nothing else can see an install)
@@ -124,14 +124,23 @@ def active_run(runs: list[Run], sha: str) -> Run | None:
 
 
 def tested(sha: str) -> tuple[str, str]:
-    """What CI says about the app in `sha`: "passed", "failed", "running", or "untested" while no run is testing it.
+    """What the iOS tests workflow says about the app in `sha`: "passed", "failed", "running", or "untested" while no run is testing it.
 
-    A main run skips the iOS job only when nothing it covers changed since the newest green main commit
-    (scripts/ci/last_green_main.py), so skipped means this same app already passed.
+    Its newest run of the commit answers: a cancelled or failed run before it says nothing any more. A main run skips
+    the tests when nothing it covers changed since the newest green main commit (scripts/ci/last_green_main.py), so
+    skipped means this same app already passed, but only if the job that compares the paths finished.
     """
     rows = json.loads(
-        sh("gh", "api", f"repos/{REPO}/commits/{sha}/check-runs?per_page=100", "--jq", '[.check_runs[]|select(.name|startswith("iOS tests"))|{status,conclusion,html_url}]')
+        sh("gh", "api", f"repos/{REPO}/commits/{sha}/check-runs?per_page=100", "--jq", '[.check_runs[]|select(.name|startswith("iOS tests") or . == "iOS changed paths")|{name,status,conclusion,html_url,suite:.check_suite.id}]')
     )
+    newest = max((row["suite"] for row in rows), default=None)
+    rows = [row for row in rows if row["suite"] == newest]
+    paths = next((row for row in rows if row["name"] == "iOS changed paths"), None)
+    rows = [row for row in rows if row is not paths]
+    if paths and paths["status"] != "completed":
+        return "running", paths["html_url"]
+    if paths and paths["conclusion"] != "success":
+        return ("untested" if paths["conclusion"] == "cancelled" else "failed"), f"iOS changed paths {paths['conclusion']}: {paths['html_url']}"
     if not rows:
         return "untested", "CI has not reached this commit's iOS tests"
     if unfinished := next((row for row in rows if row["status"] != "completed"), None):
@@ -160,7 +169,8 @@ def wait_for_tests(sha: str) -> str:
             raise ShipError(f"not shipping {sha[:10]}, its iOS tests failed: {note}")
         if state == "untested":
             sh("git", "fetch", "-q", "origin", "main")
-            if (newest := sh("git", "rev-parse", "origin/main")) != sha:
+            newest = sh("git", "rev-parse", "origin/main")
+            if newest != sha and contains(newest, sha):
                 print(f"ios-ship: {sha[:10]} is untested ({note}); main moved on, so this ships {newest[:10]}, which contains it", flush=True)
                 sha = newest
                 continue

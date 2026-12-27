@@ -137,8 +137,8 @@ class NativeRunnerBoundaryTests(unittest.TestCase):
 
 class DispatchRunsOnTheBenchTests(unittest.TestCase):
     def test_automatic_ios_checks_use_wisp(self):
-        workflow = (ROOT / ".github/workflows/contract-first-ci.yml").read_text()
-        job = workflow.split("\n  ios-tests:", 1)[1].split("\n  e2e-core:", 1)[0]
+        workflow = (ROOT / ".github/workflows/ios-tests.yml").read_text()
+        job = workflow.split("\n  ios-tests:", 1)[1]
         self.assertIn("runs-on: wisp", job)
         self.assertIn("native-test-bootstrap.py --target test-ios", job)
 

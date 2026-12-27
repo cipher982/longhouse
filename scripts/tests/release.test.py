@@ -734,10 +734,10 @@ def test_the_candidate_gets_a_ci_run_no_main_push_can_cancel() -> None:
     assert scenario([{"databaseId": "3", "status": "completed", "conclusion": "success"}]) == []
     running = {"databaseId": "4", "status": "in_progress", "conclusion": ""}
     assert scenario([{**running, "headBranch": "release-candidate/v0.1.2"}]) == []
-    # Main's own run holds the iOS tests, which must not decide a CLI release; the candidate branch leaves them out.
+    # Main's own run may yet cancel itself for a newer push.
     assert scenario([{**running, "headBranch": "main"}]) == dispatch
-    ci = (ROOT / ".github" / "workflows" / "contract-first-ci.yml").read_text(encoding="utf-8")
-    assert "!startsWith(github.ref_name, 'cut-release/')" in ci.split("\n  ios-tests:\n")[1].split("runs-on:")[0]
+    # The iPhone app ships through TestFlight: its tests do not decide a CLI release.
+    assert "runs-on: wisp" not in (ROOT / ".github" / "workflows" / "contract-first-ci.yml").read_text(encoding="utf-8")
     # The dispatched run is listed a few polls late: candidate_ci waits for it, so launch-readiness never reads the
     # older failed run as the newest one.
     polls = iter([[{"databaseId": "5", "status": "completed", "conclusion": "failure"}]] * 3

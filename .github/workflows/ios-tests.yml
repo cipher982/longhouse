@@ -1,0 +1,122 @@
+name: iOS tests
+
+# Not a job of CI: there is one wisp, its tests take longer than every Linux job, and main's CI runs wait for one
+# another. As a job there it held back each push behind it for minutes, an iOS change or not, and a red scroll test
+# held a CLI release that has no iOS code in it (2026-12-21). The iPhone app ships through TestFlight, which waits
+# for this workflow (scripts/ops/ios_ship.py).
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  # actions: write lets a failed main run cancel itself for a newer waiting commit.
+  actions: write
+  contents: read
+
+concurrency:
+  # As in CI: a started main run finishes, and of the pushes behind it only the newest is tested.
+  group: ios-tests-${{ github.ref == 'refs/heads/main' && 'main' || github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  changes:
+    # Its small runner is always up.
+    runs-on: ci-gate
+    timeout-minutes: 10
+    name: "iOS changed paths"
+    outputs:
+      ios: ${{ steps.filter.outputs.ios }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      # Not `on.push.paths`, which compares with the push before: this compares with the newest commit whose iOS run
+      # passed, so what a dropped run would have tested is tested by the next one (scripts/ci/last_green_main.py).
+      - name: Newest green main commit
+        id: green
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "sha=$(python3 scripts/ci/last_green_main.py)" >> "$GITHUB_OUTPUT"
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        with:
+          filters: .github/path-filters.yml
+          # `!` patterns in the filters exclude (ios: a release's version bump).
+          predicate-quantifier: some-with-excludes
+          base: ${{ steps.green.outputs.sha || github.ref_name }}
+
+  ios-tests:
+    needs: changes
+    if: ${{ needs.changes.outputs.ios == 'true' || github.event_name == 'workflow_dispatch' }}
+    # Share Wisp's simulator lock with direct SSH tests and TestFlight builds.
+    # The matrix can still split the gate by test class (IOS_TEST_SCHEMES and IOS_TEST_FILTER,
+    # `Scheme:only:Id` or `Scheme:skip:Id`); any command-line filter replaces the test plan's own
+    # skippedTests, so a split lane repeats them, and scripts/tests/ios-test-lanes.test.py fails
+    # if the lanes stop covering IOS_MERGE_TEST_SCHEMES in ios/ios.mk or drop a skip.
+    # Tried and rejected for the iOS lane (measured on the bench Mac, 3 to 6 cores): booting the simulator during the
+    # compile (1,157 s vs 1,047 s, both CPU-bound); -parallel-testing-enabled with two workers (579 s vs 398 s serial for
+    # the UI scheme); stride slicing with -enumerate-tests (the runner start cost 208 s per lane; split by class instead);
+    # splitting across hosted VMs (each pays ~8 min before its first UI test and they queue behind the account's 5
+    # concurrent macOS jobs). DerivedData is kept between runs by native-test-bootstrap.py, outside the per-run scratch
+    # directory. When a UI test is red, inject the fault (a 300 ms stream delay, SIGSTOP of the
+    # simulator's WebKit GPU process for 12 s) instead of loading the CPU: load never reproduced a timing failure in 50
+    # runs, injection did. Fix the wait, then prove it under the same injection.
+    runs-on: wisp
+    # The timeout was 25 and cancelled healthy runs (the v0.1.56 and v0.1.58
+    # release gates); 40 leaves headroom over the slowest success.
+    timeout-minutes: 40
+    name: "iOS tests (${{ matrix.lane }})"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: all
+            schemes: "Longhouse LonghouseSmoke"
+            filter: ""
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 1
+
+          persist-credentials: false
+
+      - name: Install XcodeGen
+        run: scripts/ci/install_xcodegen.sh
+
+      # The other place this runs (test-ios-helper) is gated on backend paths, so
+      # an edit to only this matrix or ios/ios.mk would skip it.
+      - name: Check these lanes cover the merge gate
+        run: python3 scripts/tests/ios-test-lanes.test.py
+
+      - name: Run isolated iOS fixtures on Wisp
+        env:
+          NATIVE_OPTIONS_JSON: >-
+            {"IOS_TEST_SCHEMES": "${{ matrix.schemes }}", "IOS_TEST_FILTER": "${{ matrix.filter }}"}
+        run: python3 scripts/qa/native-test-bootstrap.py --target test-ios
+      # A failed run cannot release; if a newer main commit waits behind it,
+      # let that one start now (scripts/ci/yield_failed_main_run.py).
+      - name: Yield a failed main run to the newer commit waiting behind it
+        if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/yield_failed_main_run.py
+
+  attribute-failure:
+    # As in CI (contract-first-ci.yml), for this workflow's own red runs.
+    needs: [changes, ios-tests]
+    if: ${{ always() && github.event_name == 'push' && contains(needs.*.result, 'failure') }}
+    runs-on: ci-gate
+    name: "Attribute main failure"
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 1
+      - name: Name the first failing commit and its author session
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/attribute_main_failure.py

@@ -1,11 +1,23 @@
+# Every filter of a job that runs in the isolated guest lists what builds and starts that guest (the Makefile,
+# docker/test.dockerfile and three files of scripts/qa); scripts/tests/affected.test.py holds them to it.
 backend:
   - 'server/**'
   - 'config/**'
+  - 'Makefile'
+  - 'docker/test.dockerfile'
+  - 'scripts/qa/test-isolation.py'
+  - 'scripts/qa/test-container-entry.py'
+  - 'scripts/qa/test_boundary.py'
 
 frontend:
   - 'web/**'
   - 'bun.lock'
   - 'package.json'
+  - 'Makefile'
+  - 'docker/test.dockerfile'
+  - 'scripts/qa/test-isolation.py'
+  - 'scripts/qa/test-container-entry.py'
+  - 'scripts/qa/test_boundary.py'
 
 engine:
   - 'engine/**'
@@ -18,6 +30,13 @@ engine:
   - 'config/native_device_entrypoints.json'
   - 'config/longhouse-antigravity-hook.sh'
   - 'docker/test.dockerfile'
+  - '.cargo/config.toml'
+  - 'scripts/build/cargo.py'
+  - 'scripts/build/generate_build_identity.py'
+  - 'scripts/build/rustc-parallel.py'
+  - 'scripts/qa/test-isolation.py'
+  - 'scripts/qa/test-container-entry.py'
+  - 'scripts/qa/test_boundary.py'
 
 # The Runtime Host and the files compiled into it. Until 2026-12-27 a change under runtime-host/ alone (76 commits in
 # ten days) ran neither the managed launch lifecycle, the shipper E2E nor the onboarding smoke, which all test it.
@@ -25,7 +44,13 @@ runtime_host:
   - 'runtime-host/**'
   - 'config/**'
   - 'schemas/**'
+  - 'engine/tests/fixtures/**'
   - 'docker/test.dockerfile'
+  - 'scripts/build/rustc-parallel.py'
+  - 'Makefile'
+  - 'scripts/qa/test-isolation.py'
+  - 'scripts/qa/test-container-entry.py'
+  - 'scripts/qa/test_boundary.py'
 
 schemas:
   - 'schemas/**'
@@ -42,7 +67,7 @@ ios:
   # bump commit is the exact SHA every release gate waits on, and the iOS lane
   # (15-20 min on a hosted macOS VM) was its long pole while proving nothing
   # about a version string. Readers of `ios` must pass predicate-quantifier:
-  # some-with-excludes (contract-first-ci.yml does; scripts/ci/affected.py mirrors it).
+  # some-with-excludes (both workflows do; scripts/ci/affected.py mirrors it).
   - '!ios/XcodeHarness/Configs/Version.xcconfig'
   - 'scripts/build/generate_build_identity.py'
   - 'scripts/build/stage_ios_build_identity.sh'
@@ -50,6 +75,8 @@ ios:
   - 'scripts/ci/select_ios_simulator.py'
   # Where the bench runner's iOS jobs keep Xcode's build output and how they are isolated.
   - 'scripts/qa/native-test-bootstrap.py'
+  - 'scripts/qa/test_boundary.py'
+  - 'scripts/ci/install_xcodegen.sh'
   # ios/ios.mk (under ios/** above) owns which schemes the merge gate runs and
   # the make targets the job calls, and this file plus the workflow decide whether
   # that gate runs at all. Without them a change to what iOS testing means skips
@@ -57,7 +84,7 @@ ios:
   # includes ios/ios.mk, and 5 of 14 iOS runs (2026-11) were Makefile edits that
   # changed nothing about iOS.
   - '.github/path-filters.yml'
-  - '.github/workflows/contract-first-ci.yml'
+  - '.github/workflows/ios-tests.yml'
 
 e2e:
   - 'e2e/**'
@@ -70,6 +97,14 @@ e2e:
   - 'server/**'
   - 'web/**'
   - 'config/**'
+  - 'bun.lock'
+  - 'package.json'
+  - 'scripts/playwright-store*.mjs'
+  - 'Makefile'
+  - 'docker/test.dockerfile'
+  - 'scripts/qa/test-isolation.py'
+  - 'scripts/qa/test-container-entry.py'
+  - 'scripts/qa/test_boundary.py'
 
 models:
   - 'config/models.json'
@@ -87,6 +122,13 @@ ui_sweep:
   - 'bun.lock'
   - 'package.json'
   - 'scripts/ui/**'
+  - 'scripts/ui-fixtures/**'
+  - 'scripts/playwright-store*.mjs'
+  - 'Makefile'
+  - 'docker/test.dockerfile'
+  - 'scripts/qa/test-isolation.py'
+  - 'scripts/qa/test-container-entry.py'
+  - 'scripts/qa/test_boundary.py'
 
 runtime_image:
   - '.dockerignore'
@@ -136,3 +178,6 @@ session_replay:
   - 'server/zerg/services/session_state_contract.py'
   - 'scripts/qa/test-isolation.py'
   - 'docker/test.dockerfile'
+  - 'Makefile'
+  - 'scripts/qa/test-container-entry.py'
+  - 'scripts/qa/test_boundary.py'

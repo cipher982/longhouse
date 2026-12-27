@@ -427,65 +427,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci/yield_failed_main_run.py
 
-  ios-tests:
-    needs: changes
-    # Not on a CLI release's candidate branch (cut-release.yml): the iPhone app ships through TestFlight, and a red
-    # scroll test on main held a release that has no iOS code in it (2026-12-21).
-    if: ${{ (needs.changes.outputs.ios == 'true' || github.event_name == 'workflow_dispatch') && !startsWith(github.ref_name, 'cut-release/') }}
-    # Share Wisp's simulator lock with direct SSH tests and TestFlight builds.
-    # The matrix can still split the gate by test class (IOS_TEST_SCHEMES and IOS_TEST_FILTER,
-    # `Scheme:only:Id` or `Scheme:skip:Id`); any command-line filter replaces the test plan's own
-    # skippedTests, so a split lane repeats them, and scripts/tests/ios-test-lanes.test.py fails
-    # if the lanes stop covering IOS_MERGE_TEST_SCHEMES in ios/ios.mk or drop a skip.
-    # Tried and rejected for the iOS lane (measured on the bench Mac, 3 to 6 cores): booting the simulator during the
-    # compile (1,157 s vs 1,047 s, both CPU-bound); -parallel-testing-enabled with two workers (579 s vs 398 s serial for
-    # the UI scheme); stride slicing with -enumerate-tests (the runner start cost 208 s per lane; split by class instead);
-    # splitting across hosted VMs (each pays ~8 min before its first UI test and they queue behind the account's 5
-    # concurrent macOS jobs). DerivedData is kept between runs by native-test-bootstrap.py, outside the per-run scratch
-    # directory. When a UI test is red, inject the fault (a 300 ms stream delay, SIGSTOP of the
-    # simulator's WebKit GPU process for 12 s) instead of loading the CPU: load never reproduced a timing failure in 50
-    # runs, injection did. Fix the wait, then prove it under the same injection.
-    runs-on: wisp
-    # The timeout was 25 and cancelled healthy runs (the v0.1.56 and v0.1.58
-    # release gates); 40 leaves headroom over the slowest success.
-    timeout-minutes: 40
-    name: "iOS tests (${{ matrix.lane }})"
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - lane: all
-            schemes: "Longhouse LonghouseSmoke"
-            filter: ""
-
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          fetch-depth: 1
-
-          persist-credentials: false
-
-      - name: Install XcodeGen
-        run: scripts/ci/install_xcodegen.sh
-
-      # The other place this runs (test-ios-helper) is gated on backend paths, so
-      # an edit to only this matrix or ios/ios.mk would skip it.
-      - name: Check these lanes cover the merge gate
-        run: python3 scripts/tests/ios-test-lanes.test.py
-
-      - name: Run isolated iOS fixtures on Wisp
-        env:
-          NATIVE_OPTIONS_JSON: >-
-            {"IOS_TEST_SCHEMES": "${{ matrix.schemes }}", "IOS_TEST_FILTER": "${{ matrix.filter }}"}
-        run: python3 scripts/qa/native-test-bootstrap.py --target test-ios
-      # A failed run cannot release; if a newer main commit waits behind it,
-      # let that one start now (scripts/ci/yield_failed_main_run.py).
-      - name: Yield a failed main run to the newer commit waiting behind it
-        if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci/yield_failed_main_run.py
-
   e2e-core:
     timeout-minutes: 30
     needs: changes
@@ -706,7 +647,7 @@ jobs:
     # A red main run names its first failing commit and the sessions that shipped the suspects, in the run summary
     # (scripts/ci/attribute_main_failure.py). Queued main runs are dropped for newer pushes, so the failing run is
     # often not the run of the commit that broke it.
-    needs: [changes, validate, backend-tests, engine-lint, engine-tests, engine-to-host, runtime-host-tests, frontend-tests, ui-sweep, ios-tests, e2e-core, model-smoke, small-checks, transcript-stability, session-replay]
+    needs: [changes, validate, backend-tests, engine-lint, engine-tests, engine-to-host, runtime-host-tests, frontend-tests, ui-sweep, e2e-core, model-smoke, small-checks, transcript-stability, session-replay]
     if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && (contains(needs.*.result, 'failure')) }}
     runs-on: ci-fast
     name: "Attribute main failure"

@@ -319,8 +319,8 @@ def candidate_ci(sha: str, ref: str) -> None:
     queued run and almost no commit gets a green CI of its own; v0.1.96 waited about two hours for one
     (2026-12-08). A run dispatched on `ref` (a branch at exactly `sha`) gets a per-SHA group instead, and
     launch-readiness reads the newest exact-SHA run. A finished green run, or a run already going on `ref`, is
-    enough; anything else gets a dispatched run. A main run still going is not: it holds the iOS tests, which say
-    nothing about a CLI release, and a run on `ref` leaves them out (contract-first-ci.yml).
+    enough; anything else gets a dispatched run. A main run still going is not: with a
+    failed job it cancels itself for a newer push (scripts/ci/yield_failed_main_run.py).
     """
     def ci_runs() -> list[dict[str, Any]]:
         return json.loads(gh_retry("run", "list", "-R", REPO, "--workflow", "contract-first-ci.yml", "--commit", sha,
