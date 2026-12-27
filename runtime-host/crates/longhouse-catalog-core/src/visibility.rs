@@ -367,6 +367,11 @@ pub fn rank_human_workspace_candidates(
         let Some((path, used_at)) = classify_workspace_candidate(item, device_id, since) else {
             continue;
         };
+        // "~/app/" and "~/app" are one folder.
+        let path = match path.trim_end_matches('/') {
+            "" => "/",
+            trimmed => trimmed,
+        };
         let group = groups.entry(path.to_string()).or_insert_with(|| WsGroup {
             device_id: Some(device_id.to_string()),
             ..Default::default()
@@ -468,7 +473,7 @@ mod tests {
         let facts = [
             used("laptop", "/Users/me/git/app", repo, None, 1),
             used("laptop", "/Users/me/git/work", None, Some("user"), 2),
-            used("laptop", "/Users/me/git/work", None, Some("user"), 3),
+            used("laptop", "/Users/me/git/work/", None, Some("user"), 3),
             // Nobody chose this one, and nothing says it is a project.
             used("laptop", "/Users/me/scratch", None, None, 1),
             used("server", "/home/me/git/other", repo, Some("user"), 1),
