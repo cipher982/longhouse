@@ -167,10 +167,7 @@ fn probe_plan(contract: &Value) -> ProbePlan<'_> {
 /// The environment credential a provider would use, when one is set. Status
 /// commands do not see these: `CURSOR_API_KEY=… cursor-agent status` answers
 /// "Not logged in", and a turn runs on the key all the same.
-fn env_credential<'a>(
-    contract: &'a Value,
-    env_lookup: impl Fn(&str) -> Option<OsString>,
-) -> Option<&'a str> {
+fn env_credential(contract: &Value, env_lookup: impl Fn(&str) -> Option<OsString>) -> Option<&str> {
     contract
         .pointer("/auth_probe/env_credentials")?
         .as_array()?
