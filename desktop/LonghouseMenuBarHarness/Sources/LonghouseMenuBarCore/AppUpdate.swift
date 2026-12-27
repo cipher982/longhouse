@@ -80,9 +80,9 @@ public final class AppUpdate {
         }
     }
 
-    /// The login item restarts the app after an exit that is not clean. An app
-    /// opened by hand has nobody to restart it, so a helper opens it once this
-    /// process is gone.
+    /// A helper opens the new app once this process is gone. Under a
+    /// LaunchAgent (`scripts/dev/dogfood-runtime.sh` installs one) launchd would
+    /// kill that helper, and restarts the app itself after a failed exit.
     private func restart() {
         if ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"] == Self.launchAgentLabel { exit(75) }
         let helper = Process()
