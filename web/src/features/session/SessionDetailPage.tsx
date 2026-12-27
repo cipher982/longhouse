@@ -69,6 +69,7 @@ import { TimelinePane } from "./TimelinePane";
 import { useWallClock } from "@/shared/hooks/useWallClock";
 import { useSessionWorkspace } from "./useSessionWorkspace";
 import { useHeaderSlot } from "@/app/headerSlot";
+import { useEscapeKey } from "@/shared/hooks/useEscapeKey";
 import { useMediaQuery } from "@/shared/hooks/useMediaQuery";
 import { useStoredState } from "@/shared/hooks/useStoredState";
 import { GaugeIcon } from "@/shared/ui/icons";
@@ -285,6 +286,7 @@ function SessionDetailWorkspaceRoute({
   });
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [branchModalOpen, setBranchModalOpen] = useState(false);
+  useEscapeKey(() => setBranchModalOpen(false), branchModalOpen);
   const [recapDismissedKey, setRecapDismissedKey] = useState<string | null>(null);
   const [recapExpanded, setRecapExpanded] = useState(false);
   const editedFilesSummary = useMemo(() => summarizeEditedFiles(items), [items]);

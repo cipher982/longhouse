@@ -16,8 +16,10 @@
  *
  * A full-screen overlay (a modal's backdrop wrapper) passes those trivially,
  * so its content panels are judged too, unless the wrapper scrolls. A
- * trigger that cannot be clicked is a failure ("unreachable") unless an open
- * modal dialog is what covers it.
+ * trigger that cannot be clicked is a failure ("unreachable") unless a modal
+ * dialog the scene itself renders open is what covers it. A dialog the sweep
+ * opened must close on Escape ("never-closed"): the session page's branch
+ * dialog did not, and every trigger after it went unchecked.
  *
  * Content a trigger expands inline (a tool row's output, a notice body) is
  * not an overlay and is not judged: it scrolls with the page. That holds for
@@ -39,7 +41,7 @@ import type { Page } from "playwright";
 export type PopoverFailure = {
   trigger: string;
   overlay: string;
-  rule: "viewport" | "occluded" | "clipped" | "cut" | "unreachable" | "never-opened";
+  rule: "viewport" | "occluded" | "clipped" | "cut" | "unreachable" | "never-opened" | "never-closed";
   detail: string;
 };
 
@@ -287,7 +289,7 @@ const TRIGGER_HIT = `((selector) => {
   // The hit is the modal or its backdrop wrapper (which holds the dialog).
   const MODAL = 'dialog[open], [aria-modal="true"], [role="dialog"], [role="alertdialog"]';
   const modal = hit.closest(MODAL) || hit.querySelector(MODAL);
-  if (modal && !modal.contains(el)) return { state: "modal" };
+  if (modal && !modal.contains(el)) return { state: "modal", by: label(modal) };
   return { state: "covered", by: label(hit) };
 })`;
 
@@ -321,6 +323,33 @@ export async function sweepPopovers(page: Page, shotPrefix?: string): Promise<Po
   const atLoad = (await page.evaluate(`${CHECK_OVERLAYS}("open", null, null)`)) as CheckResult;
   if (atLoad.checked > 0) record("(open at load)", atLoad);
 
+  // Behind a modal dialog there is nothing to click, so do not wait for a click to time out (3 s a
+  // trigger): one the scene arrived with stays, and one the sweep opened has had its Escape.
+  let stuckOpen = atLoad.checked > 0;
+  const behindModal = async (selector: string, name: string): Promise<boolean> => {
+    const cover = async () => {
+      const hit = (await page.evaluate(`${TRIGGER_HIT}(${JSON.stringify(selector)})`)) as { state: string; by?: string };
+      return hit.state === "modal" ? (hit.by ?? "a dialog") : null;
+    };
+    let dialog = await cover();
+    for (let attempt = 0; dialog && !stuckOpen && attempt < 20; attempt += 1) {
+      await page.waitForTimeout(100);
+      dialog = await cover();
+    }
+    if (!dialog) return false;
+    if (!stuckOpen) {
+      stuckOpen = true;
+      report.failures.push({
+        trigger: name,
+        overlay: dialog,
+        rule: "never-closed",
+        detail: "still open after Escape, so nothing behind it was checked",
+      });
+    }
+    report.skipped.push(`${name}: behind an open dialog`);
+    return true;
+  };
+
   // Click a trigger, judge what it opened, then put the page back.
   const openAndCheck = async (
     selector: string,
@@ -328,6 +357,7 @@ export async function sweepPopovers(page: Page, shotPrefix?: string): Promise<Po
     parent: string | null,
     shot: string,
   ): Promise<CheckResult | null> => {
+    if (await behindModal(selector, name)) return null;
     const trigger = page.locator(selector);
     await page.evaluate(SNAPSHOT_VISIBLE);
     try {
