@@ -1862,20 +1862,43 @@ fn refresh_antigravity_hook_copies(home: &Path, longhouse_home: &Path) -> anyhow
     Ok(())
 }
 
-fn ensure_antigravity_hook_installed() -> anyhow::Result<()> {
-    let home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?);
+fn ensure_antigravity_hook_installed(home: &Path, longhouse_home: &Path) -> anyhow::Result<()> {
     let hooks = home.join(".gemini").join("config").join("hooks.json");
-    let registered = std::fs::read_to_string(&hooks)
-        .ok()
-        .is_some_and(|raw| raw.contains("longhouse-runtime"));
-    if !registered {
+    let mut config: serde_json::Value = match std::fs::read(&hooks) {
+        Ok(bytes) => {
+            serde_json::from_slice(&bytes).with_context(|| format!("parse {}", hooks.display()))?
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Value::Null,
+        Err(e) => return Err(e.into()),
+    };
+    let Some(runtime) = config
+        .get_mut("longhouse-runtime")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
         anyhow::bail!(
             "Antigravity hooks are not registered in {}. Run `longhouse-server onboard` to \
              register them before launching a managed Antigravity session.",
             hooks.display()
         );
+    };
+    refresh_antigravity_hook_copies(home, longhouse_home)?;
+
+    // Onboarding used to register only the invocation, tool and stop hooks.
+    // Upgrade just our missing entry and leave user and plugin hooks intact.
+    if !runtime.contains_key("SessionStart") {
+        let script = &antigravity_hook_script_copies(home, longhouse_home)[0];
+        let command = format!("{} SessionStart", shell_quote(&script.to_string_lossy()));
+        runtime.insert(
+            "SessionStart".into(),
+            json!([{"type": "command", "command": command, "timeout": 5}]),
+        );
+        machine_uninstall::write_atomic(
+            &hooks.canonicalize()?,
+            format!("{}\n", serde_json::to_string_pretty(&config)?).as_bytes(),
+        )
+        .with_context(|| format!("register SessionStart in {}", hooks.display()))?;
     }
-    refresh_antigravity_hook_copies(&home, &longhouse_home()?)
+    Ok(())
 }
 
 fn push_str_opt(out: &mut Vec<String>, flag: &str, value: &Option<String>) {
@@ -1993,7 +2016,8 @@ fn launch_managed_antigravity(args: AntigravityLaunchArgs) -> anyhow::Result<()>
     // makes the session managed at all, and reporting a missing device token
     // first sends the operator to re-authenticate a launch that would still
     // come up uncontrolled.
-    ensure_antigravity_hook_installed()?;
+    let home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?);
+    ensure_antigravity_hook_installed(&home, &longhouse_home()?)?;
     let binary = resolve_provider_binary(
         args.antigravity_bin
             .or_else(|| std::env::var("LONGHOUSE_ANTIGRAVITY_BIN").ok()),
@@ -6281,6 +6305,43 @@ mod tests {
             let mode = std::fs::metadata(&copies[0]).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o755);
         }
+    }
+
+    #[test]
+    fn antigravity_launch_upgrades_only_its_missing_start_hook() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let longhouse_home = home.join("agent's directory");
+        let hooks = home.join(".gemini/config/hooks.json");
+        std::fs::create_dir_all(hooks.parent().unwrap()).unwrap();
+        let original = json!({
+            "other": {"SessionStart": [{"command": "user-hook"}]},
+            "longhouse-runtime": {"PreInvocation": [{"command": "managed-hook"}]},
+        });
+        std::fs::write(&hooks, original.to_string()).unwrap();
+
+        ensure_antigravity_hook_installed(home, &longhouse_home).unwrap();
+        let mut upgraded: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&hooks).unwrap()).unwrap();
+        let script = &antigravity_hook_script_copies(home, &longhouse_home)[0];
+        let command = format!("{} SessionStart", shell_quote(&script.to_string_lossy()));
+        assert_eq!(
+            upgraded["longhouse-runtime"]["SessionStart"][0]["command"],
+            command
+        );
+        upgraded["longhouse-runtime"]
+            .as_object_mut()
+            .unwrap()
+            .remove("SessionStart");
+        assert_eq!(upgraded, original);
+
+        upgraded["longhouse-runtime"]["SessionStart"] = json!([]);
+        std::fs::write(&hooks, upgraded.to_string()).unwrap();
+        ensure_antigravity_hook_installed(home, &longhouse_home).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&hooks).unwrap(),
+            upgraded.to_string()
+        );
     }
 
     #[test]
