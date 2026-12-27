@@ -787,9 +787,10 @@ async fn dispatch_claimed_turn_locked(
         let mut error_code: Option<String> = None;
         let mut error_msg: Option<String> = None;
         let mut replayed_terminal_state: Option<&'static str> = None;
-        // A Machine Agent may acknowledge a turn before its provider holds the
-        // prompt (OMP: at spawn). Absent means it does.
-        let mut prompt_delivered = true;
+        // Fail closed: a Machine Agent must explicitly confirm that the
+        // provider holds the prompt (`prompt_delivered: true`). Absent means
+        // not yet delivered; async adapters confirm later via `prompt_delivered`.
+        let mut prompt_delivered = false;
 
         if !capable {
             error_code = Some("adapter_unavailable".to_string());
@@ -940,7 +941,7 @@ async fn dispatch_claimed_turn_locked(
                             prompt_delivered = result_obj
                                 .and_then(|r| r.get("prompt_delivered"))
                                 .and_then(Value::as_bool)
-                                .unwrap_or(true);
+                                .unwrap_or(false);
                             persist_native_binding_result(state, &current_turn, &response_message)
                                 .await;
                         }

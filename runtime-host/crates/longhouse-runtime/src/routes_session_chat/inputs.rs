@@ -1611,12 +1611,15 @@ pub(super) async fn handle_unified_session_input(
         );
     }
 
-    // Requeue cleanly on retryable preconditions or auto-intent steer refusal.
-    let retryable_precond = matches!(
+    // Requeue cleanly only on explicit preconditions or a typed steer refusal
+    // proving the provider did not accept the input. Generic `command_failed`
+    // or unclassified errors must never auto-requeue after dispatch.
+    let retryable_precond = should_requeue_helm_dispatch_failure(
+        &req.intent,
+        &effective_intent,
         result.failure_reason.as_deref(),
-        Some("turn_active" | "input_not_claimed" | "session_not_attached")
-    ) || (req.intent == INPUT_INTENT_AUTO
-        && effective_intent == INPUT_INTENT_STEER);
+        turn_ended_steer,
+    );
 
     if retryable_precond && !receipt_id.is_empty() {
         let finished_receipt = finish_receipt(
@@ -2854,4 +2857,68 @@ pub async fn terminate_live_session_agents_handler(
         return resp;
     }
     terminate_live_impl(&state, principal.owner_id, &session).await
+}
+
+/// Only requeue a Helm dispatch failure on explicit preconditions or a typed
+/// steer refusal proving the provider did not accept the input. Generic
+/// `command_failed` or unclassified errors must never auto-requeue after send.
+fn should_requeue_helm_dispatch_failure(
+    requested_intent: &str,
+    effective_intent: &str,
+    failure_reason: Option<&str>,
+    turn_ended_steer: bool,
+) -> bool {
+    let explicit_precond = matches!(
+        failure_reason,
+        Some("turn_active" | "input_not_claimed" | "session_not_attached")
+    );
+    let explicit_steer_refusal = turn_ended_steer
+        || explicit_precond
+        || matches!(
+            failure_reason,
+            Some("turn_ended" | "turn_not_steerable" | "no_active_turn")
+        );
+    explicit_precond
+        || (requested_intent == INPUT_INTENT_AUTO
+            && effective_intent == INPUT_INTENT_STEER
+            && explicit_steer_refusal)
+}
+
+#[cfg(test)]
+mod slice1_tests {
+    use super::*;
+
+    #[test]
+    fn auto_helm_steer_never_requeues_generic_command_failed() {
+        assert!(!should_requeue_helm_dispatch_failure(
+            INPUT_INTENT_AUTO,
+            INPUT_INTENT_STEER,
+            Some("command_failed"),
+            false,
+        ));
+        assert!(!should_requeue_helm_dispatch_failure(
+            INPUT_INTENT_AUTO,
+            INPUT_INTENT_STEER,
+            None,
+            false,
+        ));
+        assert!(should_requeue_helm_dispatch_failure(
+            INPUT_INTENT_AUTO,
+            INPUT_INTENT_STEER,
+            Some("turn_ended"),
+            false,
+        ));
+        assert!(should_requeue_helm_dispatch_failure(
+            INPUT_INTENT_AUTO,
+            INPUT_INTENT_STEER,
+            Some("command_failed"),
+            true,
+        ));
+        assert!(should_requeue_helm_dispatch_failure(
+            INPUT_INTENT_FOLLOW_UP,
+            INPUT_INTENT_FOLLOW_UP,
+            Some("turn_active"),
+            false,
+        ));
+    }
 }

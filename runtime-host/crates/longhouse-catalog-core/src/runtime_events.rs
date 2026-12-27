@@ -327,6 +327,16 @@ pub fn console_terminal_failure(
         };
         return (Some(reason.to_string()), Some(message));
     }
+    if reason == "delivery_unknown" {
+        let message = detail
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| {
+                "Longhouse lost contact with the machine before confirming delivery.".to_string()
+            });
+        return (Some("delivery_unknown".to_string()), Some(message));
+    }
     // The provider never took the prompt (it exited, or refused, before it
     // was ready): the message was not delivered, and OMP's own words say why.
     if reason == "provider_launch_failed" {
@@ -3416,5 +3426,17 @@ mod tests {
         assert!(cand.provisional_complete);
         assert_eq!(preview["is_complete"], json!(true));
         assert_eq!(preview["kind"], json!("reply"));
+    }
+
+    #[test]
+    fn console_terminal_failure_preserves_delivery_unknown_code() {
+        let (code, msg) = console_terminal_failure(
+            Some("run_failed"),
+            Some("delivery_unknown"),
+            Some("engine restarted after submit"),
+            Some("opencode"),
+        );
+        assert_eq!(code.as_deref(), Some("delivery_unknown"));
+        assert_eq!(msg.as_deref(), Some("engine restarted after submit"));
     }
 }

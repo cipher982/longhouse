@@ -521,6 +521,13 @@ impl CommandError {
         }
     }
 
+    fn delivery_unknown(error: impl Into<anyhow::Error>) -> Self {
+        Self {
+            code: "delivery_unknown".to_string(),
+            message: error.into().to_string(),
+        }
+    }
+
     fn session_not_attached(error: impl Into<anyhow::Error>) -> Self {
         Self {
             code: "session_not_attached".to_string(),
@@ -4232,5 +4239,87 @@ printf '{{"type":"result","subtype":"success","is_error":false}}\n'
             attachment_stage_command_error("attachment_fetch_failed: HTTP 404".to_string()).code,
             "attachment_stage_failed"
         );
+    }
+
+    #[tokio::test]
+    async fn failed_claim_replay_only_allows_retry_when_provider_never_spawned() {
+        let _guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let lh = temp.path().join("longhouse");
+        std::fs::create_dir_all(&lh).unwrap();
+        let prev = std::env::var_os("LONGHOUSE_HOME");
+        std::env::set_var("LONGHOUSE_HOME", &lh);
+
+        let registry = crate::turn_claims::default_registry().unwrap();
+        let session_id = Uuid::new_v4().to_string();
+        let thread_id = Uuid::new_v4().to_string();
+        let pre_run = Uuid::new_v4().to_string();
+        let post_run = Uuid::new_v4().to_string();
+        // Case 1: failed before spawning any provider process -> retryable provider_launch_failed.
+        registry
+            .claim(&pre_run, &session_id, &thread_id, None, None, "codex")
+            .unwrap();
+        registry.mark_failed(&pre_run, "binary not found").unwrap();
+        // Case 2: failed after spawning a provider process -> non-retryable delivery_unknown.
+        registry
+            .claim(&post_run, &session_id, &thread_id, None, None, "codex")
+            .unwrap();
+        registry
+            .mark_spawned_invocation(
+                &post_run,
+                4242,
+                4242,
+                None,
+                "codex_exec",
+                "launch-1",
+                None,
+                "",
+                "",
+                json!({}),
+            )
+            .unwrap();
+        registry
+            .mark_failed(&post_run, "process vanished after spawn")
+            .unwrap();
+
+        let cfg = test_config();
+        let pre_err = turn_start::execute_turn_start(
+            &json!({"command_id": pre_run}),
+            &json!({
+                "session_id": session_id,
+                "thread_id": thread_id,
+                "run_id": pre_run,
+                "provider": "codex",
+                "cwd": temp.path().to_string_lossy(),
+                "message": "hi"
+            }),
+            &session_id,
+            &cfg,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(pre_err.code, "provider_launch_failed");
+
+        let post_err = turn_start::execute_turn_start(
+            &json!({"command_id": post_run}),
+            &json!({
+                "session_id": session_id,
+                "thread_id": thread_id,
+                "run_id": post_run,
+                "provider": "codex",
+                "cwd": temp.path().to_string_lossy(),
+                "message": "hi"
+            }),
+            &session_id,
+            &cfg,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(post_err.code, "delivery_unknown");
+
+        match prev {
+            Some(v) => std::env::set_var("LONGHOUSE_HOME", v),
+            None => std::env::remove_var("LONGHOUSE_HOME"),
+        }
     }
 }

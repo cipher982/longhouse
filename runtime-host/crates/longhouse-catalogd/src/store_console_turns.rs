@@ -1227,7 +1227,7 @@ impl CatalogWriteStore {
         let prompt_delivered = data
             .get("prompt_delivered")
             .and_then(Value::as_bool)
-            .unwrap_or(true);
+            .unwrap_or(false);
         let error = data.get("error").and_then(|v| v.as_str());
         let error_code = data.get("error_code").and_then(|v| v.as_str());
         let observed_now = Utc::now();
@@ -2096,6 +2096,7 @@ mod tests {
                     "owner_id": 1,
                     "expected_state": "starting",
                     "state": "active",
+                    "prompt_delivered": true,
                 })
                 .as_object()
                 .unwrap(),
@@ -2104,6 +2105,32 @@ mod tests {
             .unwrap();
         drop(writer);
         assert_eq!(receipt(&db).0, "delivered");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_turn_update_omitting_prompt_delivered_fails_closed_as_delivering() {
+        let (dir, db) = omp_turn_sending("reply-omits-delivered");
+        let mut writer = CatalogWriteStore::open(&db, None).unwrap();
+        writer
+            .update_console_turn(
+                json!({
+                    "run_id": "run-1",
+                    "session_id": "sess-1",
+                    "thread_id": "thread-1",
+                    "provider": "codex",
+                    "device_id": "cube-ws",
+                    "owner_id": 1,
+                    "expected_state": "starting",
+                    "state": "active",
+                })
+                .as_object()
+                .unwrap(),
+                Utc::now(),
+            )
+            .unwrap();
+        drop(writer);
+        assert_eq!(receipt(&db).0, "delivering");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

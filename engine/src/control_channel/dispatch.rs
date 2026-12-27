@@ -1200,6 +1200,9 @@ pub(super) async fn execute_command(
                     "bridge state does not have an active turn to steer",
                 )),
                 Err(BridgeSteerError::TurnEnded(message)) => Err(CommandError::turn_ended(message)),
+                Err(BridgeSteerError::DeliveryUnknown(err)) => {
+                    Err(CommandError::delivery_unknown(err))
+                }
                 Err(err) => Err(CommandError::command_failed(err)),
             }
         }

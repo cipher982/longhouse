@@ -284,6 +284,8 @@ pub enum BridgeSteerError {
     MissingState(&'static str),
     #[error("codex app-server rejected turn/steer: {0}")]
     TurnEnded(String),
+    #[error("codex steer outcome unknown after send: {0}")]
+    DeliveryUnknown(anyhow::Error),
     #[error(transparent)]
     Protocol(#[from] anyhow::Error),
 }
@@ -3348,7 +3350,7 @@ pub async fn cmd_codex_bridge_steer(
                         )
                     });
                 if !is_connect_failure {
-                    return Err(BridgeSteerError::Protocol(err.context(
+                    return Err(BridgeSteerError::DeliveryUnknown(err.context(
                         "IPC steer may have been accepted by daemon; not retrying direct WS to avoid duplicate steer",
                     )));
                 }

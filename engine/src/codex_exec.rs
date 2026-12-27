@@ -1654,6 +1654,7 @@ fn record_codex_run(
             "thread_path": thread_path,
             "rpc_stdin": fifo_path,
             "cwd": config.cwd.display().to_string(),
+            "prompt_delivered": false,
         }),
     )?;
     registry.record_invocation_turn(&config.run_id, &config.origin, adopted_parked_invocation)?;
@@ -2201,6 +2202,8 @@ fn replay_codex_output(
     stdout_path: &Path,
 ) -> Result<(AppServerProjection, Option<String>)> {
     let checkpoint = claim.projected_stdout_offset;
+    let start_offset = claim.start_stdout_offset.unwrap_or(0);
+    let expected_request_id = claim.turn_start_request_id;
     let mut reader = std::io::BufReader::new(std::fs::File::open(stdout_path)?);
     let mut projection = AppServerProjection::default();
     let mut provider_turn_id = None;
@@ -2238,20 +2241,32 @@ fn replay_codex_output(
             continue;
         }
         let method = value.get("method").and_then(Value::as_str);
-        if let Some(turn_id) = json_string(&value, &["result", "turn", "id"]).or_else(|| {
-            (method == Some("turn/started"))
+        // Only inspect turn IDs written at or after this run's start offset so
+        // a reused warm/parked worker never adopts a prior turn's ID.
+        if offset >= start_offset {
+            let matched_response_turn =
+                json_string(&value, &["result", "turn", "id"]).filter(|_| {
+                    expected_request_id.is_none()
+                        || jsonrpc::response_id(&value) == expected_request_id
+                });
+            let matched_started_turn = (method == Some("turn/started"))
                 .then(|| json_string(&value, &["params", "turn", "id"]))
-                .flatten()
-        }) {
-            // The live reader starts AT the checkpoint. A later turn in the
-            // unread suffix cannot be used to validate an earlier completion.
-            if next_offset <= checkpoint {
-                provider_turn_id = Some(turn_id);
-            } else {
-                first_unread_turn.get_or_insert(turn_id);
+                .flatten();
+            if let Some(turn_id) = matched_response_turn.or(matched_started_turn) {
+                // The live reader starts AT the checkpoint. A later turn in the
+                // unread suffix cannot be used to validate an earlier completion.
+                if next_offset <= checkpoint {
+                    provider_turn_id = Some(turn_id);
+                } else {
+                    first_unread_turn.get_or_insert(turn_id);
+                }
             }
         }
-        if next_offset <= checkpoint && method.is_some() && !jsonrpc::is_server_request(&value) {
+        if offset >= start_offset
+            && next_offset <= checkpoint
+            && method.is_some()
+            && !jsonrpc::is_server_request(&value)
+        {
             projection.apply(&value);
         }
         offset = next_offset;
@@ -3879,7 +3894,13 @@ async fn run_codex_command(
     params: Value,
     turn: Option<bool>,
 ) -> Result<Option<String>> {
-    let response = rpc.request(method, params, sink, projection).await?;
+    let id = rpc.ids.allocate();
+    if let Ok(registry) = crate::turn_claims::default_registry() {
+        let _ = registry.record_turn_start_window(&sink.run_id, rpc.read_offset, Some(id));
+    }
+    let response = rpc
+        .request_with_id(id, method, params, sink, projection)
+        .await?;
     if let Some(turn_id) = json_string(&response, &["turn", "id"]) {
         return Ok(Some(turn_id));
     }
@@ -3929,6 +3950,11 @@ async fn run_app_server_turn(
     mut on_turn_started: Option<Box<dyn FnOnce() + Send>>,
 ) -> Result<BoundarySource> {
     let starting_new_turn = existing_turn_id.is_none();
+    if starting_new_turn {
+        if let Ok(registry) = crate::turn_claims::default_registry() {
+            let _ = registry.record_turn_start_window(&sink.run_id, rpc.read_offset, None);
+        }
+    }
     rpc.checkpoint_for(&sink.run_id);
     // A Codex command runs through the app-server request its TUI sends for it
     // (codex_slash), never as `turn/start` text; anything else is a message, a
@@ -3965,15 +3991,25 @@ async fn run_app_server_turn(
         let command_name = crate::slash_input::command(prompt).map(|c| c.name);
         match run_codex_command(rpc, sink, projection, method, params, turn).await {
             Ok(Some(turn_id)) => {
+                if let Ok(registry) = crate::turn_claims::default_registry() {
+                    let _ = registry.record_prompt_acknowledged(&sink.run_id);
+                }
                 if let Some(name) = &command_name {
                     sink.post_command_answer(name, Some(true)).await;
+                } else {
+                    sink.post_prompt_delivered().await;
                 }
                 turn_id
             }
             Ok(None) => {
+                if let Ok(registry) = crate::turn_claims::default_registry() {
+                    let _ = registry.record_prompt_acknowledged(&sink.run_id);
+                }
                 if let Some(name) = &command_name {
                     sink.post_command_answer(name, (turn == Some(false)).then_some(false))
                         .await;
+                } else {
+                    sink.post_prompt_delivered().await;
                 }
                 // The command opened no model turn: the run ends here.
                 if let Some(reply) = start_reply.take() {
@@ -4021,8 +4057,16 @@ async fn run_app_server_turn(
         if let Some(effort) = effort {
             turn_params["effort"] = Value::String(effort.to_string());
         }
+        let turn_start_id = rpc.ids.allocate();
+        if let Ok(registry) = crate::turn_claims::default_registry() {
+            let _ = registry.record_turn_start_window(
+                &sink.run_id,
+                rpc.read_offset,
+                Some(turn_start_id),
+            );
+        }
         let turn_response = match rpc
-            .request("turn/start", turn_params, sink, projection)
+            .request_with_id(turn_start_id, "turn/start", turn_params, sink, projection)
             .await
         {
             Ok(response) => response,
@@ -4043,6 +4087,10 @@ async fn run_app_server_turn(
         .await;
         match json_string(&turn_response, &["turn", "id"]) {
             Some(turn_id) => {
+                if let Ok(registry) = crate::turn_claims::default_registry() {
+                    let _ = registry.record_prompt_acknowledged(&sink.run_id);
+                }
+                sink.post_prompt_delivered().await;
                 // Persist the newly active model/effort as soon as `turn/start`
                 // is acknowledged so a daemon restart mid-turn never loses it.
                 if let Some(record_started) = on_turn_started.take() {
@@ -4211,14 +4259,7 @@ async fn run_app_server_turn(
     .await;
     drop(_steer_registration);
     for (_, (reply, method)) in pending_steers.drain() {
-        // A steer the turn ended under never entered it. A command Codex
-        // received may have run (it does not need the turn), so its outcome
-        // is unknown, never a reason to send it again.
-        let code = if matches!(method.as_str(), "turn/steer" | "turn/interrupt") {
-            "turn_ended"
-        } else {
-            "steer_outcome_unknown"
-        };
+        let code = pending_steer_drain_code(turn_outcome.is_ok(), &method);
         let _ = reply.send(Err(code.to_string()));
     }
     while let Ok(control) = steer_rx.try_recv() {
@@ -4229,6 +4270,18 @@ async fn run_app_server_turn(
     }
     turn_outcome.map(|()| BoundarySource::ModelTurn)
 }
+/// Classify an already-written pending steer when the Codex monitor loop ends.
+/// Only an observed `turn/completed` (`turn_completed == true`) proves the
+/// turn ended before taking the steer; an RPC error or worker exit leaves the
+/// outcome unknown so callers never auto-start a duplicate turn.
+fn pending_steer_drain_code(turn_completed: bool, method: &str) -> &'static str {
+    if turn_completed && matches!(method, "turn/steer" | "turn/interrupt") {
+        "turn_ended"
+    } else {
+        "steer_outcome_unknown"
+    }
+}
+
 fn retain_surviving_codex_invocation(launch_id: &str) {
     let recovery = (|| -> Result<()> {
         let registry = crate::turn_claims::default_registry()?;
@@ -4440,6 +4493,18 @@ impl AppServerRpc {
         projection: &mut AppServerProjection,
     ) -> Result<Value> {
         let id = self.ids.allocate();
+        self.request_with_id(id, method, params, sink, projection)
+            .await
+    }
+
+    async fn request_with_id(
+        &mut self,
+        id: u64,
+        method: &str,
+        params: Value,
+        sink: &CodexExecRuntimeSink,
+        projection: &mut AppServerProjection,
+    ) -> Result<Value> {
         self.write(&jsonrpc::request(id, method, params)).await?;
         loop {
             let value = self.next_observed().await?;
@@ -4622,6 +4687,29 @@ impl CodexExecRuntimeSink {
                 "progress_kind": "console_latency_stage",
                 "stage": stage,
                 "metrics": metrics,
+                "turn_id": self.turn_id,
+                "client_request_id": self.client_request_id,
+            }
+        })])
+        .await;
+    }
+
+    async fn post_prompt_delivered(&self) {
+        self.post_events(vec![json!({
+            "runtime_key": format!("codex:{}", self.session_id),
+            "session_id": self.session_id,
+            "run_id": self.run_id,
+            "thread_id": self.thread_id,
+            "provider": "codex",
+            "device_id": self.machine_name,
+            "source": CODEX_EXEC_RUNTIME_SOURCE,
+            "kind": "progress_signal",
+            "occurred_at": Utc::now().to_rfc3339(),
+            "dedupe_key": format!("codex-exec:{}:{}:prompt_delivered", self.session_id, self.run_id),
+            "payload": {
+                "progress_kind": crate::omp_print::PROMPT_DELIVERED_PROGRESS,
+                "managed_transport": CODEX_EXEC_RUNTIME_SOURCE,
+                "execution_lifetime": "persistent",
                 "turn_id": self.turn_id,
                 "client_request_id": self.client_request_id,
             }
@@ -5100,6 +5188,12 @@ impl CodexExecRuntimeSink {
                 }
             }
         });
+        if crate::turn_claims::default_registry()
+            .and_then(|registry| registry.read(&self.run_id))
+            .is_ok_and(|claim| claim.prompt_acknowledged)
+        {
+            terminal_event["payload"]["prompt_delivered"] = json!(true);
+        }
         // Reuse the durable terminal delivery. Never hold up turn/start or
         // infer an identity from repeated text when the marker is missing.
         if let Some((path, cursor, marker)) = self.input_marker.get().cloned() {
@@ -9948,5 +10042,85 @@ for raw in sys.stdin:
             fs::read_to_string(log2).unwrap(),
             "move to configured default\nreview/start\nfinish case 2\n"
         );
+    }
+
+    #[test]
+    fn pending_steer_drain_code_is_unknown_on_monitor_error() {
+        assert_eq!(pending_steer_drain_code(true, "turn/steer"), "turn_ended");
+        assert_eq!(
+            pending_steer_drain_code(true, "turn/interrupt"),
+            "turn_ended"
+        );
+        assert_eq!(
+            pending_steer_drain_code(true, "thread/goal/clear"),
+            "steer_outcome_unknown"
+        );
+        assert_eq!(
+            pending_steer_drain_code(false, "turn/steer"),
+            "steer_outcome_unknown"
+        );
+        assert_eq!(
+            pending_steer_drain_code(false, "turn/interrupt"),
+            "steer_outcome_unknown"
+        );
+    }
+
+    #[test]
+    fn replay_codex_output_ignores_prior_turn_id_on_reused_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let stdout_path = dir.path().join("stdout.log");
+        let prior_turn_lines = concat!(
+            "{\"id\":4,\"result\":{\"turn\":{\"id\":\"turn-old\"}}}\n",
+            "{\"method\":\"turn/started\",\"params\":{\"threadId\":\"thr-1\",\"turn\":{\"id\":\"turn-old\"}}}\n",
+            "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thr-1\",\"turn\":{\"id\":\"turn-old\",\"status\":\"completed\"}}}\n"
+        );
+        let run2_resume = "{\"id\":6,\"result\":{\"thread\":{\"id\":\"thr-1\"}}}\n";
+        std::fs::write(&stdout_path, format!("{prior_turn_lines}{run2_resume}")).unwrap();
+
+        let run_id = uuid::Uuid::new_v4().to_string();
+        let session_id = uuid::Uuid::new_v4().to_string();
+        let thread_id = uuid::Uuid::new_v4().to_string();
+        let start_offset = prior_turn_lines.len() as u64;
+        let registry = crate::turn_claims::TurnClaimRegistry::new(dir.path().join("claims"));
+        registry
+            .claim(&run_id, &session_id, &thread_id, None, None, "codex")
+            .unwrap();
+        registry
+            .mark_spawned_invocation(
+                &run_id,
+                1234,
+                1234,
+                None,
+                CODEX_EXEC_ADAPTER,
+                "launch-1",
+                Some("thr-1"),
+                &stdout_path.to_string_lossy(),
+                "",
+                json!({}),
+            )
+            .unwrap();
+        registry
+            .record_turn_start_window(&run_id, start_offset, Some(7))
+            .unwrap();
+        registry
+            .mark_projection_checkpoint(&run_id, start_offset, 0)
+            .unwrap();
+        let claim = registry.read(&run_id).unwrap();
+
+        // Before Turn 2's `turn/start` response arrives, replay must NOT adopt
+        // Turn 1's `turn-old` ID from before `start_offset`.
+        let (_proj, turn_id) = replay_codex_output(&claim, &stdout_path).unwrap();
+        assert_eq!(turn_id, None);
+
+        // A response with a different JSON-RPC ID must also be ignored.
+        let wrong_id = "{\"id\":99,\"result\":{\"turn\":{\"id\":\"turn-wrong\"}}}\n";
+        let right_id = "{\"id\":7,\"result\":{\"turn\":{\"id\":\"turn-new\"}}}\n";
+        std::fs::write(
+            &stdout_path,
+            format!("{prior_turn_lines}{run2_resume}{wrong_id}{right_id}"),
+        )
+        .unwrap();
+        let (_proj, turn_id) = replay_codex_output(&claim, &stdout_path).unwrap();
+        assert_eq!(turn_id.as_deref(), Some("turn-new"));
     }
 }

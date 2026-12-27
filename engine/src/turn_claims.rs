@@ -292,6 +292,14 @@ pub struct TurnClaim {
     pub projected_stdout_offset: u64,
     #[serde(default)]
     pub projected_seq: u64,
+    /// Byte offset in stdout where this run began on a shared/reused worker.
+    /// Recovery ignores any earlier turn IDs before this offset.
+    #[serde(default)]
+    pub start_stdout_offset: Option<u64>,
+    /// JSON-RPC request ID used for this run's `turn/start` (or start command)
+    /// so recovery matches only this run's response on a reused worker.
+    #[serde(default)]
+    pub turn_start_request_id: Option<u64>,
     /// Process identities observed while the invocation was live. Recovery
     /// needs these when the direct leader has already exited and reparented a
     /// descendant out of the original process tree.
@@ -450,6 +458,8 @@ impl TurnClaimRegistry {
             cancel_requested_at: None,
             projected_stdout_offset: 0,
             projected_seq: 0,
+            start_stdout_offset: None,
+            turn_start_request_id: None,
             owned_processes: Vec::new(),
             result: None,
             error: None,
@@ -614,6 +624,29 @@ impl TurnClaimRegistry {
             return Ok(claim);
         }
         claim.prompt_acknowledged = true;
+        claim.updated_at = Utc::now().to_rfc3339();
+        self.write(&claim)?;
+        Ok(claim)
+    }
+
+    /// Record the starting stdout offset and optional JSON-RPC request ID for
+    /// this run's turn-start request on a shared worker.
+    pub fn record_turn_start_window(
+        &self,
+        run_id: &str,
+        start_stdout_offset: u64,
+        turn_start_request_id: Option<u64>,
+    ) -> Result<TurnClaim> {
+        let (_lock, mut claim) = self.read_for_update(run_id)?;
+        if claim.state != "spawned" {
+            return Ok(claim);
+        }
+        if claim.start_stdout_offset.is_none() {
+            claim.start_stdout_offset = Some(start_stdout_offset);
+        }
+        if let Some(req_id) = turn_start_request_id {
+            claim.turn_start_request_id = Some(req_id);
+        }
         claim.updated_at = Utc::now().to_rfc3339();
         self.write(&claim)?;
         Ok(claim)

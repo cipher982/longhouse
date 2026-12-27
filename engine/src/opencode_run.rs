@@ -158,6 +158,15 @@ struct ServeState {
     /// never runs under a different one.
     #[serde(default)]
     model: Option<String>,
+    /// Persisted before the prompt HTTP POST so recovery never claims the
+    /// prompt was not submitted after submission began.
+    #[serde(default)]
+    prompt_submitted: bool,
+    /// Message IDs present before prompt submission, so recovery can identify
+    /// a newly submitted prompt if the engine restarted before saving
+    /// `message_ids`.
+    #[serde(default)]
+    known_message_ids: Vec<String>,
 }
 
 impl ServeState {
@@ -218,6 +227,7 @@ enum TurnOutcome {
     /// `STALL_GRACE`, so a gap between steps is not mistaken for the end.
     Stalled(String),
     Failed(String),
+    DeliveryUnknown(String),
     AuthFailed(String),
 }
 
@@ -355,6 +365,7 @@ fn terminal_outcome(
         TurnOutcome::Failed(_) if cancel_requested => ("run_cancelled", None, "run_cancelled"),
         TurnOutcome::AuthFailed(_) if cancel_requested => ("run_cancelled", None, "run_cancelled"),
         TurnOutcome::Failed(reason) => ("run_failed", Some(reason), "run_failed"),
+        TurnOutcome::DeliveryUnknown(reason) => ("run_failed", Some(reason), "delivery_unknown"),
         TurnOutcome::AuthFailed(reason) => (
             "run_failed",
             Some(reason),
@@ -1098,6 +1109,8 @@ async fn start_reserved_turn(
             message_ids: Vec::new(),
             closed: false,
             model: normalized_optional(&config.model),
+            prompt_submitted: false,
+            known_message_ids: Vec::new(),
         };
         state.save(&run_dir)?;
         let model = normalized_optional(&config.model);
@@ -1118,6 +1131,7 @@ async fn start_reserved_turn(
             "argv": argv,
             "model": model,
             "server_url": server.url,
+            "prompt_delivered": false,
         });
         crate::turn_claims::default_registry()?.mark_spawned_invocation(
             &config.run_id,
@@ -1344,8 +1358,19 @@ async fn begin_turn(
     // Subscribe before submitting, so the first step's progress is not missed.
     *pump = Some(tokio::spawn(pump_events(server.clone(), frames.clone())));
 
+    // Persist submission intent and prior message IDs BEFORE the HTTP POST so
+    // a restart before `message_ids` is saved never falsely reports that the
+    // prompt was not submitted.
+    state.prompt_submitted = true;
+    state.known_message_ids = known.iter().cloned().collect();
+    state.save(run_dir)?;
+
     submit_console_prompt(server, &provider_session_id, config).await?;
     let posted_at = Instant::now();
+    if let Ok(registry) = crate::turn_claims::default_registry() {
+        let _ = registry.record_prompt_acknowledged(&sink.run_id);
+    }
+    sink.post_prompt_delivered();
     // Launch already reports Working. Only an accepted prompt is evidence
     // that OpenCode has started processing this turn.
     sink.post_phase("thinking", None).await;
@@ -1911,23 +1936,68 @@ async fn recover_turn(
             return;
         }
     };
-    let Some(session_id) = session_id.filter(|_| !state.message_ids.is_empty()) else {
-        if !finish_turn(
-            &server,
-            &sink,
-            &mut stream,
-            &mut Projector::new(""),
-            None,
-            None,
-            &[],
-            TurnOutcome::Failed("the engine restarted before the prompt was submitted".to_string()),
-            &run_dir,
-        )
-        .await
-        {
-            conversation_lock.handoff_for_restart();
+    let mut state = state;
+    let session_id = match session_id {
+        Some(sid) if !state.message_ids.is_empty() => sid,
+        Some(sid) if state.prompt_submitted => {
+            // The engine restarted after recording submission intent and before
+            // saving the provider message ID. Probe OpenCode before deciding.
+            let known: HashSet<String> = state.known_message_ids.iter().cloned().collect();
+            let discovered = server
+                .get(&format!("/session/{sid}/message"))
+                .await
+                .ok()
+                .and_then(|list| new_user_message(&parse_messages(&list), &known));
+            if let Some(message_id) = discovered {
+                state.message_ids.push(message_id);
+                let _ = state.save(&run_dir);
+                if let Ok(registry) = crate::turn_claims::default_registry() {
+                    let _ = registry.record_prompt_acknowledged(&sink.run_id);
+                }
+                sink.post_prompt_delivered();
+                sid
+            } else {
+                if !finish_turn(
+                    &server,
+                    &sink,
+                    &mut stream,
+                    &mut Projector::new(&sid),
+                    None,
+                    Some(&sid),
+                    &[],
+                    TurnOutcome::DeliveryUnknown(
+                        "the engine restarted after prompt submission began; check the session before retrying"
+                            .to_string(),
+                    ),
+                    &run_dir,
+                )
+                .await
+                {
+                    conversation_lock.handoff_for_restart();
+                }
+                return;
+            }
         }
-        return;
+        _ => {
+            if !finish_turn(
+                &server,
+                &sink,
+                &mut stream,
+                &mut Projector::new(""),
+                None,
+                None,
+                &[],
+                TurnOutcome::Failed(
+                    "the engine restarted before the prompt was submitted".to_string(),
+                ),
+                &run_dir,
+            )
+            .await
+            {
+                conversation_lock.handoff_for_restart();
+            }
+            return;
+        }
     };
     let (frames_tx, mut frames) = mpsc::channel::<Frame>(256);
     let pump = tokio::spawn(pump_events(server.clone(), frames_tx));
@@ -2938,6 +3008,19 @@ impl OpenCodeRunSink {
         .await;
     }
 
+    fn post_prompt_delivered(&self) {
+        let event = self.run.run_event(
+            "progress_signal",
+            "prompt_delivered",
+            self.run.with_transport(json!({
+                "progress_kind": crate::omp_print::PROMPT_DELIVERED_PROGRESS,
+                "turn_id": self.turn_id,
+                "client_request_id": self.client_request_id,
+            })),
+        );
+        self.run.post_event(&event);
+    }
+
     async fn post_terminal_with_reason(
         &self,
         terminal_state: &str,
@@ -2950,6 +3033,12 @@ impl OpenCodeRunSink {
         let mut payload =
             self.terminal_payload(terminal_state, terminal_reason, exit_code, error.as_deref());
         payload["provider_thread_id"] = json!(provider_thread_id);
+        if crate::turn_claims::default_registry()
+            .and_then(|registry| registry.read(&self.run_id))
+            .is_ok_and(|claim| claim.prompt_acknowledged)
+        {
+            payload["prompt_delivered"] = json!(true);
+        }
         self.run.hand_off_terminal(terminal_state, payload);
     }
 }
@@ -3799,6 +3888,8 @@ mod tests {
             message_ids: ids(&["msg_1"]),
             closed: false,
             model: None,
+            prompt_submitted: false,
+            known_message_ids: Vec::new(),
         };
         state.save(temp.path()).unwrap();
         let mode = std::fs::metadata(ServeState::path(temp.path()))
@@ -5016,6 +5107,72 @@ mod tests {
                     json!({"providerID": "anthropic", "modelID": "claude-opus-5-5"})
                 );
             },
+        );
+    }
+
+    #[test]
+    fn opencode_terminal_outcome_maps_delivery_unknown_distinctly() {
+        let (state, detail, reason) = terminal_outcome(
+            TurnOutcome::DeliveryUnknown("restarted after submit".to_string()),
+            false,
+        );
+        assert_eq!(state, "run_failed");
+        assert_eq!(reason, "delivery_unknown");
+        assert_eq!(detail.as_deref(), Some("restarted after submit"));
+    }
+
+    #[tokio::test]
+    async fn opencode_recover_turn_after_prompt_submitted_reports_delivery_unknown() {
+        let _guard = crate::console_adapter::longhouse_home_test_guard();
+        let home = crate::console_sink_golden::GoldenHome::new("opencode-recover-submitted");
+        let run_dir = home.temp.path().join("run");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        // Bind then drop a loopback port so GET /session/.../message fails cleanly.
+        let port = {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let state = ServeState {
+            server_url: format!("http://127.0.0.1:{port}"),
+            username: "opencode".into(),
+            password: "secret".into(),
+            directory: run_dir.to_string_lossy().into_owned(),
+            provider_session_id: Some("ses_submitted".into()),
+            message_ids: Vec::new(),
+            closed: false,
+            model: None,
+            prompt_submitted: true,
+            known_message_ids: Vec::new(),
+        };
+        state.save(&run_dir).unwrap();
+        let sink = golden_opencode_sink(&home);
+        let outbox = sink.run.runtime_events_outbox_dir.clone();
+        let lock = crate::conversation_lock::ConversationLock::acquire(
+            home.temp.path(),
+            &sink.session_id,
+            "opencode",
+            None,
+        )
+        .unwrap();
+        recover_turn(run_dir, sink, lock).await;
+        let events: Vec<Value> = std::fs::read_dir(&outbox)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+            .filter_map(|raw| serde_json::from_str(&raw).ok())
+            .collect();
+        let term = events
+            .iter()
+            .find(|e| e["kind"] == "terminal_signal")
+            .expect("expected terminal_signal in outbox");
+        assert_eq!(term["payload"]["terminal_state"], "run_failed");
+        assert_eq!(term["payload"]["terminal_reason"], "delivery_unknown");
+        assert!(
+            !term["payload"]["stderr_tail"]
+                .as_str()
+                .unwrap_or("")
+                .contains("before the prompt was submitted"),
+            "must not claim prompt was not submitted after prompt_submitted=true"
         );
     }
 }

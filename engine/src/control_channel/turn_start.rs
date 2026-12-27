@@ -469,8 +469,17 @@ pub(super) async fn execute_turn_start(
         }
         ClaimOutcome::Existing(claim) if claim.state == "failed" => {
             cleanup_staging();
+            // Only classify as retryable `provider_launch_failed` if no
+            // provider process was spawned or written to; otherwise the outcome
+            // is indeterminate (`delivery_unknown`) so callers never auto-retry
+            // or present a safe retry button.
+            let code = if claim.pid.is_some() || claim.prompt_written || claim.prompt_acknowledged {
+                "delivery_unknown"
+            } else {
+                "provider_launch_failed"
+            };
             return Err(CommandError {
-                code: "provider_launch_failed".to_string(),
+                code: code.to_string(),
                 message: claim
                     .error
                     .unwrap_or_else(|| format!("run {run_id} previously failed")),
@@ -649,6 +658,7 @@ pub(super) async fn execute_turn_start(
                 "stdout_path": summary.stdout_path,
                 "stderr_path": summary.stderr_path,
                 "argv": summary.argv,
+                "prompt_delivered": true,
             });
             if let Some(pid) = summary.pid {
                 result["pid"] = json!(pid);
@@ -696,6 +706,7 @@ pub(super) async fn execute_turn_start(
                     "stdout_path": summary.stdout_path,
                     "stderr_path": summary.stderr_path,
                     "argv": summary.argv,
+                    "prompt_delivered": true,
                 })
             })
         } else {
@@ -730,6 +741,7 @@ pub(super) async fn execute_turn_start(
                     "stderr_path": summary.stderr_path,
                     "transcript_path": summary.transcript_path,
                     "argv": summary.argv,
+                    "prompt_delivered": true,
                 })
             })
         }
@@ -766,6 +778,7 @@ pub(super) async fn execute_turn_start(
                 "stdout_path": summary.stdout_path,
                 "stderr_path": summary.stderr_path,
                 "argv": summary.argv,
+                "prompt_delivered": false,
             })
         })
     } else if provider == "pi" {
@@ -806,6 +819,7 @@ pub(super) async fn execute_turn_start(
                 "session_dir": summary.session_dir,
                 "session_file": summary.session_file,
                 "argv": summary.argv,
+                "prompt_delivered": true,
             })
         })
     } else if provider == "omp" {
@@ -896,6 +910,7 @@ pub(super) async fn execute_turn_start(
                 "stdout_path": summary.stdout_path,
                 "stderr_path": summary.stderr_path,
                 "argv": summary.argv,
+                "prompt_delivered": true,
             })
         })
     } else if provider == "codex" {
@@ -946,6 +961,7 @@ pub(super) async fn execute_turn_start(
                     "pid": summary.pid,
                     "process_group_id": summary.process_group_id,
                     "argv": summary.argv,
+                    "prompt_delivered": false,
                 })
             }),
             Err(err) => Err(err),
@@ -984,9 +1000,20 @@ pub(super) async fn execute_turn_start(
         Err(err) => {
             cleanup_staging();
             let message = format!("{err:#}");
+            // Inspect the claim before marking failed: if a provider process
+            // was already spawned or written to, never return retryable
+            // `provider_launch_failed`.
+            let delivery_uncertain = registry.read(&run_id).ok().is_some_and(|claim| {
+                claim.pid.is_some() || claim.prompt_written || claim.prompt_acknowledged
+            });
             let _ = registry.mark_failed(&run_id, &message);
             Err(CommandError {
-                code: "provider_launch_failed".to_string(),
+                code: if delivery_uncertain {
+                    "delivery_unknown"
+                } else {
+                    "provider_launch_failed"
+                }
+                .to_string(),
                 message,
             })
         }
