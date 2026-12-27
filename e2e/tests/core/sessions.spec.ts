@@ -953,9 +953,13 @@ test.describe("Sessions Page", () => {
     page.on("request", (pending) => {
       if (new URL(pending.url()).pathname === `/api/timeline/sessions/${aId}/transcript`) asksAfterSwitch.push(pending.postDataJSON());
     });
+    // Hold every read of A from here on, so the switch can only paint rows the
+    // page already holds. A clock cannot tell that from a fast read, and a
+    // loaded runner needs over a second to render a switch that read nothing.
+    await page.route(new RegExp(`/api/timeline/sessions/${aId}/(transcript|workspace)(\\?|$)`), () => {});
     await railRow(aId).click();
     await expect(page).toHaveURL(new RegExp(`/timeline/${aId}`));
-    await expect(transcript.getByText(laterText)).toBeVisible({ timeout: 1_000 });
+    await expect(transcript.getByText(laterText)).toBeVisible({ timeout: 15_000 });
     // A read the switch starts is issued by the render that painted A or its
     // effects; both have run, and their requests have arrived, after two frames.
     await settleFrames();
