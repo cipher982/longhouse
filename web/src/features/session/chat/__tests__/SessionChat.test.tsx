@@ -3351,124 +3351,130 @@ describe("SessionChat", () => {
     }
 
     it("keeps a multipart send whose receipt write was uncertain as sending, not re-sent, until the server gives up", async () => {
-      const user = userEvent.setup();
-      const onOutboxChange = vi.fn();
-      const multipartIds: string[] = [];
-      let receipt: Record<string, unknown> | null = null;
-      requestMock.mockImplementation((path: string, init?: RequestInit) => {
-        const requestPath = String(path);
-        if (requestPath.endsWith("/lock")) {
-          return Promise.resolve({ locked: false, fork_available: false });
-        }
-        if (requestPath.endsWith("/inputs-multipart") && init?.method === "POST") {
-          const form = init.body as FormData;
-          const clientRequestId = String(form.get("client_request_id"));
-          multipartIds.push(clientRequestId);
-          // The receipt write timed out behind a catalog writer backlog;
-          // it committed a moment later, so the receipt now exists and
-          // sits in delivering until the server settles it.
-          receipt = {
-            id: null,
-            live_input_id: "late-receipt",
-            client_request_id: clientRequestId,
-            text: "something broke sending you a message?",
-            intent: "auto",
-            status: "delivering",
-            last_error: null,
-            created_at: "2026-11-29T15:07:27Z",
-            attachments: [],
-          };
-          return Promise.reject(
-            new ApiError({
-              url: requestPath,
-              status: 503,
-              body: {
-                detail: {
-                  error_code: "input_receipt_unknown",
-                  message:
-                    "The server could not persist this operation; retry with the same client_request_id.",
-                  disposition: "unknown",
-                  client_request_id: clientRequestId,
+      // The receipt polls are seconds apart: the clock is advanced to them, not waited out.
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+        const onOutboxChange = vi.fn();
+        const multipartIds: string[] = [];
+        let receipt: Record<string, unknown> | null = null;
+        requestMock.mockImplementation((path: string, init?: RequestInit) => {
+          const requestPath = String(path);
+          if (requestPath.endsWith("/lock")) {
+            return Promise.resolve({ locked: false, fork_available: false });
+          }
+          if (requestPath.endsWith("/inputs-multipart") && init?.method === "POST") {
+            const form = init.body as FormData;
+            const clientRequestId = String(form.get("client_request_id"));
+            multipartIds.push(clientRequestId);
+            // The receipt write timed out behind a catalog writer backlog;
+            // it committed a moment later, so the receipt now exists and
+            // sits in delivering until the server settles it.
+            receipt = {
+              id: null,
+              live_input_id: "late-receipt",
+              client_request_id: clientRequestId,
+              text: "something broke sending you a message?",
+              intent: "auto",
+              status: "delivering",
+              last_error: null,
+              created_at: "2026-11-29T15:07:27Z",
+              attachments: [],
+            };
+            return Promise.reject(
+              new ApiError({
+                url: requestPath,
+                status: 503,
+                body: {
+                  detail: {
+                    error_code: "input_receipt_unknown",
+                    message:
+                      "The server could not persist this operation; retry with the same client_request_id.",
+                    disposition: "unknown",
+                    client_request_id: clientRequestId,
+                  },
                 },
-              },
-            }),
-          );
-        }
-        if (requestPath.includes("/inputs?client_request_id=")) {
-          return Promise.resolve(receipt ? [receipt] : []);
-        }
-        return Promise.reject(new Error(`Unexpected request: ${path}`));
-      });
-      const { container } = renderSessionChat({
-        chatMode: "managed_local",
-        session: attachImageSession(),
-        timelineItems: [],
-        onOutboxChange,
-      });
-
-      await sendImage(user, container, "something broke sending you a message?");
-
-      await waitFor(() => expect(multipartIds).toHaveLength(1));
-      await waitFor(() => {
-        const [entry] = lastOutbox(onOutboxChange);
-        expect(entry).toMatchObject({
-          text: "something broke sending you a message?",
-          state: "saved",
-          detail: null,
+              }),
+            );
+          }
+          if (requestPath.includes("/inputs?client_request_id=")) {
+            return Promise.resolve(receipt ? [receipt] : []);
+          }
+          return Promise.reject(new Error(`Unexpected request: ${path}`));
         });
-        expect(entry.attachments?.map((a) => a.filename)).toEqual(["image.png"]);
-        expect(entry.actions).toBeUndefined();
-      });
-      expect(container.querySelector(".session-chat-error")).toBeNull();
-      const sendCall = requestMock.mock.calls.find(([path]) =>
-        String(path).endsWith("/inputs-multipart"),
-      );
-      expect((sendCall?.[1] as RequestInit | undefined)?.signal).toBeInstanceOf(
-        AbortSignal,
-      );
-      // Give the exact-receipt poll (still "delivering") time to answer: the
-      // row keeps waiting and nothing re-sends it.
-      await waitForDuration(2_500);
-      expect(lastOutbox(onOutboxChange)[0]).toMatchObject({ state: "saved" });
-      expect(lastOutbox(onOutboxChange)[0].actions).toBeUndefined();
-      expect(multipartIds).toHaveLength(1);
+        const { container } = renderSessionChat({
+          chatMode: "managed_local",
+          session: attachImageSession(),
+          timelineItems: [],
+          onOutboxChange,
+        });
 
-      // The server gives up waiting for the machine: No answer, with Edit
-      // and Hide but no Retry.
-      receipt = {
-        ...receipt!,
-        status: "failed",
-        last_error:
-          "delivery_unknown: Input dispatch did not complete before the server deadline; check the transcript before resending.",
-      };
-      await waitFor(
-        () => {
+        await sendImage(user, container, "something broke sending you a message?");
+
+        await waitFor(() => expect(multipartIds).toHaveLength(1));
+        await waitFor(() => {
           const [entry] = lastOutbox(onOutboxChange);
           expect(entry).toMatchObject({
-            state: "unconfirmed",
-            detail: "it may still reach the agent",
+            text: "something broke sending you a message?",
+            state: "saved",
+            detail: null,
           });
           expect(entry.attachments?.map((a) => a.filename)).toEqual(["image.png"]);
-          expect(entry.actions?.map((action) => action.label)).toEqual([
-            "Edit",
-            "Hide",
-          ]);
-        },
-        { timeout: 4_000 },
-      );
-      expect(multipartIds).toHaveLength(1);
+          expect(entry.actions).toBeUndefined();
+        });
+        expect(container.querySelector(".session-chat-error")).toBeNull();
+        const sendCall = requestMock.mock.calls.find(([path]) =>
+          String(path).endsWith("/inputs-multipart"),
+        );
+        expect((sendCall?.[1] as RequestInit | undefined)?.signal).toBeInstanceOf(
+          AbortSignal,
+        );
+        // Give the exact-receipt poll (still "delivering") time to answer: the
+        // row keeps waiting and nothing re-sends it.
+        await act(() => vi.advanceTimersByTimeAsync(2_500));
+        expect(lastOutbox(onOutboxChange)[0]).toMatchObject({ state: "saved" });
+        expect(lastOutbox(onOutboxChange)[0].actions).toBeUndefined();
+        expect(multipartIds).toHaveLength(1);
 
-      await act(async () => {
-        lastOutbox(onOutboxChange)[0]
-          .actions?.find((action) => action.label === "Hide")
-          ?.onClick();
-      });
-      await waitFor(() => expect(lastOutbox(onOutboxChange)).toEqual([]));
-      expect(
-        window.localStorage.getItem(
-          `longhouse:session-input:sess-1:${multipartIds[0]}`,
-        ),
-      ).toBeNull();
+        // The server gives up waiting for the machine: No answer, with Edit
+        // and Hide but no Retry.
+        receipt = {
+          ...receipt!,
+          status: "failed",
+          last_error:
+            "delivery_unknown: Input dispatch did not complete before the server deadline; check the transcript before resending.",
+        };
+        await act(() => vi.advanceTimersByTimeAsync(4_000));
+        await waitFor(
+          () => {
+            const [entry] = lastOutbox(onOutboxChange);
+            expect(entry).toMatchObject({
+              state: "unconfirmed",
+              detail: "it may still reach the agent",
+            });
+            expect(entry.attachments?.map((a) => a.filename)).toEqual(["image.png"]);
+            expect(entry.actions?.map((action) => action.label)).toEqual([
+              "Edit",
+              "Hide",
+            ]);
+          },
+        );
+        expect(multipartIds).toHaveLength(1);
+
+        await act(async () => {
+          lastOutbox(onOutboxChange)[0]
+            .actions?.find((action) => action.label === "Hide")
+            ?.onClick();
+        });
+        await waitFor(() => expect(lastOutbox(onOutboxChange)).toEqual([]));
+        expect(
+          window.localStorage.getItem(
+            `longhouse:session-input:sess-1:${multipartIds[0]}`,
+          ),
+        ).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("shows a POST answering 502 delivery_unknown as sending with nothing to press, and resolves it when the receipt reads delivered", async () => {
