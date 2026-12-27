@@ -57,7 +57,7 @@ BENCH_FEATURES := $(if $(filter $(ENGINE_TEST_PROFILE),$(BENCH_PROFILE)),$(ENGIN
 PERF_PROOF_OUTPUT ?= artifacts/perf-proof/perf-proof.json
 
 .PHONY: ios-transcript-stability help check-push-readiness install-precommit-autofix dev dev-demo stop test test-backend-single test-session-state test-session-propagation-sla test-ios test-ios-perf test-ios-session-open profile-ios-live-cold benchmark-ios-transcript ios-marketing test-mobile-chat test-mobile-chat-stress test-mobile-chat-replay test-ios-helper test-frontend test-engine test-codex-console-warm-canary test-claude-console-live-canary test-cursor-console-live-canary test-omp-console-live-canary test-opencode-console-live-canary test-opencode-console-product-e2e test-console-served-state-e2e test-cursor-helm-gate0 test-cursor-helm-product-e2e test-e2e test-e2e-core qa-landing-live public-site hero-frames test-e2e-a11y test-e2e-single test-ci test-full install-engine validate validate-web-api-routes validate-web-layout validate-web-polls validate-dockerignore-copies validate-codemap validate-ios-transcript generate-ios-transcript validate-ws validate-sdk validate-ios-api validate-provider-brands validate-tool-tiers validate-makefile validate-build-identity validate-build-scripts validate-public-surface validate-managed-codex-contract validate-managed-session-contract validate-session-state-contract validate-phase-contract generate-phase-contract generate-managed-identity validate-managed-identity validate-qa-scripts validate-ops-scripts validate-managed-provider-contracts validate-coordination-contract validate-provider-capabilities generate-provider-capabilities validate-provider-census validate-transcript-shape-vectors provider-parity validate-session-state-fault-matrix validate-session-state-deep-health validate-no-python-device-path validate-ship-monitor validate-ship-register prepush-gate regen-ws generate-sdk generate-ios-api generate-provider-brands generate-provider-census qa-live hosted-shipper-mixed-bench render-shadow-proof qa-unmanaged render-canary cold-open-probe session-propagation-sla transcript-latency managed-claude-truth-probe managed-claude-poc deploy-server deploy-status launch-readiness funnel recall-eval ship-watch ship ci-sha prove release release-watch ui-capture ui-gallery ui-sweep test-ui-sweep test-transcript-stability test-ios-transcript-stability test-web-transcript-stability web-send-handoff test-web-send-handoff web-history-scroll test-web-history-scroll session-replay test-session-replay import-bench landing-screenshots demo-render qa-remote-scene qa-ui-workbench qa-ui-baseline qa-ui-baseline-update qa-ui-baseline-mobile qa-visual-compare test-shipper-e2e engine-compat test-engine-compat test-shipper-synthetic-bench test-shipper-pipeline test-managed-launch-lifecycle test-e2e-engine test-e2e-signal test-runtime-host ensure-engine-test-bins test-install test-hosted-instance test-runtime-packaging-macos test-e2e-onboarding test-readmes test-codex-bridge-e2e test-hooks onboarding-funnel launch-gate-local lint-test-patterns import-smoke ensure-js-deps ensure-playwright-browser demo-db menubar-harness qa-oss dogfood dogfood-refresh dogfood-check dogfood-autorefresh observability-up observability-down send-timeline
-.PHONY: lint-frontend lint-engine validate-web-dead-code build-runtime-host ensure-runtime-host-test-bins runtime-host-test
+.PHONY: lint-frontend lint-engine validate-web-dead-code build-runtime-host ensure-runtime-host-test-bins
 .PHONY: terminal-truth terminal-truth-selfcheck terminal-truth-mutations terminal-truth-all terminal-truth-engine web-paint
 .PHONY: test-opencode-console-steer-live-canary
 .PHONY: test-antigravity-conversation-reset test-claude-conversation-reset test-codex-conversation-reset test-cursor-conversation-reset test-opencode-conversation-reset
@@ -446,7 +446,7 @@ test-engine: test-engine-omp-helm ## Rust engine tests (~20s; TEST=filter runs o
 	@# cargo runs those crates side by side, where a `cargo build` followed by a
 	@# second invocation for the harnesses waited on the first (44 s, then 72 s,
 	@# on a 4-CPU CI guest). The integration tests need the binaries, so this
-	@# leaves longhouse-engine in place for the projection-failure proof below.
+	@# leaves longhouse-engine in place.
 	$(CARGO_ENGINE) nextest run --manifest-path engine/Cargo.toml --cargo-profile $(ENGINE_TEST_PROFILE) --workspace $(ENGINE_WORKSPACE_FEATURES) --lib --bins --tests --no-run
 	@# The hosted normalizer bin compiles no tests (its module list cannot hold them); this fails when a
 	@# module the render path needs is missing from engine/src/normalizer.rs, before the image build does.
@@ -464,10 +464,8 @@ test-engine: test-engine-omp-helm ## Rust engine tests (~20s; TEST=filter runs o
 	@# took ~9 min on CI; engine/.config/nextest.toml bounds a hung test). A
 	@# harness that vanishes mid-run fails nextest outright, which the old
 	@# completion-summary grep existed to catch.
-	@# The projection-failure proof (test-engine-projection-failure) spends ~30s
-	@# waiting on a real daemon, nearly idle, so it runs beside the suite; both
-	@# report, and either failing fails the target.
-	@uv run --no-project python scripts/tests/daemon-projection-failure.test.py --engine "$$( $(CARGO_ARTIFACT) --profile $(ENGINE_TEST_PROFILE) --bin longhouse-engine )" & proof=$$!; status=0; $(CARGO_ENGINE) nextest run --manifest-path engine/Cargo.toml --cargo-profile $(ENGINE_TEST_PROFILE) --workspace $(ENGINE_WORKSPACE_FEATURES) --lib --bins --tests && $(CARGO_ENGINE) test --manifest-path engine/Cargo.toml --profile $(ENGINE_TEST_PROFILE) --workspace $(ENGINE_WORKSPACE_FEATURES) --doc || status=$$?; wait $$proof || { proof_status=$$?; echo "daemon projection-failure proof failed ($$proof_status)" >&2; status=$$proof_status; }; exit $$status
+	$(CARGO_ENGINE) nextest run --manifest-path engine/Cargo.toml --cargo-profile $(ENGINE_TEST_PROFILE) --workspace $(ENGINE_WORKSPACE_FEATURES) --lib --bins --tests
+	$(CARGO_ENGINE) test --manifest-path engine/Cargo.toml --profile $(ENGINE_TEST_PROFILE) --workspace $(ENGINE_WORKSPACE_FEATURES) --doc
 else
 test-engine: test-engine-single ## Rust engine tests (~20s; TEST=filter runs one)
 endif
@@ -520,15 +518,6 @@ test-runtime-host: ## @internal Runtime Host Rust tests, then the server's in-pr
 		LONGHOUSE_SERVER_BIN="$$target/ci-debug/longhouse-server" LONGHOUSE_RUNTIME_BIN="$$target/ci-debug/longhouse-server" \
 		LONGHOUSE_CATALOGD_BIN="$$target/ci-debug/longhouse-catalogd" \
 		LONGHOUSE_SEARCHD_BIN="$$target/ci-debug/longhouse-searchd" \
-		uv run --extra dev pytest tests/integration/test_rust_runtime_inprocess.py -q
-
-runtime-host-test: build-runtime-host ## Run Rust runtime-host workspace tests and integration suite
-	cd runtime-host && cargo test --workspace --locked
-	cd server && TESTING=1 \
-		LONGHOUSE_SERVER_BIN="$(CURDIR)/runtime-host/target/debug/longhouse-server" \
-		LONGHOUSE_RUNTIME_BIN="$(CURDIR)/runtime-host/target/debug/longhouse-server" \
-		LONGHOUSE_CATALOGD_BIN="$(CURDIR)/runtime-host/target/debug/longhouse-catalogd" \
-		LONGHOUSE_SEARCHD_BIN="$(CURDIR)/runtime-host/target/debug/longhouse-searchd" \
 		uv run --extra dev pytest tests/integration/test_rust_runtime_inprocess.py -q
 
 test-codex-console-warm-canary: ## @internal Real stock-Codex Console warm-path canary
@@ -624,11 +613,11 @@ test-e2e-core: ## @internal Core E2E plus accessibility — no retries (the spec
 		bunx playwright test --project=core --project=chromium --retries=0 --workers=$(or $(PLAYWRIGHT_WORKERS),4) $(ARGS) \
 		tests/core/ tests/accessibility.spec.ts
 
-test-e2e-engine: ## Everything that drives a real engine against a real Runtime Host, from one build of each: shipper E2E and benches, managed launch lifecycle, engine to pixel
+test-e2e-engine: ## Everything that drives a real engine against a real Runtime Host, from one build of each: shipper E2E and benches, managed launch lifecycle, engine to pixel, daemon recovery
 	@# Three CI jobs each compiled both (about 105 s, one after the other) to run 10 to 40 s of tests.
 	@$(MAKE) --no-print-directory ensure-playwright-browser
 	@$(MAKE) --no-print-directory -j2 -Otarget ensure-runtime-host-test-bins ensure-engine-test-bins
-	@$(MAKE) --no-print-directory -k -j3 -Otarget CARGO_PROFILE=$(ENGINE_TEST_PROFILE) test-shipper-pipeline test-managed-launch-lifecycle test-e2e-signal
+	@$(MAKE) --no-print-directory -k -j4 -Otarget CARGO_PROFILE=$(ENGINE_TEST_PROFILE) test-shipper-pipeline test-managed-launch-lifecycle test-e2e-signal test-engine-projection-failure
 
 test-e2e-signal: ## @internal Transcripts shipped by the real engine, read back in the browser
 	@$(MAKE) ensure-playwright-browser ensure-runtime-host-test-bins ensure-engine-test-bins
@@ -720,8 +709,8 @@ test-ci: ## Broad local check: backend, frontend, engine, runtime-host, shipper 
 	$(MAKE) test TEST=
 	$(MAKE) test-frontend
 	$(MAKE) test-engine TEST=
-	$(MAKE) runtime-host-test
-	$(MAKE) test-shipper-e2e
+	$(MAKE) test-runtime-host
+	$(MAKE) test-e2e-engine
 
 test-full: ## Full suite — all tiers (>10min)
 	$(MAKE) test TEST=

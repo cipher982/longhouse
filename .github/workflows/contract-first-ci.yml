@@ -323,8 +323,8 @@ jobs:
 
   engine-to-host:
     # Everything that needs a compiled engine and a compiled Runtime Host, from one build of each: the shipper
-    # pipeline E2E and benches, the managed launch lifecycle, and transcripts shipped by the real engine and read
-    # back in the browser. As three jobs each compiled both, about 105 s, to run 10 to 40 s of tests.
+    # pipeline E2E and benches, the managed launch lifecycle, transcripts shipped by the real engine and read back
+    # in the browser, and a real daemon's recovery from failed observation. As three jobs each compiled both, about 105 s, to run 10 to 40 s of tests.
     #
     # The lifecycle proof starts real SQLite, real device-token auth and real request validation with scripted
     # provider binaries. The installer smoke's fake Runtime Host answers every request identically and therefore
