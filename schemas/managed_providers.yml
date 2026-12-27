@@ -402,8 +402,6 @@ providers:
     argv: [auth, status]
     format: json
     logged_in_field: loggedIn
-    plan_field: subscriptionType
-    credential_override_field: apiKeySource
   # `claude auth login` prints an authorize URL, then waits on stdin for the
   # code the callback page shows; the relay passes that code back in.
   sign_in:

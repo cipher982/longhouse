@@ -100,8 +100,7 @@
     font-weight: 700;
   }
 
-  .launch-choice,
-  .launch-session-card {
+  .launch-choice {
     border: 1px solid var(--color-border-subtle);
     border-radius: var(--radius-md);
     background: color-mix(in srgb, var(--color-surface-elevated) 84%, transparent);
@@ -145,43 +144,32 @@
     font-weight: 400;
   }
 
-  /* Providers the machine can drive but cannot run right now (signed out,
-     CLI missing): never selectable, listed so the user knows what to fix. */
-  .launch-session-card > .launch-unavailable-providers {
-    display: flex;
-    flex-direction: column;
-    gap: 0.35rem;
+  /* Agents that need something first: signed out, not installed, refused. */
+  .launch-unavailable-providers {
     margin: 0;
-    padding: 0 0.85rem 0.7rem;
-    border-top: 0;
+    padding: 0;
+    color: var(--color-text-primary);
     list-style: none;
   }
 
-  .launch-unavailable-providers li {
-    display: flex;
-    flex-direction: column;
-    gap: 0.1rem;
-    color: var(--color-text-muted);
+  .launch-unavailable-providers strong {
+    font-weight: 500;
   }
 
   .launch-unavailable-providers small {
+    color: var(--color-text-muted);
     font-size: var(--font-size-sm);
-  }
-
-  .launch-machine-row > .launch-unavailable-providers {
-    grid-column: 1 / -1;
-    padding: 0.2rem 0 0 1.4rem;
   }
 
   .launch-signin-head {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: 0.75rem;
   }
 
   .launch-signin-copy {
     display: flex;
+    flex: 1;
     min-width: 0;
     flex-direction: column;
     gap: 0.1rem;
@@ -274,10 +262,6 @@
     border-radius: var(--radius-md);
   }
 
-  .launch-session-card > * + * {
-    border-top: 1px solid var(--color-border-subtle);
-  }
-
   .launch-choice--nested {
     border: 0;
     border-radius: 0;
@@ -310,11 +294,6 @@
   .launch-machine-status.is-offline {
     border-color: var(--color-state-cool, var(--color-text-muted));
     background: transparent;
-  }
-
-  .launch-machine-status.is-repair {
-    border-color: var(--color-intent-error);
-    background: var(--color-intent-error);
   }
 
   .launch-workspace-search {

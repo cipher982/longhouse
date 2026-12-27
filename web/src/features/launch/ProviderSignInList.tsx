@@ -7,24 +7,24 @@ import {
   type ProviderSignInStartResponse,
 } from "@/shared/api/index";
 import { getProviderLabel } from "@/shared/lib/providers";
+import { ProviderGlyph } from "@/shared/ui/ProviderGlyph";
 
-type UnavailableProvider = NonNullable<MachineDirectoryEntry["launch"]["unavailable_providers"]>[number];
-
-export function canSignInFromHere(machine: MachineDirectoryEntry, item: UnavailableProvider): boolean {
-  return item.reason === "not_authenticated" && (machine.supports ?? []).includes(`${item.provider}.sign_in`);
+export function canSignInFromHere(machine: MachineDirectoryEntry, provider: string): boolean {
+  return (machine.supports ?? []).includes(`${provider}.sign_in`);
 }
 
-export function unavailableReason(item: UnavailableProvider): string {
-  return item.remediation ?? (item.reason === "cli_missing" ? "Not installed on this machine" : "Sign in required on this machine");
-}
-
-// Providers a machine can drive but cannot run yet (signed out, CLI missing).
-// When the engine can relay the provider's own login, "Sign in" runs it on the
-// machine and shows its URL/code here; the credential stays on that machine.
-// The launch modal refetches machines every few seconds, so a completed
-// sign-in moves the provider out of this list on its own.
-export default function ProviderSignInList({ machine }: { machine: MachineDirectoryEntry }) {
-  const items = machine.launch.unavailable_providers ?? [];
+// What a machine's agents need before they run (signed out, not installed,
+// refused last time), or what one `provider` needs. When the engine can relay
+// the agent's own login, "Sign in" runs it on the machine and shows its URL and
+// code here; the credential stays on that machine. The machine reports a
+// finished sign-in itself, which takes the agent off this list.
+export default function ProviderSignInList({ machine, provider, startNow, onCancel }: {
+  machine: MachineDirectoryEntry;
+  provider?: string;
+  startNow?: boolean;
+  onCancel?: () => void;
+}) {
+  const items = (machine.launch.unavailable_providers ?? []).filter((item) => !provider || item.provider === provider);
   if (items.length === 0) return null;
   return (
     <ul className="launch-unavailable-providers" data-testid="launch-unavailable-providers">
@@ -33,33 +33,11 @@ export default function ProviderSignInList({ machine }: { machine: MachineDirect
           key={item.provider}
           machine={machine}
           provider={item.provider}
-          remediation={unavailableReason(item)}
-          canRelay={canSignInFromHere(machine, item)}
+          remediation={item.remediation}
+          startNow={startNow}
+          onCancel={onCancel}
         />
       ))}
-    </ul>
-  );
-}
-
-/** The sign-in of one agent, started as it opens when the agent was just picked. */
-export function ProviderSignIn({ machine, provider, startNow, onCancel }: {
-  machine: MachineDirectoryEntry;
-  provider: string;
-  startNow: boolean;
-  onCancel: () => void;
-}) {
-  const item = (machine.launch.unavailable_providers ?? []).find((entry) => entry.provider === provider);
-  if (!item) return null;
-  return (
-    <ul className="launch-unavailable-providers">
-      <ProviderSignInRow
-        machine={machine}
-        provider={provider}
-        remediation={unavailableReason(item)}
-        canRelay={canSignInFromHere(machine, item)}
-        startNow={startNow}
-        onCancel={onCancel}
-      />
     </ul>
   );
 }
@@ -68,14 +46,12 @@ function ProviderSignInRow({
   machine,
   provider,
   remediation,
-  canRelay,
   startNow,
   onCancel,
 }: {
   machine: MachineDirectoryEntry;
   provider: string;
-  remediation: string;
-  canRelay: boolean;
+  remediation?: string | null;
   startNow?: boolean;
   onCancel?: () => void;
 }) {
@@ -129,11 +105,12 @@ function ProviderSignInRow({
   return (
     <li data-testid={`launch-unavailable-provider-${provider}`}>
       <div className="launch-signin-head">
+        <ProviderGlyph provider={provider} size={16} variant="bare" />
         <span className="launch-signin-copy">
           <strong>{getProviderLabel(provider)}</strong>
           <small>{remediation}</small>
         </span>
-        {canRelay && !attempt && (
+        {canSignInFromHere(machine, provider) && !attempt && (
           <button type="button" className="launch-signin-button" onClick={start} disabled={busy} data-testid={`launch-signin-${provider}`}>
             {busy ? "Starting…" : "Sign in"}
           </button>

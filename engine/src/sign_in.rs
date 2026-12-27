@@ -198,11 +198,16 @@ pub async fn start(contract: &Value, binary: OsString) -> Result<Value, SignInEr
     );
 
     let waiter_id = attempt_id.clone();
+    let login = provider.clone();
     tokio::spawn(async move {
         // Keep draining output so the CLI never blocks on a full pipe.
         let drain = async { while line_rx.recv().await.is_some() {} };
         tokio::select! {
-            _ = async { let _ = tokio::join!(child.wait(), drain); } => {}
+            (exit, ()) = async { tokio::join!(child.wait(), drain) } => {
+                if exit.is_ok_and(|status| status.success()) {
+                    crate::provider_auth::record_sign_in(&login);
+                }
+            }
             _ = tokio::time::sleep(ATTEMPT_TTL) => {}
             // An explicit cancel wakes this immediately rather than waiting
             // on the CLI to exit by itself or the TTL to elapse.
@@ -401,12 +406,7 @@ mod tests {
     }
 
     fn process_alive(pid: i32) -> bool {
-        std::process::Command::new("kill")
-            .arg("-0")
-            .arg(pid.to_string())
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false)
+        unsafe { libc::kill(pid, 0) == 0 }
     }
 
     /// A device-code login (codex) never reads stdin after printing its
@@ -427,10 +427,11 @@ mod tests {
             "sign_in": {
                 "disposition": "implemented",
                 "flow": "device_code",
+                // Another test empties PATH while this one runs.
                 "argv": [
                     "-c",
                     format!(
-                        "echo $$ > {path}; echo https://example.com/device; echo AAAA-BBBB; sleep 30",
+                        "echo $$ > {path}; echo https://example.com/device; echo AAAA-BBBB; /bin/sleep 30",
                         path = pid_file.display(),
                     ),
                 ],

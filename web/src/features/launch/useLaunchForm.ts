@@ -63,12 +63,17 @@ function normalizeGitRepo(gitRepo: string | null | undefined): string | null {
   return raw || null;
 }
 
-export function machineCanLaunch(m: MachineDirectoryEntry): boolean {
-  return m.launch.providers.length > 0;
+/** Every agent to offer: the ones that start now, then the ones to sign in or install first. */
+export function launchAgents(m: MachineDirectoryEntry): string[] {
+  return [...new Set([...m.launch.providers, ...(m.launch.unavailable_providers ?? [])].map((option) => option.provider))];
 }
 
 export function launchProvidersForMachine(m: MachineDirectoryEntry): string[] {
   return m.launch.providers.map((option) => option.provider);
+}
+
+function firstAgent(m: MachineDirectoryEntry): string {
+  return m.launch.default_provider ?? launchAgents(m)[0] ?? "";
 }
 
 type Workspace = Awaited<ReturnType<typeof fetchWorkspaceSuggestions>>["workspaces"][number];
@@ -176,15 +181,15 @@ export function useLaunchForm({
   const attachments = useComposerAttachments();
 
   const machines = useMemo(() => machinesQuery.data?.machines ?? [], [machinesQuery.data]);
-  const launchable = useMemo(() => machines.filter(machineCanLaunch), [machines]);
-  const unavailable = useMemo(() => machines.filter((machine) => !machineCanLaunch(machine)), [machines]);
+  const launchable = useMemo(() => machines.filter((machine) => launchAgents(machine).length > 0), [machines]);
+  const unavailable = useMemo(() => machines.filter((machine) => launchAgents(machine).length === 0), [machines]);
 
   const defaultMachine =
     launchable.find((m) => m.device_id === initialDeviceId) ??
     launchable.find((m) => m.launch.is_default) ??
     launchable.at(0);
   const deviceId = target?.deviceId ?? defaultMachine?.device_id ?? "";
-  const provider = target?.provider ?? defaultMachine?.launch.default_provider ?? "";
+  const provider = target?.provider ?? (defaultMachine ? firstAgent(defaultMachine) : "");
   const selectedMachine = launchable.find((m) => m.device_id === deviceId);
 
   const workspacesQuery = useQuery({
@@ -277,7 +282,7 @@ export function useLaunchForm({
       if (machine.device_id === deviceId) return;
       const offered = launchProvidersForMachine(machine);
       const kept = [wantedProvider, provider].find((name) => name && offered.includes(name));
-      setTarget({ deviceId: machine.device_id, provider: kept ?? machine.launch.default_provider ?? "" });
+      setTarget({ deviceId: machine.device_id, provider: kept ?? firstAgent(machine) });
       setWantedProvider((wanted) => wanted || provider);
       if (cwd.trim()) {
         setPreviousFolder({ path: cwd, repo: normalizeGitRepo(workspaces.find((w) => w.path === cwd)?.git_repo) });
@@ -457,8 +462,7 @@ export function useLaunchForm({
 }
 
 /**
- * Why a machine cannot take a launch: the server's machine status
- * (`server/zerg/services/machine_status.py`), the same words and hint the
+ * Why a machine cannot take a launch: the server's machine status, the same words and hint the
  * Machines page and the iOS launch sheet show, plus the reader's own "last
  * seen" age for an offline machine.
  */
@@ -469,8 +473,8 @@ export function launchBlockedLabel(machine: MachineDirectoryEntry): string {
 }
 
 export function machineStatusClass(machine: MachineDirectoryEntry): string {
+  if (!machine.launch.blocked_by) return "is-ready";
   if (machine.launch.blocked_by === "control_down") return "is-offline";
-  if (machine.launch.blocked_by === "auth_failed" || machine.launch.blocked_by === "runtime_unreachable") return "is-repair";
   return "is-warning";
 }
 

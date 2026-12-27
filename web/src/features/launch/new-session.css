@@ -585,12 +585,7 @@ button.launch-machine-row:focus-visible {
 }
 
 .new-session .launch-unavailable-providers {
-  display: flex;
-  flex-direction: column;
-  gap: 0.35rem;
-  margin: 0;
   padding: 0 var(--space-2);
-  list-style: none;
 }
 
 @media (max-width: 767px) {

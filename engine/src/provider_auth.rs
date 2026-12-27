@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
 use serde_json::Value;
 
@@ -60,9 +61,20 @@ pub fn codex_turn_error_reason(completed: &Value) -> Option<&'static str> {
     .then_some(AUTH_INVALID)
 }
 
+/// When a sign-in started from Longhouse last finished, per provider.
+fn signed_in_at() -> &'static Mutex<HashMap<String, String>> {
+    static SIGNED_IN_AT: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    SIGNED_IN_AT.get_or_init(Default::default)
+}
+
+pub fn record_sign_in(provider: &str) {
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let mut times = signed_in_at().lock().expect("sign-in times lock");
+    times.insert(provider.to_string(), now);
+}
+
 /// Latest typed auth refusal per provider from the durable Console turn claims.
-/// A later completed turn is evidence that the provider accepted authentication;
-/// unrelated failures do not erase the refusal.
+/// A later completed turn or sign-in answers it; unrelated failures do not.
 pub fn latest_auth_failures() -> HashMap<String, &'static str> {
     let Ok(registry) = crate::turn_claims::default_registry() else {
         return HashMap::new();
@@ -70,7 +82,19 @@ pub fn latest_auth_failures() -> HashMap<String, &'static str> {
     let Ok(claims) = registry.list_all_shared() else {
         return HashMap::new();
     };
-    let mut history: HashMap<String, AuthHistory> = HashMap::new();
+    let signed_in = signed_in_at().lock().expect("sign-in times lock").clone();
+    let mut history: HashMap<String, AuthHistory> = signed_in
+        .into_iter()
+        .map(|(provider, at)| {
+            (
+                provider,
+                AuthHistory {
+                    success_at: Some(at),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
     for claim in claims.iter() {
         let Some(event) = claim.terminal_event.as_ref() else {
             continue;
@@ -140,40 +164,20 @@ struct AuthHistory {
     success_at: Option<String>,
 }
 
-/// Annotate probe results with the last auth refusal without confusing that
-/// evidence with a fresh CLI credential probe.
+/// Mark an agent whose last Console turn was refused for its login. The CLI
+/// still says it is signed in, so only the refusal shows this.
 pub fn apply_auth_failure_overrides(readiness: &mut Value) {
-    let Some(entries) = readiness.as_object_mut() else {
-        return;
-    };
     for (provider, reason) in latest_auth_failures() {
-        let Some(entry) = entries.get_mut(&provider).and_then(Value::as_object_mut) else {
+        let entry = &mut readiness[&provider];
+        if !matches!(entry["state"].as_str(), Some("ready" | "unknown")) {
             continue;
-        };
-        let probe_state = match entry.get("state").and_then(Value::as_str) {
-            Some("ready") => Some("ready"),
-            Some("unknown") | None => Some("unknown"),
-            _ => None,
-        };
-        entry.insert("auth_failure_reason".into(), Value::String(reason.into()));
-        if let Some(probe_state) = probe_state {
-            entry.insert("probe_state".into(), Value::String(probe_state.into()));
-            entry.insert("state".into(), Value::String("auth_failed".into()));
-            entry.insert(
-                "detail".into(),
-                Value::String(
-                    "The last Console turn was rejected for provider authentication".into(),
-                ),
-            );
-            entry.insert(
-                "remediation".into(),
-                Value::String(if reason == AUTH_HELPER_FAILED {
-                    format!("Check the {provider} credential helper on this machine")
-                } else {
-                    format!("Sign in to {provider} on this machine")
-                }),
-            );
         }
+        entry["state"] = "auth_failed".into();
+        entry["remediation"] = if reason == AUTH_HELPER_FAILED {
+            "The credential helper on this machine failed last time".into()
+        } else {
+            "Login refused last time".into()
+        };
     }
 }
 
@@ -261,12 +265,13 @@ mod tests {
                 )
                 .unwrap();
 
-            let mut readiness =
-                serde_json::json!({"codex": {"state": "ready", "detail": "max plan"}});
+            let mut readiness = serde_json::json!({"codex": {"state": "ready"}});
             apply_auth_failure_overrides(&mut readiness);
             assert_eq!(readiness["codex"]["state"], "auth_failed");
-            assert_eq!(readiness["codex"]["probe_state"], "ready");
-            assert_eq!(readiness["codex"]["auth_failure_reason"], AUTH_INVALID);
+
+            record_sign_in("codex");
+            assert!(latest_auth_failures().is_empty());
+            signed_in_at().lock().unwrap().clear();
 
             let success_run = uuid::Uuid::new_v4().to_string();
             let _ = registry
@@ -285,11 +290,9 @@ mod tests {
                     ),
                 )
                 .unwrap();
-            let mut readiness =
-                serde_json::json!({"codex": {"state": "ready", "detail": "max plan"}});
+            let mut readiness = serde_json::json!({"codex": {"state": "ready"}});
             apply_auth_failure_overrides(&mut readiness);
             assert_eq!(readiness["codex"]["state"], "ready");
-            assert!(readiness["codex"].get("auth_failure_reason").is_none());
         });
     }
 }

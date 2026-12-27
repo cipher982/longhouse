@@ -48,19 +48,17 @@ private final class ProviderSignInPage: ObservableObject {
     }
 }
 
-/// A provider the machine can drive but cannot run yet. When the engine can
-/// relay the provider's own login, "Sign in" runs it on the machine and opens
-/// its page here; the credential stays on that machine. While an attempt
-/// is open the sheet re-reads machines, so a confirmed sign-in moves the
-/// provider into the launchable list and this row disappears.
+/// What one agent needs before it runs. When the engine can relay the agent's
+/// own login, "Sign in" runs it on the machine and opens its page here; the
+/// credential stays on that machine. While an attempt is open the machines are
+/// re-read, so a confirmed sign-in makes this row disappear.
 struct ProviderSignInRow: View {
-    let deviceId: String
-    let machineName: String
+    let machine: MachineDirectoryEntry
     let item: MachineLaunchUnavailableProvider
-    let displayName: String
-    let canRelay: Bool
     let makeAPI: () -> LonghouseAPI?
     let refreshMachines: () async -> Void
+
+    private var displayName: String { ProviderBrands.displayName(item.provider) }
 
     @State private var attempt: ProviderSignInStart?
     /// Previews only: render a row with a sign-in already in progress.
@@ -73,17 +71,24 @@ struct ProviderSignInRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 12) {
+            HStack(alignment: .center, spacing: 10) {
+                ProviderGlyph(
+                    provider: item.provider,
+                    size: 18,
+                    variant: machineProviderGlyphVariant(for: item.provider)
+                )
                 VStack(alignment: .leading, spacing: 2) {
                     Text(displayName)
                         .font(.body)
-                        .foregroundStyle(Ember.textSecondary)
-                    Text(item.remediation ?? (item.reason == "cli_missing" ? "Not installed on this machine" : "Sign in required on this machine"))
-                        .font(.subheadline)
-                        .foregroundStyle(Ember.textMuted)
+                        .foregroundStyle(Ember.text)
+                    if let remediation = item.remediation {
+                        Text(remediation)
+                            .font(.subheadline)
+                            .foregroundStyle(Ember.textMuted)
+                    }
                 }
                 Spacer(minLength: 8)
-                if canRelay && attempt == nil {
+                if machine.canSignIn(item.provider) && attempt == nil {
                     Button(busy ? "Starting…" : "Sign in") { Task { await start() } }
                         .buttonStyle(.bordered)
                         .disabled(busy)
@@ -130,7 +135,7 @@ struct ProviderSignInRow: View {
                     }
                 }
                 Text(codeSent || attempt.flow != "paste_code"
-                     ? "Waiting for \(machineName) to confirm the sign-in…"
+                     ? "Waiting for \(machine.machineName) to confirm the sign-in…"
                      : "Approve on the \(displayName) page, copy the code it shows, then close the page and paste the code here.")
                     .font(.footnote)
                     .foregroundStyle(Ember.textMuted)
@@ -142,8 +147,8 @@ struct ProviderSignInRow: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16)
-        .padding(.bottom, 10)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
         .accessibilityIdentifier("launch-unavailable-provider-\(item.provider)")
         .onAppear { if attempt == nil, let previewAttempt { attempt = previewAttempt } }
         .task(id: attempt?.attemptId) {
@@ -164,7 +169,7 @@ struct ProviderSignInRow: View {
         errorText = nil
         defer { busy = false }
         do {
-            let started = try await api.startProviderSignIn(deviceId: deviceId, provider: item.provider)
+            let started = try await api.startProviderSignIn(deviceId: machine.deviceId, provider: item.provider)
             attempt = started
             // A device code is typed into the page, so it is shown first and
             // the button opens the page. The other pages have nothing to wait for.
@@ -195,7 +200,7 @@ struct ProviderSignInRow: View {
         defer { busy = false }
         do {
             try await api.submitProviderSignInCode(
-                deviceId: deviceId,
+                deviceId: machine.deviceId,
                 attemptId: attempt.attemptId,
                 code: code.trimmingCharacters(in: .whitespacesAndNewlines)
             )
@@ -207,7 +212,7 @@ struct ProviderSignInRow: View {
 
     private func cancel() async {
         if let api = makeAPI(), let attempt {
-            try? await api.cancelProviderSignIn(deviceId: deviceId, attemptId: attempt.attemptId)
+            try? await api.cancelProviderSignIn(deviceId: machine.deviceId, attemptId: attempt.attemptId)
         }
         attempt = nil
         code = ""
@@ -267,8 +272,8 @@ struct MachineSelectionView: View {
     let selectedDeviceId: String
     let onSelect: (MachineDirectoryEntry) -> Void
 
-    private var ready: [MachineDirectoryEntry] { machines.filter(\.isLaunchable) }
-    private var unavailable: [MachineDirectoryEntry] { machines.filter { !$0.isLaunchable } }
+    private var ready: [MachineDirectoryEntry] { machines.filter { !$0.agents.isEmpty } }
+    private var unavailable: [MachineDirectoryEntry] { machines.filter(\.agents.isEmpty) }
 
     var body: some View {
         List {
@@ -276,7 +281,7 @@ struct MachineSelectionView: View {
                 Section {
                     Text("No machines ready to launch")
                         .font(.headline)
-                    Text("Your machines remain listed below and will become available when their Console connection returns.")
+                    Text("A machine comes back when it reconnects.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -343,28 +348,34 @@ struct MachineSelectionView: View {
 struct ProviderSelectionView: View {
     @Environment(\.dismiss) private var dismiss
 
-    let providers: [String]
+    let machine: MachineDirectoryEntry
     let selectedProvider: String
-    let displayName: (String) -> String
     let onSelect: (String) -> Void
 
     var body: some View {
-        List(providers, id: \.self) { provider in
+        List(machine.agents, id: \.self) { agent in
             Button {
-                onSelect(provider)
+                onSelect(agent)
                 dismiss()
             } label: {
                 HStack(spacing: 12) {
-                    Text(displayName(provider)).foregroundStyle(Ember.text)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(ProviderBrands.displayName(agent)).foregroundStyle(Ember.text)
+                        if let remediation = machine.fix(for: agent)?.remediation {
+                            Text(remediation)
+                                .font(.subheadline)
+                                .foregroundStyle(Ember.textMuted)
+                        }
+                    }
                     Spacer(minLength: 12)
-                    if provider == selectedProvider { Image(systemName: "checkmark") }
+                    if agent == selectedProvider { Image(systemName: "checkmark") }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityIdentifier("launch-provider-row-\(provider)")
-            .accessibilityAddTraits(provider == selectedProvider ? .isSelected : [])
+            .accessibilityIdentifier("launch-provider-row-\(agent)")
+            .accessibilityAddTraits(agent == selectedProvider ? .isSelected : [])
             .listRowBackground(Ember.card)
         }
         .emberListGround()
@@ -372,6 +383,7 @@ struct ProviderSelectionView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 }
+
 struct WorkspaceSelectionView: View {
     @Environment(\.dismiss) private var dismiss
 

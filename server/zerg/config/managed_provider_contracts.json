@@ -479,9 +479,7 @@
           "status"
         ],
         "format": "json",
-        "logged_in_field": "loggedIn",
-        "plan_field": "subscriptionType",
-        "credential_override_field": "apiKeySource"
+        "logged_in_field": "loggedIn"
       },
       "sign_in": {
         "disposition": "implemented",

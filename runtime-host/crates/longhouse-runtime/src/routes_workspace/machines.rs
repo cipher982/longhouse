@@ -474,9 +474,11 @@ pub(super) fn derive_operations_by_provider(supports: &[String]) -> BTreeMap<Str
 ///   which stay as raw evidence for diagnostics and scripts. The removed
 ///   `can_launch_codex`, `launchable_providers` and `launch_blocked_by` fields
 ///   must not come back. The `blocked_by` vocabulary is `control_down`,
-///   `providers_not_ready`, `no_launch_support`, `engine_too_old`,
-///   `auth_failed` and `runtime_unreachable`; do not add speculative variants.
-///   `blocked_by` is null exactly when `providers` is non-empty.
+///   `providers_not_ready` and `no_launch_support`; do not add speculative
+///   variants. `blocked_by` is null exactly when `providers` is non-empty.
+/// - `unavailable_providers` lists what the owner has to fix. An `auth_failed`
+///   agent is in `providers` too: its last turn was refused, and only another
+///   turn can prove that a sign-in made in a terminal worked.
 /// - `default_provider` and `is_default` answer "what would the owner start
 ///   next", from the launches in `history` (see `launch_defaults`). Clients
 ///   render them and keep no memory of their own.
@@ -538,11 +540,15 @@ pub(crate) fn build_machine_directory_entry(
             }
         }
         for provider in providers {
-            if let Some(reason) = conn.launch_blocker(provider) {
-                unavailable.push(json!({"provider":provider,"reason":reason,
-                    "remediation":conn.provider_readiness[provider]["remediation"]}));
-            } else {
+            let blocker = conn.launch_blocker(provider);
+            if blocker.is_none() {
                 launch_providers.push(json!({"provider": provider}));
+            }
+            let readiness = &conn.provider_readiness[provider];
+            let refused = readiness["state"].as_str().filter(|s| *s == "auth_failed");
+            if let Some(reason) = blocker.or(refused) {
+                unavailable.push(json!({"provider":provider,"reason":reason,
+                    "remediation":readiness["remediation"]}));
             }
         }
         let offered: Vec<&str> = launch_providers
@@ -556,7 +562,7 @@ pub(crate) fn build_machine_directory_entry(
             (
                 json!("providers_not_ready"),
                 "attention",
-                "Providers unavailable",
+                "No agent ready",
             )
         } else if supports.is_empty() {
             (

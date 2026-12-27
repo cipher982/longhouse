@@ -1833,13 +1833,13 @@ const LAUNCH_UNAVAILABLE_MACHINES = {
         providers: [{ provider: "omp" }],
         default_provider: "omp",
         unavailable_providers: [
-          { provider: "claude", reason: "not_authenticated", remediation: "Sign in to claude on this machine" },
-          { provider: "codex", reason: "not_authenticated", remediation: "Sign in to codex on this machine" },
+          { provider: "claude", reason: "not_authenticated", remediation: "Signed out on this machine" },
+          { provider: "codex", reason: "not_authenticated", remediation: "Signed out on this machine" },
         ],
       },
       provider_readiness: {
-        claude: { state: "not_authenticated", remediation: "Sign in to claude on this machine" },
-        codex: { state: "not_authenticated", remediation: "Sign in to codex on this machine" },
+        claude: { state: "not_authenticated", remediation: "Signed out on this machine" },
+        codex: { state: "not_authenticated", remediation: "Signed out on this machine" },
         omp: { state: "unknown" },
       },
     },
@@ -1882,19 +1882,20 @@ const LAUNCH_MODEL_PICKER_MACHINES = {
   ],
 };
 
-// The same machine with an agent signed out: its row under the box moves the
+// The same machine with one agent refused last time and one signed out: its row under the box moves the
 // chips up, which leaves their menus the least room. The laptop beside it has
 // folders the workbench lacks.
 const LAUNCH_SIGNED_OUT_MACHINES = {
   machines: LAUNCH_MODEL_PICKER_MACHINES.machines.flatMap((machine) => [
     {
       ...machine,
-      supports: [...machine.supports, "opencode.sign_in"],
+      supports: [...machine.supports, "claude.sign_in", "opencode.sign_in"],
       launch: {
         ...machine.launch,
         is_default: true,
         unavailable_providers: [
-          { provider: "opencode", reason: "not_authenticated", remediation: "Sign in to opencode on this machine" },
+          { provider: "claude", reason: "auth_failed", remediation: "Login refused last time" },
+          { provider: "opencode", reason: "not_authenticated", remediation: "Signed out on this machine" },
         ],
       },
     },
@@ -2240,7 +2241,7 @@ async function captureBundle(
     // Picking a signed-out agent from the menu starts its sign-in under the form.
     await openLaunchSheet(page, "[data-testid='launch-provider-select']");
     await page.click("[data-testid='launch-provider-select'] summary");
-    await page.click("[data-testid='launch-provider-signin-codex']");
+    await page.click("[data-testid='launch-provider-codex']");
     await page.waitForSelector("[data-testid='launch-signin-panel-codex']", { timeout: 5000 });
   }
 
@@ -2282,7 +2283,7 @@ async function captureBundle(
   if (scene === "launch-agent-picker" || scene === "launch-agent-signin") {
     await openLaunchSheet(page, "[data-testid='launch-provider-select']");
     await page.click("[data-testid='launch-provider-select'] summary");
-    const row = page.getByTestId("launch-provider-signin-opencode");
+    const row = page.getByTestId("launch-provider-opencode");
     await row.waitFor({ timeout: 5000 });
     if (scene === "launch-agent-signin") {
       await row.click();

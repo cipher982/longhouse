@@ -123,11 +123,7 @@ struct LaunchSessionSheet: View {
     }
 
     private var launchableMachines: [MachineDirectoryEntry] {
-        machines.filter(Self.canStartInteractiveSession)
-    }
-
-    private var unavailableMachines: [MachineDirectoryEntry] {
-        machines.filter { !Self.canStartInteractiveSession($0) }
+        machines.filter(\.isLaunchable)
     }
 
     private var normalizedCwd: String {
@@ -244,7 +240,7 @@ struct LaunchSessionSheet: View {
                     errorView(loadError)
                 } else if machines.isEmpty {
                     emptyView
-                } else if launchableMachines.isEmpty && !machines.contains(where: Self.needsProviderSignIn) {
+                } else if machines.allSatisfy(\.agents.isEmpty) {
                     MachineSelectionView(
                         machines: machines,
                         selectedDeviceId: selectedDeviceId,
@@ -308,13 +304,9 @@ struct LaunchSessionSheet: View {
 
                 launchSectionTitle("Session")
                 LaunchCard {
-                    if availableProviders.count > 1 {
+                    if let machine = selectedMachine, machine.agents.count > 1 {
                         NavigationLink {
-                            ProviderSelectionView(
-                                providers: availableProviders,
-                                selectedProvider: selectedProvider,
-                                displayName: providerDisplayName
-                            ) { provider in
+                            ProviderSelectionView(machine: machine, selectedProvider: selectedProvider) { provider in
                                 preferredProvider = provider
                                 selectedProvider = provider
                                 pick = nil
@@ -336,25 +328,15 @@ struct LaunchSessionSheet: View {
                         )
                     }
 
-                    // Signed-out or missing providers are never offered, but a
-                    // user who expected Claude here needs to know why it is not.
-                    ForEach(selectedMachine?.launch.unavailableProviders ?? [], id: \.provider) { item in
-                        // Its own block: run together with the agent above, the
-                        // sign-in reads as that agent's.
+                    if let machine = selectedMachine, let fix = machine.fix(for: selectedProvider) {
                         Divider().padding(.leading, 16)
                         ProviderSignInRow(
-                            deviceId: selectedDeviceId,
-                            machineName: selectedMachine?.machineName ?? selectedDeviceId,
-                            item: item,
-                            displayName: providerDisplayName(item.provider),
-                            canRelay: item.reason == "not_authenticated"
-                                && (selectedMachine?.supports.contains("\(item.provider).sign_in") ?? false),
+                            machine: machine,
+                            item: fix,
                             makeAPI: { LonghouseAPI(host: appState.serverURL) },
                             refreshMachines: refreshMachinesQuietly
                         )
-                        .padding(.top, 10)
-                    }
-                    if selectedMachine?.launch.unavailableProviders.isEmpty == false {
+                        .id("\(machine.deviceId) \(fix.provider)")
                         Divider().padding(.leading, 16)
                     }
 
@@ -528,7 +510,7 @@ struct LaunchSessionSheet: View {
                 workspaceSelectionSource = .implicitDefault
             } else if selectedProvider.isEmpty,
                       let selected = result.first(where: { $0.deviceId == selectedDeviceId }) {
-                selectedProvider = selected.defaultProvider ?? selected.consoleLaunchProviders.first ?? ""
+                selectedProvider = selected.defaultProvider ?? ""
             }
             await loadWorkspaceSuggestions(for: selectedDeviceId)
         } catch {
@@ -559,7 +541,7 @@ struct LaunchSessionSheet: View {
             return
         }
         guard deviceId == selectedDeviceId else { return }
-        guard Self.canStartInteractiveSession(machines.first(where: { $0.deviceId == deviceId })) else {
+        guard machines.contains(where: { $0.deviceId == deviceId && !$0.agents.isEmpty }) else {
             workspaces = []
             cwd = ""
             workspaceSelectionSource = .implicitDefault
@@ -668,28 +650,12 @@ struct LaunchSessionSheet: View {
         }
     }
 
-    private static func canStartInteractiveSession(_ machine: MachineDirectoryEntry?) -> Bool {
-        machine?.isLaunchable ?? false
-    }
-
-    /// Online, and blocked only because its providers are signed out: the
-    /// launch form stays reachable so the user can sign in from here.
-    private static func needsProviderSignIn(_ machine: MachineDirectoryEntry) -> Bool {
-        machine.launch.blockedBy == "providers_not_ready"
-    }
-
     /// Re-read machines without the full-screen loading state, so an
     /// in-progress sign-in row stays on screen while the machine confirms.
     private func refreshMachinesQuietly() async {
         guard !usesPreviewData, let api = LonghouseAPI(host: appState.serverURL),
               let result = try? await api.listMachines() else { return }
         machines = result
-        if let machine = selectedMachine, !machine.consoleLaunchProviders.contains(selectedProvider) {
-            selectedProvider = machine.consoleLaunchProviders.contains(preferredProvider)
-                ? preferredProvider
-                : machine.defaultProvider ?? ""
-            pick = nil
-        }
     }
 
     private func machineStatusStyle(_ machine: MachineDirectoryEntry) -> LaunchStatusStyle {
@@ -823,11 +789,8 @@ private func previewMachine(
     ScrollView {
         LaunchCard {
             ProviderSignInRow(
-                deviceId: "workbench",
-                machineName: "workbench",
-                item: MachineLaunchUnavailableProvider(provider: "codex", reason: "not_authenticated", remediation: "Sign in to codex on this machine"),
-                displayName: "Codex",
-                canRelay: true,
+                machine: previewMachine(deviceId: "workbench", machineName: "workbench"),
+                item: MachineLaunchUnavailableProvider(provider: "codex", reason: "not_authenticated", remediation: "Signed out on this machine"),
                 makeAPI: { nil },
                 refreshMachines: {},
                 previewAttempt: try? JSONDecoder().decode(ProviderSignInStart.self, from: Data("""
@@ -835,11 +798,8 @@ private func previewMachine(
                 """.utf8))
             )
             ProviderSignInRow(
-                deviceId: "workbench",
-                machineName: "workbench",
-                item: MachineLaunchUnavailableProvider(provider: "claude", reason: "not_authenticated", remediation: "Sign in to claude on this machine"),
-                displayName: "Claude",
-                canRelay: true,
+                machine: previewMachine(deviceId: "workbench", machineName: "workbench"),
+                item: MachineLaunchUnavailableProvider(provider: "claude", reason: "not_authenticated", remediation: "Signed out on this machine"),
                 makeAPI: { nil },
                 refreshMachines: {},
                 previewAttempt: try? JSONDecoder().decode(ProviderSignInStart.self, from: Data("""
@@ -871,22 +831,40 @@ private func previewModelChoices(
     )
 }
 
-#Preview("Launch session · sign-in required") {
+#Preview("Launch session · only agent signed out") {
     LaunchSessionSheet(
         previewMachines: [
             previewMachine(
                 deviceId: "workbench",
                 machineName: "workbench",
-                providers: ["omp"],
+                providers: [],
+                launchBlockedBy: "providers_not_ready",
                 unavailableProviders: [
-                    MachineLaunchUnavailableProvider(provider: "claude", reason: "not_authenticated", remediation: "Sign in to claude on this machine"),
-                    MachineLaunchUnavailableProvider(provider: "codex", reason: "not_authenticated", remediation: "Sign in to codex on this machine"),
+                    MachineLaunchUnavailableProvider(provider: "claude", reason: "not_authenticated", remediation: "Signed out on this machine"),
+                    MachineLaunchUnavailableProvider(provider: "codex", reason: "not_authenticated", remediation: "Signed out on this machine"),
                 ]
             ),
         ],
         previewWorkspaces: [WorkspaceSuggestion(path: "/Users/example/git/longhouse", label: "longhouse", score: 100, sessionCount: 3)]
     ) { _ in }
     .environmentObject(AppState())
+    .preferredColorScheme(.dark)
+    .emberChrome()
+}
+
+#Preview("Choose agent · signed out and refused") {
+    NavigationStack {
+        ProviderSelectionView(
+            machine: previewMachine(
+                providers: ["codex", "claude"],
+                unavailableProviders: [
+                    MachineLaunchUnavailableProvider(provider: "claude", reason: "auth_failed", remediation: "Login refused last time"),
+                    MachineLaunchUnavailableProvider(provider: "cursor", reason: "not_authenticated", remediation: "Signed out on this machine"),
+                ]
+            ),
+            selectedProvider: "codex"
+        ) { _ in }
+    }
     .preferredColorScheme(.dark)
     .emberChrome()
 }
@@ -1008,10 +986,13 @@ struct LaunchSessionUITestFixtureView: View {
                     launchBlockedBy: "no_launch_support"
                 ),
                 previewMachine(
-                    deviceId: "repair-host",
+                    deviceId: "signed-out",
                     machineName: "lab",
                     providers: [],
-                    launchBlockedBy: "auth_failed"
+                    launchBlockedBy: "providers_not_ready",
+                    unavailableProviders: [
+                        MachineLaunchUnavailableProvider(provider: "claude", reason: "not_authenticated", remediation: "Signed out on this machine"),
+                    ]
                 ),
             ],
             selectedDeviceId: "cinder",

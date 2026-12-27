@@ -32,15 +32,11 @@ function Agents({ machine, activity }: { machine: MachineDirectoryEntry; activit
   // Only what the machine can start now reads Ready, most used first. History
   // never stands in for readiness.
   const usage = Object.fromEntries(providerTotals(activity));
+  const toFix = new Set((machine.launch.unavailable_providers ?? []).map((item) => item.provider));
   const ready = machine.launch.providers
     .map((option) => option.provider)
+    .filter((provider) => !toFix.has(provider))
     .sort((a, b) => (usage[b] ?? 0) - (usage[a] ?? 0) || a.localeCompare(b));
-  const readiness = machine.provider_readiness ?? {};
-  // Everything the engine reported, so an installed agent that has not been
-  // checked reads as installed rather than vanishing.
-  const reported = Object.keys(readiness).filter(
-    (provider) => !ready.includes(provider) && readiness[provider]?.state !== "cli_missing" && readiness[provider]?.state !== "not_authenticated",
-  );
   if (!machine.online) {
     const used = providerTotals(activity).map(([provider]) => provider);
     return (
@@ -61,13 +57,6 @@ function Agents({ machine, activity }: { machine: MachineDirectoryEntry; activit
             <ProviderGlyph provider={provider} size={16} variant="bare" />
             <span>{getProviderLabel(provider)}</span>
             <span className="machine-kv-value--live machine-status machine-status--live">Ready</span>
-          </li>
-        ))}
-        {reported.map((provider) => (
-          <li key={provider} className="machine-agent-row">
-            <ProviderGlyph provider={provider} size={16} variant="bare" />
-            <span>{getProviderLabel(provider)}</span>
-            <span className="machine-meta">Can't start sessions here</span>
           </li>
         ))}
       </ul>

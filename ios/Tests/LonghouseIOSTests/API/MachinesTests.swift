@@ -161,7 +161,7 @@ struct MachinesTests {
         }
         let ready = #"{"providers":[{"provider":"codex"}],"default_provider":"codex","is_default":false}"#
         let chosen = #"{"providers":[{"provider":"codex"},{"provider":"claude"}],"default_provider":"claude","is_default":true}"#
-        let signedOut = #"{"blocked_by":"providers_not_ready","providers":[],"default_provider":null}"#
+        let signedOut = #"{"blocked_by":"providers_not_ready","providers":[],"default_provider":null,"unavailable_providers":[{"provider":"claude","reason":"not_authenticated"}]}"#
         let asleep = #"{"blocked_by":"control_down","providers":[],"default_provider":null}"#
 
         let start = try directory([("build-box", ready), ("workbench", chosen)]).launchDefault
@@ -169,7 +169,11 @@ struct MachinesTests {
         #expect(start?.defaultProvider == "claude")
         #expect(try directory([("asleep", asleep), ("build-box", ready)]).launchDefault?.deviceId == "build-box")
         #expect(try directory([("asleep", asleep), ("out", signedOut)]).launchDefault?.deviceId == "out")
+        #expect(try directory([("out", signedOut)]).launchDefault?.defaultProvider == "claude")
         #expect(try directory([]).launchDefault == nil)
+
+        let refused = try directory([("a", #"{"providers":[{"provider":"claude"}],"unavailable_providers":[{"provider":"claude","reason":"auth_failed"},{"provider":"pi","reason":"not_authenticated"}]}"#)])
+        #expect(refused[0].agents == ["claude", "pi"])
 
         let standIn = #"{"providers":[{"provider":"codex"}],"default_provider":"codex","is_default":true,"instead_of":"out"}"#
         let fleet = try directory([("build-box", standIn), ("spare", ready), ("out", signedOut)])

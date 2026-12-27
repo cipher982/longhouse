@@ -419,7 +419,7 @@ describe("NewSessionComposer", () => {
     );
   });
 
-  it("keeps an agent this machine cannot sign in from here in the menu, with the reason", async () => {
+  it("offers an agent it cannot sign in from here with what to do, and Start waits", async () => {
     apiMocks.listMachines.mockResolvedValue({
       machines: [
         machine({
@@ -432,17 +432,65 @@ describe("NewSessionComposer", () => {
             providers: [{ provider: "omp" }],
             default_provider: "omp",
             unavailable_providers: [
-              { provider: "claude", reason: "not_authenticated", remediation: "Sign in to claude on this machine" },
+              { provider: "claude", reason: "not_authenticated", remediation: "Run `claude login` on this machine" },
             ],
           },
         }),
       ],
     });
+    const user = userEvent.setup();
     renderModal();
 
-    const row = await screen.findByTestId("launch-provider-signin-claude");
-    expect(row).toHaveTextContent("Sign in to claude on this machine");
-    expect(row).toBeDisabled();
+    const row = await screen.findByTestId("launch-provider-claude");
+    expect(row).toHaveTextContent("Run `claude login` on this machine");
+    await user.click(row);
+    expect(screen.getByTestId("launch-unavailable-provider-claude")).toHaveTextContent("Run `claude login`");
+    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+    expect(screen.getByTestId("launch-submit")).toBeDisabled();
+  });
+
+  it("opens on a machine whose only agent is signed out, ready to sign in", async () => {
+    apiMocks.listMachines.mockResolvedValue({
+      machines: [
+        machine({
+          device_id: "workbench",
+          machine_name: "workbench",
+          supports: ["claude.turn_start", "claude.sign_in"],
+          launch: {
+            blocked_by: "providers_not_ready",
+            providers: [],
+            default_provider: null,
+            unavailable_providers: [{ provider: "claude", reason: "not_authenticated", remediation: "Signed out on this machine" }],
+          },
+        }),
+      ],
+    });
+    renderModal();
+    expect(await screen.findByTestId("launch-signin-claude")).toBeEnabled();
+    expect(screen.getByTestId("launch-submit")).toBeDisabled();
+    expect(apiMocks.startProviderSignIn).not.toHaveBeenCalled();
+  });
+
+  it("offers a new sign-in for an agent refused last time, and still starts it", async () => {
+    apiMocks.listMachines.mockResolvedValue({
+      machines: [
+        machine({
+          device_id: "workbench",
+          machine_name: "workbench",
+          supports: ["claude.turn_start", "claude.sign_in"],
+          launch: {
+            blocked_by: null,
+            providers: [{ provider: "claude" }],
+            default_provider: "claude",
+            unavailable_providers: [{ provider: "claude", reason: "auth_failed", remediation: "Login refused last time" }],
+          },
+        }),
+      ],
+    });
+    renderModal();
+    expect(await screen.findByTestId("launch-unavailable-provider-claude")).toHaveTextContent("Login refused last time");
+    expect(screen.getByTestId("launch-signin-claude")).toBeEnabled();
+    await waitFor(() => expect(screen.getByTestId("launch-submit")).toBeEnabled());
   });
 
   it("signs in an agent picked from the agent menu, then starts with it", async () => {
@@ -492,13 +540,13 @@ describe("NewSessionComposer", () => {
     const user = userEvent.setup();
     renderModal();
 
-    await user.click(await screen.findByTestId("launch-provider-signin-codex"));
+    await user.click(await screen.findByTestId("launch-provider-codex"));
     const codexPanel = await screen.findByTestId("launch-signin-panel-codex");
     expect(codexPanel).toHaveTextContent("VWSN-8F9KZ");
     expect(codexPanel).toHaveTextContent("Enable device code authorization");
     expect(apiMocks.startProviderSignIn).toHaveBeenCalledWith("workbench", "codex");
 
-    await user.click(screen.getByTestId("launch-provider-signin-claude"));
+    await user.click(screen.getByTestId("launch-provider-claude"));
     expect(screen.queryByTestId("launch-signin-panel-codex")).toBeNull();
     await user.type(await screen.findByLabelText("Claude sign-in code"), "abc#def");
     await user.click(screen.getByRole("button", { name: "Submit" }));
@@ -542,7 +590,7 @@ describe("NewSessionComposer", () => {
     });
     const user = userEvent.setup();
     renderModal();
-    await user.click(await screen.findByTestId("launch-provider-signin-cursor"));
+    await user.click(await screen.findByTestId("launch-provider-cursor"));
     const panel = await screen.findByTestId("launch-signin-panel-cursor");
     expect(panel).toHaveTextContent("Waiting for workbench to confirm the sign-in");
     expect(within(panel).queryByRole("textbox")).toBeNull();

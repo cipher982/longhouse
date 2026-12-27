@@ -605,15 +605,6 @@
       ]
     },
     {
-      "path": "engine/src/provider_readiness.rs",
-      "providers": [
-        "antigravity",
-        "codex",
-        "opencode",
-        "pi"
-      ]
-    },
-    {
       "path": "engine/src/scheduler.rs",
       "providers": [
         "antigravity",
@@ -865,7 +856,7 @@
       "providers": [
         "claude",
         "codex",
-        "omp",
+        "cursor",
         "opencode"
       ]
     },

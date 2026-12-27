@@ -7,8 +7,8 @@ public struct MachineLaunchProviderOption: Decodable, Sendable, Hashable {
     public let provider: String
 }
 
-/// A provider the machine's engine can drive but cannot run right now
-/// (signed out, CLI missing). Never launchable; shown so the user can fix it.
+/// What an agent needs from the user first: a sign-in, an install, or a new
+/// sign-in after its last session was refused (that one can start all the same).
 public struct MachineLaunchUnavailableProvider: Decodable, Sendable, Hashable {
     public let provider: String
     public let reason: String
@@ -153,8 +153,22 @@ public struct MachineDirectoryEntry: Decodable, Sendable, Hashable {
         !launch.providers.isEmpty
     }
 
+    /// Every agent to offer: the ones that start now, then the ones to fix first.
+    public var agents: [String] {
+        consoleLaunchProviders + launch.unavailableProviders.map(\.provider).filter { !consoleLaunchProviders.contains($0) }
+    }
+
+    public func fix(for agent: String) -> MachineLaunchUnavailableProvider? {
+        launch.unavailableProviders.first { $0.provider == agent }
+    }
+
+    public func canSignIn(_ agent: String) -> Bool {
+        supports.contains("\(agent).sign_in")
+    }
+
+    /// The agent a new session here starts on.
     public var defaultProvider: String? {
-        launch.defaultProvider
+        launch.defaultProvider ?? agents.first
     }
 }
 
@@ -165,7 +179,7 @@ public extension [MachineDirectoryEntry] {
     var launchDefault: MachineDirectoryEntry? {
         first { $0.launch.isDefault }
             ?? first(where: \.isLaunchable)
-            ?? first { $0.launch.blockedBy == "providers_not_ready" }
+            ?? first { !$0.agents.isEmpty }
             ?? first
     }
 

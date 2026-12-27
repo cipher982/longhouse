@@ -342,11 +342,9 @@ pub(super) async fn provider_readiness_snapshot() -> Value {
     let path_value = std::env::var_os("PATH");
     let env_lookup = |name: &str| std::env::var_os(name);
     let pending = managed_provider_contract_items().iter().map(|contract| {
-        let binary = provider_binary_value(contract, &env_lookup);
-        let on_path = binary.as_ref().is_some_and(|value| {
-            command_value_exists_in_path(value.as_os_str(), path_value.as_deref())
-        });
-        crate::provider_readiness::current_readiness(contract, binary, on_path)
+        let binary = provider_binary_value(contract, &env_lookup)
+            .filter(|value| command_value_exists_in_path(value, path_value.as_deref()));
+        crate::provider_readiness::current_readiness(contract, binary)
     });
     let mut readiness =
         crate::provider_readiness::readiness_map(futures_util::future::join_all(pending).await);

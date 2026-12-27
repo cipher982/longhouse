@@ -3441,7 +3441,7 @@
               },
               "type": "object"
             },
-            "description": "Per-provider readiness reported by the Machine Agent: state is one of ready, cli_missing, not_authenticated, unknown, or auth_failed. An auth_failed entry also carries probe_state and auth_failure_reason, preserving the CLI probe while warning that the last Console turn was rejected for authentication. Optional detail, credential_override, and remediation are safe to show. Empty means not reported -- an offline machine or an older engine -- never that providers are unready.",
+            "description": "Per-provider readiness reported by the Machine Agent: state is one of ready, cli_missing, not_authenticated, unknown, or auth_failed (the last Console turn was refused for its login). remediation is safe to show. Empty means not reported -- an offline machine or an older engine -- never that providers are unready.",
             "title": "Provider Readiness",
             "type": "object"
           },
@@ -4144,9 +4144,6 @@
                 "enum": [
                   "control_down",
                   "no_launch_support",
-                  "engine_too_old",
-                  "auth_failed",
-                  "runtime_unreachable",
                   "providers_not_ready"
                 ],
                 "type": "string"
@@ -4196,7 +4193,7 @@
             "type": "array"
           },
           "unavailable_providers": {
-            "description": "Providers this machine's engine can drive whose readiness says a turn would fail now (signed out, CLI missing). Never launchable; shown so the user knows what to fix.",
+            "description": "Agents that need something from the owner first: signed out, not installed, or refused for its login in the last session. A refused one is also in providers, because trying again may work.",
             "items": {
               "$ref": "#/components/schemas/MachineLaunchUnavailableProvider"
             },
@@ -4232,10 +4229,11 @@
             "type": "string"
           },
           "reason": {
-            "description": "Engine readiness state that makes a Console turn fail before any work.",
+            "description": "The Machine Agent's readiness state.",
             "enum": [
               "not_authenticated",
-              "cli_missing"
+              "cli_missing",
+              "auth_failed"
             ],
             "title": "Reason",
             "type": "string"

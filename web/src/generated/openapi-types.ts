@@ -4988,7 +4988,7 @@ export interface components {
             online: boolean;
             /**
              * Provider Readiness
-             * @description Per-provider readiness reported by the Machine Agent: state is one of ready, cli_missing, not_authenticated, unknown, or auth_failed. An auth_failed entry also carries probe_state and auth_failure_reason, preserving the CLI probe while warning that the last Console turn was rejected for authentication. Optional detail, credential_override, and remediation are safe to show. Empty means not reported -- an offline machine or an older engine -- never that providers are unready.
+             * @description Per-provider readiness reported by the Machine Agent: state is one of ready, cli_missing, not_authenticated, unknown, or auth_failed (the last Console turn was refused for its login). remediation is safe to show. Empty means not reported -- an offline machine or an older engine -- never that providers are unready.
              */
             provider_readiness?: {
                 [key: string]: {
@@ -5212,7 +5212,7 @@ export interface components {
              * Blocked By
              * @description Reason no Console launch option is available; null when providers is non-empty.
              */
-            blocked_by?: ("control_down" | "no_launch_support" | "engine_too_old" | "auth_failed" | "runtime_unreachable" | "providers_not_ready") | null;
+            blocked_by?: ("control_down" | "no_launch_support" | "providers_not_ready") | null;
             /**
              * Default Provider
              * @description The agent a new session on this machine starts on: the one the owner started last, on any machine, that this machine offers.
@@ -5233,7 +5233,7 @@ export interface components {
             providers: components["schemas"]["MachineLaunchProviderOption"][];
             /**
              * Unavailable Providers
-             * @description Providers this machine's engine can drive whose readiness says a turn would fail now (signed out, CLI missing). Never launchable; shown so the user knows what to fix.
+             * @description Agents that need something from the owner first: signed out, not installed, or refused for its login in the last session. A refused one is also in providers, because trying again may work.
              */
             unavailable_providers?: components["schemas"]["MachineLaunchUnavailableProvider"][];
         };
@@ -5254,10 +5254,10 @@ export interface components {
             provider: string;
             /**
              * Reason
-             * @description Engine readiness state that makes a Console turn fail before any work.
+             * @description The Machine Agent's readiness state.
              * @enum {string}
              */
-            reason: "not_authenticated" | "cli_missing";
+            reason: "not_authenticated" | "cli_missing" | "auth_failed";
             /**
              * Remediation
              * @description Human instruction, e.g. 'Sign in to codex on this machine'.

@@ -16,13 +16,6 @@ struct MachineRow: View {
         machineStatus(machine: machine, summaryStatus: summaryStatus)
     }
 
-    private var providers: [String] {
-        var values = machine.launch.providers.map(\.provider)
-        values.append(contentsOf: machine.launch.unavailableProviders.map(\.provider))
-        var seen = Set<String>()
-        return values.filter { seen.insert($0).inserted }
-    }
-
     var body: some View {
         rowContent
             .accessibilityIdentifier("machine-row-\(machine.deviceId)")
@@ -61,17 +54,17 @@ struct MachineRow: View {
             }
 
             Spacer(minLength: 8)
-            if !providers.isEmpty {
+            if !machine.agents.isEmpty {
                 HStack(spacing: 3) {
-                    ForEach(Array(providers.prefix(3)), id: \.self) { provider in
+                    ForEach(Array(machine.agents.prefix(3)), id: \.self) { provider in
                         ProviderGlyph(
                             provider: provider,
                             size: 18,
                             variant: machineProviderGlyphVariant(for: provider)
                         )
                     }
-                    if providers.count > 3 {
-                        Text("+\(providers.count - 3)")
+                    if machine.agents.count > 3 {
+                        Text("+\(machine.agents.count - 3)")
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(Ember.textMuted)
                     }

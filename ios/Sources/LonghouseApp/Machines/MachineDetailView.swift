@@ -241,31 +241,22 @@ struct MachineDetailView: View {
         VStack(alignment: .leading, spacing: 10) {
             machineSectionTitle("Agents")
             VStack(spacing: 0) {
-                ForEach(machine.launch.providers, id: \.provider) { provider in
-                    MachineAgentRow(provider: provider.provider, state: "Ready")
-                    if provider.provider != machine.launch.providers.last?.provider {
-                        Divider().overlay(Ember.hairline)
-                    }
-                }
-                ForEach(machine.launch.unavailableProviders, id: \.provider) { item in
-                    if item.reason == "not_authenticated" {
+                ForEach(machine.agents, id: \.self) { agent in
+                    if let fix = machine.fix(for: agent) {
                         ProviderSignInRow(
-                            deviceId: machine.deviceId,
-                            machineName: machine.machineName,
-                            item: item,
-                            displayName: ProviderBrands.displayName(item.provider),
-                            canRelay: machine.supports.contains("\(item.provider).sign_in"),
+                            machine: machine,
+                            item: fix,
                             makeAPI: { LonghouseAPI(host: appState.serverURL) },
                             refreshMachines: { await refreshSummary() }
                         )
                     } else {
-                        MachineAgentRow(
-                            provider: item.provider,
-                            state: item.reason == "cli_missing" ? "Not installed" : "Signed out"
-                        )
+                        MachineAgentRow(provider: agent, state: "Ready")
+                    }
+                    if agent != machine.agents.last {
+                        Divider().overlay(Ember.hairline)
                     }
                 }
-                if machine.launch.providers.isEmpty && machine.launch.unavailableProviders.isEmpty {
+                if machine.agents.isEmpty {
                     Text("Provider readiness is unavailable.")
                         .font(.subheadline)
                         .foregroundStyle(Ember.textSecondary)

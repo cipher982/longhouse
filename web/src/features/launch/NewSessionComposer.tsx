@@ -20,10 +20,11 @@ import { getProviderLabel } from "@/shared/lib/providers";
 import ConnectMachine from "@/features/machines/ConnectMachine";
 import { AttachmentTray } from "@/features/session/chat/AttachmentTray";
 import { onlineForLabel } from "@/features/machines/machineStatus";
-import ProviderSignInList, { ProviderSignIn, canSignInFromHere, unavailableReason } from "./ProviderSignInList";
+import ProviderSignInList, { canSignInFromHere } from "./ProviderSignInList";
 import ModelPicker from "./ModelPicker";
 import {
   launchBlockedLabel,
+  launchAgents,
   launchProvidersForMachine,
   machineStatusClass,
   useLaunchForm,
@@ -215,16 +216,17 @@ function ComposerView({form, discard}: {form: ReturnType<typeof useLaunchForm>; 
   const chosenMachine = selectedMachine ?? form.machines.find((m) => m.device_id === form.deviceId);
   const imageFiles = (items: Iterable<File>) => Array.from(items).filter((file) => file.type.startsWith("image/"));
   const providers = selectedMachine ? launchProvidersForMachine(selectedMachine) : [];
-  // An agent that is signed out here is still in the menu: left out, it looked
+  const agents = selectedMachine ? launchAgents(selectedMachine) : [];
+  // What an agent here needs first. It stays in the menu: left out, it looked
   // like the machine did not have it.
-  const unavailable = selectedMachine?.launch.unavailable_providers ?? [];
-  // Picking one makes it the session's agent and starts its sign-in under the
-  // form; Start waits for it. The sign-in keeps the machine it started on, which
-  // reports nothing while it reconnects: only this page holds the attempt.
+  const fixFor = (provider: string) => selectedMachine?.launch.unavailable_providers?.find((item) => item.provider === provider);
+  const startable = providers.includes(form.provider);
+  // Picking a signed-out agent starts its sign-in under the form; Start waits
+  // for it. The sign-in keeps the machine it started on, which reports nothing
+  // while it reconnects: only this page holds the attempt.
   const [signingIn, setSigningIn] = useState<{ machine: MachineDirectoryEntry; provider: string } | null>(null);
   const picked = signingIn?.machine.device_id === form.deviceId && signingIn.provider === form.provider ? signingIn : null;
-  const signedOutHere = unavailable.some((item) => item.provider === form.provider) ? selectedMachine : undefined;
-  const signInMachine = providers.includes(form.provider) ? undefined : (picked?.machine ?? signedOutHere);
+  const fixMachine = fixFor(form.provider) ? selectedMachine : startable ? undefined : picked?.machine;
   const deviceLabels = Object.fromEntries(form.machines.map((m) => [m.device_id, m.machine_name]));
 
   return (
@@ -321,7 +323,6 @@ function ComposerView({form, discard}: {form: ReturnType<typeof useLaunchForm>; 
                 <div className="launch-chip__panel" data-popover-panel>
                   <div className="launch-chip__header">
                     <span className="launch-chip__title">Machine</span>
-                    <span className="launch-chip__context">{form.launchable.length} ready</span>
                   </div>
                   <div className="launch-chip__list">
                     <span id="launch-available-machines" className="launch-machine-group-label">Available</span>
@@ -341,10 +342,10 @@ function ComposerView({form, discard}: {form: ReturnType<typeof useLaunchForm>; 
                               close(machinePickerRef);
                             }}
                           >
-                            <span className="launch-machine-status is-ready" aria-hidden="true" />
+                            <span className={`launch-machine-status ${machineStatusClass(machine)}`} aria-hidden="true" />
                             <span className="launch-machine-copy">
                               <strong>{machine.machine_name}</strong>
-                              <small>{onlineForLabel(machine)}</small>
+                              <small>{machine.launch.blocked_by ? launchBlockedLabel(machine) : onlineForLabel(machine)}</small>
                             </span>
                             <span className="launch-chip__option-mark" aria-hidden="true">
                               {selected ? <CheckIcon /> : null}
@@ -437,7 +438,7 @@ function ComposerView({form, discard}: {form: ReturnType<typeof useLaunchForm>; 
                 </div>
               </details>
 
-              {providers.length + unavailable.length > 1 ? (
+              {agents.length > 1 ? (
                 <details ref={providerPickerRef} className="launch-chip" data-testid="launch-provider-select">
                   <summary aria-label={`Agent: ${getProviderLabel(form.provider)}`}>
                     <span className="launch-chip__value">{getProviderLabel(form.provider)}</span>
@@ -449,48 +450,31 @@ function ComposerView({form, discard}: {form: ReturnType<typeof useLaunchForm>; 
                       {chosenMachine ? <span className="launch-chip__context">on {chosenMachine.machine_name}</span> : null}
                     </div>
                     <div className="launch-chip__list">
-                      {providers.map((p) => {
+                      {selectedMachine && agents.map((p) => {
                         const selected = p === form.provider;
+                        const fix = fixFor(p);
+                        const signsIn = !providers.includes(p) && canSignInFromHere(selectedMachine, p);
                         return (
                           <button
                             key={p}
                             type="button"
                             className={`launch-option-row${selected ? " is-selected" : ""}`}
+                            data-testid={`launch-provider-${p}`}
                             onClick={() => {
+                              setSigningIn(signsIn ? { machine: selectedMachine, provider: p } : null);
                               form.chooseProvider(p);
                               close(providerPickerRef);
                             }}
                           >
                             <span className="launch-option-copy">
                               <strong>{getProviderLabel(p)}</strong>
+                              {fix && !signsIn ? <small>{fix.remediation}</small> : null}
                             </span>
-                            <span className="launch-chip__option-mark" aria-hidden="true">
-                              {selected ? <CheckIcon /> : null}
-                            </span>
-                          </button>
-                        );
-                      })}
-                      {selectedMachine && unavailable.map((item) => {
-                        const canSignIn = canSignInFromHere(selectedMachine, item);
-                        const selected = item.provider === form.provider;
-                        return (
-                          <button
-                            key={item.provider}
-                            type="button"
-                            className={`launch-option-row${selected ? " is-selected" : ""}`}
-                            disabled={!canSignIn}
-                            data-testid={`launch-provider-signin-${item.provider}`}
-                            onClick={() => {
-                              setSigningIn({ machine: selectedMachine, provider: item.provider });
-                              form.chooseProvider(item.provider);
-                              close(providerPickerRef);
-                            }}
-                          >
-                            <span className="launch-option-copy">
-                              <strong>{getProviderLabel(item.provider)}</strong>
-                              {canSignIn ? null : <small>{unavailableReason(item)}</small>}
-                            </span>
-                            {canSignIn ? <span className="launch-option-row__action">Sign in</span> : null}
+                            {signsIn ? <span className="launch-option-row__action">Sign in</span> : (
+                              <span className="launch-chip__option-mark" aria-hidden="true">
+                                {selected ? <CheckIcon /> : null}
+                              </span>
+                            )}
                           </button>
                         );
                       })}
@@ -578,15 +562,15 @@ function ComposerView({form, discard}: {form: ReturnType<typeof useLaunchForm>; 
           </p>
         ) : null}
 
-        {signInMachine ? (
-          <ProviderSignIn
-            key={`${signInMachine.device_id}:${form.provider}`}
-            machine={signInMachine}
+        {fixMachine ? (
+          <ProviderSignInList
+            key={`${fixMachine.device_id}:${form.provider}`}
+            machine={fixMachine}
             provider={form.provider}
             startNow={picked !== null}
             onCancel={() => {
               setSigningIn(null);
-              if (signInMachine.launch.default_provider) form.chooseProvider(signInMachine.launch.default_provider);
+              if (!startable && fixMachine.launch.default_provider) form.chooseProvider(fixMachine.launch.default_provider);
             }}
           />
         ) : null}
@@ -642,8 +626,6 @@ function UnavailableMachineRow({ machine }: { machine: MachineDirectoryEntry }) 
     >
       <span className={`launch-machine-status ${machineStatusClass(machine)}`} aria-hidden="true" />
       <span className="launch-machine-copy"><strong>{machine.machine_name}</strong><small>{launchBlockedLabel(machine)}</small></span>
-      <span />
-      {machine.launch.blocked_by === "providers_not_ready" && <ProviderSignInList machine={machine} />}
     </div>
   );
 }
@@ -660,7 +642,7 @@ function LaunchEmptyState({ machines }: { machines: MachineDirectoryEntry[] }) {
   return (
     <div className="new-session__empty" data-testid="launch-no-launchable">
       <p><strong>No machines ready to launch</strong></p>
-      <p>Your machines remain listed and will become available when their Console connection returns.</p>
+      <p>A machine comes back when it reconnects.</p>
       <div className="launch-choice-panel is-static">
         <span className="launch-machine-group-label">Unavailable</span>
         {machines.map((machine) => (

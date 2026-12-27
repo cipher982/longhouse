@@ -1667,6 +1667,11 @@ mod readiness_tests {
         assert_eq!(after["provider_readiness"]["claude"]["state"], "ready");
         let mut machine = registry.get_machine(1, "dev").await.unwrap();
         assert!(check_console_launch(Some(&machine), "claude").is_ok());
+        machine.provider_readiness = json!({"claude":{"state":"auth_failed"}});
+        assert!(check_console_launch(Some(&machine), "claude").is_ok());
+        let refused = &entry(&machine)["launch"];
+        assert_eq!(refused["providers"][0]["provider"], "claude");
+        assert_eq!(refused["unavailable_providers"][0]["reason"], "auth_failed");
         machine.supports = vec!["CLAUDE.turn_start".into()];
         assert!(check_console_launch(Some(&machine), "claude").is_err());
         assert_eq!(entry(&machine)["launch"]["providers"], json!([]));

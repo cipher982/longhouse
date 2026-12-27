@@ -564,8 +564,14 @@
   padding: 0;
 }
 
-.machine-rows > li {
+.machine-rows > li,
+.machine-rows + .launch-unavailable-providers > li {
   border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.machine-rows + .launch-unavailable-providers > li {
+  padding: 11px 0;
+  font-size: 0.875rem;
 }
 
 .machine-session {
