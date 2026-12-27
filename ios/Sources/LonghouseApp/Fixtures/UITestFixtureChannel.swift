@@ -80,13 +80,18 @@ final class UITestFixtureChannel: ObservableObject {
         generation += 1
     }
 
-    /// Called once the empty root is on screen: the last fixture's views are torn down.
-    func finishSwitch() {
+    /// Called once the empty root is on screen. UIKit may still hold the last fixture's sheet or
+    /// navigation controller for a few turns, and changing the window's style under them crashed
+    /// in the navigation bar's layout, so this waits until they are gone (at most a second).
+    func finishSwitch(attempt: Int = 0) {
+        if attempt < 100, Self.windows.contains(where: { Self.holdsScreens($0.rootViewController) }) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { self.finishSwitch(attempt: attempt + 1) }
+            return
+        }
         guard let command = pendingCommand else { return }
         pendingCommand = nil
-        // Its transcript web view went back to the pool still holding its document, which a
-        // launch would not have; the next fixture starts with a new one, as on launch.
-        WebTranscriptWebViewPool.discardWarmSpare()
+        // Its transcript web view went back to the pool, and the next fixture adopts it, as the
+        // next session a person opens does. A new one took 2 to 3 s to start in every test.
         UITestFixtureOverrides.shared.replace(environment: command.environment, appearance: command.appearance)
         let style: UIUserInterfaceStyle = switch UITestHooks.appearanceOverride {
         case "light": .light
@@ -104,6 +109,12 @@ final class UITestFixtureChannel: ObservableObject {
         token = command.token
         isSwitching = false
         generation += 1
+    }
+
+    private static func holdsScreens(_ controller: UIViewController?) -> Bool {
+        guard let controller else { return false }
+        return controller is UINavigationController || controller.presentedViewController != nil
+            || controller.children.contains(where: holdsScreens)
     }
 
     private static var windows: [UIWindow] {

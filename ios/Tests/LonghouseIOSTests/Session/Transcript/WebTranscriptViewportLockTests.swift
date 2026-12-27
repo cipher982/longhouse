@@ -94,9 +94,11 @@ final class WebTranscriptViewportLockTests: XCTestCase, WKNavigationDelegate {
             ("rows above get new ids", "r30", 200, "var a=X.rows(0,60,4); for (var i=15;i<29;i++) a[i]=X.row('z'+i,6); X.render(a,false)"),
             ("the row itself is rebuilt under older history", "r30", 0, "var a=X.rows(-30,60,4); a[60].body += 'x'; X.render(a,false)"),
         ]
+        // One document: a new web view takes over a second to start. Emptying it drops every row the last scenario left.
+        try await open()
+        defer { shut() }
         for (name, token, at, script) in scenarios {
-            try await open()
-            _ = try await js("X.render(X.rows(0,60,4), true)")
+            _ = try await js("X.render([], true); X.render(X.rows(0,60,4), true)")
             try await frames()
             try await place(token, at: at)
             let before = try await num("X.top('\(token)')")
@@ -105,7 +107,6 @@ final class WebTranscriptViewportLockTests: XCTestCase, WKNavigationDelegate {
             try await nativeOffsetSettles()
             let onScreen = try await num("X.docY('\(token)')") - Double(webView.scrollView.contentOffset.y)
             XCTAssertEqual(onScreen, before, accuracy: 2, name)
-            shut()
         }
     }
 

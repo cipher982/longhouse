@@ -11,11 +11,15 @@ in 4 to 5 minutes; a build waits its turn behind a test run. Only when wisp's
 runner is offline does a GitHub Mac build instead: those are often not to be had
 (5 of 11 builds in December 2026 waited over five minutes, two never got one).
 
+Nothing is built for TestFlight until CI's iOS tests passed on the commit. wisp runs both,
+one at a time, so the wait costs little: the build would queue behind the tests anyway.
+
 A build being published is not a build on the phone, and that difference has
 fooled agents before, so each step is read from the system that knows it and none
 is inferred from the one before:
 
-  Tested     the commit's "iOS tests" job in CI
+  Tested     the commit's "iOS tests" job in CI passed, or CI skipped it because the app
+             did not change since a commit that passed
   Available  a finished TestFlight run whose commit contains this one
   Installed  the phone has reported this build (nothing else can see an install)
   Running    the phone's newest report to the Runtime Host contains this commit
@@ -120,16 +124,43 @@ def active_run(runs: list[Run], sha: str) -> Run | None:
 
 
 def tested(sha: str) -> tuple[bool | None, str]:
+    """Whether CI proved the app in `sha`: True, False, or None while it has not said.
+
+    A main run skips the iOS job only when nothing it covers changed since the newest green main commit
+    (scripts/ci/last_green_main.py), so skipped means this same app already passed.
+    """
     rows = json.loads(
         sh("gh", "api", f"repos/{REPO}/commits/{sha}/check-runs?per_page=100", "--jq", '[.check_runs[]|select(.name|startswith("iOS tests"))|{status,conclusion,html_url}]')
     )
-    rows = [row for row in rows if row["conclusion"] != "skipped"]
     if not rows:
-        return None, "no iOS test result for this commit"
-    row = rows[0]
-    if row["status"] != "completed":
-        return None, f"still running: {row['html_url']}"
-    return row["conclusion"] == "success", f"{row['conclusion']}: {row['html_url']}"
+        return None, "CI has not reached this commit's iOS tests"
+    if unfinished := next((row for row in rows if row["status"] != "completed"), None):
+        return None, f"still running: {unfinished['html_url']}"
+    if bad := next((row for row in rows if row["conclusion"] not in ("success", "skipped")), None):
+        # A cancelled run says nothing about the app: main's next run covers it.
+        return (None if bad["conclusion"] == "cancelled" else False), f"{bad['conclusion']}: {bad['html_url']}"
+    if ran := next((row for row in rows if row["conclusion"] == "success"), None):
+        return True, f"success: {ran['html_url']}"
+    return True, "nothing in the app changed since the last commit that passed"
+
+
+def wait_for_tests(sha: str) -> None:
+    """Return once CI proved the app in `sha`. TestFlight reaches people, so an unproven commit does not go there."""
+    said, deadline = "", time.monotonic() + DEADLINE_SECONDS
+    while time.monotonic() < deadline:
+        state, note = tested(sha)
+        if state:
+            print(f"ios-ship: iOS tests: {note}", flush=True)
+            return
+        if state is False:
+            raise ShipError(f"not shipping, the iOS tests failed: {note}")
+        # The tests run nowhere but wisp, so its state is the other half of the answer.
+        note += f"; wisp's runner is {wisp_runner()}"
+        if note != said:
+            print(f"ios-ship: waiting for the iOS tests: {note}", flush=True)
+            said = note
+        time.sleep(POLL_SECONDS)
+    raise ShipError(f"no iOS test result after {DEADLINE_SECONDS // 60} minutes ({said}); if CI dropped this commit for a newer push, ship origin/main")
 
 
 def phone_reports() -> list[dict]:
@@ -309,6 +340,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "ship":
             if not contains("origin/main", sha):
                 raise ShipError(f"{sha} is not on main; land it first")
+            if args.kind != "dry":
+                wait_for_tests(sha)
             ship(sha, args.kind, args.whats_new)
         report(sha)
     except ShipError as exc:

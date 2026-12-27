@@ -19,6 +19,11 @@ from pathlib import Path
 
 from test_boundary import boundary_active, create_boundary, native_runner
 
+# Beside the committed bootstrap even when ROOT is a dirty mirror.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
+import select_ios_simulator as select
+from select_ios_simulator import RUNNING_SIMULATOR, TEMPLATE_SIMULATOR, WARM_SIMULATOR
+
 ROOT = Path(__file__).resolve().parents[2]
 TARGETS = {
     "test-install",
@@ -117,7 +122,6 @@ def kept_derived_data(runner_temp: Path) -> Path:
 # minutes after boot, through the unit and UI tests. A clone of a settled template is idle about
 # 105 s after boot instead. The name changes when what the template holds changes, so an older
 # one is deleted (remove_simulators) and this one is made by the next job.
-SIMULATOR_TEMPLATE = "Longhouse CI template (settled)"
 SETTLE_QUIET_SECONDS = 60
 SETTLE_LIMIT_SECONDS = 600
 
@@ -129,6 +133,16 @@ SETTLE_LIMIT_SECONDS = 600
 # SpringBoard retry the missing services in a loop. CoreSimulator keeps this list per device on
 # the host, not in the device, so a clone does not inherit it from the template.
 SIMULATOR_DISABLED_SERVICES = ("com.apple.PosterBoard",)
+
+
+# The simulator test-ios leaves booted for the next run. A clone needs about 25 s to boot and then
+# keeps all six cores busy for another two minutes, through the unit tests: they took 112 s on it
+# and 78 s on a settled one. Each run starts by removing every installed app, with its data, and the
+# keychain. Only a run that passed leaves one: a run holds it under another name, which the next run
+# deletes, so nothing a failed or killed run left behind reaches the next. Age retires it too.
+# A second one for running tests side by side does not pay on wisp's six cores: the UI tests took
+# 192 s on two settled simulators and 202 s on one.
+WARM_SECONDS = 24 * 3600
 
 
 def _simctl(*args: str, timeout: int = 600) -> str:
@@ -174,22 +188,55 @@ def _settle(udid: str) -> None:
     _simctl("shutdown", udid)
 
 
-def cloned_simulator() -> str:
-    """Clone the kept template (making it first when needed) and return the clone as a destination."""
+def _wiped(udid: str) -> None:
+    """Remove what the last run installed and stored."""
 
-    # Resolve beside the committed bootstrap even when ROOT is a dirty mirror.
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
-    import select_ios_simulator as select  # the runtime and device type `make test-ios` would pick
+    listing = subprocess.run(["xcrun", "simctl", "listapps", udid], capture_output=True, check=True, timeout=60).stdout
+    # simctl prints an old-style property list, which plistlib does not read.
+    apps = json.loads(
+        subprocess.run(["plutil", "-convert", "json", "-o", "-", "-"], input=listing, capture_output=True, check=True).stdout
+    )
+    for bundle_id, app in apps.items():
+        if app.get("ApplicationType") == "User":
+            _simctl("uninstall", udid, bundle_id, timeout=60)
+    _simctl("keychain", udid, "reset", timeout=60)
+
+
+def warm_simulator(devices: dict, runtime_id: str) -> str | None:
+    """The simulator the last run left booted, wiped; None when there is none to trust."""
+
+    for device in devices.get(runtime_id, []):
+        if device.get("name") != WARM_SIMULATOR or device.get("state") != "Booted":
+            continue
+        try:
+            # Written when the simulator was cloned.
+            if time.time() - (_launchd_state_dir(device["udid"]) / "disabled.plist").stat().st_mtime > WARM_SECONDS:
+                return None
+            _simctl("rename", device["udid"], RUNNING_SIMULATOR, timeout=60)
+            _wiped(device["udid"])
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            print(f"native-test-bootstrap: the warm simulator cannot be used: {exc}", flush=True)
+            return None
+        return device["udid"]
+    return None
+
+
+def test_simulator() -> str:
+    """The warm simulator, or a clone of the kept template (making it first when needed), as a destination."""
 
     runtime = select._choose_runtime(select._load_available_runtimes())
     device_type = select._choose_device_type(runtime) if runtime else None
     if runtime is None or device_type is None:
         raise RuntimeError("no iOS simulator runtime or device type to create the template from")
     devices = json.loads(_simctl("list", "devices", "-j"))["devices"]
+    if warm := warm_simulator(devices, runtime["identifier"]):
+        print(f"native-test-bootstrap: using the simulator the last run left booted: {warm}", flush=True)
+        return f"platform=iOS Simulator,id={warm}"
+    remove_simulators(dict(os.environ))
     template = None
     for runtime_id, entries in devices.items():
         for device in entries:
-            if device.get("name") != SIMULATOR_TEMPLATE:
+            if device.get("name") != TEMPLATE_SIMULATOR:
                 continue
             if runtime_id == runtime["identifier"] and device.get("isAvailable") and template is None:
                 template = device["udid"]
@@ -197,7 +244,7 @@ def cloned_simulator() -> str:
                 _simctl("delete", device["udid"])
     if template is None:
         print("native-test-bootstrap: making the simulator template (two boots until idle)", flush=True)
-        template = _simctl("create", SIMULATOR_TEMPLATE, device_type["identifier"], runtime["identifier"])
+        template = _simctl("create", TEMPLATE_SIMULATOR, device_type["identifier"], runtime["identifier"])
         try:
             # The second boot finishes what the first one started (another asset download).
             _settle(template)
@@ -205,7 +252,7 @@ def cloned_simulator() -> str:
         except BaseException:
             subprocess.run(["xcrun", "simctl", "delete", template], check=False, capture_output=True)
             raise
-    clone = _simctl("clone", template, f"Longhouse CI {device_type['name']}")
+    clone = _simctl("clone", template, RUNNING_SIMULATOR)
     state = _launchd_state_dir(clone)
     state.mkdir(parents=True, exist_ok=True)
     with open(state / "disabled.plist", "wb") as handle:
@@ -220,10 +267,12 @@ def cloned_simulator() -> str:
     return f"platform=iOS Simulator,id={clone}"
 
 
-def remove_simulators(environment: dict[str, str]) -> None:
-    """Shut down every simulator and delete all but the kept template."""
+def remove_simulators(environment: dict[str, str], *, keep_warm: bool = False) -> None:
+    """Shut down and delete every simulator but the kept template, and the warm one when asked."""
 
-    subprocess.run(["xcrun", "simctl", "shutdown", "all"], env=environment, check=False, timeout=120, capture_output=True)
+    kept = {TEMPLATE_SIMULATOR, WARM_SIMULATOR} if keep_warm else {TEMPLATE_SIMULATOR}
+    if not keep_warm:
+        subprocess.run(["xcrun", "simctl", "shutdown", "all"], env=environment, check=False, timeout=120, capture_output=True)
     try:
         devices = json.loads(_simctl("list", "devices", "-j", timeout=120))["devices"]
     except (subprocess.SubprocessError, ValueError):
@@ -231,7 +280,8 @@ def remove_simulators(environment: dict[str, str]) -> None:
         return
     for entries in devices.values():
         for device in entries:
-            if device.get("name") != SIMULATOR_TEMPLATE:
+            if device.get("name") not in kept:
+                subprocess.run(["xcrun", "simctl", "shutdown", device["udid"]], env=environment, check=False, timeout=120, capture_output=True)
                 subprocess.run(
                     ["xcrun", "simctl", "delete", device["udid"]],
                     env=environment, check=False, timeout=120, capture_output=True,
@@ -368,14 +418,14 @@ def main() -> int:
         # remove_simulators, and its booted simulator (about 260 processes) stays up: four
         # of them used up the runner user's process limit on 2026-12-09. This job holds the
         # bench lock, so no simulator left now belongs to a running job.
-        remove_simulators(environment)
+        remove_simulators(environment, keep_warm=args.target == "test-ios")
     if not hosted and uses_xcode(args.target):
         cache_anchor = ROOT if direct else runner_temp
         environment["IOS_DERIVED_DATA_PATH"] = str(kept_derived_data(cache_anchor))
         environment["IOS_DERIVED_DATA_KEPT"] = "1"
         if args.target == "test-ios":
             try:
-                environment["IOS_DESTINATION"] = cloned_simulator()
+                environment["IOS_DESTINATION"] = test_simulator()
             except (RuntimeError, OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
                 # make test-ios then creates a new simulator, as before the template.
                 print(f"::warning::simulator template unavailable, using a new simulator: {exc}", flush=True)
@@ -518,8 +568,12 @@ def main() -> int:
                 child.wait()
         # A hosted VM is discarded after the job, which ends every descendant and simulator even
         # on SIGKILL. Wisp is not, so shut down and delete the simulators this run made, which live
-        # in the runner user's device set, keeping only the template the next job clones.
-        remove_simulators(environment)
+        # in the runner user's device set, keeping only the template the next job clones and, after a
+        # test-ios that passed, the simulator it used.
+        passed = args.target == "test-ios" and receipt.get("exit_code") == 0
+        if passed and not hosted:
+            subprocess.run(["xcrun", "simctl", "rename", RUNNING_SIMULATOR, WARM_SIMULATOR], check=False, timeout=60, capture_output=True)
+        remove_simulators(environment, keep_warm=passed)
         try:
             for name, source in (
                 ("native", scratch / "artifacts"),

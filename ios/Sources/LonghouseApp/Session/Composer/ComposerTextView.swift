@@ -17,9 +17,11 @@ struct ComposerTextView: UIViewRepresentable {
     /// Hardware Tab. True when it queued a follow-up.
     let onTab: () -> Bool
 
-    func makeUIView(context: Context) -> PastingTextView {
+    func makeUIView(context: Context) -> PastingTextView { makeBox(coordinator: context.coordinator) }
+
+    func makeBox(coordinator: Coordinator) -> PastingTextView {
         let view = PastingTextView()
-        view.delegate = context.coordinator
+        view.delegate = coordinator
         view.font = .preferredFont(forTextStyle: .body)
         view.adjustsFontForContentSizeCategory = true
         view.textColor = UIColor(Ember.text)
@@ -31,6 +33,12 @@ struct ComposerTextView: UIViewRepresentable {
         view.isScrollEnabled = false
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.accessibilityIdentifier = "session-chat-composer"
+        // A box that is new on screen can be asked for focus before it has a window (choosing a
+        // machine swaps the footer for the composer), and nothing would ask again.
+        view.onEnterWindow = { [weak view, weak coordinator] in
+            guard let view else { return }
+            coordinator?.applyFocus(to: view)
+        }
         return view
     }
 
@@ -46,12 +54,8 @@ struct ComposerTextView: UIViewRepresentable {
         // reads the binding again: a later update may have changed its mind.
         guard isFocused != view.isFirstResponder else { return }
         DispatchQueue.main.async { [weak view, coordinator = context.coordinator] in
-            guard let view, view.window != nil else { return }
-            if coordinator.parent.isFocused, !view.isFirstResponder {
-                view.becomeFirstResponder()
-            } else if !coordinator.parent.isFocused, view.isFirstResponder {
-                view.resignFirstResponder()
-            }
+            guard let view else { return }
+            coordinator.applyFocus(to: view)
         }
     }
 
@@ -75,6 +79,15 @@ struct ComposerTextView: UIViewRepresentable {
 
         init(parent: ComposerTextView) { self.parent = parent }
 
+        func applyFocus(to view: PastingTextView) {
+            guard view.window != nil else { return }
+            if parent.isFocused, !view.isFirstResponder {
+                view.becomeFirstResponder()
+            } else if !parent.isFocused, view.isFirstResponder {
+                view.resignFirstResponder()
+            }
+        }
+
         func textViewDidChange(_ textView: UITextView) {
             parent.text = textView.text
         }
@@ -95,6 +108,7 @@ final class PastingTextView: UITextView {
     var onPasteImages: (([Data]) -> Void)?
     var onReturn: (() -> Bool)?
     var onTab: (() -> Bool)?
+    var onEnterWindow: (() -> Void)?
     var placeholder = "" {
         didSet { if placeholder != oldValue { placeholderLabel.text = placeholder } }
     }
@@ -120,6 +134,13 @@ final class PastingTextView: UITextView {
 
     @objc private func updatePlaceholder() {
         placeholderLabel.isHidden = hasText
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil else { return }
+        // A turn later: UIKit is still adding the view here, and SwiftUI may be in an update.
+        DispatchQueue.main.async { [weak self] in self?.onEnterWindow?() }
     }
 
     override func layoutSubviews() {

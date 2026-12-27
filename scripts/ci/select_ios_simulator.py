@@ -8,6 +8,14 @@ import sys
 from dataclasses import dataclass
 
 
+# The iOS test job's own simulators (scripts/qa/native-test-bootstrap.py). `make ios-unit` on the bench
+# Mac ran in the template, and every clone the job made after that carried what it left behind.
+TEMPLATE_SIMULATOR = "Longhouse CI template (settled 2)"
+WARM_SIMULATOR = "Longhouse CI warm"
+RUNNING_SIMULATOR = "Longhouse CI running"
+RESERVED = ("Longhouse CI template", WARM_SIMULATOR, RUNNING_SIMULATOR)
+
+
 @dataclass(frozen=True)
 class SimulatorDestination:
     identifier: str | None
@@ -103,7 +111,11 @@ def _load_simctl_devices() -> list[SimulatorDestination]:
 
 
 def _choose_existing_destination(destinations: list[SimulatorDestination]) -> SimulatorDestination | None:
-    concrete = [destination for destination in destinations if not destination.placeholder and destination.identifier]
+    concrete = [
+        destination
+        for destination in destinations
+        if not destination.placeholder and destination.identifier and not destination.name.startswith(RESERVED)
+    ]
     if not concrete:
         return None
     return sorted(concrete, key=_destination_sort_key, reverse=True)[0]
@@ -145,7 +157,7 @@ def _choose_device_type(runtime: dict) -> dict | None:
     return supported[0]
 
 
-def _create_destination(runtime: dict) -> SimulatorDestination | None:
+def _create_destination(runtime: dict, devices: list[SimulatorDestination]) -> SimulatorDestination | None:
     device_type = _choose_device_type(runtime)
     runtime_identifier = str(runtime.get("identifier") or "").strip()
     device_type_identifier = str(device_type.get("identifier") or "").strip() if device_type else ""
@@ -154,7 +166,14 @@ def _create_destination(runtime: dict) -> SimulatorDestination | None:
         return None
 
     name = f"Longhouse CI {device_name}"
-    identifier = _run("xcrun", "simctl", "create", name, device_type_identifier, runtime_identifier).strip()
+    template = next(
+        (d for d in devices if d.name == TEMPLATE_SIMULATOR and d.runtime_identifier == runtime_identifier), None
+    )
+    if template and template.identifier:
+        # A new device spends about 88 s on its first boot; a clone of the settled template does not.
+        identifier = _run("xcrun", "simctl", "clone", template.identifier, name).strip()
+    else:
+        identifier = _run("xcrun", "simctl", "create", name, device_type_identifier, runtime_identifier).strip()
     if not identifier:
         return None
 
@@ -208,7 +227,7 @@ def main() -> int:
         runtimes = _load_available_runtimes()
         runtime = _choose_runtime(runtimes)
         if runtime is not None:
-            destination = _create_destination(runtime)
+            destination = _create_destination(runtime, simctl_destinations)
         if destination is None:
             _print_failure_diagnostics(showdestinations_output, simctl_destinations, runtimes)
             return 1

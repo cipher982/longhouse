@@ -1,3 +1,4 @@
+import SwiftUI
 import Testing
 import UIKit
 import UniformTypeIdentifiers
@@ -40,6 +41,28 @@ struct ComposerTextViewTests {
             view.paste(nil)
             #expect(pasted().isEmpty)
         }
+    }
+
+    /// Choosing a machine puts a new composer on screen and asks it for the keyboard at once,
+    /// which can be before the box has a window.
+    @Test func focusAskedForBeforeTheBoxIsOnScreenIsNotLost() async throws {
+        let composer = ComposerTextView(
+            text: .constant(""), isFocused: .constant(true), placeholder: "", maxLines: 4,
+            onPasteImages: nil, onReturn: { false }, onTab: { false }
+        )
+        let coordinator = composer.makeCoordinator()
+        let box = composer.makeBox(coordinator: coordinator)
+        coordinator.applyFocus(to: box)
+        #expect(!box.isFirstResponder)
+
+        // Only a window in the app's scene can hold the keyboard.
+        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        window.addSubview(box)
+        for _ in 0..<40 where !box.isFirstResponder { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(box.isFirstResponder)
     }
 
     @Test func anEmptyBoxSpeaksItsPlaceholder() {

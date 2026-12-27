@@ -51,6 +51,53 @@ boundary = importlib.util.module_from_spec(boundary_spec)
 boundary_spec.loader.exec_module(boundary)
 
 
+sys.modules["test_boundary"] = boundary
+bootstrap_spec = importlib.util.spec_from_file_location("native_test_bootstrap", ROOT / "scripts/qa/native-test-bootstrap.py")
+bootstrap = importlib.util.module_from_spec(bootstrap_spec)
+bootstrap_spec.loader.exec_module(bootstrap)
+
+
+class WarmSimulatorTests(unittest.TestCase):
+    """A run may start on the last run's booted simulator only when that run passed, and only wiped."""
+
+    def pick(self, name: str, state: str = "Booted", age: float = 60, wipe: Exception | None = None):
+        with tempfile.TemporaryDirectory() as directory:
+            plist = Path(directory) / "disabled.plist"
+            plist.touch()
+            os.utime(plist, (0, bootstrap.time.time() - age))
+            with (
+                mock.patch.object(bootstrap, "_launchd_state_dir", return_value=Path(directory)),
+                mock.patch.object(bootstrap, "_wiped", side_effect=wipe) as wiped,
+                mock.patch.object(bootstrap, "_simctl") as simctl,
+                mock.patch("builtins.print"),
+            ):
+                found = bootstrap.warm_simulator({"ios": [{"name": name, "state": state, "udid": "U"}]}, "ios")
+            return found, wiped.called, simctl.call_args
+
+    def test_a_warm_simulator_is_claimed_and_wiped(self):
+        found, wiped, renamed = self.pick(bootstrap.WARM_SIMULATOR)
+        self.assertEqual((found, wiped), ("U", True))
+        self.assertEqual(renamed.args, ("rename", "U", bootstrap.RUNNING_SIMULATOR))
+
+    def test_any_other_simulator_is_refused(self):
+        self.assertIsNone(self.pick(bootstrap.RUNNING_SIMULATOR)[0], "a failed or killed run left it")
+        self.assertIsNone(self.pick(bootstrap.WARM_SIMULATOR, state="Shutdown")[0])
+        self.assertIsNone(self.pick(bootstrap.WARM_SIMULATOR, age=bootstrap.WARM_SECONDS + 60)[0])
+        self.assertIsNone(self.pick(bootstrap.WARM_SIMULATOR, wipe=subprocess.CalledProcessError(1, "simctl"))[0])
+
+    def test_only_a_run_that_passed_keeps_its_simulator(self):
+        devices = {"devices": {"ios": [{"name": name, "udid": name} for name in
+                   (bootstrap.TEMPLATE_SIMULATOR, bootstrap.WARM_SIMULATOR, bootstrap.RUNNING_SIMULATOR)]}}
+        for keep_warm, deleted in ((True, {bootstrap.RUNNING_SIMULATOR}), (False, {bootstrap.RUNNING_SIMULATOR, bootstrap.WARM_SIMULATOR})):
+            with (
+                mock.patch.object(bootstrap, "_simctl", return_value=json.dumps(devices)),
+                mock.patch.object(bootstrap.subprocess, "run") as run,
+                mock.patch.object(bootstrap.shutil, "rmtree"),
+            ):
+                bootstrap.remove_simulators({}, keep_warm=keep_warm)
+            self.assertEqual({call.args[0][3] for call in run.call_args_list if call.args[0][2] == "delete"}, deleted)
+
+
 class NativeRunnerBoundaryTests(unittest.TestCase):
     def runner(self, **environment: str) -> bool:
         with mock.patch.dict(os.environ, environment, clear=True):

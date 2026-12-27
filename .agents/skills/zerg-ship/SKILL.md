@@ -78,7 +78,7 @@ Every `ios/` change ends with `make ios-ship SHA=<full sha on main>`, from any h
 to David's internal TestFlight group and prints four facts, each read from the
 system that knows it. `make ios-status SHA=<full sha>` prints them again.
 
-- **Tested:** the commit's iOS job in CI.
+- **Tested:** the commit's iOS job in CI passed, or CI skipped it because the app did not change.
 - **Available:** a published TestFlight build contains it. Your work ends here.
 - **Installed** and **Running:** the phone reported the build to the Runtime Host. Never claim
   either from anything else, and never call Available "on your phone".
@@ -87,9 +87,10 @@ TestFlight installs the build by itself, so do not wait for Installed or Running
 David to do anything. The exception is the line saying the TestFlight invitation was never
 accepted: relay it once. Several commits in a row need one `ios-ship`, for the last.
 
-`wisp` builds it, after any test already running there. Only while wisp's runner is offline does a
-GitHub Mac build it. Run it and let it finish: it says what it waits for. Before telling David that
-any Mac is offline or busy, run `make mac-status` and repeat what it prints.
+It first waits for CI's iOS tests on the commit and refuses one that failed them: fix that and ship
+the new commit. Then `wisp` builds it, after any test already running there; a GitHub Mac does only
+while wisp's runner is offline. Run it and let it finish: it says what it waits for. Before telling
+David that any Mac is offline or busy, run `make mac-status` and repeat what it prints.
 
 No laptop is involved. `make phone-deploy` installs a development build at once through the Mac
 the phone is paired with, for debugging on the device or when David asks for it. That Mac being

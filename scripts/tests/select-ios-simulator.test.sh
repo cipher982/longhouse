@@ -48,7 +48,7 @@ case "$*" in
   "simctl list runtimes available -j")
     cat "$FAKE_SIMCTL_RUNTIMES_FILE"
     ;;
-  "simctl create "*)
+  "simctl create "* | "simctl clone "*)
     printf '%s\n' "$*" > "$FAKE_SIMCTL_CREATE_LOG"
     printf '%s\n' "$FAKE_CREATED_UDID"
     ;;
@@ -107,5 +107,14 @@ run_case \
   '{"runtimes":[{"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-18-2","name":"iOS 18.2","version":"18.2","isAvailable":true,"supportedDeviceTypes":[{"name":"iPad Pro","identifier":"com.apple.CoreSimulator.SimDeviceType.iPad-Pro","productFamily":"iPad"},{"name":"iPhone 17","identifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-17","productFamily":"iPhone"}]}]}' \
   "CREATED-UDID" \
   "simctl create Longhouse CI iPhone 17 com.apple.CoreSimulator.SimDeviceType.iPhone-17 com.apple.CoreSimulator.SimRuntime.iOS-18-2"
+
+run_case \
+  "leaves the iOS test job's own simulators alone and clones its template" \
+  "platform=iOS Simulator,id=CLONED-UDID" \
+  $'\nAvailable destinations for the "Longhouse" scheme:\n\t{ platform:iOS Simulator, id:WARM-UDID, OS:18.2, name:Longhouse CI warm }\n\t{ platform:iOS Simulator, id:TEMPLATE-UDID, OS:18.2, name:Longhouse CI template (settled 2) }\n' \
+  '{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-18-2":[{"name":"Longhouse CI template (settled 2)","udid":"TEMPLATE-UDID","isAvailable":true},{"name":"Longhouse CI running","udid":"RUNNING-UDID","isAvailable":true}]}}' \
+  '{"runtimes":[{"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-18-2","name":"iOS 18.2","version":"18.2","isAvailable":true,"supportedDeviceTypes":[{"name":"iPhone 17","identifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-17","productFamily":"iPhone"}]}]}' \
+  "CLONED-UDID" \
+  "simctl clone TEMPLATE-UDID Longhouse CI iPhone 17"
 
 echo "select_ios_simulator helper tests passed"
