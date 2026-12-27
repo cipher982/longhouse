@@ -1,15 +1,22 @@
-# Contributing to Longhouse
+# Working on Longhouse
 
 Longhouse is the Apache-2.0 open core of a product for finding and steering CLI
 coding-agent sessions on machines you own. This guide takes you from clone to a
 passing change. Read [`ARCHITECTURE.md`](ARCHITECTURE.md) first for the system
 map and vocabulary.
 
+## Outside contributions
+
+This repository does not take pull requests or issues from outside: only the
+maintainer can open them. Fork and change it under the license, and send bugs or
+questions to <support@longhouse.ai>. Report a vulnerability as
+[`SECURITY.md`](SECURITY.md) describes.
+
 ## Scope
 
-Contributions should strengthen the public core: session ingest, timeline,
-search and recall, managed local control, the machine APIs, self-hosting,
-install and repair, and the client surfaces over those contracts.
+This repository holds the public core: session ingest, timeline, search and
+recall, managed local control, the machine APIs, self-hosting, install and
+repair, and the client surfaces over those contracts.
 
 Hosted signup, billing, provisioning and fleet operations live in a separate
 proprietary control plane. Do not add them here. [`EDITIONS.md`](EDITIONS.md)
@@ -88,15 +95,9 @@ Three shapes are deliberate, so they are not missing gates:
 - Main runs queue and branch or PR runs cancel, because a main run is a deploy
   candidate whose receipt must not vanish.
 
-## Pull requests
+## Commits
 
 - Keep commits atomic and the change focused.
 - Match the surrounding style and naming.
 - Call out any new DB column, env var or schema change.
 - Say plainly what is tested and what is not.
-
-Good first issues carry the [`good first issue`](https://github.com/cipher982/longhouse/labels/good%20first%20issue)
-label. Well-isolated entry points are the web timeline UI, more provider-CLI
-ingest parsers, CLI subcommand UX, and docs.
-
-By contributing you agree your contributions are licensed under Apache-2.0.

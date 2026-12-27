@@ -172,7 +172,7 @@ Pre-release and under active development. Providers with archive and managed con
 
 Built by [David W. Rose](https://drose.io/) ([cipher982](https://github.com/cipher982)). Apache-2.0. See [`EDITIONS.md`](EDITIONS.md) for the open-core boundary, [`SECURITY.md`](SECURITY.md) to report a vulnerability, and [`TRADEMARKS.md`](TRADEMARKS.md) for name use.
 
-## Contributing
+## Development
 
 ```bash
 git clone https://github.com/cipher982/longhouse.git
@@ -183,7 +183,7 @@ make test       # backend unit tests
 
 `make dev` runs the web UI with hot reload against a Runtime Host this machine is already connected to with `longhouse auth`.
 
-[`CONTRIBUTING.md`](CONTRIBUTING.md) covers setup, test tiers, codegen, and the code map. Issues: <https://github.com/cipher982/longhouse/issues>
+[`CONTRIBUTING.md`](CONTRIBUTING.md) covers setup, test tiers, codegen, and the code map. This repository does not take outside pull requests or issues; write to <support@longhouse.ai>.
 
 <!-- readme-test: verifies install from source and health endpoint -->
 ```readme-test
