@@ -20,7 +20,7 @@ import { getProviderLabel } from "@/shared/lib/providers";
 import ConnectMachine from "@/features/machines/ConnectMachine";
 import { AttachmentTray } from "@/features/session/chat/AttachmentTray";
 import { onlineForLabel } from "@/features/machines/machineStatus";
-import ProviderSignInList from "./ProviderSignInList";
+import ProviderSignInList, { ProviderSignIn, canSignInFromHere, unavailableReason } from "./ProviderSignInList";
 import ModelPicker from "./ModelPicker";
 import {
   launchBlockedLabel,
@@ -215,6 +215,16 @@ function ComposerView({form, discard}: {form: ReturnType<typeof useLaunchForm>; 
   const chosenMachine = selectedMachine ?? form.machines.find((m) => m.device_id === form.deviceId);
   const imageFiles = (items: Iterable<File>) => Array.from(items).filter((file) => file.type.startsWith("image/"));
   const providers = selectedMachine ? launchProvidersForMachine(selectedMachine) : [];
+  // An agent that is signed out here is still in the menu: left out, it looked
+  // like the machine did not have it.
+  const unavailable = selectedMachine?.launch.unavailable_providers ?? [];
+  // Picking one makes it the session's agent and starts its sign-in under the
+  // form; Start waits for it. The sign-in keeps the machine it started on, which
+  // reports nothing while it reconnects: only this page holds the attempt.
+  const [signingIn, setSigningIn] = useState<{ machine: MachineDirectoryEntry; provider: string } | null>(null);
+  const picked = signingIn?.machine.device_id === form.deviceId && signingIn.provider === form.provider ? signingIn : null;
+  const signedOutHere = unavailable.some((item) => item.provider === form.provider) ? selectedMachine : undefined;
+  const signInMachine = providers.includes(form.provider) ? undefined : (picked?.machine ?? signedOutHere);
   const deviceLabels = Object.fromEntries(form.machines.map((m) => [m.device_id, m.machine_name]));
 
   return (
@@ -427,7 +437,7 @@ function ComposerView({form, discard}: {form: ReturnType<typeof useLaunchForm>; 
                 </div>
               </details>
 
-              {providers.length > 1 ? (
+              {providers.length + unavailable.length > 1 ? (
                 <details ref={providerPickerRef} className="launch-chip" data-testid="launch-provider-select">
                   <summary aria-label={`Agent: ${getProviderLabel(form.provider)}`}>
                     <span className="launch-chip__value">{getProviderLabel(form.provider)}</span>
@@ -457,6 +467,30 @@ function ComposerView({form, discard}: {form: ReturnType<typeof useLaunchForm>; 
                             <span className="launch-chip__option-mark" aria-hidden="true">
                               {selected ? <CheckIcon /> : null}
                             </span>
+                          </button>
+                        );
+                      })}
+                      {selectedMachine && unavailable.map((item) => {
+                        const canSignIn = canSignInFromHere(selectedMachine, item);
+                        const selected = item.provider === form.provider;
+                        return (
+                          <button
+                            key={item.provider}
+                            type="button"
+                            className={`launch-option-row${selected ? " is-selected" : ""}`}
+                            disabled={!canSignIn}
+                            data-testid={`launch-provider-signin-${item.provider}`}
+                            onClick={() => {
+                              setSigningIn({ machine: selectedMachine, provider: item.provider });
+                              form.chooseProvider(item.provider);
+                              close(providerPickerRef);
+                            }}
+                          >
+                            <span className="launch-option-copy">
+                              <strong>{getProviderLabel(item.provider)}</strong>
+                              {canSignIn ? null : <small>{unavailableReason(item)}</small>}
+                            </span>
+                            {canSignIn ? <span className="launch-option-row__action">Sign in</span> : null}
                           </button>
                         );
                       })}
@@ -544,7 +578,18 @@ function ComposerView({form, discard}: {form: ReturnType<typeof useLaunchForm>; 
           </p>
         ) : null}
 
-        {ready && selectedMachine ? <ProviderSignInList machine={selectedMachine} /> : null}
+        {signInMachine ? (
+          <ProviderSignIn
+            key={`${signInMachine.device_id}:${form.provider}`}
+            machine={signInMachine}
+            provider={form.provider}
+            startNow={picked !== null}
+            onCancel={() => {
+              setSigningIn(null);
+              if (signInMachine.launch.default_provider) form.chooseProvider(signInMachine.launch.default_provider);
+            }}
+          />
+        ) : null}
 
         {form.error && (
           <p className="text-danger new-session__error" data-testid="launch-error">

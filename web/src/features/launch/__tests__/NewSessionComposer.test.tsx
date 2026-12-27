@@ -419,7 +419,7 @@ describe("NewSessionComposer", () => {
     );
   });
 
-  it("lists signed-out providers as unavailable instead of offering them", async () => {
+  it("keeps an agent this machine cannot sign in from here in the menu, with the reason", async () => {
     apiMocks.listMachines.mockResolvedValue({
       machines: [
         machine({
@@ -440,28 +440,30 @@ describe("NewSessionComposer", () => {
     });
     renderModal();
 
-    const note = await screen.findByTestId("launch-unavailable-providers");
-    expect(note).toHaveTextContent("Sign in to claude on this machine");
-    expect(screen.queryByTestId("launch-provider-select")).toBeNull();
+    const row = await screen.findByTestId("launch-provider-signin-claude");
+    expect(row).toHaveTextContent("Sign in to claude on this machine");
+    expect(row).toBeDisabled();
   });
 
-  it("relays a provider sign-in from the launcher: device code and paste-back", async () => {
+  it("signs in an agent picked from the agent menu, then starts with it", async () => {
+    const workbench = (launch: Partial<MachineDirectoryEntry["launch"]>) =>
+      machine({
+        device_id: "workbench",
+        machine_name: "workbench",
+        control_operations_by_provider: { claude: ["turn_start"], codex: ["turn_start"], omp: ["turn_start"] },
+        supports: ["claude.turn_start", "codex.turn_start", "omp.turn_start", "claude.sign_in", "codex.sign_in"],
+        launch,
+      });
     apiMocks.listMachines.mockResolvedValue({
       machines: [
-        machine({
-          device_id: "workbench",
-          machine_name: "workbench",
-          control_operations_by_provider: { claude: ["turn_start"], codex: ["turn_start"], omp: ["turn_start"] },
-          supports: ["claude.turn_start", "codex.turn_start", "omp.turn_start", "claude.sign_in", "codex.sign_in"],
-          launch: {
-            blocked_by: null,
-            providers: [{ provider: "omp" }],
-            default_provider: "omp",
-            unavailable_providers: [
-              { provider: "claude", reason: "not_authenticated", remediation: "Sign in to claude on this machine" },
-              { provider: "codex", reason: "not_authenticated", remediation: "Sign in to codex on this machine" },
-            ],
-          },
+        workbench({
+          blocked_by: null,
+          providers: [{ provider: "omp" }],
+          default_provider: "omp",
+          unavailable_providers: [
+            { provider: "claude", reason: "not_authenticated", remediation: "Sign in to claude on this machine" },
+            { provider: "codex", reason: "not_authenticated", remediation: "Sign in to codex on this machine" },
+          ],
         }),
       ],
     });
@@ -490,16 +492,29 @@ describe("NewSessionComposer", () => {
     const user = userEvent.setup();
     renderModal();
 
-    await user.click(await screen.findByTestId("launch-signin-codex"));
+    await user.click(await screen.findByTestId("launch-provider-signin-codex"));
     const codexPanel = await screen.findByTestId("launch-signin-panel-codex");
     expect(codexPanel).toHaveTextContent("VWSN-8F9KZ");
     expect(codexPanel).toHaveTextContent("Enable device code authorization");
     expect(apiMocks.startProviderSignIn).toHaveBeenCalledWith("workbench", "codex");
 
-    await user.click(screen.getByTestId("launch-signin-claude"));
+    await user.click(screen.getByTestId("launch-provider-signin-claude"));
+    expect(screen.queryByTestId("launch-signin-panel-codex")).toBeNull();
     await user.type(await screen.findByLabelText("Claude sign-in code"), "abc#def");
     await user.click(screen.getByRole("button", { name: "Submit" }));
     await waitFor(() => expect(apiMocks.submitProviderSignInCode).toHaveBeenCalledWith("workbench", "a-claude", "abc#def"));
+
+    // Longhouse restarting drops every machine for a moment. The sign-in stays.
+    apiMocks.listMachines.mockResolvedValue({ machines: [workbench({ blocked_by: "control_down", providers: [], default_provider: null, unavailable_providers: [] })] });
+    await act(() => lastQueryClient.invalidateQueries());
+    await screen.findByTestId("launch-waiting");
+    expect(screen.getByTestId("launch-signin-panel-claude")).toBeInTheDocument();
+
+    // Signed in: the machine reports Claude, and the session starts on it.
+    apiMocks.listMachines.mockResolvedValue({ machines: [workbench({ blocked_by: null, providers: [{ provider: "omp" }, { provider: "claude" }], default_provider: "omp", unavailable_providers: [] })] });
+    await act(() => lastQueryClient.invalidateQueries());
+    await waitFor(() => expect(screen.queryByTestId("launch-signin-panel-claude")).toBeNull());
+    expect(screen.getByLabelText("Agent: Claude")).toBeInTheDocument();
   });
 
   it("prefills the top-ranked workspace and lets you pick another by label", async () => {

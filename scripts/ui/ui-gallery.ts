@@ -69,6 +69,8 @@ const JOBS: Job[] = [
   { page: "timeline", scene: "launch-model-picker" },
   { page: "timeline", scene: "launch-model-picked" },
   { page: "timeline", scene: "launch-workspace-picker" },
+  { page: "timeline", scene: "launch-agent-picker" },
+  { page: "timeline", scene: "launch-agent-signin" },
   { page: "new-session", scene: "new-session" },
   { page: "speed", scene: "speed" },
   { page: "timeline", scene: "launch-unavailable" },

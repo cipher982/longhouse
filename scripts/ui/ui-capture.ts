@@ -194,6 +194,8 @@ const SCENES = [
   "launch-model-picked",
   "launch-model-search",
   "launch-workspace-picker",
+  "launch-agent-picker",
+  "launch-agent-signin",
   "new-session",
   "new-session-input-error",
   "session-detail-stress",
@@ -263,6 +265,8 @@ const LAUNCH_MODEL_SCENES: readonly SceneName[] = [
   "launch-model-picked",
   "launch-model-search",
   "launch-workspace-picker",
+  "launch-agent-picker",
+  "launch-agent-signin",
   "new-session",
   "new-session-input-error",
 ];
@@ -290,6 +294,8 @@ const LOGIN_SCENE: SceneName = "login";
 const DEMO_SHELL_SCENE: SceneName = "session-demo-shell";
 // The Devices page with a machine holding two valid tokens (each `longhouse
 // auth` mints one) and a revoked one, framed on the revoke-machine confirmation.
+// The workbench has an agent that is signed out there.
+const LAUNCH_SIGNED_OUT_SCENES: readonly SceneName[] = ["launch-workspace-picker", "launch-agent-picker", "launch-agent-signin"];
 const DEVICES_REVOKE_SCENE: SceneName = "devices-revoke";
 // The same Devices page at rest, nothing opened, so the sweep reaches its
 // Create Token dialog.
@@ -537,6 +543,8 @@ function sceneUsesMockApi(scene: SceneName): boolean {
     scene === "launch-model-picked" ||
     scene === "launch-model-search" ||
     scene === "launch-workspace-picker" ||
+    scene === "launch-agent-picker" ||
+    scene === "launch-agent-signin" ||
     scene === "new-session" ||
     scene === "new-session-input-error" ||
     LANDING_TIMELINE_SCENES.includes(scene) ||
@@ -1702,7 +1710,16 @@ export async function installSceneMocks(
     }
 
     if (LAUNCH_MODEL_SCENES.includes(scene) && pathname === "/api/timeline/machines") {
-      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(scene === "launch-workspace-picker" ? LAUNCH_SIGNED_OUT_MACHINES : LAUNCH_MODEL_PICKER_MACHINES) });
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(LAUNCH_SIGNED_OUT_SCENES.includes(scene) ? LAUNCH_SIGNED_OUT_MACHINES : LAUNCH_MODEL_PICKER_MACHINES) });
+      return;
+    }
+
+    if (scene === "launch-agent-signin" && pathname.endsWith("/sign-in")) {
+      const attempt = {
+        attempt_id: "attempt-1", provider: "opencode", flow: "paste_code", user_code: null, prerequisite: null,
+        verification_url: "https://example.com/oauth/authorize", expires_in_secs: 900,
+      };
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(attempt) });
       return;
     }
 
@@ -2257,6 +2274,18 @@ async function captureBundle(
     await openLaunchSheet(page, "[data-testid='launch-workspace-select']");
     await page.click("[data-testid='launch-workspace-select'] summary");
     await page.waitForSelector("[data-testid='launch-workspace-search']", { timeout: 5000 });
+  }
+
+  // An agent signed out on this machine: in the menu, then picked.
+  if (scene === "launch-agent-picker" || scene === "launch-agent-signin") {
+    await openLaunchSheet(page, "[data-testid='launch-provider-select']");
+    await page.click("[data-testid='launch-provider-select'] summary");
+    const row = page.getByTestId("launch-provider-signin-opencode");
+    await row.waitFor({ timeout: 5000 });
+    if (scene === "launch-agent-signin") {
+      await row.click();
+      await page.getByTestId("launch-signin-panel-opencode").waitFor({ timeout: 5000 });
+    }
   }
 
   // A failed Console run: the recovery row, then the picker it opens.

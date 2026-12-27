@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   cancelProviderSignIn,
   startProviderSignIn,
@@ -7,6 +7,16 @@ import {
   type ProviderSignInStartResponse,
 } from "@/shared/api/index";
 import { getProviderLabel } from "@/shared/lib/providers";
+
+type UnavailableProvider = NonNullable<MachineDirectoryEntry["launch"]["unavailable_providers"]>[number];
+
+export function canSignInFromHere(machine: MachineDirectoryEntry, item: UnavailableProvider): boolean {
+  return item.reason === "not_authenticated" && (machine.supports ?? []).includes(`${item.provider}.sign_in`);
+}
+
+export function unavailableReason(item: UnavailableProvider): string {
+  return item.remediation ?? (item.reason === "cli_missing" ? "Not installed on this machine" : "Sign in required on this machine");
+}
 
 // Providers a machine can drive but cannot run yet (signed out, CLI missing).
 // When the engine can relay the provider's own login, "Sign in" runs it on the
@@ -23,12 +33,33 @@ export default function ProviderSignInList({ machine }: { machine: MachineDirect
           key={item.provider}
           machine={machine}
           provider={item.provider}
-          remediation={
-            item.remediation ?? (item.reason === "cli_missing" ? "Not installed on this machine" : "Sign in required on this machine")
-          }
-          canRelay={item.reason === "not_authenticated" && (machine.supports ?? []).includes(`${item.provider}.sign_in`)}
+          remediation={unavailableReason(item)}
+          canRelay={canSignInFromHere(machine, item)}
         />
       ))}
+    </ul>
+  );
+}
+
+/** The sign-in of one agent, started as it opens when the agent was just picked. */
+export function ProviderSignIn({ machine, provider, startNow, onCancel }: {
+  machine: MachineDirectoryEntry;
+  provider: string;
+  startNow: boolean;
+  onCancel: () => void;
+}) {
+  const item = (machine.launch.unavailable_providers ?? []).find((entry) => entry.provider === provider);
+  if (!item) return null;
+  return (
+    <ul className="launch-unavailable-providers">
+      <ProviderSignInRow
+        machine={machine}
+        provider={provider}
+        remediation={unavailableReason(item)}
+        canRelay={canSignInFromHere(machine, item)}
+        startNow={startNow}
+        onCancel={onCancel}
+      />
     </ul>
   );
 }
@@ -38,11 +69,15 @@ function ProviderSignInRow({
   provider,
   remediation,
   canRelay,
+  startNow,
+  onCancel,
 }: {
   machine: MachineDirectoryEntry;
   provider: string;
   remediation: string;
   canRelay: boolean;
+  startNow?: boolean;
+  onCancel?: () => void;
 }) {
   const [attempt, setAttempt] = useState<ProviderSignInStartResponse | null>(null);
   const [busy, setBusy] = useState(false);
@@ -50,7 +85,7 @@ function ProviderSignInRow({
   const [code, setCode] = useState("");
   const [codeSent, setCodeSent] = useState(false);
 
-  const start = async () => {
+  const start = useCallback(async () => {
     setBusy(true);
     setError(null);
     try {
@@ -60,7 +95,14 @@ function ProviderSignInRow({
     } finally {
       setBusy(false);
     }
-  };
+  }, [machine.device_id, provider]);
+
+  const startedRef = useRef(false);
+  useEffect(() => {
+    if (!startNow || startedRef.current) return;
+    startedRef.current = true;
+    void start();
+  }, [startNow, start]);
 
   const sendCode = async () => {
     if (!attempt || !code.trim()) return;
@@ -81,6 +123,7 @@ function ProviderSignInRow({
     setAttempt(null);
     setCode("");
     setCodeSent(false);
+    onCancel?.();
   };
 
   return (

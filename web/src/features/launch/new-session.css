@@ -338,6 +338,18 @@
   background: var(--color-surface-elevated);
 }
 
+.launch-option-row:disabled {
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: default;
+}
+
+.launch-option-row__action {
+  flex: none;
+  font-size: 12px;
+  color: var(--color-brand-primary);
+}
+
 .launch-option-row:focus-visible {
   background: var(--color-surface-elevated);
   outline: 2px solid rgba(233, 185, 73, 0.55);
