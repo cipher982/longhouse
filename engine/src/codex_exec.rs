@@ -1697,7 +1697,6 @@ async fn complete_codex_idle(
         let reason = outcome
             .signal
             .terminal_reason
-            .as_deref()
             .unwrap_or(&outcome.signal.terminal_state);
         sink.post_terminal_with_reason(
             &outcome.signal.terminal_state,
@@ -10616,7 +10615,7 @@ for raw in sys.stdin:
             }
             let signal = codex_idle_signal_for_run(&run_id);
             assert_eq!(signal.terminal_state, "run_failed");
-            assert_eq!(signal.terminal_reason.as_deref(), Some(expected_reason));
+            assert_eq!(signal.terminal_reason, Some(expected_reason));
         }
 
         // 2. When the user wake's `turn/steer` succeeds in the run loop right before
