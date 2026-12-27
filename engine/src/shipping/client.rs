@@ -385,6 +385,7 @@ fn compact_duration(duration: Duration) -> String {
 /// HTTP client with connection pooling and retry logic.
 #[derive(Clone)]
 pub struct ShipperClient {
+    pub(crate) machine_name: String,
     /// Every request carries the device token; reach it through `client()`,
     /// which checks the Tailscale route first.
     http: reqwest::Client,
@@ -458,6 +459,7 @@ impl ShipperClient {
 
         Ok(Self {
             http: client,
+            machine_name: config.machine_name.clone(),
             tailscale_route_url: crate::plaintext_http::needs_tailscale_route(&config.api_url)
                 .then(|| Arc::from(config.api_url.as_str())),
             ingest_url,

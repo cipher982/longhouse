@@ -1011,6 +1011,8 @@ pub struct CodexExecRunSummary {
 
 #[derive(Clone)]
 struct CodexExecRuntimeSink {
+    // A late terminal must use the pump's outbox even after a test restores LONGHOUSE_HOME.
+    outbox_dir: PathBuf,
     // One sink per turn, including when the app-server stays warm.
     input_marker: Arc<std::sync::OnceLock<(PathBuf, u64, String)>>,
     session_id: String,
@@ -1571,6 +1573,7 @@ fn start_runtime_turn(config: &CodexExecRunConfig) -> Result<CodexRuntimeTurn> {
     let (critical_event_tx, critical_event_rx) = mpsc::channel(EVENT_PUMP_CRITICAL_CAPACITY);
     let queued_events = Arc::new(AtomicUsize::new(0));
     let sink = CodexExecRuntimeSink {
+        outbox_dir: crate::config::get_agent_runtime_events_outbox_dir()?,
         input_marker: Default::default(),
         session_id: config.session_id.clone(),
         run_id: config.run_id.clone(),
@@ -1592,7 +1595,7 @@ fn start_runtime_turn(config: &CodexExecRunConfig) -> Result<CodexRuntimeTurn> {
         event_rx,
         critical_event_rx,
         queued_events,
-        crate::config::get_agent_runtime_events_outbox_dir()?,
+        sink.outbox_dir.clone(),
     ));
     Ok(CodexRuntimeTurn { sink, event_pump })
 }
@@ -5365,21 +5368,15 @@ impl CodexExecRuntimeSink {
                 terminal_event["payload"]["transcript_event_id"] = json!(row);
             }
         }
-        let direct_event = match crate::config::get_agent_runtime_events_outbox_dir() {
-            Ok(outbox) => crate::console_sink::deliver_terminal(
-                "codex",
-                CODEX_EXEC_RUNTIME_SOURCE,
-                &self.session_id,
-                &self.run_id,
-                &outbox,
-                terminal_state,
-                terminal_event,
-            ),
-            Err(error) => {
-                tracing::warn!(%error, "Cannot open Codex terminal outbox");
-                Some(terminal_event)
-            }
-        };
+        let direct_event = crate::console_sink::deliver_terminal(
+            "codex",
+            CODEX_EXEC_RUNTIME_SOURCE,
+            &self.session_id,
+            &self.run_id,
+            &self.outbox_dir,
+            terminal_state,
+            terminal_event,
+        );
         // Keep the low-latency pump alongside the durable outbox handoff. It
         // receives the claim's exact stored event, not a freshly rebuilt retry.
         if let Some(event) = direct_event {
@@ -6445,6 +6442,7 @@ for line in sys.stdin:
     fn runtime_sink(transcript_wake_socket: Option<PathBuf>) -> CodexExecRuntimeSink {
         let config = config();
         CodexExecRuntimeSink {
+            outbox_dir: crate::config::get_agent_runtime_events_outbox_dir().unwrap(),
             input_marker: Default::default(),
             session_id: config.session_id,
             run_id: config.run_id,
@@ -9227,6 +9225,35 @@ for line in sys.stdin:
             Some("closed")
         );
     }
+    #[test]
+    fn late_terminal_stays_in_the_original_turn_outbox() {
+        let _guard = crate::console_adapter::agent_state_guard();
+        let original = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut sink = temp_env::with_var("LONGHOUSE_HOME", Some(original.path()), || {
+            runtime_sink(None)
+        });
+        sink.run_id = uuid::Uuid::new_v4().to_string();
+        temp_env::with_var("LONGHOUSE_HOME", Some(other.path()), || {
+            runtime.block_on(sink.post_terminal(
+                "run_failed",
+                None,
+                None,
+                "invocation",
+                InvocationState::Closed,
+                0,
+            ));
+            assert!(!crate::config::get_agent_runtime_events_outbox_dir()
+                .unwrap()
+                .exists());
+        });
+        assert_eq!(fs::read_dir(&sink.outbox_dir).unwrap().count(), 1);
+    }
+
     #[test]
     fn missing_terminal_claim_preserves_the_outcome_in_the_independent_outbox() {
         let _guard = crate::console_adapter::agent_state_guard();

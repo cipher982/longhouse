@@ -1804,6 +1804,37 @@ fn runtime_event_retry_lane(events: &[PendingRuntimeEventPost]) -> &'static str 
     }
 }
 
+// A token refresh can repair a 403 for our own events. It cannot authorize
+// a file from another machine. Split mixed batches before deciding per file.
+fn runtime_rejection_status(
+    error: &JsonPostError,
+    client: &ShipperClient,
+    batch: &[PendingRuntimeEventPost],
+) -> Option<u16> {
+    if let JsonPostError::Http {
+        status: 403, body, ..
+    } = error
+    {
+        let response: Value = serde_json::from_str(body).ok()?;
+        let local = client.machine_name.trim();
+        if !local.is_empty()
+            && response.pointer("/detail/code")?.as_str()? == "device_token_wrong_machine"
+            && batch.iter().any(|post| {
+                post.path.is_some()
+                    && post
+                        .event
+                        .get("device_id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .is_some_and(|id| !id.is_empty() && id != local)
+            })
+        {
+            return Some(403);
+        }
+    }
+    error.permanent_status_code()
+}
+
 async fn post_runtime_event_batch(
     client: &ShipperClient,
     batch: &[PendingRuntimeEventPost],
@@ -1847,7 +1878,7 @@ async fn post_runtime_event_batch(
         }
         // A 413 lands here too: the request was too large, not its events,
         // so isolation resends them one per request.
-        Err(error) if error.permanent_status_code().is_some() => {
+        Err(error) if runtime_rejection_status(&error, client, batch).is_some() => {
             outcome = isolate_permanent_runtime_event_rejection(client, batch).await;
         }
         Err(error) => {
@@ -1895,15 +1926,15 @@ async fn isolate_permanent_runtime_event_rejection(
                 Some(RUNTIME_EVENT_POST_TIMEOUT),
             )
             .await
-        {
+            .map_err(|error| {
+                let status = runtime_rejection_status(&error, client, std::slice::from_ref(post));
+                (error, status)
+            }) {
             Ok(()) => {
                 remove_post_file(post);
                 outcome.sent += 1;
             }
-            Err(error) if error.permanent_status_code().is_some() => {
-                let status = error
-                    .permanent_status_code()
-                    .expect("permanent JSON POST errors have a status code");
+            Err((error, Some(status))) => {
                 let response_body = error.response_body().unwrap_or_default();
                 if post.path.is_none() {
                     // A status slot is the durable replacement-aware record.
@@ -1943,7 +1974,7 @@ async fn isolate_permanent_runtime_event_rejection(
                     }
                 }
             }
-            Err(error) => {
+            Err((error, None)) => {
                 if client.host_link().explains_failure(&error.to_string()) {
                     tracing::debug!(
                         path = %post_path_display(post),
@@ -3220,7 +3251,14 @@ mod tests {
                         event.get("tool_name").and_then(Value::as_str) == Some("transient")
                     })
                 });
-                let status = if rejects {
+                let wrong_machine = events.is_some_and(|events| {
+                    events
+                        .iter()
+                        .any(|event| event["tool_name"] == "wrong-machine")
+                });
+                let status = if wrong_machine {
+                    403
+                } else if rejects {
                     422
                 } else if transient {
                     503
@@ -3228,7 +3266,9 @@ mod tests {
                     204
                 };
                 requests_clone.lock().unwrap().push((status, body));
-                let response_body = if rejects {
+                let response_body = if wrong_machine {
+                    r#"{"detail":{"code":"device_token_wrong_machine"}}"#
+                } else if rejects {
                     r#"{"detail":[{"loc":["body","events",0,"tool_name"],"msg":"String should have at most 128 characters","type":"string_too_long"}]}"#
                 } else {
                     ""
@@ -3786,6 +3826,43 @@ mod tests {
         assert_eq!(kept, 1);
         assert!(f.exists(), "runtime event file must remain for retry");
 
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn wrong_machine_preserves_foreign_event_and_retries_local_auth_failure() {
+        let (addr, _, server) = spawn_runtime_validation_server().await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut client = runtime_test_client(addr);
+        client.machine_name = "local".into();
+        let (_, event) = write_runtime_event_with_tool_name(
+            dir.path(),
+            "bad.json",
+            "same",
+            Some("wrong-machine"),
+        );
+        let (local, mut own) = write_runtime_event_with_tool_name(
+            dir.path(),
+            "local.json",
+            "other",
+            Some("wrong-machine"),
+        );
+        own["device_id"] = serde_json::json!("local");
+        fs::write(&local, serde_json::to_vec(&own).unwrap()).unwrap();
+        write_runtime_event_with_tool_name(dir.path(), "good.json", "same", None);
+        assert_eq!(
+            drain_runtime_event_outbox(dir.path(), &client).await,
+            (1, 1)
+        );
+        assert!(local.exists());
+        let evidence = fs::read_dir(dir.path().join(RUNTIME_EVENT_DEAD_LETTER_DIR))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(evidence.path()).unwrap()).unwrap();
+        assert_eq!(saved["event"], event);
+        assert_eq!(saved["status_code"], 403);
         server.abort();
     }
 
