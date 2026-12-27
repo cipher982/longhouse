@@ -753,6 +753,7 @@ BROWSER_TMP_TARGETS = frozenset(
         "test-ios-transcript-stability",
         "test-transcript-stability",
         "test-ui-sweep",
+        "test-web-replays",
         "test-web-send-handoff",
         "test-session-replay",
         "test-web-transcript-stability",

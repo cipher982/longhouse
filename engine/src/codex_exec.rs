@@ -329,7 +329,15 @@ pub async fn interrupt_codex_console_turn(run_id: &str) -> std::result::Result<(
     // satisfied: a turn that is over is a turn that stopped.
     let mut refused_early = false;
     for _ in 0..CONSOLE_STOP_ATTEMPTS {
-        match console_control(run_id, |reply| ConsoleControl::Interrupt { reply }).await {
+        // A run that answered once was registered: gone now, it has ended.
+        let grace = if refused_early {
+            Duration::ZERO
+        } else {
+            CONSOLE_START_GRACE
+        };
+        match console_control_within(run_id, grace, |reply| ConsoleControl::Interrupt { reply })
+            .await
+        {
             Err(reason) if reason.contains("no active turn") => refused_early = true,
             Err(reason) if refused_early && reason == "turn_not_steerable" => return Ok(()),
             other => return other,
@@ -395,7 +403,7 @@ fn console_run_gone(run_id: &str, waited: Duration) -> bool {
         Ok(Some(claim)) => {
             claim.state == "terminal" || claim.state == "failed" || claim.terminal_event.is_some()
         }
-        Ok(None) => waited >= crate::console_adapter::STEER_CLAIM_GRACE,
+        Ok(None) => waited >= crate::console_adapter::steer_claim_grace(),
         Err(_) => false,
     }
 }
@@ -5815,7 +5823,7 @@ mod tests {
             assert!(!console_run_gone(&unknown, Duration::ZERO));
             assert!(console_run_gone(
                 &unknown,
-                crate::console_adapter::STEER_CLAIM_GRACE
+                crate::console_adapter::steer_claim_grace()
             ));
         });
     }
@@ -7679,40 +7687,52 @@ for line in sys.stdin:
         assert_eq!(fs::read_to_string(log).unwrap(), "only prompt\n");
     }
 
+    async fn native_goal_turn_accepts_a_steer_without_a_second_prompt(scenario: &str) {
+        let _guard = crate::console_adapter::agent_state_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let _home = IsolatedLonghouseHome::set(&temp.path().join("longhouse"));
+        let (fake, log) = fake_app_server_for_scenario(temp.path(), scenario);
+        let (url, mut received) = spawn_runtime_capture_server().await;
+        let config = scenario_run_config(temp.path(), &url, &fake, "only prompt");
+        claim_codex_test_run(&config);
+        let run = start_codex_exec_once(config).await.unwrap();
+        let mut events = Vec::new();
+        wait_for_captured_event(&mut received, &mut events, |e| {
+            e["payload"]["live_text"] == "working on B"
+        })
+        .await;
+        assert!(events
+            .iter()
+            .all(|e| e["kind"] != "terminal_signal" && e["kind"] != "wake_signal"));
+        assert_eq!(
+            steer_codex_console_turn(&run.run_id, "steer B", &[]).await,
+            Ok(())
+        );
+        let terminal = wait_for_captured_event(&mut received, &mut events, |e| {
+            e["kind"] == "terminal_signal"
+        })
+        .await;
+        assert_eq!(terminal["payload"]["terminal_state"], "run_completed");
+        assert_fake_process_group_gone(run.process_group_id.unwrap()).await;
+        assert_eq!(
+            fs::read_to_string(log).unwrap(),
+            "only prompt\ninventory recovered\n"
+        );
+    }
+
     #[tokio::test]
-    async fn native_goal_turn_preempts_inventory_and_accepts_steer_without_a_second_prompt() {
-        for scenario in ["GoalInFlight", "GoalDelayed", "GoalAfterReply"] {
-            let _guard = crate::console_adapter::agent_state_guard();
-            let temp = tempfile::tempdir().unwrap();
-            let _home = IsolatedLonghouseHome::set(&temp.path().join("longhouse"));
-            let (fake, log) = fake_app_server_for_scenario(temp.path(), scenario);
-            let (url, mut received) = spawn_runtime_capture_server().await;
-            let config = scenario_run_config(temp.path(), &url, &fake, "only prompt");
-            claim_codex_test_run(&config);
-            let run = start_codex_exec_once(config).await.unwrap();
-            let mut events = Vec::new();
-            wait_for_captured_event(&mut received, &mut events, |e| {
-                e["payload"]["live_text"] == "working on B"
-            })
-            .await;
-            assert!(events
-                .iter()
-                .all(|e| e["kind"] != "terminal_signal" && e["kind"] != "wake_signal"));
-            assert_eq!(
-                steer_codex_console_turn(&run.run_id, "steer B", &[]).await,
-                Ok(())
-            );
-            let terminal = wait_for_captured_event(&mut received, &mut events, |e| {
-                e["kind"] == "terminal_signal"
-            })
-            .await;
-            assert_eq!(terminal["payload"]["terminal_state"], "run_completed");
-            assert_fake_process_group_gone(run.process_group_id.unwrap()).await;
-            assert_eq!(
-                fs::read_to_string(log).unwrap(),
-                "only prompt\ninventory recovered\n"
-            );
-        }
+    async fn native_goal_turn_in_flight_preempts_inventory_and_accepts_steer() {
+        native_goal_turn_accepts_a_steer_without_a_second_prompt("GoalInFlight").await;
+    }
+
+    #[tokio::test]
+    async fn native_goal_turn_delayed_preempts_inventory_and_accepts_steer() {
+        native_goal_turn_accepts_a_steer_without_a_second_prompt("GoalDelayed").await;
+    }
+
+    #[tokio::test]
+    async fn native_goal_turn_after_the_reply_preempts_inventory_and_accepts_steer() {
+        native_goal_turn_accepts_a_steer_without_a_second_prompt("GoalAfterReply").await;
     }
 
     /// `/goal clear` sent while a Console turn runs goes into that turn, as
@@ -9791,129 +9811,136 @@ for raw in sys.stdin:
         assert_fake_process_group_gone(run1.process_group_id.unwrap()).await;
     }
 
+    /// Cold resume on Default (the fake omits model and effort on
+    /// `thread/resume`): the turn closes its worker, then `/compact` succeeds.
     #[tokio::test]
-    async fn codex_slash_commands_work_on_cold_resume_and_fresh_thread_with_matching_settings() {
+    async fn codex_compact_works_on_cold_resume_on_default_settings() {
         let _guard = crate::console_adapter::agent_state_guard();
         let temp = tempfile::tempdir().unwrap();
         let _home = IsolatedLonghouseHome::set(&temp.path().join("longhouse"));
         let (url, mut received) = spawn_runtime_capture_server().await;
         let mut events = Vec::new();
-
-        // 1. Cold resume on Default (fake omits model/effort on thread/resume):
-        // normal turn closes worker, then `/compact` on Default succeeds.
-        let (fake_plain, log_plain) = fake_app_server_for_scenario(temp.path(), "Plain");
-        let t1 = scenario_run_config(temp.path(), &url, &fake_plain, "normal turn");
-        let s1 = t1.session_id.clone();
-        let th1 = t1.thread_id.clone();
-        claim_codex_test_run(&t1);
-        let r1 = start_codex_exec_once(t1).await.unwrap();
-        wait_for_captured_event(&mut received, &mut events, |e| {
-            e["run_id"] == r1.run_id && e["kind"] == "terminal_signal"
-        })
-        .await;
-        assert_fake_process_group_gone(r1.process_group_id.unwrap()).await;
-
-        let mut t2 = scenario_run_config(temp.path(), &url, &fake_plain, "/compact");
-        t2.session_id = s1;
-        t2.thread_id = th1;
-        t2.resume_thread_id = Some("provider-thread".to_string());
-        claim_codex_test_run(&t2);
-        let r2 = start_codex_exec_once(t2).await.unwrap();
-        let term2 = wait_for_captured_event(&mut received, &mut events, |e| {
-            e["run_id"] == r2.run_id && e["kind"] == "terminal_signal"
-        })
-        .await;
-        assert_eq!(term2["payload"]["terminal_state"], "run_completed");
-        assert_fake_process_group_gone(r2.process_group_id.unwrap()).await;
+        let (fake, log) = fake_app_server_for_scenario(temp.path(), "Plain");
+        let first = scenario_run_config(temp.path(), &url, &fake, "normal turn");
+        let mut compact = scenario_run_config(temp.path(), &url, &fake, "/compact");
+        compact.session_id = first.session_id.clone();
+        compact.thread_id = first.thread_id.clone();
+        compact.resume_thread_id = Some("provider-thread".to_string());
+        run_codex_turn_to_its_end(first, &mut received, &mut events).await;
+        let terminal = run_codex_turn_to_its_end(compact, &mut received, &mut events).await;
+        assert_eq!(terminal["payload"]["terminal_state"], "run_completed");
         assert_eq!(
-            fs::read_to_string(log_plain).unwrap(),
+            fs::read_to_string(log).unwrap(),
             "normal turn\nthread/compact/start\n"
         );
+    }
 
-        // 2. Cold resume with explicit model/effort (`gpt-5.4` / `high`):
-        // normal turn closes worker, then `/compact`, `/review`, `/goal resume`
-        // all succeed with unchanged `gpt-5.4`/`high`; `/review` with a
-        // DIFFERENT model (`gpt-5.4-mini`) is refused.
-        let sub_dir = temp.path().join("with-model");
-        std::fs::create_dir_all(&sub_dir).unwrap();
-        let (fake_model, log_model) = fake_app_server_for_scenario(&sub_dir, "PlainWithModel");
-        let mut m1 = scenario_run_config(&sub_dir, &url, &fake_model, "first explicit");
-        m1.model = Some("gpt-5.4".to_string());
-        m1.effort = Some("high".to_string());
-        let s2 = m1.session_id.clone();
-        let th2 = m1.thread_id.clone();
-        claim_codex_test_run(&m1);
-        let rm1 = start_codex_exec_once(m1).await.unwrap();
-        wait_for_captured_event(&mut received, &mut events, |e| {
-            e["run_id"] == rm1.run_id && e["kind"] == "terminal_signal"
+    /// Start `config`, wait for its terminal signal and for its worker to go.
+    async fn run_codex_turn_to_its_end(
+        config: CodexExecRunConfig,
+        received: &mut mpsc::UnboundedReceiver<Vec<Value>>,
+        events: &mut Vec<Value>,
+    ) -> Value {
+        claim_codex_test_run(&config);
+        let run = start_codex_exec_once(config).await.unwrap();
+        let terminal = wait_for_captured_event(received, events, |e| {
+            e["run_id"] == run.run_id && e["kind"] == "terminal_signal"
         })
         .await;
-        assert_fake_process_group_gone(rm1.process_group_id.unwrap()).await;
+        assert_fake_process_group_gone(run.process_group_id.unwrap()).await;
+        terminal
+    }
 
-        for cmd in ["/compact", "/review check the diff", "/goal resume"] {
-            let mut mc = scenario_run_config(&sub_dir, &url, &fake_model, cmd);
-            mc.session_id = s2.clone();
-            mc.thread_id = th2.clone();
-            mc.resume_thread_id = Some("provider-thread".to_string());
-            mc.model = Some("gpt-5.4".to_string());
-            mc.effort = Some("high".to_string());
-            claim_codex_test_run(&mc);
-            let rmc = start_codex_exec_once(mc).await.unwrap();
-            let term = wait_for_captured_event(&mut received, &mut events, |e| {
-                e["run_id"] == rmc.run_id && e["kind"] == "terminal_signal"
-            })
-            .await;
-            assert_eq!(
-                term["payload"]["terminal_state"], "run_completed",
-                "cold resume {cmd} with matching settings should succeed: {term:?}"
-            );
-            assert_fake_process_group_gone(rmc.process_group_id.unwrap()).await;
-        }
+    /// Cold resume with an explicit model and effort: the turn closes its
+    /// worker, then `command` succeeds with the same `gpt-5.4`/`high`, and one
+    /// that names another model is refused before it reaches Codex.
+    async fn codex_command_works_on_cold_resume_with_matching_settings(
+        command: &str,
+        request: &str,
+    ) {
+        let _guard = crate::console_adapter::agent_state_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let _home = IsolatedLonghouseHome::set(&temp.path().join("longhouse"));
+        let (url, mut received) = spawn_runtime_capture_server().await;
+        let mut events = Vec::new();
+        let (fake, log) = fake_app_server_for_scenario(temp.path(), "PlainWithModel");
+        let mut first = scenario_run_config(temp.path(), &url, &fake, "first explicit");
+        first.model = Some("gpt-5.4".to_string());
+        first.effort = Some("high".to_string());
+        let resume = |model: &str| {
+            let mut config = scenario_run_config(temp.path(), &url, &fake, command);
+            config.session_id = first.session_id.clone();
+            config.thread_id = first.thread_id.clone();
+            config.resume_thread_id = Some("provider-thread".to_string());
+            config.model = Some(model.to_string());
+            config.effort = Some("high".to_string());
+            config
+        };
+        let matching = resume("gpt-5.4");
+        let mismatch = resume("gpt-5.4-mini");
+        run_codex_turn_to_its_end(first, &mut received, &mut events).await;
 
-        // Cold resume `/review` with a DIFFERENT model than `thread/resume`
-        // reported (`gpt-5.4-mini` vs `gpt-5.4`) must refuse cleanly.
-        let mut mismatch =
-            scenario_run_config(&sub_dir, &url, &fake_model, "/review check the diff");
-        mismatch.session_id = s2;
-        mismatch.thread_id = th2;
-        mismatch.resume_thread_id = Some("provider-thread".to_string());
-        mismatch.model = Some("gpt-5.4-mini".to_string());
-        mismatch.effort = Some("high".to_string());
-        claim_codex_test_run(&mismatch);
-        let rm_mis = start_codex_exec_once(mismatch).await.unwrap();
-        let term_mis = wait_for_captured_event(&mut received, &mut events, |e| {
-            e["run_id"] == rm_mis.run_id && e["kind"] == "terminal_signal"
-        })
-        .await;
-        assert_eq!(term_mis["payload"]["terminal_state"], "run_failed");
+        let terminal = run_codex_turn_to_its_end(matching, &mut received, &mut events).await;
+        assert_eq!(
+            terminal["payload"]["terminal_state"], "run_completed",
+            "cold resume {command} with matching settings should succeed: {terminal:?}"
+        );
+
+        let terminal = run_codex_turn_to_its_end(mismatch, &mut received, &mut events).await;
+        assert_eq!(terminal["payload"]["terminal_state"], "run_failed");
         assert!(
-            term_mis["payload"]["stderr_tail"]
+            terminal["payload"]["stderr_tail"]
                 .as_str()
                 .unwrap_or("")
                 .contains("Codex commands cannot change model or effort"),
-            "{term_mis:?}"
+            "{terminal:?}"
         );
-        assert_fake_process_group_gone(rm_mis.process_group_id.unwrap()).await;
-
-        // 3. Brand-new thread with first message `/review check the diff` and
-        // explicit matching `gpt-5.4` / `high` succeeds.
-        let mut fresh_review =
-            scenario_run_config(&sub_dir, &url, &fake_model, "/review check the diff");
-        fresh_review.model = Some("gpt-5.4".to_string());
-        fresh_review.effort = Some("high".to_string());
-        claim_codex_test_run(&fresh_review);
-        let r_fresh = start_codex_exec_once(fresh_review).await.unwrap();
-        let term_fresh = wait_for_captured_event(&mut received, &mut events, |e| {
-            e["run_id"] == r_fresh.run_id && e["kind"] == "terminal_signal"
-        })
-        .await;
-        assert_eq!(term_fresh["payload"]["terminal_state"], "run_completed");
-        assert_fake_process_group_gone(r_fresh.process_group_id.unwrap()).await;
-
         assert_eq!(
-            fs::read_to_string(log_model).unwrap(),
-            "first explicit\nthread/compact/start\nreview/start\nthread/goal/set\nreview/start\n"
+            fs::read_to_string(log).unwrap(),
+            format!("first explicit\n{request}\n")
         );
+    }
+
+    #[tokio::test]
+    async fn codex_compact_works_on_cold_resume_with_matching_settings() {
+        codex_command_works_on_cold_resume_with_matching_settings(
+            "/compact",
+            "thread/compact/start",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn codex_review_works_on_cold_resume_with_matching_settings() {
+        codex_command_works_on_cold_resume_with_matching_settings(
+            "/review check the diff",
+            "review/start",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn codex_goal_resume_works_on_cold_resume_with_matching_settings() {
+        codex_command_works_on_cold_resume_with_matching_settings(
+            "/goal resume",
+            "thread/goal/set",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn codex_review_works_as_the_first_message_of_a_thread_with_explicit_settings() {
+        let _guard = crate::console_adapter::agent_state_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let _home = IsolatedLonghouseHome::set(&temp.path().join("longhouse"));
+        let (url, mut received) = spawn_runtime_capture_server().await;
+        let (fake, log) = fake_app_server_for_scenario(temp.path(), "PlainWithModel");
+        let mut review = scenario_run_config(temp.path(), &url, &fake, "/review check the diff");
+        review.model = Some("gpt-5.4".to_string());
+        review.effort = Some("high".to_string());
+        let terminal = run_codex_turn_to_its_end(review, &mut received, &mut Vec::new()).await;
+        assert_eq!(terminal["payload"]["terminal_state"], "run_completed");
+        assert_eq!(fs::read_to_string(log).unwrap(), "review/start\n");
     }
 
     #[tokio::test]

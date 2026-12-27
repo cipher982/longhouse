@@ -53,6 +53,9 @@ env:
   # crate over opt-3 dependencies (engine/Cargo.toml). The fixture image ships
   # exactly those dependencies precompiled, so each job compiles one crate.
   CARGO_PROFILE: ci-test
+  # Git reads objects from here before it downloads any ("Fetch main into the shared git store" fills it).
+  # Without it sixteen jobs each download the whole tree at once: 3 s to 99 s a job. Missing, git downloads.
+  GIT_ALTERNATE_OBJECT_DIRECTORIES: /ci-cache/git/longhouse.git/objects
 
 jobs:
   # -----------------------------------------------------------------------
@@ -84,6 +87,27 @@ jobs:
       pull-requests: read
       packages: write
     steps:
+      # All of main's history, because git refuses a shallow store. Nothing here may prune: jobs are reading it.
+      - name: Fetch main into the shared git store
+        continue-on-error: true
+        timeout-minutes: 10 # to create it; a later push fetches in about a second
+        run: |
+          set -euo pipefail
+          store="$(dirname "$GIT_ALTERNATE_OBJECT_DIRECTORIES")"
+          unset GIT_ALTERNATE_OBJECT_DIRECTORIES
+          mkdir -p "$(dirname "$store")"
+          exec 9>"$store.lock"
+          flock -w 60 9
+          if [[ ! -d "$store" ]]; then
+            rm -rf "$store.new"
+            git init -q --bare "$store.new"
+            git -C "$store.new" config gc.auto 0
+            git -C "$store.new" config maintenance.auto false
+            git -C "$store.new" fetch -q --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" +refs/heads/main:refs/heads/main
+            mv "$store.new" "$store"
+          fi
+          timeout 60 git -C "$store" fetch -q --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" +refs/heads/main:refs/heads/main
+          git -C "$store" repack -d -q --geometric=2
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 1
@@ -569,8 +593,13 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.session_replay == 'true' || needs.changes.outputs.ios == 'true' || github.event_name == 'workflow_dispatch') }}
     runs-on: ci-fast
-    name: "Transcript stability"
+    name: "Transcript stability (${{ matrix.suite }})"
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # A native change can only move the iOS document.
+        suite: ${{ fromJSON((needs.changes.outputs.session_replay == 'true' || github.event_name == 'workflow_dispatch') && '["web-replays","ios-transcript-stability"]' || '["ios-transcript-stability"]') }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -584,13 +613,10 @@ jobs:
       # Replays content changes (history arriving, images, streaming, keyboard,
       # rotation) against the iOS transcript document in WebKit and fails when
       # the row being read moves (L1; contract in scripts/qa/ios-transcript-stability/scenarios.ts).
-      # The web checks (layout, send handoff, scrolling back through history) share its guest and one web build.
-      - name: Replay content changes against the iOS transcript document and the web page
+      # The web checks (layout, send handoff, scrolling back through history) share one guest and one web build.
+      - name: Replay content changes against the iOS transcript document or the web page
         timeout-minutes: 15
-        env:
-          WEB: ${{ needs.changes.outputs.session_replay == 'true' || github.event_name == 'workflow_dispatch' }}
-        run: |
-          if [[ "$WEB" == true ]]; then make test-transcript-stability; else make test-ios-transcript-stability; fi
+        run: make test-${{ matrix.suite }}
       # A failed run cannot release; if a newer main commit waits behind it,
       # let that one start now (scripts/ci/yield_failed_main_run.py).
       - name: Yield a failed main run to the newer commit waiting behind it
@@ -600,24 +626,24 @@ jobs:
         run: python3 scripts/ci/yield_failed_main_run.py
 
   session-replay:
-    # Whole turns replayed in a browser at the speed they happened: 41 runs take 473 s one after another. Each of
-    # three guests plays every third run, two at a time.
+    # Whole turns replayed in a browser at the speed they happened: 42 runs take 480 s one after another. Each of
+    # four guests plays every fourth run, two at a time.
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.session_replay == 'true' || github.event_name == 'workflow_dispatch') }}
     runs-on: ci-fast
-    name: "Session replay ${{ matrix.shard }}/3"
+    name: "Session replay ${{ matrix.shard }}/4"
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2]
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 1
       - name: Replay whole turns
         timeout-minutes: 15
-        run: make test-session-replay SHARD=${{ matrix.shard }}/3
+        run: make test-session-replay SHARD=${{ matrix.shard }}/4
       # A failed run cannot release; if a newer main commit waits behind it,
       # let that one start now (scripts/ci/yield_failed_main_run.py).
       - name: Yield a failed main run to the newer commit waiting behind it

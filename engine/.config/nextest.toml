@@ -3,10 +3,15 @@
 # Every test runs in its own process, so tests that mutate process-wide
 # HOME/PATH/config variables can run concurrently. Most engine tests wait on
 # subprocesses, sockets, and SQLite rather than CPU, so run more tests than
-# there are cores.
+# there are cores: on 8 CPUs, 44 s at 16, 39 s at 24, 30 s at 32.
 [profile.default]
-test-threads = 16
+test-threads = 32
 fail-fast = false
 # Flag anything slower than 30 s, and kill a test after 5 min so a hang fails
 # the run with the test's name instead of stalling until the CI job timeout.
 slow-timeout = { period = "30s", terminate-after = 10 }
+
+# Sixteen writers race one live write that may wait 250 ms: give them most of the CPUs.
+[[profile.default.overrides]]
+filter = 'test(/a_live_write_(takes_the_writer_first|does_not_wait_behind)/)'
+threads-required = 24

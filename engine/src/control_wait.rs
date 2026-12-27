@@ -1,5 +1,6 @@
 //! Waits a control command spends on a provider-side handshake (a Claude
-//! channel becoming ready, an Antigravity hook claiming a queued message).
+//! channel becoming ready, an Antigravity hook claiming a queued message, a
+//! Console turn being claimed).
 //!
 //! Production always waits the caller's default. Tests that drive the real
 //! dispatcher against a handshake that never arrives shorten the wait on their

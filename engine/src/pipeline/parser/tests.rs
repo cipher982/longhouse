@@ -5642,11 +5642,10 @@ fn antigravity_image_reaches_a_host_that_holds_only_the_shipped_bytes() {
 /// lines that parse to nothing).
 fn parse_both_ways(name: &str, provider: &str, body: &[u8]) -> Vec<(ParseResult, u64)> {
     let dir = tempfile::tempdir().unwrap();
+    // Blank lines of 1 KiB: a million one-byte ones took 10 s to read in a debug build.
+    let blank = [" ".repeat(1023).as_bytes(), b"\n"].concat();
     let mut padded = body.to_vec();
-    padded.extend(std::iter::repeat_n(
-        b'\n',
-        LARGE_FILE_THRESHOLD as usize + 1,
-    ));
+    padded.extend(blank.repeat(LARGE_FILE_THRESHOLD as usize / blank.len() + 1));
     [body.to_vec(), padded]
         .into_iter()
         .map(|bytes| {

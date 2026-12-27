@@ -209,6 +209,8 @@ export default defineConfig(({ mode }) => {
     test: {
       environment: "jsdom",
       setupFiles: "./src/shared/test/setup.ts",
+      // For a test that hangs. Vitest's 5 s also failed a 1 s test beside a full CI run (2026-12-27).
+      testTimeout: 30_000,
       // Never fake setImmediate. React's test act() looks it up once and
       // keeps it: when that first lookup ran inside a fake-timer test, every
       // later `await act(...)` in the file waited on a fake setImmediate that

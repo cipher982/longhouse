@@ -138,7 +138,12 @@ pub const STEER_START_GRACE: std::time::Duration = std::time::Duration::from_sec
 /// host sends the turn start before the steer and the engine claims a run
 /// within milliseconds of receiving it, so a run still unknown after this is
 /// not coming.
-pub const STEER_CLAIM_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+const STEER_CLAIM_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// [`STEER_CLAIM_GRACE`], unless a test shortened its waits.
+pub fn steer_claim_grace() -> std::time::Duration {
+    crate::control_wait::control_wait(STEER_CLAIM_GRACE)
+}
 
 /// Run a Console adapter's steer, retrying its `turn_not_steerable` refusal
 /// while this machine has not yet claimed or spawned `run_id` (the turn start
@@ -172,7 +177,7 @@ where
 /// spawned (within `STEER_START_GRACE`).
 fn run_not_started(run_id: &str, waited: std::time::Duration) -> bool {
     match crate::turn_claims::default_registry().and_then(|registry| registry.peek(run_id)) {
-        Ok(None) => waited < STEER_CLAIM_GRACE,
+        Ok(None) => waited < steer_claim_grace(),
         Ok(Some(claim)) => {
             claim.state == "claimed" && claim.terminal_event.is_none() && waited < STEER_START_GRACE
         }

@@ -1832,7 +1832,7 @@ pub async fn steer_claude_print_turn(
     let deadline = started + crate::console_adapter::STEER_START_GRACE;
     let claim = loop {
         let read = registry.read(run_id).ok();
-        if read.is_none() && started.elapsed() >= crate::console_adapter::STEER_CLAIM_GRACE {
+        if read.is_none() && started.elapsed() >= crate::console_adapter::steer_claim_grace() {
             return Err(not_steerable());
         }
         let mut spawned = None;

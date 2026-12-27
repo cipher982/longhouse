@@ -33,3 +33,11 @@ opt-level = 3
 inherits = "dev"
 debug = 0
 incremental = false
+
+# Built once, in the test image. Unoptimized, serde_json alone made two randomized transcript tests take 30 s of 8 CPUs.
+[profile.ci-debug.package."*"]
+opt-level = 3
+
+# Those tests' own subject.
+[profile.ci-debug.package.longhouse-catalog-core]
+opt-level = 1
