@@ -466,6 +466,42 @@ describe("useSessionWorkspace", () => {
     expect(drawn()).toContain("The fixtures are current");
   });
 
+  it("shows a waiting reply after two seconds when no read lands", () => {
+    vi.useFakeTimers();
+    try {
+      seedHookMocks(2);
+      let onWorkspaceChanged: ((data: Record<string, unknown>) => void) | undefined;
+      streamMocks.connectSessionWorkspaceStream.mockImplementation(((
+        _sessionId: string,
+        handlers: { onWorkspaceChanged: (data: Record<string, unknown>) => void },
+      ) => {
+        onWorkspaceChanged = handlers.onWorkspaceChanged;
+        return vi.fn();
+      }) as never);
+      const { result } = renderHook(() => useSessionWorkspace(baseSession.id));
+      const reply = (text: string) => ({
+        change_kind: "transcript_preview",
+        transcript_preview: { kind: "reply", role: "assistant", text, event_id: 900, event_origin: "live_provisional", timestamp: new Date().toISOString() },
+      });
+      const drawn = () => result.current.events.map((event) => event.content_text);
+
+      // Reads fail from here on, so the follower never says the rows are shown.
+      act(() => onWorkspaceChanged!({ change_kind: "ingest", transcript_preview: null, transcript_revision: 11 }));
+      act(() => onWorkspaceChanged!(reply("The fixtures")));
+      act(() => { vi.advanceTimersByTime(1_000); });
+      act(() => onWorkspaceChanged!(reply("The fixtures are current")));
+      expect(drawn()).not.toContain("The fixtures are current");
+
+      // Later frames do not restart the wait.
+      act(() => { vi.advanceTimersByTime(1_000); });
+      expect(drawn()).toContain("The fixtures are current");
+      act(() => onWorkspaceChanged!(reply("The fixtures are current: each one")));
+      expect(drawn()).toContain("The fixtures are current: each one");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the live thought through an ingest of the user's prompt", async () => {
     let handlers: { onWorkspaceChanged?: (data: Record<string, unknown>) => void } | undefined;
     streamMocks.connectSessionWorkspaceStream.mockImplementation((_sessionId, nextHandlers) => {

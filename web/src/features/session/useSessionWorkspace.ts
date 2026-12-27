@@ -60,6 +60,10 @@ const STREAM_FRAME_FRESHNESS_MS = 45_000;
 // How long a wake marked "follows" waits for its pushed session state before
 // reading the header over HTTP. Past this the push is late or lost.
 const PUSHED_STATE_WAIT_MS = 2_000;
+// How long a new reply waits for a read of the rows saved ahead of it. A read
+// takes up to about 1.5 s, but one that keeps failing is retried without end:
+// past this, showing the live text matters more than where it lands.
+const WAITING_REPLY_MAX_MS = 2_000;
 // Header refreshes start at most this often. A wake can arrive several times a
 // second during a turn; once each header read took ~0.2 s the lane ran back to
 // back (~2 reads a second per tab). The header is a status bar: a second of
@@ -338,6 +342,7 @@ export function useSessionWorkspace(
     // reply already on the page keeps streaming.
     let announcedRevision = 0;
     let waitingReply: SessionTranscriptPreview | null = null;
+    let waitingReplyTimer: number | null = null;
     const startsAheadOfRows = (preview: SessionTranscriptPreview | null) => {
       if (!preview || transcriptPreviewKind(preview) !== "reply") return false;
       if (
@@ -348,13 +353,19 @@ export function useSessionWorkspace(
       const held = heldTranscript(queryClient, sessionId)?.revision;
       return held !== undefined && announcedRevision > held;
     };
-    // Runs when a read has covered what was announced, or the follower has
-    // given up on it: either way nothing is left to wait for.
+    const holdReply = (reply: SessionTranscriptPreview | null) => {
+      waitingReply = reply;
+      if (reply && waitingReplyTimer !== null) return;
+      if (waitingReplyTimer !== null) window.clearTimeout(waitingReplyTimer);
+      waitingReplyTimer = reply ? window.setTimeout(showWaitingReply, WAITING_REPLY_MAX_MS) : null;
+    };
+    // Runs when a read has covered what was announced, or the reply has waited
+    // long enough: either way it waits for nothing announced so far.
     const showWaitingReply = () => {
       announcedRevision = 0;
-      if (disposed || !waitingReply) return;
       const reply = waitingReply;
-      waitingReply = null;
+      holdReply(null);
+      if (disposed || !reply) return;
       retirePreview = false;
       applyStreamTranscriptPreview(reply);
     };
@@ -501,12 +512,12 @@ export function useSessionWorkspace(
               // until the transcript round lands; clearing it now blanked the
               // live reply for a whole fetch.
               retirePreview = true;
-              waitingReply = null;
+              holdReply(null);
             } else if (startsAheadOfRows(transcriptPreview)) {
-              waitingReply = transcriptPreview;
+              holdReply(transcriptPreview);
             } else {
               retirePreview = false;
-              waitingReply = null;
+              holdReply(null);
               applyStreamTranscriptPreview(transcriptPreview);
             }
           }
@@ -615,6 +626,7 @@ export function useSessionWorkspace(
       disposed = true;
       if (freshnessTimer !== null) window.clearTimeout(freshnessTimer);
       if (stateDeltaWaitTimer !== null) window.clearTimeout(stateDeltaWaitTimer);
+      holdReply(null);
       base.cancel();
       workers.cancel();
       cleanup();
