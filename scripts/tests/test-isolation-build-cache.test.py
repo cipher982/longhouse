@@ -22,7 +22,17 @@ def test_every_file_the_build_embeds_is_part_of_the_key() -> None:
     for name in tracked:
         source = ROOT / name
         if source.suffix == ".rs":
-            named = re.findall(r'include(?:_str|_bytes)?!\(\s*"([^"]+)"', source.read_text())
+            named = []
+            for argument in re.findall(r"\binclude(?:_str|_bytes)?!\(\s*(.{0,200})", source.read_text(), re.DOTALL):
+                literal = re.match(r'"([^"]+)"', argument)
+                in_package = re.match(r'concat!\(\s*env!\("CARGO_MANIFEST_DIR"\),\s*"/([^"]+)"', argument)
+                if in_package:
+                    package = next(parent for parent in source.parents if (parent / "Cargo.toml").is_file())
+                    named.append(os.path.relpath(package / in_package[1], source.parent))
+                elif literal:
+                    named.append(literal[1])
+                else:
+                    assert re.match(r'concat!\(\s*env!\("OUT_DIR"\)', argument), f"{name}: cannot tell what this includes: {argument[:80]}"
         elif source.name == "Cargo.toml":
             named = re.findall(r'path\s*=\s*"([^"]+)"', source.read_text())
         else:
@@ -64,7 +74,21 @@ def test_the_key_follows_the_source_and_the_image() -> None:
         assert entry(**{"runtime-host/src.rs": "one"}) is None, "only a host with the shared CI disk keeps builds"
 
 
+def test_two_jobs_can_prune_at_once() -> None:
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        kept = isolation["RUNTIME_HOST_BUILDS_KEPT"]
+        for age in range(kept + 3):
+            (root / f"runtime-host-{age}").mkdir()
+            os.utime(root / f"runtime-host-{age}", (1000 - age, 1000 - age))
+        # The directory is listed, then another job removes this one before its age is read.
+        (root / "runtime-host-gone").symlink_to(root / "absent")
+        isolation["prune_runtime_host_builds"](root)
+        assert sorted(path.name for path in root.iterdir() if path.is_dir()) == sorted(f"runtime-host-{age}" for age in range(kept))
+
+
 if __name__ == "__main__":
+    test_two_jobs_can_prune_at_once()
     test_every_file_the_build_embeds_is_part_of_the_key()
     test_the_key_follows_the_source_and_the_image()
     print("test-isolation build cache: ok")

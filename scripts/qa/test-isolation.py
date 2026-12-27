@@ -425,7 +425,10 @@ def prepare_image(scratch: Path) -> ImagePreparation:
                 return None
             # `docker load` names the image on stdout, and `--prepare` prints one
             # line there that the workflow reads as the image reference.
-            docker("load", "-i", str(tar_path), stdout=sys.stderr)
+            try:
+                docker("load", "-i", str(tar_path), stdout=sys.stderr)
+            except subprocess.CalledProcessError:
+                return None  # A newer image's job pruned it since the check above, or it is damaged.
             existing = inspect_image(ref)
             if existing is None or existing.labels.get(MANIFEST_LABEL) != expected_manifest:
                 return None
@@ -443,13 +446,10 @@ def prepare_image(scratch: Path) -> ImagePreparation:
             return loaded
         with open(lock_path, "w") as lock_file:
             fcntl.flock(lock_file, fcntl.LOCK_EX)
-            built_meanwhile = tar_path.is_file()
-            if not built_meanwhile:
-                _keep_built_image(scratch, ref, expected_manifest, tar_path)
-        if built_meanwhile:
+            # Another job may have built it while this one waited. A tar that does not load is replaced.
             if loaded := load_kept_image():
                 return loaded
-            _build_local_test_image(scratch, ref, expected_manifest)
+            _keep_built_image(scratch, ref, expected_manifest, tar_path)
     else:
         _build_local_test_image(scratch, ref, expected_manifest)
 
@@ -769,9 +769,13 @@ def memory_backed_tmp(target: str) -> list[str]:
         return [
             "--tmpfs",
             "/tmp/longhouse-test/e2e-db:rw,exec,nosuid,size=2g,mode=1777",
+            # One Runtime Host per Playwright worker, each with its database here (e2e/tests/fixtures.ts).
+            "--tmpfs",
+            "/tmp/longhouse-test/workers:rw,exec,nosuid,size=2g,mode=1777",
             "--tmpfs",
             BROWSER_TMPDIR,
-            # The managed launch lifecycle's root in test-e2e-engine, for the reason above.
+            # The roots of the managed launch lifecycle and the projection-failure check in test-e2e-engine, for the
+            # reason above.
             "--tmpfs",
             "/tmp/lh:rw,exec,nosuid,size=2g,mode=1777",
         ]
@@ -791,7 +795,7 @@ GUEST_RUNTIME_HOST_BUILD = "/work/.build/runtime-host-target/ci-test"
 RUNTIME_HOST_BINARIES = ("longhouse-catalogd", "longhouse-searchd", "longhouse-server")
 # Everything the build reads outside its image. scripts/tests/test-isolation-build-cache.test.py fails when the
 # Rust sources include a file that is not listed here.
-RUNTIME_HOST_BUILD_INPUTS = ("runtime-host/", "config/", "schemas/", "server/zerg/config/", "engine/tests/fixtures/")
+RUNTIME_HOST_BUILD_INPUTS = ("runtime-host/", "config/", "schemas/", "server/zerg/config/", "engine/tests/fixtures/", "scripts/build/rustc-parallel.py")
 
 
 def runtime_host_build(archive: Path, image_id: str) -> Path | None:
@@ -836,12 +840,22 @@ def keep_runtime_host_build(name: str, scratch: Path, entry: Path) -> None:
     finally:
         shutil.rmtree(partial, ignore_errors=True)
         packed.unlink(missing_ok=True)
-    kept = sorted(entry.parent.glob("runtime-host-*"), key=lambda path: path.stat().st_mtime, reverse=True)
-    for stale in kept[RUNTIME_HOST_BUILDS_KEPT:]:
+    prune_runtime_host_builds(entry.parent)
+
+
+def prune_runtime_host_builds(root: Path) -> None:
+    """Keep the most recently used. Another job may be pruning the same directory."""
+    used = {}
+    for build in root.glob("runtime-host-*"):
+        with contextlib.suppress(FileNotFoundError):
+            used[build] = build.stat().st_mtime
+    for stale in sorted(used, key=used.__getitem__, reverse=True)[RUNTIME_HOST_BUILDS_KEPT:]:
         shutil.rmtree(stale, ignore_errors=True)
 
 
 def give_runtime_host_build(name: str, entry: Path) -> None:
+    with contextlib.suppress(OSError):
+        os.utime(entry)  # First, so another job's pruning does not take it from under the read.
     packed = io.BytesIO()
     with tarfile.open(fileobj=packed, mode="w") as archive:
         for binary in RUNTIME_HOST_BINARIES:
@@ -851,8 +865,6 @@ def give_runtime_host_build(name: str, entry: Path) -> None:
             with path.open("rb") as data:
                 archive.addfile(member, data)
     docker("cp", "-", f"{name}:{GUEST_RUNTIME_HOST_BUILD}", input=packed.getvalue())
-    with contextlib.suppress(OSError):
-        os.utime(entry)  # Pruning keeps the most recently used.
 
 
 def collect_artifacts(name: str, scratch: Path, destination: Path) -> None:

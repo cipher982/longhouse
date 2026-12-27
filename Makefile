@@ -46,6 +46,9 @@ ENGINE_TEST_PROFILE := $(or $(CARGO_PROFILE),ci-test)
 ENGINE_TEST_FEATURES := --features qa-fault-injection
 # The same feature, named for a command that covers the whole engine workspace.
 ENGINE_WORKSPACE_FEATURES := --features longhouse-engine/qa-fault-injection
+# Test builds only; scripts/build/rustc-parallel.py says why.
+TEST_RUSTC := RUSTC_WRAPPER="$(CURDIR)/scripts/build/rustc-parallel.py"
+test-engine test-engine-single test-engine-projection-failure lint-engine ensure-engine-test-bins test-runtime-host: export RUSTC_WRAPPER = $(CURDIR)/scripts/build/rustc-parallel.py
 # The synthetic shipper benches build CARGO_PROFILE (release when unset). When
 # that is the engine test profile they take its features too, so in
 # test-shipper-pipeline they run the engine test-shipper-e2e just built instead
@@ -501,7 +504,7 @@ ensure-runtime-host-test-bins: ## @internal Build Rust runtime-host binaries wit
 		rh_target="$(CURDIR)/runtime-host/target"; \
 	fi; \
 	if [ ! -x "$$rh_target/ci-test/longhouse-server" ] || [ ! -x "$$rh_target/ci-test/longhouse-catalogd" ] || [ ! -x "$$rh_target/ci-test/longhouse-searchd" ]; then \
-		(cd runtime-host && CARGO_TARGET_DIR="$$rh_target" cargo build --locked --profile ci-test --bin longhouse-server --bin longhouse-catalogd --bin longhouse-searchd); \
+		(cd runtime-host && $(TEST_RUSTC) CARGO_TARGET_DIR="$$rh_target" cargo build --locked --profile ci-test --bin longhouse-server --bin longhouse-catalogd --bin longhouse-searchd); \
 	fi
 
 ensure-engine-test-bins: ## @internal Build the engine's binaries as every engine lane runs them (one profile, one feature set)

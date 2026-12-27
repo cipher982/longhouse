@@ -88,8 +88,11 @@ def utc_age_seconds(value):
 
 def exercise(engine):
     receipt = {"engine": str(engine), "hosted_sessions_created": []}
-    # macOS Unix sockets reject its long per-user temporary-directory path.
-    with tempfile.TemporaryDirectory(prefix="lh-proj-", dir="/tmp") as temporary:
+    # macOS Unix sockets reject its long per-user temporary-directory path. /tmp/lh is in memory in the test guest
+    # (scripts/qa/test-isolation.py).
+    base = Path("/tmp/lh")
+    base.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="proj-", dir=base) as temporary:
         root = Path(temporary)
         home = root / "home"
         home.mkdir()
