@@ -5979,7 +5979,7 @@ export interface components {
         MachineUpdate: {
             /**
              * Blocked Reason
-             * @description Why an available update was not applied: policy_notify, policy_off, non_release_build, macos_app_installed, restart_waiting_for_idle, ...
+             * @description Why an available update was not applied: policy_notify, policy_off, non_release_build, restart_waiting_for_idle, ...
              */
             blocked_reason?: string | null;
             /** Checked At */

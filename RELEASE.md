@@ -137,10 +137,9 @@ every 15 minutes, installs the latest release, and restarts only when no session
 mid-turn. Opt out with `~/.longhouse/agent/update-control.json`
 (`{"policy": "notify"}` or `"off"`; `"pin_version": "0.1.90"` holds or rolls back to an
 exact release; `longhouse-engine update rollback <version>` reinstalls a staged
-one). Machines with `Longhouse.app` installed are not self-updated; the web
-Machines page shows the installer command for them.
-
-For the desktop app, download the DMG from the release and drag-install.
+one). `Longhouse.app` follows the Machine Agent: when a newer release is running,
+it installs that release of itself and starts again, once none of its windows is
+open (`AppUpdate.swift`).
 
 ## Signing and notarization
 

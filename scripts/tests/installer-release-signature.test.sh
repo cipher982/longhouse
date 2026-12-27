@@ -200,4 +200,16 @@ grep -q "longhouse auth --url" "$TEST_ROOT/mac-readonly.log" || fail "no command
 ! grep -q "Open .*Longhouse.app" "$TEST_ROOT/mac-readonly.log" || fail "next steps point at an app that was not installed" mac-readonly
 ! grep -q "Longhouse-macos-arm64.zip" "$mac_release.requests" || fail "downloaded Longhouse.app although it cannot be installed" mac-readonly
 
-echo "PASS: installer verifies the release signature, its tag and every binary, names failed assets, and skips only the app on a non-admin Mac"
+# 10. Longhouse.app following the Machine Agent asks for the app alone, and still refuses an unsigned release
+app_release="$(make_release app-only darwin-arm64)"
+printf 'app\n' > "$app_release/Longhouse-macos-arm64.zip"
+(cd "$app_release" && { sha256sum Longhouse-macos-arm64.zip 2>/dev/null || shasum -a 256 Longhouse-macos-arm64.zip; }) >> "$app_release/local-runtime-checksums.txt"
+run_installer app-only "$app_release" LONGHOUSE_COMPONENTS=app LONGHOUSE_MACOS_APP_INSTALL_DIR="$TEST_ROOT/Applications" \
+    PATH="$TEST_ROOT/macbin:$TEST_ROOT/fakebin:/usr/bin:/bin:/usr/sbin:/sbin"
+[[ "$STATUS" != 0 ]] || fail "installed the app from a manifest changed after signing" app-only
+grep -q "not signed by the Longhouse release key" "$TEST_ROOT/app-only.log" || fail "no signature error for the app" app-only
+grep -q "Longhouse-macos-arm64.zip" "$app_release.requests" || fail "the app was not asked for" app-only
+! grep -q "longhouse-engine\|longhouse-runtime" "$app_release.requests" || fail "more than the app was downloaded" app-only
+[[ ! -e "$TEST_ROOT/home-app-only/.longhouse" ]] && ! installed app-only || fail "following the Machine Agent touched the rest of the install" app-only
+
+echo "PASS: installer verifies the release signature, its tag and every binary, names failed assets, skips only the app on a non-admin Mac, and installs the app alone when asked"

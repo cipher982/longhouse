@@ -85,6 +85,8 @@ public struct HealthSnapshot: Codable, Equatable, Sendable {
 
     public struct BuildIdentity: Codable, Equatable, Sendable {
         public var version: String?
+        /// `release` for a published build.
+        public var channel: String?
     }
 
     public init(

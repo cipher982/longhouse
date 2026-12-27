@@ -1377,6 +1377,16 @@ choose_import_scope() {
 
 # Main installation flow
 main() {
+    # Longhouse.app following the Machine Agent to a newer release: the app alone,
+    # which is not an install of Longhouse and is not counted as one.
+    if [[ "${LONGHOUSE_COMPONENTS:-}" == "app" ]]; then
+        [[ "$(uname -s)" == "Darwin" ]] || { error "Longhouse.app runs only on macOS"; return 1; }
+        check_macos_app_destination
+        [[ "$MACOS_APP_SKIPPED" != "1" ]] || return 1
+        download_and_install_macos_app_release_asset "$(resolve_release_version)"
+        return
+    fi
+
     echo -e "${BOLD}"
     cat <<'BANNER'
   _                      _

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import LonghouseMenuBarCore
 
 /// Longhouse.app: the control center for this Mac's Longhouse install.
@@ -13,6 +14,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     private var launched = false
     private var menuBar: MenuBarStatusController?
     private var statusWindow: StatusWindowController?
+    private var updates: AnyCancellable?
 
     init(config: AppConfig) {
         self.config = config
@@ -32,6 +34,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         menuBar = MenuBarStatusController(store: store, runner: runner)
         statusWindow = StatusWindowController(store: store, runner: runner)
+        if config.source.isLive, config.effectMode == .live {
+            let update = AppUpdate { NSApp.windows.contains { $0.isVisible && $0.canBecomeKey } }
+            updates = store.$load.sink { [weak store] _ in update.follow(store?.snapshot) }
+        }
         store.start()
 
         if config.showWindowOnLaunch {

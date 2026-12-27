@@ -118,14 +118,6 @@ describe("updateNotice", () => {
     }
   });
 
-  it("sends a Mac with the app through the installer", () => {
-    const notice = updateNotice(
-      syncWith({ latest_version: "0.1.95", policy: "apply", blocked_reason: "macos_app_installed" }),
-    );
-    expect(notice?.text).toContain("Longhouse.app");
-    expect(notice?.command).toBe(UPDATE_COMMAND);
-  });
-
   it("explains a restart that waits for a running turn, and a pin", () => {
     const waiting = updateNotice(
       syncWith({ state: "restart_pending", staged_version: "0.1.95", blocked_reason: "restart_waiting_for_idle" }),

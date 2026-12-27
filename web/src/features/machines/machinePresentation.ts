@@ -186,13 +186,6 @@ export function updateNotice(sync: MachineSync | null | undefined): UpdateNotice
   }
   if (update.state !== "available") return null;
   if (reason === "non_release_build") return null;
-  if (reason === "macos_app_installed") {
-    return {
-      text: `Update${latest} is available. Longhouse.app is installed here, so it updates through the installer.`,
-      tone: "attention",
-      command: UPDATE_COMMAND,
-    };
-  }
   if (reason === "policy_notify" || reason === "policy_off" || update.policy === "notify" || update.policy === "off") {
     return {
       text: `Update${latest} is available. Auto-update is ${update.policy === "off" ? "off" : "set to notify only"} on this machine.`,

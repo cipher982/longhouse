@@ -35,14 +35,9 @@
 //! - A failed check is not an assertion that no update exists. `last_error` is
 //!   recorded and `update_available` stays `None`, because reporting "current"
 //!   from a failed lookup is the false-green this product forbids.
-//! - **This path updates the native pair only**, so on a machine with
-//!   `Longhouse.app` installed it declines to apply at all rather than produce
-//!   a half-upgraded install. The installer versions the app and the pair
-//!   together (`scripts/install.sh:390-414`) and `scripts/ops/release.sh` bumps
-//!   both to one shared version, so they are lockstep by design. Replacing a
-//!   running GUI app from a background daemon — `rm -rf /Applications/…` under
-//!   a user who may have it open — is a worse failure than being one release
-//!   behind. The shell installer moves both and stays the complete path.
+//! - **This path updates the native pair only.** `Longhouse.app` follows by
+//!   itself: it installs the release this engine runs (`AppUpdate.swift`). A
+//!   background daemon must not replace a GUI app that may be open.
 //! - **Self-restart is gated on the installed service definition**, read from
 //!   disk rather than assumed. An engine that exits cleanly under an older unit
 //!   carrying `Restart=on-failure` would never come back, and a machine with no
@@ -1084,22 +1079,6 @@ fn definition_restarts_clean_exit(body: &str) -> bool {
         .any(|line| matches!(line.trim(), "Restart=always" | "Restart=on-success"))
 }
 
-/// Version of an installed `Longhouse.app`, when one is present.
-///
-/// `scripts/ops/release.sh` bumps the app, the CLI, the engine and the iOS
-/// project to one shared release version, so they are lockstep by design.
-pub fn installed_macos_app_version() -> Option<String> {
-    if !cfg!(target_os = "macos") {
-        return None;
-    }
-    let plist = std::path::Path::new("/Applications/Longhouse.app/Contents/Info.plist");
-    let body = std::fs::read_to_string(plist).ok()?;
-    let rest = body.split("<key>CFBundleShortVersionString</key>").nth(1)?;
-    let value = rest.split("<string>").nth(1)?.split("</string>").next()?;
-    let value = normalize_version(value);
-    (!value.is_empty()).then_some(value)
-}
-
 /// Why an available update will not be applied, or `None` when it would be.
 pub fn apply_blocked_reason(policy: UpdatePolicy) -> Option<String> {
     match policy {
@@ -1111,18 +1090,6 @@ pub fn apply_blocked_reason(policy: UpdatePolicy) -> Option<String> {
                 // binary form. Overwriting it with a published release would
                 // discard exactly what the developer is testing.
                 return Some("non_release_build".to_string());
-            }
-            // Do not create a half-upgraded macOS install.
-            //
-            // The installer versions `Longhouse.app` and the native pair
-            // together (`install.sh:390-414`), and this path can only move the
-            // pair. Replacing a running GUI app from a background daemon —
-            // `rm -rf /Applications/Longhouse.app` under a user who may have it
-            // open — is a worse failure than being a release behind, so the
-            // engine declines rather than doing half the job silently. The
-            // shell installer upgrades both and remains the complete path.
-            if installed_macos_app_version().is_some() {
-                return Some("macos_app_installed".to_string());
             }
             None
         }
@@ -1136,20 +1103,10 @@ pub fn apply_blocked_reason(policy: UpdatePolicy) -> Option<String> {
 pub fn describe_status(status: &UpdateStatus) -> String {
     if status.restart_required {
         let staged = status.staged_version.as_deref().unwrap_or("a new version");
-        let mut message = format!(
+        return format!(
             "Installed {staged}; restart the Longhouse engine service to run it (still running {}).",
             status.installed_version
         );
-        if let Some(app_version) = installed_macos_app_version() {
-            if Some(app_version.as_str()) != status.staged_version.as_deref() {
-                // Only says this when the versions actually differ, so it stops
-                // being noise the moment the installer has brought both across.
-                message.push_str(&format!(
-                    " Longhouse.app is at {app_version}; re-run the installer to match it."
-                ));
-            }
-        }
-        return message;
     }
     if let Some(error) = status.last_apply_error.as_deref() {
         return format!(
@@ -1167,11 +1124,6 @@ pub fn describe_status(status: &UpdateStatus) -> String {
                 Some("non_release_build") => format!(
                     "{latest} is available; this is a {} build, so it will not be replaced automatically.",
                     status.channel
-                ),
-                Some("macos_app_installed") => format!(
-                    "{latest} is available. Longhouse.app is installed, and this path upgrades \
-                     only the command line, so it will not half-upgrade you — run the installer \
-                     to move both: curl -fsSL https://get.longhouse.ai/install.sh | bash"
                 ),
                 Some("supervisor_would_not_restart") => format!(
                     "Installed {latest}, but this machine's service would not restart on a clean \
