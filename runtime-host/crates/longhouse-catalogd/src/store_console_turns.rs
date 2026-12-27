@@ -428,6 +428,36 @@ pub(crate) fn settle_console_turn(
         .map_err(StoreError::from)?;
     }
 
+    // If this turn failed, do not run queued follow-ups out of order behind
+    // it: fail them in the same transaction with a retryable reason so the
+    // user sees clearly that they were never sent.
+    if next_state == "failed" {
+        const PRIOR_FAILED_MSG: &str = "Not sent because an earlier message failed";
+        let prior_failed_err = serde_json::to_string(&json!({
+            "code": "prior_turn_failed",
+            "message": PRIOR_FAILED_MSG,
+        }))
+        .ok();
+        conn.execute(
+            "UPDATE live_session_input_receipts \
+             SET status = 'failed', error_json = ?1, updated_at = ?2 \
+             WHERE id IN ( \
+                 SELECT receipt_id FROM live_console_turns \
+                 WHERE thread_id = ?3 AND state = 'queued' AND receipt_id IS NOT NULL \
+             )",
+            params![prior_failed_err, now_ts, turn.thread_id],
+        )
+        .map_err(StoreError::from)?;
+        conn.execute(
+            "UPDATE live_console_turns \
+             SET state = 'failed', error = ?1, updated_at = ?2, terminal_at = ?2 \
+             WHERE thread_id = ?3 AND state = 'queued'",
+            params![PRIOR_FAILED_MSG, now_ts, turn.thread_id],
+        )
+        .map_err(StoreError::from)?;
+        return Ok(None);
+    }
+
     // Claim the next queued FIFO turn on this thread, if any.
     let next_q = format!(
         "SELECT {CONSOLE_TURN_COLS} FROM live_console_turns \
@@ -2060,7 +2090,10 @@ mod tests {
             "a sending message no live turn owns is still swept"
         );
         let error: Value = serde_json::from_str(&receipt(&db).1.unwrap()).unwrap();
-        assert_eq!(error["code"], "delivery_unknown", "a late delivered reply may still correct it");
+        assert_eq!(
+            error["code"], "delivery_unknown",
+            "a late delivered reply may still correct it"
+        );
 
         // A claim runs the same sweep for its own session.
         let conn = Connection::open(&db).unwrap();
@@ -2072,8 +2105,13 @@ mod tests {
         )
         .unwrap();
         let sweep = |session| {
-            crate::store_inputs::fail_stale_delivering_receipts(&conn, Some(session), -1, Utc::now())
-                .unwrap()
+            crate::store_inputs::fail_stale_delivering_receipts(
+                &conn,
+                Some(session),
+                -1,
+                Utc::now(),
+            )
+            .unwrap()
         };
         assert_eq!((sweep("another-session"), sweep("sess-1")), (0, 1));
         assert!(receipt(&db).1.unwrap().contains("delivery_unknown"));
@@ -2131,6 +2169,96 @@ mod tests {
             .unwrap();
         drop(writer);
         assert_eq!(receipt(&db).0, "delivering");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_turn_fails_queued_followups_instead_of_promoting_them() {
+        let (dir, db) = omp_turn_sending("queued-fails-after-failure");
+        let now_str = format_sqlite_naive_utc(Utc::now());
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute(
+                "UPDATE live_console_turns SET provider = 'codex', device_id = 'test-host' WHERE id = 'turn-1'",
+                [],
+            )
+            .unwrap();
+            for (i, (rec_id, turn_id, text)) in [
+                ("rec-2", "turn-2", "Second step"),
+                ("rec-3", "turn-3", "Third step"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                conn.execute(
+                    "INSERT INTO live_session_input_receipts (id, owner_id, text, client_request_id, status, error_json, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, 'queued', NULL, ?5)",
+                    params![rec_id, 1i64, text, format!("web-req-{}", i + 2), now_str],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO live_console_turns (
+                        id, session_id, thread_id, run_id, receipt_id, state,
+                        provider, device_id, cwd, origin, created_at, updated_at
+                     ) VALUES (?1, 'sess-1', 'thread-1', NULL, ?2, 'queued',
+                               'codex', 'test-host', '/tmp', 'user', ?3, ?3)",
+                    params![turn_id, rec_id, now_str],
+                )
+                .unwrap();
+            }
+        }
+
+        let mut writer = CatalogWriteStore::open(&db, None).unwrap();
+        let res = writer
+            .update_console_turn(
+                json!({
+                    "run_id": "run-1",
+                    "session_id": "sess-1",
+                    "thread_id": "thread-1",
+                    "provider": "codex",
+                    "device_id": "test-host",
+                    "owner_id": 1,
+                    "expected_state": "starting",
+                    "state": "failed",
+                    "error": "provider refused",
+                    "error_code": "provider_launch_failed",
+                })
+                .as_object()
+                .unwrap(),
+                Utc::now(),
+            )
+            .unwrap();
+        assert!(
+            res["next_turn"].is_null(),
+            "queued turns must not be promoted after a failed turn"
+        );
+        drop(writer);
+
+        let conn = Connection::open(&db).unwrap();
+        for (rec_id, turn_id) in [("rec-2", "turn-2"), ("rec-3", "turn-3")] {
+            let (turn_state, turn_err): (String, Option<String>) = conn
+                .query_row(
+                    "SELECT state, error FROM live_console_turns WHERE id = ?1",
+                    [turn_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(turn_state, "failed");
+            assert_eq!(
+                turn_err.as_deref(),
+                Some("Not sent because an earlier message failed")
+            );
+            let (rec_status, rec_err): (String, Option<String>) = conn
+                .query_row(
+                    "SELECT status, error_json FROM live_session_input_receipts WHERE id = ?1",
+                    [rec_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(rec_status, "failed");
+            let parsed: Value = serde_json::from_str(rec_err.as_deref().unwrap()).unwrap();
+            assert_eq!(parsed["code"], "prior_turn_failed");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
