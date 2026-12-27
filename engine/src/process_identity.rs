@@ -874,6 +874,49 @@ pub fn owned_processes<T: ProcessTreeNode>(
         .collect()
 }
 
+/// A live process under a provider's name.
+#[cfg(all(test, unix))]
+pub(crate) mod fixture {
+    use super::{inspect_process_fact, ProcessFact, ProcessFactLookup};
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Command};
+    use std::time::{Duration, Instant};
+
+    pub(crate) struct Reaped(Child);
+
+    impl Drop for Reaped {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    pub(crate) fn process_named(name: &str) -> (Reaped, ProcessFact) {
+        let child = Reaped(
+            Command::new("/bin/sleep")
+                .arg0(name)
+                .arg("60")
+                .spawn()
+                .unwrap(),
+        );
+        // Linux lets spawn return a moment before the new command line can be read.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let seen = inspect_process_fact(child.0.id());
+            if let ProcessFactLookup::Present(fact) = &seen {
+                if fact.command == format!("{name} 60") {
+                    return (child, fact.clone());
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the fixture process must read as {name}: {seen:?}"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
 

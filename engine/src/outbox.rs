@@ -5728,8 +5728,6 @@ mod runtime_status_collection_tests {
             register, unregister, ConsoleInput, ConsoleInvocation, InputFuture, TurnBinding,
             TurnOrigin,
         };
-        use crate::process_identity::{inspect_process_fact, ProcessFactLookup};
-        use std::os::unix::process::CommandExt;
 
         struct NoInput;
         impl ConsoleInput for NoInput {
@@ -5740,28 +5738,11 @@ mod runtime_status_collection_tests {
                 Box::pin(async { Ok(()) })
             }
         }
-        struct Reaped(std::process::Child);
-        impl Drop for Reaped {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-        }
-
         let tmp = TempDir::new().expect("tempdir");
         let transcript = tmp.path().join("native-sess.jsonl");
         std::fs::write(&transcript, "{}\n").unwrap();
-        let claude = Reaped(
-            std::process::Command::new("/bin/sleep")
-                .arg0("claude")
-                .arg("60")
-                .spawn()
-                .unwrap(),
-        );
-        let pid = claude.0.id();
-        let ProcessFactLookup::Present(fact) = inspect_process_fact(pid) else {
-            panic!("fixture process must be observable");
-        };
+        let (_claude, fact) = crate::process_identity::fixture::process_named("claude");
+        let pid = fact.pid;
         let payload: PresenceOutboxPayload = serde_json::from_value(serde_json::json!({
             "session_id": "native-sess",
             "provider": "claude",
