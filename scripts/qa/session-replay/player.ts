@@ -133,6 +133,7 @@ export class Player {
       this.fetchMs = 15;
       this.tailSettleMs = 450;
     }
+    this.fetchMs = tape.fetchMs ?? this.fetchMs;
     if (Array.isArray(tape.subagents)) {
       this.subagents = structuredClone(tape.subagents);
     }

@@ -147,6 +147,31 @@ function ompTurn(b: Builder, spec: OmpTurnSpec, saved: Item[] = []) {
 
 const FINAL = "Done. Every file in the list is updated and the tests pass.\n\nTwo follow-ups are worth a look when you have time.";
 
+function steerMidReply(b: Builder) {
+  const sent = "REPLAY_SEND also check that the fixtures are current";
+  const first = "I read the config first: it names three repos, and the scan reads them in the order listed there.";
+  const second = "Now the tests. The scan covers every repo the config names, and each fixture matches the repo it stands for.";
+  const answer = "The fixtures are current: each one was regenerated after the last schema change.";
+  b.think("Reading the config before the tests.");
+  // The stream numbers each message's frames from 1, so both replies arrive as event 1.
+  b.push({ kind: "preview", preview: { kind: "reply", text: first.slice(0, 40), timestamp: ts(b.clock), event_id: 1 } }, 70);
+  b.push({ kind: "preview", preview: { kind: "reply", text: first, timestamp: ts(b.clock), event_id: 2 } }, 70);
+  const firstSaved = row("assistant", b.clock, { content_text: first });
+  const call = row("assistant", b.clock + 10, { tool_name: "Read", tool_input_json: { file_path: "/repo/tests/fixtures.ts" }, tool_call_id: "replay-steer-read", tool_call_state: "completed" });
+  const result = row("tool", b.clock + 200, { tool_name: "Read", tool_call_id: "replay-steer-read", tool_output_text: "fixtures", tool_call_state: "completed" });
+  b.push({ kind: "preview", preview: toolPreview(call.event!, "running") }, 200);
+  b.push({ kind: "preview", preview: toolPreview(call.event!, "completed", "fixtures") }, 100);
+  b.push({ kind: "preview", preview: { kind: "reply", text: second.slice(0, 30), timestamp: ts(b.clock), event_id: 1 } }, 150);
+  // The first reply, the call and its result land while the second reply streams.
+  b.push({ kind: "ingest", items: [firstSaved, call, result] }, 200);
+  b.push({ kind: "preview", preview: { kind: "reply", text: second.slice(0, 60), timestamp: ts(b.clock), event_id: 2 } }, 150);
+  b.push({ kind: "send", text: sent }, 900);
+  b.push({ kind: "preview", preview: { kind: "reply", text: second, timestamp: ts(b.clock), event_id: 3 } }, 300);
+  b.push({ kind: "ingest", items: [row("assistant", b.clock, { content_text: second })] }, 300);
+  b.push({ kind: "ingest", items: [row("user", b.clock, { content_text: sent, input_origin: { authored_via: "longhouse", origin: "user", client_request_id: "@send", session_input_id: null } })] }, 300);
+  b.say(answer).end();
+}
+
 function tape(name: string, about: string, build: (b: Builder) => void, over: Partial<Tape> = {}): Tape {
   const b = new Builder();
   build(b);
@@ -255,30 +280,9 @@ export function stateTapes(): Tape[] {
       b.push({ kind: "ingest", items: [row("user", b.clock, { content_text: text, input_origin: { authored_via: "longhouse", origin: "user", client_request_id: "@send", session_input_id: null } })] }, 600);
       b.push({ kind: "ingest", items: [row("assistant", b.clock, { content_text: "Yes, both the assignee and the reporter should be you." })] }, 300).end();
     }, { provider: "omp", sends: "REPLAY_SEND", steers: true }),
-    tape("steer_mid_reply", "Claude Helm: two replies stream around a quick call, each numbered from 1 by the stream, and the first is saved only after the second started; the owner steers while the second streams, the reply is saved, then the steer, as a provider delivers a steer after the message it interrupts.", (b) => {
-      const sent = "REPLAY_SEND also check that the fixtures are current";
-      const first = "I read the config first: it names three repos, and the scan reads them in the order listed there.";
-      const second = "Now the tests. The scan covers every repo the config names, and each fixture matches the repo it stands for.";
-      const answer = "The fixtures are current: each one was regenerated after the last schema change.";
-      b.think("Reading the config before the tests.");
-      // The stream numbers each message's frames from 1, so both replies arrive as event 1.
-      b.push({ kind: "preview", preview: { kind: "reply", text: first.slice(0, 40), timestamp: ts(b.clock), event_id: 1 } }, 70);
-      b.push({ kind: "preview", preview: { kind: "reply", text: first, timestamp: ts(b.clock), event_id: 2 } }, 70);
-      const firstSaved = row("assistant", b.clock, { content_text: first });
-      const call = row("assistant", b.clock + 10, { tool_name: "Read", tool_input_json: { file_path: "/repo/tests/fixtures.ts" }, tool_call_id: "replay-steer-read", tool_call_state: "completed" });
-      const result = row("tool", b.clock + 200, { tool_name: "Read", tool_call_id: "replay-steer-read", tool_output_text: "fixtures", tool_call_state: "completed" });
-      b.push({ kind: "preview", preview: toolPreview(call.event!, "running") }, 200);
-      b.push({ kind: "preview", preview: toolPreview(call.event!, "completed", "fixtures") }, 100);
-      b.push({ kind: "preview", preview: { kind: "reply", text: second.slice(0, 30), timestamp: ts(b.clock), event_id: 1 } }, 150);
-      // The first reply, the call and its result land while the second reply streams.
-      b.push({ kind: "ingest", items: [firstSaved, call, result] }, 200);
-      b.push({ kind: "preview", preview: { kind: "reply", text: second.slice(0, 60), timestamp: ts(b.clock), event_id: 2 } }, 150);
-      b.push({ kind: "send", text: sent }, 900);
-      b.push({ kind: "preview", preview: { kind: "reply", text: second, timestamp: ts(b.clock), event_id: 3 } }, 300);
-      b.push({ kind: "ingest", items: [row("assistant", b.clock, { content_text: second })] }, 300);
-      b.push({ kind: "ingest", items: [row("user", b.clock, { content_text: sent, input_origin: { authored_via: "longhouse", origin: "user", client_request_id: "@send", session_input_id: null } })] }, 300);
-      b.say(answer).end();
-    }, { sends: "REPLAY_SEND" }),
+    tape("steer_mid_reply", "Claude Helm: two replies stream around a quick call, each numbered from 1 by the stream, and the first is saved only after the second started; the owner steers while the second streams, the reply is saved, then the steer, as a provider delivers a steer after the message it interrupts.", steerMidReply, { sends: "REPLAY_SEND" }),
+    // A read slower than the gap between the saved steer and its answer: the answer must still be drawn under it.
+    tape("steer_mid_reply_slow_reads", "steer_mid_reply from a host that takes 400 ms to answer a read, so the answer starts streaming before the page holds the saved steer.", steerMidReply, { sends: "REPLAY_SEND", fetchMs: 400 }),
     tape("reply_saved_differently", "Antigravity: the saved reply is stamped when its step started, before the stream's first frame, and breaks a line the live text ran together (Codex joins a message's parts that way); it must replace the live reply, not sit beside it.", (b) => {
       const live = "The overnight deploy went cleanly and the tenant came back in four seconds.Nothing else changed.";
       const saved = "The overnight deploy went cleanly and the tenant came back in four seconds.\n\nNothing else changed.";

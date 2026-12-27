@@ -332,6 +332,36 @@ export function useSessionWorkspace(
       // Nor does it take a live thought: the prompt's own ingest lands while thinking.
       applyStreamTranscriptPreview(null, { keepThinking: true });
     };
+    // A reply that starts while the page is behind rows the host has announced
+    // waits for them: they were saved before it, and drawn after it they push
+    // it down (a steered message lands above the reply that answers it). A
+    // reply already on the page keeps streaming.
+    let announcedRevision = 0;
+    let waitingReply: SessionTranscriptPreview | null = null;
+    const startsAheadOfRows = (preview: SessionTranscriptPreview | null) => {
+      if (!preview || transcriptPreviewKind(preview) !== "reply") return false;
+      if (
+        heldPreview &&
+        transcriptPreviewKind(heldPreview) === "reply" &&
+        (preview.text ?? "").startsWith(heldPreview.text ?? "")
+      ) return false;
+      const held = heldTranscript(queryClient, sessionId)?.revision;
+      return held !== undefined && announcedRevision > held;
+    };
+    // Runs when a read has covered what was announced, or the follower has
+    // given up on it: either way nothing is left to wait for.
+    const showWaitingReply = () => {
+      announcedRevision = 0;
+      if (disposed || !waitingReply) return;
+      const reply = waitingReply;
+      waitingReply = null;
+      retirePreview = false;
+      applyStreamTranscriptPreview(reply);
+    };
+    const onRowsShown = () => {
+      retireReplyPreview();
+      showWaitingReply();
+    };
     let freshnessTimer: number | null = null;
     let stateDeltaWaitTimer: number | null = null;
     const armFreshnessDeadline = () => {
@@ -406,6 +436,7 @@ export function useSessionWorkspace(
             heldTranscript(queryClient, sessionId)?.revision ?? null,
           );
           armFreshnessDeadline();
+          announcedRevision = Math.max(announcedRevision, data.transcript_revision ?? 0);
           const frameKind = classifyWorkspaceChange(data);
           if (frameKind) activityFeed.push(frameKind);
           // A wake replayed on reconnect is not a live change: timing its
@@ -470,8 +501,12 @@ export function useSessionWorkspace(
               // until the transcript round lands; clearing it now blanked the
               // live reply for a whole fetch.
               retirePreview = true;
+              waitingReply = null;
+            } else if (startsAheadOfRows(transcriptPreview)) {
+              waitingReply = transcriptPreview;
             } else {
               retirePreview = false;
+              waitingReply = null;
               applyStreamTranscriptPreview(transcriptPreview);
             }
           }
@@ -506,7 +541,7 @@ export function useSessionWorkspace(
             }
             base.run();
           }
-          followerRef.current?.changed({ revision: data.transcript_revision, shown: retireReplyPreview });
+          followerRef.current?.changed({ revision: data.transcript_revision, shown: onRowsShown });
         },
         onStateDelta: (data) => {
           armFreshnessDeadline();

@@ -83,6 +83,8 @@ export interface Tape {
   steers?: boolean;
   /** The host opens the transcript with this many rows; unset opens it whole. */
   pageSize?: number;
+  /** How long the host takes to answer a read; unset is the player's. */
+  fetchMs?: number;
   /** Rows commit out of order; the host still serves them in the order they happened. */
   outOfOrder?: boolean;
 }
