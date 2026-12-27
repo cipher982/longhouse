@@ -377,6 +377,9 @@ class Harness {
 }
 
 /** Wheel up at a steady reading pace until the first row shows or time runs out. */
+/** For a page that never gets there. A scroll takes 30 s on an idle host and over 60 s beside two CI runs. */
+const SCROLL_LIMIT_MS = 180_000;
+
 async function wheelToFirstRow(h: Harness, firstId: number, budgetMs: number) {
   await h.page.evaluate(() => (window as unknown as { __hist: { start(): void } }).__hist.start());
   const t0 = Date.now();
@@ -445,7 +448,7 @@ const scenarios: Scenario[] = [
           await cdp.send("Profiler.setSamplingInterval", { interval: 200 });
           await cdp.send("Profiler.start");
         }
-        const r = await wheelToFirstRow(h, firstId, 60_000);
+        const r = await wheelToFirstRow(h, firstId, SCROLL_LIMIT_MS);
         if (cdp) {
           const { profile } = (await cdp.send("Profiler.stop")) as { profile: unknown };
           writeFileSync(path.join(outDir, "scroll_up_continuous.cpuprofile"), JSON.stringify(profile));
@@ -474,7 +477,7 @@ const scenarios: Scenario[] = [
       try {
         await h.open(browser, s.id);
         const firstId = Number(s.items[0].event!.id);
-        const r = await wheelToFirstRow(h, firstId, 60_000);
+        const r = await wheelToFirstRow(h, firstId, SCROLL_LIMIT_MS);
         await h.shot("scroll_up_folded_pages");
         return {
           checks: [
@@ -501,7 +504,7 @@ const scenarios: Scenario[] = [
       try {
         await h.open(browser, s.id);
         const firstId = Number(s.items[0].event!.id);
-        const r = await wheelToFirstRow(h, firstId, 60_000);
+        const r = await wheelToFirstRow(h, firstId, SCROLL_LIMIT_MS);
         await h.shot("scroll_up_images");
         return {
           checks: [le("reached first row (0=yes)", r.reached ? 0 : 1, 0, "bool"), le("max eye-row drift", Math.abs(r.maxJump), 2, "px")],

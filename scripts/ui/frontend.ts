@@ -159,15 +159,15 @@ export function selectScenarios<T extends { name: string }>(all: T[], only?: str
 }
 
 // Keep the individual Make recipes as the only definitions of scenarios and
-// output directories. Three at a time: each drives one browser, and CI's guest has
-// 8 CPUs (three browsers on 4 starved frame capture). Name the longest first.
+// output directories. Two at a time: each drives one browser. Three passed on an idle host and
+// starved frame capture beside a full CI run. Name the longest first.
 if (import.meta.main) {
   if (process.argv.length < 3) throw new Error("Expected at least one replay target");
   const url = "http://127.0.0.1:47298";
   const stop = await ensureFrontend(url, { bundled: true });
   try {
     process.exitCode = await new Promise<number>((resolve, reject) => {
-      const child = spawn("make", ["--no-print-directory", "-k", "-j3", "-Otarget", ...process.argv.slice(2)], {
+      const child = spawn("make", ["--no-print-directory", "-k", "-j2", "-Otarget", ...process.argv.slice(2)], {
         cwd: REPO_ROOT, env: { ...process.env, FRONTEND_URL: url }, stdio: "inherit",
       });
       child.once("error", reject);

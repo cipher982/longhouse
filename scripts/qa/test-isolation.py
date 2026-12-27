@@ -901,11 +901,12 @@ RUST_STATE = {
 RUST_STATE_REFRESH_SECONDS = 6 * 3600  # Two gigabytes a lane, and a day of commits changes little of it.
 
 
-def rust_state(target: str, image_id: str) -> Path | None:
-    """Where the compiler state of this lane is kept, or None off the CI host. The image holds the toolchain."""
+def rust_state(target: str) -> Path | None:
+    """Where the compiler state of this lane is kept, or None off the CI host. Named for what the image is built from,
+    toolchain included: its ID differs between a build and a pull of the same image."""
     if target not in RUST_STATE or not BUILD_CACHE.parent.is_dir() or not os.access(BUILD_CACHE.parent, os.W_OK):
         return None
-    return BUILD_CACHE / f"rust-state-{target}-{image_id.removeprefix('sha256:')[:16]}.tar"
+    return BUILD_CACHE / f"rust-state-{target}-{manifest_sha256()[:16]}.tar"
 
 
 def settle_rust_state(name: str, target: str, state: Path, *, given: bool, passed: bool) -> None:
@@ -1303,7 +1304,7 @@ def run_container(args: argparse.Namespace, options: dict[str, str]) -> int:
         receipt["runtime_host_build"] = (
             "none" if runtime_host is None else "hit" if runtime_host_ready else "miss"
         )
-        compiler_state = rust_state(args.target, receipt["image_id"])
+        compiler_state = None if args.image else rust_state(args.target)
         started = time.monotonic()
         given = compiler_state is not None and give_rust_state(name, args.target, compiler_state)
         receipt["rust_state"] = "none" if compiler_state is None else "hit" if given else "miss"
