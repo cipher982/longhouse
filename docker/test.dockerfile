@@ -1,51 +1,50 @@
 # Dependency preparation has network access, but receives only source manifests.
 # Test execution uses a disposable container with --network none and no mounts.
 #
-# Two images come from this file, both labelled with the same manifest hash:
-#   full (the last stage, and the default `docker build` target): everything,
-#     including Playwright's browsers and the Bun workspace node_modules.
-#   lean (--target lean): Python venv, Rust toolchain with prebuilt engine
-#     dependencies, and Bun, on the same Ubuntu base. About a third of full's
-#     unpacked size. Hosted CI jobs that never touch a browser or node_modules
-#     (backend, engine, provider contract, lifecycle) run on it, because a
-#     hosted runner's image pull is bound by disk writes, not the network.
+# Stages that do not need each other build side by side (BuildKit): the engine's dependencies and the Runtime Host's
+# each take about two minutes.
 ARG PLAYWRIGHT_VERSION=1.57.0
 ARG TEST_MANIFEST_SHA
 FROM rust:1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS rust
 FROM oven/bun:1.2.20@sha256:78f46b81b82d767ee8d729411f6f95089a403c21f17c20a5789df00263d7c5b5 AS bun
 FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim@sha256:e5b65587bce7de595f299855d7385fe7fca39b8a74baa261ba1b7147afa78e58 AS python
-# The Playwright image below is built on Ubuntu noble; lean uses noble too.
+# The Playwright image below is built on Ubuntu noble; what is compiled for it is compiled on noble too.
 FROM ubuntu:noble@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3 AS ubuntu
 
-# --- Shared: system packages, Python, Bun -------------------------------------
-FROM ubuntu AS toolchain
-COPY --from=python /usr/local /usr/local
-COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
-# The Playwright image sets these; lean must match so no test sees a
-# different locale depending on which image a lane runs on. For the same
-# reason lean adds the Playwright image's system data packages that tests can
-# reach: tzdata (zoneinfo), netbase (/etc/services), media-types (mimetypes).
-ENV LANG=C.UTF-8 LC_ALL=C.UTF-8
+# --- Rust toolchain ------------------------------------------------------------
+FROM ubuntu AS rust-tools
 RUN export DEBIAN_FRONTEND=noninteractive && apt-get -o Acquire::Retries=5 update && apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
-    make git build-essential pkg-config libssl-dev curl ca-certificates sqlite3 jq \
-    tzdata netbase media-types openssh-client \
-    && rm -rf /var/lib/apt/lists/* \
-    && ln -s /usr/local/bin/bun /usr/local/bin/bunx \
-    && ldconfig \
-    && python3 -c 'import ssl, sqlite3, ctypes, lzma, bz2, zlib, uuid, readline, zoneinfo; zoneinfo.ZoneInfo("America/New_York")'
+    git build-essential pkg-config libssl-dev curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /work
-
-# --- Rust toolchain, crate registry, prebuilt engine dependencies -------------
-# Built once here and copied into both images.
-FROM toolchain AS cargo-deps
 COPY --from=rust /usr/local/cargo /usr/local/cargo
 COPY --from=rust /usr/local/rustup /usr/local/rustup
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo
 ENV PATH=/usr/local/cargo/bin:$PATH
 RUN rustup component add rustfmt clippy
+# cargo-nextest runs each engine test in its own process (`make test-engine`).
+# Pinned release binary, verified against the GitHub release asset digest.
+ARG NEXTEST_VERSION=0.9.146
+RUN set -eu; \
+    arch="$(uname -m)"; \
+    case "$arch" in \
+      x86_64) sum=682c21b777c333e96fd532e114d3a5a894e0729ab88d94c0a9f20f8419695428 ;; \
+      aarch64) sum=b2e33d7c72de7ade0ff7b3a948ac37516b24f8a836b7a8870c1f634a94be9de9 ;; \
+      *) echo "no pinned cargo-nextest for $arch" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL --retry 5 -o /tmp/cargo-nextest.tgz \
+      "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXTEST_VERSION}/cargo-nextest-${NEXTEST_VERSION}-${arch}-unknown-linux-gnu.tar.gz"; \
+    echo "$sum  /tmp/cargo-nextest.tgz" | sha256sum -c -; \
+    tar -xzf /tmp/cargo-nextest.tgz -C /usr/local/cargo/bin cargo-nextest; \
+    rm /tmp/cargo-nextest.tgz; \
+    cargo nextest --version
+# Both dependency builds below read these flags, as every build in the guest does.
+COPY .cargo/config.toml .cargo/
+
+# --- Prebuilt engine dependencies ----------------------------------------------
+FROM rust-tools AS engine-deps
 COPY engine/Cargo.toml engine/Cargo.lock engine/
 COPY engine/crates/longhouse-core/Cargo.toml engine/crates/longhouse-core/
-COPY .cargo/config.toml .cargo/
 RUN mkdir -p engine/src engine/crates/longhouse-core/src \
     && touch engine/src/main.rs engine/src/longhouse.rs engine/src/normalizer.rs engine/crates/longhouse-core/src/lib.rs \
     && cargo fetch --manifest-path engine/Cargo.toml --locked \
@@ -63,7 +62,7 @@ RUN mkdir -p engine/src engine/crates/longhouse-core/src \
 # fingerprints are deleted so the real source (whose tarred mtimes may predate
 # this layer) can never look fresh. Dependency fingerprints stay valid in the
 # guest: registry packages are fingerprinted by version, not mtime, and paths,
-# rustc, profile and features are identical; both images copy this stage to
+# rustc, profile and features are identical; the image copies this stage to
 # the same paths on the same Ubuntu release. Other profiles still build from
 # scratch into the same target directory.
 RUN set -eu; \
@@ -86,6 +85,9 @@ RUN set -eu; \
       "$target"/ci-test/.fingerprint/longhouse-engine-* \
       "$target"/ci-test/.fingerprint/longhouse-core-*; \
     du -sh "$target"
+
+# --- Prebuilt Runtime Host dependencies -----------------------------------------
+FROM rust-tools AS runtime-host-deps
 # Pre-fetch and prebuild runtime-host (longhouse-catalogd, longhouse-searchd,
 # longhouse-server) dependencies into /work/.build/runtime-host-target so
 # offline test containers compile the real Rust daemons in seconds. The second
@@ -143,45 +145,8 @@ RUN set -eu; \
       "$rh_target"/ci-debug/deps/liblonghouse* \
       "$rh_target"/ci-debug/.fingerprint/longhouse-*; \
     du -sh "$rh_target"
-# cargo-nextest runs each engine test in its own process (`make test-engine`).
-# Pinned release binary, verified against the GitHub release asset digest.
-ARG NEXTEST_VERSION=0.9.146
-RUN set -eu; \
-    arch="$(uname -m)"; \
-    case "$arch" in \
-      x86_64) sum=682c21b777c333e96fd532e114d3a5a894e0729ab88d94c0a9f20f8419695428 ;; \
-      aarch64) sum=b2e33d7c72de7ade0ff7b3a948ac37516b24f8a836b7a8870c1f634a94be9de9 ;; \
-      *) echo "no pinned cargo-nextest for $arch" >&2; exit 1 ;; \
-    esac; \
-    curl -fsSL --retry 5 -o /tmp/cargo-nextest.tgz \
-      "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXTEST_VERSION}/cargo-nextest-${NEXTEST_VERSION}-${arch}-unknown-linux-gnu.tar.gz"; \
-    echo "$sum  /tmp/cargo-nextest.tgz" | sha256sum -c -; \
-    tar -xzf /tmp/cargo-nextest.tgz -C /usr/local/cargo/bin cargo-nextest; \
-    rm /tmp/cargo-nextest.tgz; \
-    cargo nextest --version
 
-# --- lean ---------------------------------------------------------------------
-FROM toolchain AS lean
-ARG TEST_MANIFEST_SHA
-LABEL ai.longhouse.test-isolation.manifest-sha256=$TEST_MANIFEST_SHA
-ENV UV_CACHE_DIR=/opt/uv-cache
-COPY server/pyproject.toml server/uv.lock server/
-# Precompiled bytecode: the venv otherwise ships zero .pyc files and every
-# fresh container recompiles fastapi/pydantic/sqlalchemy on first import.
-RUN cd server && UV_COMPILE_BYTECODE=1 uv sync --frozen --extra dev --no-install-project \
-    && uv venv /opt/build-deps \
-    && uv pip install --python /opt/build-deps/bin/python hatchling editables \
-    && uv pip install --python .venv/bin/python hatchling editables \
-    && rm -rf /opt/build-deps
-COPY --from=cargo-deps /usr/local/cargo /usr/local/cargo
-COPY --from=cargo-deps /usr/local/rustup /usr/local/rustup
-COPY --from=cargo-deps /work/.build /work/.build
-ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo
-ENV PATH=/usr/local/cargo/bin:$PATH
-# No credentials, user HOME, provider binaries, git configuration, or daemon socket.
-ENV UV_OFFLINE=1 UV_NO_SYNC=1 CARGO_NET_OFFLINE=true
-
-# --- full (default) -----------------------------------------------------------
+# --- The image ----------------------------------------------------------------
 FROM mcr.microsoft.com/playwright:v1.57.0-noble@sha256:3bed4b1a12f2338642f3d8cba28e291deef3c66bd4a964bbeb3e57bbff511dbd
 ARG PLAYWRIGHT_VERSION
 ARG TEST_MANIFEST_SHA
@@ -208,9 +173,11 @@ RUN cd server && UV_COMPILE_BYTECODE=1 uv sync --frozen --extra dev --no-install
     && uv pip install --python /opt/build-deps/bin/python hatchling editables \
     && uv pip install --python .venv/bin/python hatchling editables \
     && rm -rf /opt/build-deps
-COPY --from=cargo-deps /usr/local/cargo /usr/local/cargo
-COPY --from=cargo-deps /usr/local/rustup /usr/local/rustup
-COPY --from=cargo-deps /work/.build /work/.build
+COPY --from=rust-tools /usr/local/rustup /usr/local/rustup
+COPY --from=engine-deps /usr/local/cargo /usr/local/cargo
+COPY --from=runtime-host-deps /usr/local/cargo/registry /usr/local/cargo/registry
+COPY --from=engine-deps /work/.build /work/.build
+COPY --from=runtime-host-deps /work/.build /work/.build
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo
 ENV PATH=/usr/local/cargo/bin:$PATH
 # No credentials, user HOME, provider binaries, git configuration, or daemon socket.
