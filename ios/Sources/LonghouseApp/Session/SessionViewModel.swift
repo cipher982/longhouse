@@ -39,7 +39,17 @@ final class SessionViewModel: ObservableObject {
     /// every invalidation, a composer keystroke included. This counter is how
     /// `WebTranscriptView` tells "the parent changed" from "the transcript
     /// changed". Keep it on every stored property the payload reads.
+    /// Frame receipts are checked against it, so it is the only revision the
+    /// view may send: a number added outside made every frame look foreign.
     private(set) var transcriptRevision: UInt64 = 0
+
+    /// Midnight, a time zone or a locale change: the rows are the same and
+    /// their dates read differently, so the transcript draws again.
+    func dateLabelsDidChange() {
+        objectWillChange.send()
+        transcriptRevision &+= 1
+    }
+
     /// What the transcript document presents: the window's rows, with the live
     /// preview after them. Grouping into rows happens in the document, in the
     /// shared TypeScript model, not here.

@@ -7,7 +7,7 @@ import WebKit
 @MainActor
 final class SessionFileController: UIViewController, QLPreviewControllerDataSource, WKNavigationDelegate, UITableViewDataSource, UITableViewDelegate {
     private var downloadTask: URLSessionDownloadTask?
-    private var progressObservation: NSKeyValueObservation?
+    private var progressTask: Task<Void, Never>?
     private var file: URL?
     private var directoryListing: DirectoryListing?
     private var requestBase: URL?
@@ -20,7 +20,6 @@ final class SessionFileController: UIViewController, QLPreviewControllerDataSour
     private let progressView = UIProgressView(progressViewStyle: .default)
     private let copyPathButton = UIButton(type: .system)
     private let loadingStack = UIStackView()
-    private var lastProgressUpdate: CFAbsoluteTime = 0
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -76,8 +75,8 @@ final class SessionFileController: UIViewController, QLPreviewControllerDataSour
     }
 
     private func cancelDownload() {
-        progressObservation?.invalidate()
-        progressObservation = nil
+        progressTask?.cancel()
+        progressTask = nil
         downloadTask?.cancel()
         downloadTask = nil
     }
@@ -105,7 +104,6 @@ final class SessionFileController: UIViewController, QLPreviewControllerDataSour
         title = name
         closed = false
         cancelDownload()
-        lastProgressUpdate = 0
         progressView.progress = 0
         progressView.isHidden = false
         copyPathButton.isHidden = true
@@ -138,24 +136,19 @@ final class SessionFileController: UIViewController, QLPreviewControllerDataSour
             }
         }
         downloadTask = task
-        progressObservation = task.progress.observe(\.completedUnitCount, options: [.new]) { [weak self] progress, _ in
-            let written = progress.completedUnitCount
-            let expected = progress.totalUnitCount
-            DispatchQueue.main.async {
-                self?.updateProgress(written: written, expected: expected)
+        // Not `task.progress`: that counts 100 units for the whole task, and a
+        // POST spends 95 of them before the first byte of the file arrives.
+        progressTask = Task { [weak self] in
+            while !Task.isCancelled, self != nil {
+                self?.updateProgress(written: task.countOfBytesReceived, expected: task.countOfBytesExpectedToReceive)
+                try? await Task.sleep(for: .milliseconds(100))
             }
         }
         task.resume()
     }
 
     private func updateProgress(written: Int64, expected: Int64) {
-        guard !closed else { return }
-        let now = CFAbsoluteTimeGetCurrent()
-        let finished = expected > 0 && written >= expected
-        if !finished && lastProgressUpdate != 0 && now - lastProgressUpdate < 0.08 {
-            return
-        }
-        lastProgressUpdate = now
+        guard !closed, written > 0 else { return }
         if expected > 0 {
             progressView.isHidden = false
             progressView.setProgress(min(1, Float(written) / Float(expected)), animated: false)
@@ -167,8 +160,8 @@ final class SessionFileController: UIViewController, QLPreviewControllerDataSour
     }
 
     private func handleDownloadResult(_ result: Result<DownloadPayload, DownloadFailure>, lines: String?) {
-        progressObservation?.invalidate()
-        progressObservation = nil
+        progressTask?.cancel()
+        progressTask = nil
         downloadTask = nil
         progressView.isHidden = true
         switch result {

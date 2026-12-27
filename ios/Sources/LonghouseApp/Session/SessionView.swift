@@ -44,7 +44,6 @@ struct SessionView: View {
         let initialAgent: String?
     }
 
-    @State private var clockRevision: UInt64 = 0
     @State private var isShowingPhotoPicker: Bool = false
     @State private var handoffRequest: HandoffSheetRequest?
     @State private var isShowingModelPicker: Bool = false
@@ -184,10 +183,10 @@ struct SessionView: View {
         // and the picker opens on rows, not a spinner.
         .task(id: composerModelDeviceId) { await refreshComposerModels() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
-            clockRevision &+= 1
+            viewModel.dateLabelsDidChange()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSLocale.currentLocaleDidChangeNotification)) { _ in
-            clockRevision &+= 1
+            viewModel.dateLabelsDidChange()
         }
         .onChange(of: scenePhase) { _, newPhase in
             // SSE over URLSession is foreground-only per Apple's contract.
@@ -942,7 +941,7 @@ struct SessionView: View {
                     work: .init(detail: viewModel.detail, roster: viewModel.roster),
                     sessionActiveCallCount: viewModel.detail?.stateFacts.turn?.activeCallCount,
                     sessionFactsLoaded: viewModel.hasFreshSessionFacts,
-                    contentRevision: viewModel.transcriptRevision &+ clockRevision,
+                    contentRevision: viewModel.transcriptRevision,
                     transcriptReadThrough: viewModel.transcriptReadThrough,
                     retryRevision: viewModel.transcriptRenderRetryRevision,
                     followRevision: followRevision,

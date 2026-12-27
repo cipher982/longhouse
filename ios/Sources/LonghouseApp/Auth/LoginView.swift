@@ -18,7 +18,7 @@ private struct AuthMethods: Decodable {
 }
 
 @MainActor
-private final class AuthPresentationContextProvider: NSObject, ObservableObject, ASWebAuthenticationPresentationContextProviding {
+final class AuthPresentationContextProvider: NSObject, ObservableObject, ASWebAuthenticationPresentationContextProviding {
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }

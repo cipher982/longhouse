@@ -1,5 +1,8 @@
 import Foundation
+import SwiftUI
 import Testing
+import UIKit
+import WebKit
 
 @testable import Longhouse
 
@@ -2540,6 +2543,45 @@ struct SessionViewModelTests {
         #expect(model.renderedTranscriptReadThrough == nil)
     }
 
+    /// The real screen and a real WebKit document. Midnight redraws the date
+    /// labels, iOS then drops the suspended web process, and the frame of the
+    /// reloaded document has to bring the transcript back.
+    @Test
+    func transcriptReturnsAfterMidnightAndALostWebProcess() async throws {
+        let workspace = try makeWorkspace(eventId: 1, content: "Written yesterday")
+        let api = FakeSessionWorkspaceClient(workspaces: [workspace])
+        let appState = AppState()
+        appState.serverURL = "https://example.longhouse.ai"
+        let model = SessionViewModel(apiFactory: { _ in api }, enableRealtime: false, pendingInputStore: Self.isolatedPendingInputStore())
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(
+            rootView: NavigationStack {
+                SessionView(sessionId: "session-1", fallbackTitle: "Overnight", viewModel: model)
+            }
+            .environmentObject(appState)
+        )
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            model.stop()
+        }
+        await waitForCondition("the first frame is on screen", timeout: .seconds(20)) { model.isTranscriptFrameReady }
+
+        NotificationCenter.default.post(name: UIApplication.significantTimeChangeNotification, object: nil)
+        let webView = try #require(Self.transcriptWebView(in: window))
+        webView.navigationDelegate?.webViewWebContentProcessDidTerminate?(webView)
+        await waitForCondition("the lost process covers the transcript") { !model.isTranscriptFrameReady }
+
+        await waitForCondition("the reloaded transcript is on screen", timeout: .seconds(20)) { model.isTranscriptFrameReady }
+    }
+
+    private static func transcriptWebView(in view: UIView) -> TranscriptWebView? {
+        if let found = view as? TranscriptWebView { return found }
+        return view.subviews.lazy.compactMap { transcriptWebView(in: $0) }.first
+    }
+
     @Test
     func rendererRetryClearsErrorAndBumpsRenderRevision() async throws {
         let workspace = try makeWorkspace(eventId: 1, content: "Visible content")
@@ -3235,10 +3277,12 @@ struct SessionViewModelTests {
 
     private func waitForCondition(
         _ label: String,
+        timeout: Duration = .seconds(5),
         sourceLocation: SourceLocation = #_sourceLocation,
         condition: () -> Bool
     ) async {
-        for _ in 0..<250 {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
             if condition() { return }
             try? await Task.sleep(nanoseconds: 20_000_000)
         }

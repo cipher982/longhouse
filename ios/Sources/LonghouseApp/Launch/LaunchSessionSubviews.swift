@@ -1,3 +1,4 @@
+import AuthenticationServices
 import OSLog
 import SwiftUI
 
@@ -30,9 +31,26 @@ struct LaunchCard<Content: View>: View {
     }
 }
 
+/// The provider's sign-in page, over the app. It shares Safari's cookies, so an
+/// account already signed in there only has to approve. The page never calls
+/// back: the user closes it, and the machine reports the result.
+@MainActor
+private final class ProviderSignInPage: ObservableObject {
+    private let presentationContext = AuthPresentationContextProvider()
+    private var session: ASWebAuthenticationSession?
+
+    func open(_ url: URL) -> Bool {
+        session?.cancel()
+        let next = ASWebAuthenticationSession(url: url, callbackURLScheme: nil) { _, _ in }
+        next.presentationContextProvider = presentationContext
+        session = next
+        return next.start()
+    }
+}
+
 /// A provider the machine can drive but cannot run yet. When the engine can
-/// relay the provider's own login, "Sign in" runs it on the machine and shows
-/// its URL/code here; the credential stays on that machine. While an attempt
+/// relay the provider's own login, "Sign in" runs it on the machine and opens
+/// its page here; the credential stays on that machine. While an attempt
 /// is open the sheet re-reads machines, so a confirmed sign-in moves the
 /// provider into the launchable list and this row disappears.
 struct ProviderSignInRow: View {
@@ -51,6 +69,7 @@ struct ProviderSignInRow: View {
     @State private var errorText: String?
     @State private var code = ""
     @State private var codeSent = false
+    @StateObject private var page = ProviderSignInPage()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -75,10 +94,6 @@ struct ProviderSignInRow: View {
                 if let prerequisite = attempt.prerequisite {
                     Text(prerequisite).font(.footnote).foregroundStyle(Ember.textSecondary)
                 }
-                if let url = URL(string: attempt.verificationUrl) {
-                    Link("Open \(displayName) sign-in", destination: url)
-                        .font(.body.weight(.semibold))
-                }
                 if attempt.flow == "device_code", let userCode = attempt.userCode {
                     HStack(spacing: 10) {
                         Text("Code").foregroundStyle(Ember.textSecondary)
@@ -94,9 +109,19 @@ struct ProviderSignInRow: View {
                         .accessibilityLabel("Copy code")
                     }
                 }
+                if !codeSent {
+                    Button { openPage(attempt) } label: {
+                        Label(
+                            attempt.flow == "device_code" ? "Copy code and open sign-in page" : "Open sign-in page",
+                            systemImage: "safari"
+                        )
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("launch-signin-open-\(item.provider)")
+                }
                 if attempt.flow == "paste_code" && !codeSent {
                     HStack(spacing: 8) {
-                        TextField("Paste the code shown after signing in", text: $code)
+                        TextField("Code from the page", text: $code)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .textFieldStyle(.roundedBorder)
@@ -106,7 +131,7 @@ struct ProviderSignInRow: View {
                 }
                 Text(codeSent || attempt.flow == "device_code"
                      ? "Waiting for \(machineName) to confirm the sign-in…"
-                     : "The code appears on the page after you approve.")
+                     : "Approve on the \(displayName) page, copy the code it shows, then close the page and paste the code here.")
                     .font(.footnote)
                     .foregroundStyle(Ember.textMuted)
                 Button("Cancel", role: .cancel) { Task { await cancel() } }
@@ -139,10 +164,28 @@ struct ProviderSignInRow: View {
         errorText = nil
         defer { busy = false }
         do {
-            attempt = try await api.startProviderSignIn(deviceId: deviceId, provider: item.provider)
+            let started = try await api.startProviderSignIn(deviceId: deviceId, provider: item.provider)
+            attempt = started
+            // A device code is typed into the page, so it is shown first and
+            // the button opens the page. A paste-back page has nothing to wait for.
+            if started.flow == "paste_code" { openPage(started) }
         } catch {
             errorText = (error as? LocalizedError)?.errorDescription ?? "Could not start sign-in."
         }
+    }
+
+    private func openPage(_ attempt: ProviderSignInStart) {
+        if attempt.flow == "device_code", let userCode = attempt.userCode {
+            UIPasteboard.general.string = userCode
+        }
+        guard let url = URL(string: attempt.verificationUrl),
+              ["http", "https"].contains(url.scheme?.lowercased()),
+              page.open(url)
+        else {
+            errorText = "Could not open the \(displayName) sign-in page."
+            return
+        }
+        errorText = nil
     }
 
     private func sendCode() async {

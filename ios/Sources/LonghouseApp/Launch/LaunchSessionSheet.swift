@@ -335,6 +335,9 @@ struct LaunchSessionSheet: View {
                     // Signed-out or missing providers are never offered, but a
                     // user who expected Claude here needs to know why it is not.
                     ForEach(selectedMachine?.launch.unavailableProviders ?? [], id: \.provider) { item in
+                        // Its own block: run together with the agent above, the
+                        // sign-in reads as that agent's.
+                        Divider().padding(.leading, 16)
                         ProviderSignInRow(
                             deviceId: selectedDeviceId,
                             machineName: selectedMachine?.machineName ?? selectedDeviceId,
@@ -345,6 +348,10 @@ struct LaunchSessionSheet: View {
                             makeAPI: { LonghouseAPI(host: appState.serverURL) },
                             refreshMachines: refreshMachinesQuietly
                         )
+                        .padding(.top, 10)
+                    }
+                    if selectedMachine?.launch.unavailableProviders.isEmpty == false {
+                        Divider().padding(.leading, 16)
                     }
 
                     NavigationLink {
@@ -782,7 +789,7 @@ private func previewMachine(
         machineName: machineName,
         online: online,
         controlChannelStatus: controlChannelStatus,
-        supports: ["codex.turn_start", "codex.send", "claude.turn_start"],
+        supports: ["codex.turn_start", "codex.send", "codex.sign_in", "claude.turn_start", "claude.sign_in"],
         controlOperationsByProvider: ["codex": ["turn_start", "send"], "claude": ["turn_start"]],
         lastSeenAt: lastSeenAt,
         engineBuild: "dev",
