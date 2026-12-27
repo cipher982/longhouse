@@ -158,10 +158,6 @@ struct ServeState {
     /// never runs under a different one.
     #[serde(default)]
     model: Option<String>,
-    /// Persisted before the prompt HTTP POST so recovery never claims the
-    /// prompt was not submitted after submission began.
-    #[serde(default)]
-    prompt_submitted: bool,
     /// Message IDs present before prompt submission, so recovery can identify
     /// a newly submitted prompt if the engine restarted before saving
     /// `message_ids`.
@@ -363,6 +359,9 @@ fn terminal_outcome(
         TurnOutcome::Completed => ("run_completed", None, "run_completed"),
         TurnOutcome::Cancelled => ("run_cancelled", None, "run_cancelled"),
         TurnOutcome::Failed(_) if cancel_requested => ("run_cancelled", None, "run_cancelled"),
+        TurnOutcome::DeliveryUnknown(_) if cancel_requested => {
+            ("run_cancelled", None, "run_cancelled")
+        }
         TurnOutcome::AuthFailed(_) if cancel_requested => ("run_cancelled", None, "run_cancelled"),
         TurnOutcome::Failed(reason) => ("run_failed", Some(reason), "run_failed"),
         TurnOutcome::DeliveryUnknown(reason) => ("run_failed", Some(reason), "delivery_unknown"),
@@ -1109,7 +1108,6 @@ async fn start_reserved_turn(
             message_ids: Vec::new(),
             closed: false,
             model: normalized_optional(&config.model),
-            prompt_submitted: false,
             known_message_ids: Vec::new(),
         };
         state.save(&run_dir)?;
@@ -1358,17 +1356,20 @@ async fn begin_turn(
     // Subscribe before submitting, so the first step's progress is not missed.
     *pump = Some(tokio::spawn(pump_events(server.clone(), frames.clone())));
 
-    // Persist submission intent and prior message IDs BEFORE the HTTP POST so
-    // a restart before `message_ids` is saved never falsely reports that the
-    // prompt was not submitted.
-    state.prompt_submitted = true;
+    // Persist prior message IDs and the durable `WriteIntended` fence BEFORE
+    // the HTTP POST so a restart before `message_ids` is saved never falsely
+    // reports that the prompt was not submitted.
     state.known_message_ids = known.iter().cloned().collect();
     state.save(run_dir)?;
+    crate::turn_claims::default_registry()
+        .context("opening turn-claim registry before OpenCode prompt POST")?
+        .record_prompt_write_intended(&sink.run_id)
+        .context("persisting OpenCode pre-write delivery fence")?;
 
     submit_console_prompt(server, &provider_session_id, config).await?;
     let posted_at = Instant::now();
     if let Ok(registry) = crate::turn_claims::default_registry() {
-        let _ = registry.record_prompt_acknowledged(&sink.run_id);
+        let _ = registry.record_prompt_accepted(&sink.run_id);
     }
     sink.post_prompt_delivered();
     // Launch already reports Working. Only an accepted prompt is evidence
@@ -1937,10 +1938,13 @@ async fn recover_turn(
         }
     };
     let mut state = state;
+    let prompt_write_intended = crate::turn_claims::default_registry()
+        .and_then(|registry| registry.read(&sink.run_id))
+        .is_ok_and(|claim| claim.prompt_fence != crate::turn_claims::PromptFence::Unsent);
     let session_id = match session_id {
         Some(sid) if !state.message_ids.is_empty() => sid,
-        Some(sid) if state.prompt_submitted => {
-            // The engine restarted after recording submission intent and before
+        Some(sid) if prompt_write_intended => {
+            // The engine restarted after recording `WriteIntended` and before
             // saving the provider message ID. Probe OpenCode before deciding.
             let known: HashSet<String> = state.known_message_ids.iter().cloned().collect();
             let discovered = server
@@ -1952,7 +1956,7 @@ async fn recover_turn(
                 state.message_ids.push(message_id);
                 let _ = state.save(&run_dir);
                 if let Ok(registry) = crate::turn_claims::default_registry() {
-                    let _ = registry.record_prompt_acknowledged(&sink.run_id);
+                    let _ = registry.record_prompt_accepted(&sink.run_id);
                 }
                 sink.post_prompt_delivered();
                 sid
@@ -3035,7 +3039,7 @@ impl OpenCodeRunSink {
         payload["provider_thread_id"] = json!(provider_thread_id);
         if crate::turn_claims::default_registry()
             .and_then(|registry| registry.read(&self.run_id))
-            .is_ok_and(|claim| claim.prompt_acknowledged)
+            .is_ok_and(|claim| claim.prompt_fence == crate::turn_claims::PromptFence::Accepted)
         {
             payload["prompt_delivered"] = json!(true);
         }
@@ -3888,7 +3892,6 @@ mod tests {
             message_ids: ids(&["msg_1"]),
             closed: false,
             model: None,
-            prompt_submitted: false,
             known_message_ids: Vec::new(),
         };
         state.save(temp.path()).unwrap();
@@ -5141,11 +5144,22 @@ mod tests {
             message_ids: Vec::new(),
             closed: false,
             model: None,
-            prompt_submitted: true,
             known_message_ids: Vec::new(),
         };
         state.save(&run_dir).unwrap();
         let sink = golden_opencode_sink(&home);
+        let registry = crate::turn_claims::default_registry().unwrap();
+        registry
+            .claim(
+                &sink.run_id,
+                &sink.session_id,
+                &sink.thread_id,
+                sink.turn_id.as_deref(),
+                sink.client_request_id.as_deref(),
+                "opencode",
+            )
+            .unwrap();
+        registry.record_prompt_write_intended(&sink.run_id).unwrap();
         let outbox = sink.run.runtime_events_outbox_dir.clone();
         let lock = crate::conversation_lock::ConversationLock::acquire(
             home.temp.path(),

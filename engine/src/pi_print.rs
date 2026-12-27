@@ -405,22 +405,38 @@ pub async fn start_pi_print_turn(config: PiPrintRunConfig) -> Result<PiPrintRunS
     // opposite and must wait for `ready` (see `console_rpc::ready_frame`).
     // Identity first: RPC mode prints no session header, so `get_state`'s
     // sessionId is what confirms the reserved native session.
-    let commands = [
-        json!({"id": crate::console_rpc::RPC_IDENTITY_ID, "type": "get_state"}),
-        prompt_command,
-    ];
-    for command in commands {
-        if let Err(error) = crate::console_rpc::write_command(&rpc_stdin, &command).await {
-            if !cleanup_process_group(Some(process_group_id)).await {
-                conversation_lock.handoff_for_restart();
-            }
-            let _ = child.kill().await;
-            invocation.process_exited();
-            crate::console_lifecycle::unregister(&launch_id);
-            let _ = registry.mark_failed(&config.run_id, &error.to_string());
-            return Err(error).context("sending the Pi Console prompt");
+    let get_state_cmd = json!({"id": crate::console_rpc::RPC_IDENTITY_ID, "type": "get_state"});
+    if let Err(error) = crate::console_rpc::write_command(&rpc_stdin, &get_state_cmd).await {
+        if !cleanup_process_group(Some(process_group_id)).await {
+            conversation_lock.handoff_for_restart();
         }
+        let _ = child.kill().await;
+        invocation.process_exited();
+        crate::console_lifecycle::unregister(&launch_id);
+        let _ = registry.mark_failed(&config.run_id, &error.to_string());
+        return Err(error).context("sending Pi Console get_state");
     }
+    if let Err(error) = registry.record_prompt_write_intended(&config.run_id) {
+        if !cleanup_process_group(Some(process_group_id)).await {
+            conversation_lock.handoff_for_restart();
+        }
+        let _ = child.kill().await;
+        invocation.process_exited();
+        crate::console_lifecycle::unregister(&launch_id);
+        let _ = registry.mark_failed(&config.run_id, &error.to_string());
+        return Err(error).context("persisting Pi pre-write delivery fence");
+    }
+    if let Err(error) = crate::console_rpc::write_command(&rpc_stdin, &prompt_command).await {
+        if !cleanup_process_group(Some(process_group_id)).await {
+            conversation_lock.handoff_for_restart();
+        }
+        let _ = child.kill().await;
+        invocation.process_exited();
+        crate::console_lifecycle::unregister(&launch_id);
+        let _ = registry.mark_failed(&config.run_id, &error.to_string());
+        return Err(error).context("sending the Pi Console prompt");
+    }
+    let _ = registry.record_prompt_accepted(&config.run_id);
     let monitor = crate::turn_claims::register_monitor(&config.run_id);
     let monitor_stderr = stderr_path.clone();
     let monitored_invocation = invocation.clone();

@@ -989,13 +989,38 @@ async fn deliver_omp_turn(delivery: OmpDelivery) -> Result<OmpPrintRunSummary> {
         .await;
     }
     // Not "thinking" yet: the monitor says so when OMP acknowledges the
-    // prompt. The write has no stall clock: it holds no reply, and OMP taking
-    // the bytes, exiting, or being stopped are the only ways it can end.
-    let written = match crate::console_rpc::prompt_command(&config.prompt, &config.image_paths) {
-        Ok(command) => crate::console_rpc::write_command_until_taken(&rpc_stdin, &command).await,
-        Err(error) => Err(error),
+    // prompt. Persist `WriteIntended` BEFORE writing the first byte so a crash
+    // between write and ack can never look provably unsent.
+    let command = match crate::console_rpc::prompt_command(&config.prompt, &config.image_paths) {
+        Ok(command) => command,
+        Err(error) => {
+            invocation.close_input().await.ok();
+            invocation.process_exited();
+            crate::console_lifecycle::unregister(&launch_id);
+            return abandon_delivery(
+                &mut child,
+                &sink,
+                &mut conversation_lock,
+                fresh_source_reserved,
+                error.context("building the OMP prompt command"),
+            )
+            .await;
+        }
     };
-    if let Err(error) = written {
+    if let Err(error) = registry.record_prompt_write_intended(&config.run_id) {
+        invocation.close_input().await.ok();
+        invocation.process_exited();
+        crate::console_lifecycle::unregister(&launch_id);
+        return abandon_delivery(
+            &mut child,
+            &sink,
+            &mut conversation_lock,
+            fresh_source_reserved,
+            error.context("persisting OMP pre-write delivery fence"),
+        )
+        .await;
+    }
+    if let Err(error) = crate::console_rpc::write_command_until_taken(&rpc_stdin, &command).await {
         invocation.close_input().await.ok();
         invocation.process_exited();
         crate::console_lifecycle::unregister(&launch_id);
@@ -1007,11 +1032,6 @@ async fn deliver_omp_turn(delivery: OmpDelivery) -> Result<OmpPrintRunSummary> {
             error.context("writing the prompt to OMP"),
         )
         .await;
-    }
-    if let Err(error) = registry.record_prompt_written(&config.run_id) {
-        // OMP acknowledges at once, and recovery reads that acknowledgement
-        // from stdout, so a lost marker costs nothing it cannot see.
-        tracing::warn!(%error, run_id = %config.run_id, "Could not record the OMP prompt as written");
     }
     let monitor_stderr_path = stderr_path.clone();
     let monitored_invocation = invocation.clone();
@@ -1335,7 +1355,7 @@ fn sink_for_existing_run(
 }
 /// A fresh launch acknowledged at spawn that OMP has not yet acknowledged.
 fn start_unacknowledged(claim: &crate::turn_claims::TurnClaim) -> bool {
-    !claim.prompt_acknowledged
+    claim.prompt_fence != crate::turn_claims::PromptFence::Accepted
         && claim
             .result
             .as_ref()
@@ -1345,11 +1365,14 @@ fn start_unacknowledged(claim: &crate::turn_claims::TurnClaim) -> bool {
 }
 
 /// A fresh launch acknowledged at spawn whose prompt never reached OMP: the
-/// Machine Agent stopped before writing it (no `prompt_written`), and OMP's
+/// Machine Agent stopped before recording `WriteIntended` (`Unsent`), and OMP's
 /// stdout holds no acknowledgement either. Hosted already counts the turn as
 /// started, so only its terminal event can end it.
 fn start_never_delivered(claim: &crate::turn_claims::TurnClaim) -> bool {
-    if claim.state != "spawned" || claim.prompt_written || !start_unacknowledged(claim) {
+    if claim.state != "spawned"
+        || claim.prompt_fence != crate::turn_claims::PromptFence::Unsent
+        || !start_unacknowledged(claim)
+    {
         return false;
     }
     let Some(stdout_path) = claim.stdout_path.as_deref() else {
@@ -4848,9 +4871,9 @@ impl OmpPrintSink {
     /// event, which hosted may read first.
     fn post_prompt_delivered(&self) {
         if let Err(error) = crate::turn_claims::default_registry()
-            .and_then(|registry| registry.record_prompt_acknowledged(&self.run_id))
+            .and_then(|registry| registry.record_prompt_accepted(&self.run_id))
         {
-            tracing::warn!(%error, run_id = %self.run_id, "Could not record the OMP prompt as acknowledged");
+            tracing::warn!(%error, run_id = %self.run_id, "Could not record the OMP prompt as accepted");
         }
         self.post_event(&self.run_event(
             "progress_signal",
@@ -4928,7 +4951,7 @@ impl OmpPrintSink {
         payload["source_path"] = json!(self.session_file.to_string_lossy());
         if crate::turn_claims::default_registry()
             .and_then(|registry| registry.read(&self.run_id))
-            .is_ok_and(|claim| claim.prompt_acknowledged)
+            .is_ok_and(|claim| claim.prompt_fence == crate::turn_claims::PromptFence::Accepted)
         {
             payload["prompt_delivered"] = json!(true);
         }
@@ -8232,11 +8255,11 @@ for line in sys.stdin:
             claim.error
         );
         assert!(Uuid::parse_str(started.provider_thread_id.as_deref().unwrap()).is_ok());
-        assert!(
-            claim.prompt_written,
-            "the claim records the prompt as written"
+        assert_eq!(
+            claim.prompt_fence,
+            crate::turn_claims::PromptFence::Accepted,
+            "the claim records the prompt as accepted"
         );
-        assert!(claim.prompt_acknowledged);
         assert_eq!(
             prompt_delivered_events(&run_id),
             1,
@@ -8297,8 +8320,11 @@ for line in sys.stdin:
             .unwrap()
             .read(&run_id)
             .unwrap();
-        assert!(claim.prompt_written, "the prompt is in OMP's stdin");
-        assert!(!claim.prompt_acknowledged);
+        assert_eq!(
+            claim.prompt_fence,
+            crate::turn_claims::PromptFence::WriteIntended,
+            "the pre-write fence was recorded before writing to OMP's stdin"
+        );
         assert_eq!(
             prompt_delivered_events(&run_id),
             0,
@@ -8407,7 +8433,7 @@ for line in sys.stdin:
         assert!(start_never_delivered(&claim), "spawned, nothing written");
 
         let mut written = claim.clone();
-        written.prompt_written = true;
+        written.prompt_fence = crate::turn_claims::PromptFence::WriteIntended;
         assert!(
             !start_never_delivered(&written),
             "a written prompt is OMP's to take, however long that takes"
@@ -8483,7 +8509,9 @@ for line in sys.stdin:
         registry
             .record_invocation_turn(&claim.run_id, "user", false)
             .unwrap();
-        registry.record_prompt_written(&claim.run_id).unwrap();
+        registry
+            .record_prompt_write_intended(&claim.run_id)
+            .unwrap();
         let _ = provider.kill().await;
         let _ = provider.wait().await;
 
@@ -8493,7 +8521,10 @@ for line in sys.stdin:
 
         let settled = registry.read(&claim.run_id).unwrap();
         assert_eq!(settled.state, "terminal");
-        assert!(settled.prompt_acknowledged);
+        assert_eq!(
+            settled.prompt_fence,
+            crate::turn_claims::PromptFence::Accepted
+        );
         assert_eq!(
             settled.terminal_event.as_ref().unwrap()["payload"]["prompt_delivered"],
             true
@@ -8596,7 +8627,7 @@ for line in sys.stdin:
         registry
             .record_invocation_turn(&run_id, "user", false)
             .unwrap();
-        registry.record_prompt_written(&run_id).unwrap();
+        registry.record_prompt_write_intended(&run_id).unwrap();
         refresh_owned_processes(&run_id);
         let mut claim = registry.read(&run_id).unwrap();
         claim.claimed_at = (Utc::now() - chrono::Duration::hours(2)).to_rfc3339();

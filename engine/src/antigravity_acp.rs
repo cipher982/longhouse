@@ -586,6 +586,10 @@ async fn handshake(
     }
     let prompt = prompt_blocks(&config.prompt, &config.image_paths)?;
     record_prompt(&run_dir_of(stdout_path), FIRST_PROMPT_ID, "prompt")?;
+    crate::turn_claims::default_registry()
+        .context("opening turn-claim registry before Antigravity session/prompt")?
+        .record_prompt_write_intended(&config.run_id)
+        .context("persisting Antigravity pre-write delivery fence")?;
     crate::console_rpc::write_command(
         &fifo,
         &rpc_request(
@@ -595,6 +599,8 @@ async fn handshake(
         ),
     )
     .await?;
+    let _ = crate::turn_claims::default_registry()
+        .and_then(|registry| registry.record_prompt_accepted(&config.run_id));
     Ok(session_id)
 }
 

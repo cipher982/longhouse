@@ -47,6 +47,25 @@ pub(super) fn resolve_console_cwd(
     Ok(cwd)
 }
 
+fn live_spawned_replay_result(
+    claim: crate::turn_claims::TurnClaim,
+    run_id: &str,
+) -> std::result::Result<Value, CommandError> {
+    let mut result = claim.result.ok_or_else(|| CommandError {
+        code: "turn_claim_invalid".to_string(),
+        message: format!("spawned run {run_id} has no stored result"),
+    })?;
+    // Derive `prompt_delivered` from the authoritative fence rather than a
+    // stale stored `claim.result`.
+    if let Some(obj) = result.as_object_mut() {
+        obj.insert(
+            "prompt_delivered".to_string(),
+            json!(claim.prompt_fence == crate::turn_claims::PromptFence::Accepted),
+        );
+    }
+    Ok(result)
+}
+
 /// The named folders a turn could start in, by the same path rules a turn uses.
 pub(super) async fn check_workspaces(payload: &Value) -> std::result::Result<Value, CommandError> {
     let paths: Vec<String> = payload["paths"]
@@ -226,10 +245,7 @@ pub(super) async fn execute_turn_start(
                 crate::console_adapter::claim_liveness(&existing_claim, inventory.as_ref()),
                 crate::console_adapter::ClaimLiveness::Live
             ) {
-                return existing_claim.result.ok_or_else(|| CommandError {
-                    code: "turn_claim_invalid".to_string(),
-                    message: format!("spawned run {run_id} has no stored result"),
-                });
+                return live_spawned_replay_result(existing_claim, &run_id);
             }
         }
     }
@@ -422,10 +438,7 @@ pub(super) async fn execute_turn_start(
             match crate::console_adapter::claim_liveness(&claim, inventory.as_ref()) {
                 crate::console_adapter::ClaimLiveness::Live => {
                     cleanup_staging();
-                    return claim.result.ok_or_else(|| CommandError {
-                        code: "turn_claim_invalid".to_string(),
-                        message: format!("spawned run {run_id} has no stored result"),
-                    });
+                    return live_spawned_replay_result(claim, &run_id);
                 }
                 crate::console_adapter::ClaimLiveness::Unknown => {
                     cleanup_staging();
@@ -469,11 +482,11 @@ pub(super) async fn execute_turn_start(
         }
         ClaimOutcome::Existing(claim) if claim.state == "failed" => {
             cleanup_staging();
-            // Only classify as retryable `provider_launch_failed` if no
-            // provider process was spawned or written to; otherwise the outcome
-            // is indeterminate (`delivery_unknown`) so callers never auto-retry
-            // or present a safe retry button.
-            let code = if claim.pid.is_some() || claim.prompt_written || claim.prompt_acknowledged {
+            // Only classify as retryable `provider_launch_failed` when the
+            // durable pre-transmission fence is still `Unsent`; once
+            // `WriteIntended` was persisted, any unclassified failure is
+            // `delivery_unknown` so callers never show a safe Retry button.
+            let code = if claim.prompt_fence != crate::turn_claims::PromptFence::Unsent {
                 "delivery_unknown"
             } else {
                 "provider_launch_failed"
@@ -1000,12 +1013,14 @@ pub(super) async fn execute_turn_start(
         Err(err) => {
             cleanup_staging();
             let message = format!("{err:#}");
-            // Inspect the claim before marking failed: if a provider process
-            // was already spawned or written to, never return retryable
-            // `provider_launch_failed`.
-            let delivery_uncertain = registry.read(&run_id).ok().is_some_and(|claim| {
-                claim.pid.is_some() || claim.prompt_written || claim.prompt_acknowledged
-            });
+            // Inspect the pre-transmission fence before marking failed:
+            // `Unsent` preserves specific pre-write launch errors (auth, bad
+            // model) and safe Retry; `WriteIntended` or `Accepted` fails closed
+            // as `delivery_unknown`.
+            let delivery_uncertain = registry
+                .read(&run_id)
+                .ok()
+                .is_some_and(|claim| claim.prompt_fence != crate::turn_claims::PromptFence::Unsent);
             let _ = registry.mark_failed(&run_id, &message);
             Err(CommandError {
                 code: if delivery_uncertain {

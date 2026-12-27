@@ -291,9 +291,15 @@ pub async fn start_cursor_print_turn(
     ManagedIdentity::new(ManagedProvider::Cursor).apply(&mut command, &[]);
     #[cfg(unix)]
     crate::console_sink::own_process_group(&mut command, || Ok(()));
+    crate::turn_claims::default_registry()
+        .context("opening turn-claim registry before Cursor --print spawn")?
+        .record_prompt_write_intended(&config.run_id)
+        .context("persisting Cursor pre-spawn delivery fence")?;
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
+            let _ = crate::turn_claims::default_registry()
+                .and_then(|registry| registry.rollback_unspawned_write_intent(&config.run_id));
             rollback_binding(&state_root, &config.session_id, &launch_id);
             return Err(error).with_context(|| format!("spawning `{}` --print", config.cursor_bin));
         }
@@ -346,7 +352,9 @@ pub async fn start_cursor_print_turn(
             &stdout_path.to_string_lossy(),
             &stderr_path.to_string_lossy(),
             result,
-        )
+        )?;
+        let _ = registry.record_prompt_accepted(&config.run_id);
+        Ok(())
     });
     if let Err(error) = claimed {
         if !cleanup_process_group(Some(process_group_id)).await {

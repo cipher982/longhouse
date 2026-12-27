@@ -715,6 +715,25 @@ pub async fn start_claude_print_turn(
         let _ = registry.mark_failed(&config.run_id, &error.to_string());
         return Err(error);
     }
+    if let Err(error) = registry.record_prompt_write_intended(&config.run_id) {
+        invocation.take_active_turn();
+        let _ = registry.record_invocation_state(&config.run_id, "closed", 0);
+        invocation.close_input().await.ok();
+        let shutdown = crate::process_group::shutdown_owned_child(
+            &mut child,
+            Some(process_group_id),
+            crate::process_group::DEFAULT_GRACE,
+        )
+        .await;
+        if !shutdown.is_gone() {
+            conversation_lock.handoff_for_restart();
+            let _ = registry.record_shutdown_survived(&config.run_id, invocation.pending_count());
+        }
+        drop(conversation_lock);
+        invocation.process_exited();
+        crate::console_lifecycle::unregister(&launch_id);
+        return Err(error).context("persisting Claude pre-write delivery fence");
+    }
     sink.post_phase("thinking", None).await;
     invocation.expect_input_ack();
     if let Err(error) = input
@@ -739,6 +758,7 @@ pub async fn start_claude_print_turn(
         crate::console_lifecycle::unregister(&launch_id);
         return Err(error).context("writing Claude Console input");
     }
+    let _ = registry.record_prompt_accepted(&config.run_id);
     let monitor = crate::turn_claims::register_monitor(&config.run_id);
 
     let summary = ClaudePrintRunSummary {

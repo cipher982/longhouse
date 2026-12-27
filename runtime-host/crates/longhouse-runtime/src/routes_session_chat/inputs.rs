@@ -746,9 +746,7 @@ pub(super) async fn steer_console_session_input(
         return steer_refused(STEER_REQUIRES_ACTIVE_TURN, crid);
     };
 
-    let effective_thread_config = cur
-        .get("effective_thread_config")
-        .filter(|v| v.is_object());
+    let effective_thread_config = cur.get("effective_thread_config").filter(|v| v.is_object());
 
     // Only a genuine model or effort change needs a fresh turn; echoing the
     // running turn's own model/effort (e.g. from a client retry or config echo)
@@ -2870,7 +2868,13 @@ fn should_requeue_helm_dispatch_failure(
 ) -> bool {
     let explicit_precond = matches!(
         failure_reason,
-        Some("turn_active" | "input_not_claimed" | "session_not_attached")
+        Some(
+            "turn_active"
+                | "input_not_claimed"
+                | "session_not_attached"
+                | "machine_offline"
+                | "control_unavailable"
+        )
     );
     let explicit_steer_refusal = turn_ended_steer
         || explicit_precond

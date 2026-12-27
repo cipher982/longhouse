@@ -2201,6 +2201,12 @@ fn replay_codex_output(
     claim: &crate::turn_claims::TurnClaim,
     stdout_path: &Path,
 ) -> Result<(AppServerProjection, Option<String>)> {
+    if claim.adopted_parked_invocation && claim.start_stdout_offset.is_none() {
+        // A parked worker's stdout holds prior turns. Without a recorded
+        // per-run start offset we must never fall back to offset 0 and adopt
+        // an earlier turn's ID.
+        return Ok((AppServerProjection::default(), None));
+    }
     let checkpoint = claim.projected_stdout_offset;
     let start_offset = claim.start_stdout_offset.unwrap_or(0);
     let expected_request_id = claim.turn_start_request_id;
@@ -3895,9 +3901,14 @@ async fn run_codex_command(
     turn: Option<bool>,
 ) -> Result<Option<String>> {
     let id = rpc.ids.allocate();
-    if let Ok(registry) = crate::turn_claims::default_registry() {
-        let _ = registry.record_turn_start_window(&sink.run_id, rpc.read_offset, Some(id));
-    }
+    let registry = crate::turn_claims::default_registry()
+        .context("opening turn-claim registry before Codex command")?;
+    registry
+        .record_turn_start_window(&sink.run_id, rpc.read_offset, Some(id))
+        .context("persisting Codex command start window")?;
+    registry
+        .record_prompt_write_intended(&sink.run_id)
+        .context("persisting Codex pre-write delivery fence")?;
     let response = rpc
         .request_with_id(id, method, params, sink, projection)
         .await?;
@@ -3984,6 +3995,13 @@ async fn run_app_server_turn(
     let ran_command = command_request.is_some();
     let message = crate::slash_input::message_text(prompt);
     let expected_turn_id = if let Some(turn_id) = existing_turn_id {
+        // Bound to a running turn (e.g. background wake or recovered monitor):
+        // mark accepted and emit `prompt_delivered` (idempotent per run_id) so
+        // receipts never stay stuck in `delivering`.
+        if let Ok(registry) = crate::turn_claims::default_registry() {
+            let _ = registry.record_prompt_accepted(&sink.run_id);
+        }
+        sink.post_prompt_delivered().await;
         turn_id
     } else if let Some((method, params, turn)) = command_request {
         sink.post_provider_binding(provider_thread_id, thread_path)
@@ -3992,7 +4010,7 @@ async fn run_app_server_turn(
         match run_codex_command(rpc, sink, projection, method, params, turn).await {
             Ok(Some(turn_id)) => {
                 if let Ok(registry) = crate::turn_claims::default_registry() {
-                    let _ = registry.record_prompt_acknowledged(&sink.run_id);
+                    let _ = registry.record_prompt_accepted(&sink.run_id);
                 }
                 if let Some(name) = &command_name {
                     sink.post_command_answer(name, Some(true)).await;
@@ -4003,7 +4021,7 @@ async fn run_app_server_turn(
             }
             Ok(None) => {
                 if let Ok(registry) = crate::turn_claims::default_registry() {
-                    let _ = registry.record_prompt_acknowledged(&sink.run_id);
+                    let _ = registry.record_prompt_accepted(&sink.run_id);
                 }
                 if let Some(name) = &command_name {
                     sink.post_command_answer(name, (turn == Some(false)).then_some(false))
@@ -4058,12 +4076,21 @@ async fn run_app_server_turn(
             turn_params["effort"] = Value::String(effort.to_string());
         }
         let turn_start_id = rpc.ids.allocate();
-        if let Ok(registry) = crate::turn_claims::default_registry() {
-            let _ = registry.record_turn_start_window(
-                &sink.run_id,
-                rpc.read_offset,
-                Some(turn_start_id),
-            );
+        let fence_result = crate::turn_claims::default_registry()
+            .context("opening turn-claim registry before Codex turn/start")
+            .and_then(|registry| {
+                registry
+                    .record_turn_start_window(&sink.run_id, rpc.read_offset, Some(turn_start_id))
+                    .context("persisting Codex turn/start window")?;
+                registry
+                    .record_prompt_write_intended(&sink.run_id)
+                    .context("persisting Codex pre-write delivery fence")
+            });
+        if let Err(error) = fence_result {
+            if let Some(reply) = start_reply.take() {
+                let _ = reply.send(Err(error.to_string()));
+            }
+            return Err(error);
         }
         let turn_response = match rpc
             .request_with_id(turn_start_id, "turn/start", turn_params, sink, projection)
@@ -4088,7 +4115,7 @@ async fn run_app_server_turn(
         match json_string(&turn_response, &["turn", "id"]) {
             Some(turn_id) => {
                 if let Ok(registry) = crate::turn_claims::default_registry() {
-                    let _ = registry.record_prompt_acknowledged(&sink.run_id);
+                    let _ = registry.record_prompt_accepted(&sink.run_id);
                 }
                 sink.post_prompt_delivered().await;
                 // Persist the newly active model/effort as soon as `turn/start`
@@ -5190,7 +5217,7 @@ impl CodexExecRuntimeSink {
         });
         if crate::turn_claims::default_registry()
             .and_then(|registry| registry.read(&self.run_id))
-            .is_ok_and(|claim| claim.prompt_acknowledged)
+            .is_ok_and(|claim| claim.prompt_fence == crate::turn_claims::PromptFence::Accepted)
         {
             terminal_event["payload"]["prompt_delivered"] = json!(true);
         }
@@ -9169,7 +9196,23 @@ elif method == "golden/bye":
         )
         .await
         .unwrap();
+        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
+        let prev_home = std::env::var_os("LONGHOUSE_HOME");
+        std::env::set_var("LONGHOUSE_HOME", temp.path().join("lh"));
         let sink = runtime_sink(None);
+        let claim_registry = crate::turn_claims::default_registry().unwrap();
+        claim_registry
+            .claim(
+                &sink.run_id,
+                &sink.session_id,
+                sink.thread_id
+                    .as_deref()
+                    .unwrap_or("33333333-3333-4333-8333-333333333333"),
+                sink.turn_id.as_deref(),
+                sink.client_request_id.as_deref(),
+                "codex",
+            )
+            .unwrap();
         let mut projection = AppServerProjection::default();
         let mut steps = Vec::new();
 
@@ -9278,6 +9321,10 @@ elif method == "golden/bye":
         steps.push(json!({"step": "bye", "outcome": outcome(&result, &scratch)}));
         let _ = tokio::time::timeout(Duration::from_secs(5), worker.child.wait()).await;
         let _ = shutdown_worker_process_group(&mut worker.child, worker.pgid).await;
+        match prev_home {
+            Some(v) => std::env::set_var("LONGHOUSE_HOME", v),
+            None => std::env::remove_var("LONGHOUSE_HOME"),
+        }
 
         assert_golden(
             "console_worker",
@@ -9323,8 +9370,24 @@ elif method == "turn/start":
         .unwrap();
         // A run id of its own: the steer registry is keyed by run id, and the
         // golden worker test steers the shared fixture's.
+        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
+        let prev_home = std::env::var_os("LONGHOUSE_HOME");
+        std::env::set_var("LONGHOUSE_HOME", temp.path().join("lh"));
         let mut sink = runtime_sink(None);
         sink.run_id = uuid::Uuid::new_v4().to_string();
+        let claim_registry = crate::turn_claims::default_registry().unwrap();
+        claim_registry
+            .claim(
+                &sink.run_id,
+                &sink.session_id,
+                sink.thread_id
+                    .as_deref()
+                    .unwrap_or("33333333-3333-4333-8333-333333333333"),
+                sink.turn_id.as_deref(),
+                sink.client_request_id.as_deref(),
+                "codex",
+            )
+            .unwrap();
         let mut projection = AppServerProjection::default();
         // The fake logs each line as it reads it, and the handshake's last line
         // (the `initialized` notification) has no reply, so the worker is ready
@@ -9379,6 +9442,10 @@ elif method == "turn/start":
             }
         }
         let _ = shutdown_worker_process_group(&mut worker.child, worker.pgid).await;
+        match prev_home {
+            Some(v) => std::env::set_var("LONGHOUSE_HOME", v),
+            None => std::env::remove_var("LONGHOUSE_HOME"),
+        }
     }
 
     #[tokio::test]
@@ -10122,5 +10189,13 @@ for raw in sys.stdin:
         .unwrap();
         let (_proj, turn_id) = replay_codex_output(&claim, &stdout_path).unwrap();
         assert_eq!(turn_id.as_deref(), Some("turn-new"));
+
+        // A parked-worker adoption that restarted before recording its start
+        // offset must never fall back to offset 0 and adopt Turn 1's ID.
+        let mut parked_without_offset = claim.clone();
+        parked_without_offset.adopted_parked_invocation = true;
+        parked_without_offset.start_stdout_offset = None;
+        let (_proj, turn_id) = replay_codex_output(&parked_without_offset, &stdout_path).unwrap();
+        assert_eq!(turn_id, None);
     }
 }

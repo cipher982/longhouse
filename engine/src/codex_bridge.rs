@@ -3407,7 +3407,7 @@ pub async fn cmd_codex_bridge_steer(
             if classify_steer_error_as_turn_ended(&msg) {
                 Err(BridgeSteerError::TurnEnded(msg))
             } else {
-                Err(BridgeSteerError::Protocol(err))
+                Err(BridgeSteerError::DeliveryUnknown(err))
             }
         }
     }

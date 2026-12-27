@@ -993,6 +993,10 @@ pub async fn start_cursor_acp_turn(config: CursorAcpRunConfig) -> Result<CursorA
         conversation_lock.bind_native(&provider_thread_id)?;
         record_prompt_id(&run_dir, FIRST_PROMPT_ID, "initial")?;
         let blocks = prompt_blocks(&config.prompt, &config.image_paths)?;
+        crate::turn_claims::default_registry()
+            .context("opening turn-claim registry before Cursor ACP session/prompt")?
+            .record_prompt_write_intended(&config.run_id)
+            .context("persisting Cursor ACP pre-write delivery fence")?;
         write_rpc_line(
             &mut fifo,
             &json!({
@@ -1070,7 +1074,8 @@ pub async fn start_cursor_acp_turn(config: CursorAcpRunConfig) -> Result<CursorA
             "machine_name": config.machine_name,
             "argv": argv,
         });
-        crate::turn_claims::default_registry()?.mark_spawned_invocation(
+        let registry = crate::turn_claims::default_registry()?;
+        registry.mark_spawned_invocation(
             &config.run_id,
             pid,
             process_group_id,
@@ -1082,6 +1087,7 @@ pub async fn start_cursor_acp_turn(config: CursorAcpRunConfig) -> Result<CursorA
             &stderr_path.to_string_lossy(),
             result,
         )?;
+        let _ = registry.record_prompt_accepted(&config.run_id);
         Ok(sink)
     })();
     let sink = match setup_result {

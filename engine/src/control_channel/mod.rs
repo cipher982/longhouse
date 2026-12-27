@@ -4242,7 +4242,7 @@ printf '{{"type":"result","subtype":"success","is_error":false}}\n'
     }
 
     #[tokio::test]
-    async fn failed_claim_replay_only_allows_retry_when_provider_never_spawned() {
+    async fn failed_claim_replay_follows_prompt_fence_not_pid() {
         let _guard = crate::console_adapter::longhouse_home_test_guard();
         let temp = tempfile::tempdir().unwrap();
         let lh = temp.path().join("longhouse");
@@ -4253,24 +4253,29 @@ printf '{{"type":"result","subtype":"success","is_error":false}}\n'
         let registry = crate::turn_claims::default_registry().unwrap();
         let session_id = Uuid::new_v4().to_string();
         let thread_id = Uuid::new_v4().to_string();
-        let pre_run = Uuid::new_v4().to_string();
-        let post_run = Uuid::new_v4().to_string();
-        // Case 1: failed before spawning any provider process -> retryable provider_launch_failed.
+        let pre_write_spawned = Uuid::new_v4().to_string();
+        let post_write_intended = Uuid::new_v4().to_string();
+        let live_replayed = Uuid::new_v4().to_string();
+
+        // Case 1: process spawned, failed BEFORE prompt write (e.g. bad model /
+        // auth during handshake) -> PromptFence::Unsent -> retryable provider_launch_failed.
         registry
-            .claim(&pre_run, &session_id, &thread_id, None, None, "codex")
-            .unwrap();
-        registry.mark_failed(&pre_run, "binary not found").unwrap();
-        // Case 2: failed after spawning a provider process -> non-retryable delivery_unknown.
-        registry
-            .claim(&post_run, &session_id, &thread_id, None, None, "codex")
+            .claim(
+                &pre_write_spawned,
+                &session_id,
+                &thread_id,
+                None,
+                None,
+                "antigravity",
+            )
             .unwrap();
         registry
             .mark_spawned_invocation(
-                &post_run,
+                &pre_write_spawned,
                 4242,
                 4242,
                 None,
-                "codex_exec",
+                "antigravity_acp",
                 "launch-1",
                 None,
                 "",
@@ -4279,17 +4284,59 @@ printf '{{"type":"result","subtype":"success","is_error":false}}\n'
             )
             .unwrap();
         registry
-            .mark_failed(&post_run, "process vanished after spawn")
+            .mark_failed(&pre_write_spawned, "invalid model during set_model")
             .unwrap();
+
+        // Case 2: prompt write intent persisted (even before mark_spawned, e.g.
+        // Cursor ACP failure after session/prompt write) -> non-retryable delivery_unknown.
+        registry
+            .claim(
+                &post_write_intended,
+                &session_id,
+                &thread_id,
+                None,
+                None,
+                "cursor",
+            )
+            .unwrap();
+        registry
+            .record_prompt_write_intended(&post_write_intended)
+            .unwrap();
+        registry
+            .mark_failed(&post_write_intended, "claim persistence failed after write")
+            .unwrap();
+
+        // Case 3: live spawned claim with Accepted fence whose stored `result`
+        // omitted `prompt_delivered` must replay `prompt_delivered: true`.
+        let self_pid = std::process::id();
+        let self_pgid = i32::try_from(self_pid).unwrap();
+        registry
+            .claim(&live_replayed, &session_id, &thread_id, None, None, "codex")
+            .unwrap();
+        registry
+            .mark_spawned_invocation(
+                &live_replayed,
+                self_pid,
+                self_pgid,
+                crate::turn_claims::process_start_time_for_pid(Some(self_pid)),
+                "codex_exec",
+                "launch-live",
+                None,
+                "",
+                "",
+                json!({"run_id": live_replayed}),
+            )
+            .unwrap();
+        registry.record_prompt_accepted(&live_replayed).unwrap();
 
         let cfg = test_config();
         let pre_err = turn_start::execute_turn_start(
-            &json!({"command_id": pre_run}),
+            &json!({"command_id": pre_write_spawned}),
             &json!({
                 "session_id": session_id,
                 "thread_id": thread_id,
-                "run_id": pre_run,
-                "provider": "codex",
+                "run_id": pre_write_spawned,
+                "provider": "antigravity",
                 "cwd": temp.path().to_string_lossy(),
                 "message": "hi"
             }),
@@ -4301,12 +4348,12 @@ printf '{{"type":"result","subtype":"success","is_error":false}}\n'
         assert_eq!(pre_err.code, "provider_launch_failed");
 
         let post_err = turn_start::execute_turn_start(
-            &json!({"command_id": post_run}),
+            &json!({"command_id": post_write_intended}),
             &json!({
                 "session_id": session_id,
                 "thread_id": thread_id,
-                "run_id": post_run,
-                "provider": "codex",
+                "run_id": post_write_intended,
+                "provider": "cursor",
                 "cwd": temp.path().to_string_lossy(),
                 "message": "hi"
             }),
@@ -4316,6 +4363,23 @@ printf '{{"type":"result","subtype":"success","is_error":false}}\n'
         .await
         .unwrap_err();
         assert_eq!(post_err.code, "delivery_unknown");
+
+        let replayed = turn_start::execute_turn_start(
+            &json!({"command_id": live_replayed}),
+            &json!({
+                "session_id": session_id,
+                "thread_id": thread_id,
+                "run_id": live_replayed,
+                "provider": "codex",
+                "cwd": temp.path().to_string_lossy(),
+                "message": "hi"
+            }),
+            &session_id,
+            &cfg,
+        )
+        .await
+        .unwrap();
+        assert_eq!(replayed["prompt_delivered"], json!(true));
 
         match prev {
             Some(v) => std::env::set_var("LONGHOUSE_HOME", v),

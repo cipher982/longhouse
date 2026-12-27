@@ -230,6 +230,26 @@ pub struct TerminalEventConflict {
     pub run_id: String,
 }
 
+/// Monotonic pre-transmission delivery fence persisted on a [`TurnClaim`].
+///
+/// Replaces separate post-write / ack booleans so every adapter answers one
+/// question before touching the wire: has any irreversible prompt transmission
+/// begun?
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptFence {
+    /// No prompt write has been attempted yet. Safe to retry on failure.
+    #[default]
+    Unsent,
+    /// Durably fsynced immediately BEFORE the first irreversible operation
+    /// capable of sending the prompt (FIFO write, HTTP POST, or process spawn
+    /// when argv carries the prompt). Any unclassified failure here is
+    /// `delivery_unknown`.
+    WriteIntended,
+    /// The provider acknowledged or accepted the prompt.
+    Accepted,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct TurnClaim {
     pub schema_version: u32,
@@ -270,16 +290,10 @@ pub struct TurnClaim {
     pub pending_items: Vec<crate::console_lifecycle::PendingItem>,
     #[serde(default)]
     pub origin: Option<String>,
-    /// Every byte of this turn's prompt was taken by the provider's stdin.
-    /// Recorded after the write, so a turn without it never had its prompt
-    /// handed over unless the provider's own acknowledgement says otherwise.
+    /// Durable pre-transmission fence: `unsent` -> `write_intended` (fsynced
+    /// before the first byte / argv spawn) -> `accepted`.
     #[serde(default)]
-    pub prompt_written: bool,
-    /// The provider acknowledged this turn's prompt: the message was
-    /// delivered. Its terminal event says so, whatever order hosted reads the
-    /// run's events in.
-    #[serde(default)]
-    pub prompt_acknowledged: bool,
+    pub prompt_fence: PromptFence,
     #[serde(default)]
     pub adopted_parked_invocation: bool,
     #[serde(default)]
@@ -450,8 +464,7 @@ impl TurnClaimRegistry {
             pending_count: 0,
             pending_items: Vec::new(),
             origin: None,
-            prompt_written: false,
-            prompt_acknowledged: false,
+            prompt_fence: PromptFence::Unsent,
             adopted_parked_invocation: false,
             stdout_path: None,
             stderr_path: None,
@@ -605,27 +618,49 @@ impl TurnClaimRegistry {
         Ok(claim)
     }
 
-    /// Record that the provider took every byte of this turn's prompt.
-    pub fn record_prompt_written(&self, run_id: &str) -> Result<TurnClaim> {
+    /// Durably record `PromptFence::WriteIntended` immediately BEFORE the first
+    /// irreversible operation capable of sending the prompt. Callers MUST abort
+    /// dispatch if this returns `Err`.
+    pub fn record_prompt_write_intended(&self, run_id: &str) -> Result<TurnClaim> {
         let (_lock, mut claim) = self.read_for_update(run_id)?;
-        if claim.prompt_written || claim.state != "spawned" {
+        if claim.prompt_fence != PromptFence::Unsent
+            || !matches!(claim.state.as_str(), "claimed" | "spawned")
+        {
             return Ok(claim);
         }
-        claim.prompt_written = true;
+        claim.prompt_fence = PromptFence::WriteIntended;
         claim.updated_at = Utc::now().to_rfc3339();
         self.write(&claim)?;
         Ok(claim)
     }
 
-    /// Record that the provider acknowledged this turn's prompt.
-    pub fn record_prompt_acknowledged(&self, run_id: &str) -> Result<TurnClaim> {
+    /// Durably record that the provider acknowledged or accepted the prompt.
+    pub fn record_prompt_accepted(&self, run_id: &str) -> Result<TurnClaim> {
         let (_lock, mut claim) = self.read_for_update(run_id)?;
-        if claim.prompt_acknowledged || claim.state != "spawned" {
+        if claim.prompt_fence == PromptFence::Accepted
+            || !matches!(claim.state.as_str(), "claimed" | "spawned")
+        {
             return Ok(claim);
         }
-        claim.prompt_acknowledged = true;
+        claim.prompt_fence = PromptFence::Accepted;
         claim.updated_at = Utc::now().to_rfc3339();
         self.write(&claim)?;
+        Ok(claim)
+    }
+
+    /// Roll back `WriteIntended` to `Unsent` ONLY when an OS `spawn()` itself
+    /// failed synchronously before any child process was created (for argv
+    /// prompt adapters like legacy `cursor --print`).
+    pub fn rollback_unspawned_write_intent(&self, run_id: &str) -> Result<TurnClaim> {
+        let (_lock, mut claim) = self.read_for_update(run_id)?;
+        if claim.state == "claimed"
+            && claim.pid.is_none()
+            && claim.prompt_fence == PromptFence::WriteIntended
+        {
+            claim.prompt_fence = PromptFence::Unsent;
+            claim.updated_at = Utc::now().to_rfc3339();
+            self.write(&claim)?;
+        }
         Ok(claim)
     }
 
