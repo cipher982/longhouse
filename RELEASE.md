@@ -133,7 +133,7 @@ plane directly: `curl -fsSL 'https://control.longhouse.ai/install.sh?ref=main' |
 (`ref` is `main` or a tag such as `v0.1.94`; `get.longhouse.ai` drops the query).
 
 A release-build Machine Agent updates itself (default policy `apply`): it checks
-every 6 hours, installs the latest release, and restarts only when no session is
+every 15 minutes, installs the latest release, and restarts only when no session is
 mid-turn. Opt out with `~/.longhouse/agent/update-control.json`
 (`{"policy": "notify"}` or `"off"`; `"pin_version": "0.1.90"` holds or rolls back to an
 exact release; `longhouse-engine update rollback <version>` reinstalls a staged

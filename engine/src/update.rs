@@ -64,12 +64,22 @@ const RELEASES_LATEST_URL: &str = "https://github.com/cipher982/longhouse/releas
 const RELEASES_LIST_URL: &str =
     "https://api.github.com/repos/cipher982/longhouse/releases?per_page=30";
 
-/// How often the daemon re-checks. Releases are a human-paced event; a tighter
-/// interval would spend requests to learn nothing.
-pub const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+/// How often the daemon re-checks. The hosted Runtime Host moves with a release
+/// at once, so this is how long a machine lags behind it: at six hours, a
+/// machine ran each release two to four hours late (clifford-ws, 2026-12-24 to
+/// 26). One check is one redirect lookup.
+pub const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(15 * 60);
+
+/// The longest a failing check backs off to, so an unreachable GitHub is not
+/// asked every few minutes for days.
+const UPDATE_MAX_BACKOFF: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// How long one tick waits for running turns to finish before a restart. The
+/// next check takes the wait up again.
+const RESTART_WAIT: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// How soon a check that did not complete is tried again, doubling with each
-/// consecutive failure up to [`UPDATE_CHECK_INTERVAL`]. A failed check used to
+/// consecutive failure up to [`UPDATE_MAX_BACKOFF`]. A failed check used to
 /// wait the full interval, so an engine that started before its network was up
 /// (a laptop at login), or behind an address that had spent GitHub's
 /// unauthenticated API allowance (a shared CI runner: the v0.1.99 macOS upgrade
@@ -524,7 +534,7 @@ pub fn next_check_after(status: &UpdateStatus) -> Duration {
     let doublings = (status.failed_checks - 1).min(16);
     UPDATE_RETRY_INTERVAL
         .saturating_mul(1u32 << doublings)
-        .min(UPDATE_CHECK_INTERVAL)
+        .min(UPDATE_MAX_BACKOFF)
 }
 
 /// Whether a check is owed at `now`, judged from the last persisted status.
@@ -857,10 +867,10 @@ const RESTART_RECHECK_INTERVAL: Duration = Duration::from_secs(30);
 /// inside a running turn.
 ///
 /// The new binaries are already on disk and `restart_required` is recorded, so
-/// waiting loses nothing. The wait is bounded by one check interval; the next
+/// waiting loses nothing. The wait is bounded by [`RESTART_WAIT`]; the next
 /// tick re-enters here through `resume_owed_restart` if it expires.
 async fn restart_when_safe(version: &str, status: &mut UpdateStatus) {
-    let deadline = tokio::time::Instant::now() + UPDATE_CHECK_INTERVAL;
+    let deadline = tokio::time::Instant::now() + RESTART_WAIT;
     let mut announced = false;
     loop {
         match restart_decision(supervisor_restarts_clean_exit(), active_turn_count()) {
@@ -2063,9 +2073,9 @@ mod tests {
     fn a_completed_check_waits_the_full_interval() {
         let now = chrono::Utc::now();
         let mut status = UpdateStatus::unchecked(UpdatePolicy::Apply);
-        status.checked_at = Some((now - chrono::Duration::hours(5)).to_rfc3339());
+        status.checked_at = Some((now - chrono::Duration::minutes(14)).to_rfc3339());
         assert!(!check_due(Some(&status), now));
-        status.checked_at = Some((now - chrono::Duration::hours(6)).to_rfc3339());
+        status.checked_at = Some((now - chrono::Duration::minutes(15)).to_rfc3339());
         assert!(check_due(Some(&status), now));
         assert!(
             check_due(None, now),
