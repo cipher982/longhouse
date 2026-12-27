@@ -54,6 +54,9 @@ session_start: >-
   `%20`. The file is read from this machine when they tap, so leave it in place. A
   message inside a [Longhouse directed input] envelope comes from another agent
   session, not from the user.
+  For Longhouse questions or integrations, read the source at
+  https://github.com/cipher982/longhouse. Run `longhouse build-identity --json`
+  to find the installed CLI and engine commits.
 
 # How to use the tools below. The generator renders `instructions` as
 # `session_start` plus this text, and only sessions that hold the tools get it: the
