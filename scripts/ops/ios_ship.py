@@ -123,8 +123,8 @@ def active_run(runs: list[Run], sha: str) -> Run | None:
     return next((run for run in runs if run.active and run.serves(sha, "internal")), None)
 
 
-def tested(sha: str) -> tuple[bool | None, str]:
-    """Whether CI proved the app in `sha`: True, False, or None while it has not said.
+def tested(sha: str) -> tuple[str, str]:
+    """What CI says about the app in `sha`: "passed", "failed", "running", or "untested" while no run is testing it.
 
     A main run skips the iOS job only when nothing it covers changed since the newest green main commit
     (scripts/ci/last_green_main.py), so skipped means this same app already passed.
@@ -133,34 +133,44 @@ def tested(sha: str) -> tuple[bool | None, str]:
         sh("gh", "api", f"repos/{REPO}/commits/{sha}/check-runs?per_page=100", "--jq", '[.check_runs[]|select(.name|startswith("iOS tests"))|{status,conclusion,html_url}]')
     )
     if not rows:
-        return None, "CI has not reached this commit's iOS tests"
+        return "untested", "CI has not reached this commit's iOS tests"
     if unfinished := next((row for row in rows if row["status"] != "completed"), None):
-        return None, f"still running: {unfinished['html_url']}"
+        return "running", unfinished["html_url"]
     if bad := next((row for row in rows if row["conclusion"] not in ("success", "skipped")), None):
-        # A cancelled run says nothing about the app: main's next run covers it.
-        return (None if bad["conclusion"] == "cancelled" else False), f"{bad['conclusion']}: {bad['html_url']}"
+        # A cancelled run says nothing about the app.
+        return ("untested" if bad["conclusion"] == "cancelled" else "failed"), f"{bad['conclusion']}: {bad['html_url']}"
     if ran := next((row for row in rows if row["conclusion"] == "success"), None):
-        return True, f"success: {ran['html_url']}"
-    return True, "nothing in the app changed since the last commit that passed"
+        return "passed", ran["html_url"]
+    return "passed", "nothing in the app changed since the last commit that passed"
 
 
-def wait_for_tests(sha: str) -> None:
-    """Return once CI proved the app in `sha`. TestFlight reaches people, so an unproven commit does not go there."""
+def wait_for_tests(sha: str) -> str:
+    """The commit to ship once CI proved its app: `sha`, or a newer one on main when CI dropped `sha` for it.
+
+    TestFlight reaches people, so an unproven commit does not go there. CI tests only the newest of the commits that
+    wait for it, and that one contains the others.
+    """
     said, deadline = "", time.monotonic() + DEADLINE_SECONDS
     while time.monotonic() < deadline:
         state, note = tested(sha)
-        if state:
-            print(f"ios-ship: iOS tests: {note}", flush=True)
-            return
-        if state is False:
-            raise ShipError(f"not shipping, the iOS tests failed: {note}")
+        if state == "passed":
+            print(f"ios-ship: iOS tests passed: {note}", flush=True)
+            return sha
+        if state == "failed":
+            raise ShipError(f"not shipping {sha[:10]}, its iOS tests failed: {note}")
+        if state == "untested":
+            sh("git", "fetch", "-q", "origin", "main")
+            if (newest := sh("git", "rev-parse", "origin/main")) != sha:
+                print(f"ios-ship: {sha[:10]} is untested ({note}); main moved on, so this ships {newest[:10]}, which contains it", flush=True)
+                sha = newest
+                continue
         # The tests run nowhere but wisp, so its state is the other half of the answer.
-        note += f"; wisp's runner is {wisp_runner()}"
+        note = f"{state}: {note}; wisp's runner is {wisp_runner()}"
         if note != said:
             print(f"ios-ship: waiting for the iOS tests: {note}", flush=True)
             said = note
         time.sleep(POLL_SECONDS)
-    raise ShipError(f"no iOS test result after {DEADLINE_SECONDS // 60} minutes ({said}); if CI dropped this commit for a newer push, ship origin/main")
+    raise ShipError(f"no iOS test result after {DEADLINE_SECONDS // 60} minutes ({said})")
 
 
 def phone_reports() -> list[dict]:
@@ -208,7 +218,8 @@ def report(sha: str) -> None:
     def line(name: str, state: bool | None, note: str) -> None:
         print(f"  {name:<10} {'yes' if state else 'NO' if state is False else 'unknown':<8} {note}")
 
-    line("Tested", *tested(sha))
+    state, note = tested(sha)
+    line("Tested", {"passed": True, "failed": False}.get(state), note if state == "passed" else f"{state}: {note}")
     runs = testflight_runs()
     done, going = published_run(runs, sha), active_run(runs, sha)
     if done:
@@ -341,7 +352,7 @@ def main(argv: list[str] | None = None) -> int:
             if not contains("origin/main", sha):
                 raise ShipError(f"{sha} is not on main; land it first")
             if args.kind != "dry":
-                wait_for_tests(sha)
+                sha = wait_for_tests(sha)
             ship(sha, args.kind, args.whats_new)
         report(sha)
     except ShipError as exc:

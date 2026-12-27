@@ -88,7 +88,7 @@ David to do anything. The exception is the line saying the TestFlight invitation
 accepted: relay it once. Several commits in a row need one `ios-ship`, for the last.
 
 It first waits for CI's iOS tests on the commit and refuses one that failed them: fix that and ship
-the new commit. Then `wisp` builds it, after any test already running there; a GitHub Mac does only
+the new commit. If CI dropped the commit for a newer one on main, it ships that one and says so. Then `wisp` builds it, after any test already running there; a GitHub Mac does only
 while wisp's runner is offline. Run it and let it finish: it says what it waits for. Before telling
 David that any Mac is offline or busy, run `make mac-status` and repeat what it prints.
 

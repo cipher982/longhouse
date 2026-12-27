@@ -147,22 +147,27 @@ class IosShipTest(unittest.TestCase):
 
 
 class TestedTest(unittest.TestCase):
-    def tested(self, *rows: tuple[str, str | None]) -> bool | None:
+    def verdict(self, *rows: tuple[str, str | None]) -> str:
         answer = [{"status": status, "conclusion": conclusion, "html_url": "url"} for status, conclusion in rows]
         with mock.patch.object(ios_ship, "sh", return_value=ios_ship.json.dumps(answer)):
             return ios_ship.tested(SHA)[0]
 
     def test_passed_or_skipped_is_proof_and_anything_unfinished_is_not(self) -> None:
-        self.assertIs(self.tested(("completed", "success")), True)
-        self.assertIs(self.tested(("completed", "skipped")), True)
-        self.assertIs(self.tested(("completed", "failure")), False)
-        self.assertIs(self.tested(("completed", "timed_out")), False)
-        for rows in ([], [("in_progress", None)], [("completed", "cancelled")], [("completed", "success"), ("queued", None)]):
-            self.assertIsNone(self.tested(*rows))
+        for word, *rows in (
+            ("passed", ("completed", "success")),
+            ("passed", ("completed", "skipped")),
+            ("failed", ("completed", "failure")),
+            ("failed", ("completed", "timed_out")),
+            ("running", ("in_progress", None)),
+            ("running", ("completed", "success"), ("queued", None)),
+            ("untested",),
+            ("untested", ("completed", "cancelled")),
+        ):
+            self.assertEqual(self.verdict(*rows), word)
 
-    def ship(self, *argv: str, results: list[tuple[bool | None, str]]) -> tuple[int, mock.Mock]:
+    def ship(self, *argv: str, results: list[tuple[str, str]], newest: str = SHA) -> tuple[int, mock.Mock]:
         with (
-            mock.patch.object(ios_ship, "sh", return_value=SHA),
+            mock.patch.object(ios_ship, "sh", side_effect=lambda *command: newest if command[-1] == "origin/main" else SHA),
             mock.patch.object(ios_ship, "contains", return_value=True),
             mock.patch.object(ios_ship, "tested", side_effect=results),
             mock.patch.object(ios_ship, "wisp_runner", return_value="busy"),
@@ -175,10 +180,18 @@ class TestedTest(unittest.TestCase):
 
     def test_testflight_gets_only_a_commit_whose_ios_tests_passed(self) -> None:
         for kind in ([], ["--public"]):
-            code, ship = self.ship(*kind, results=[(None, "running"), (True, "success")])
+            code, ship = self.ship(*kind, results=[("running", "url"), ("passed", "url")])
             self.assertEqual((code, ship.call_count), (0, 1))
-            code, ship = self.ship(*kind, results=[(None, "running"), (False, "failure")])
+            code, ship = self.ship(*kind, results=[("running", "url"), ("failed", "url")])
             self.assertEqual((code, ship.call_count), (1, 0))
+
+    def test_a_commit_ci_dropped_for_a_newer_one_ships_inside_it(self) -> None:
+        code, ship = self.ship(results=[("running", "url"), ("untested", "cancelled"), ("running", "url"), ("passed", "url")], newest=NEW)
+        self.assertEqual((code, ship.call_args.args[0]), (0, NEW))
+
+    def test_an_untested_commit_that_is_still_the_newest_waits(self) -> None:
+        code, ship = self.ship(results=[("untested", "none"), ("running", "url"), ("passed", "url")])
+        self.assertEqual((code, ship.call_args.args[0]), (0, SHA))
 
     def test_a_dry_run_publishes_nothing_and_does_not_wait(self) -> None:
         code, ship = self.ship("--dry-run", results=[])
