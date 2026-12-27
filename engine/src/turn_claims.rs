@@ -623,9 +623,13 @@ impl TurnClaimRegistry {
     /// dispatch if this returns `Err`.
     pub fn record_prompt_write_intended(&self, run_id: &str) -> Result<TurnClaim> {
         let (_lock, mut claim) = self.read_for_update(run_id)?;
-        if claim.prompt_fence != PromptFence::Unsent
-            || !matches!(claim.state.as_str(), "claimed" | "spawned")
-        {
+        if !matches!(claim.state.as_str(), "claimed" | "spawned") {
+            anyhow::bail!(
+                "cannot record prompt write intent for run {run_id} in state {}",
+                claim.state
+            );
+        }
+        if claim.prompt_fence != PromptFence::Unsent {
             return Ok(claim);
         }
         claim.prompt_fence = PromptFence::WriteIntended;
@@ -2008,5 +2012,24 @@ mod tests {
         assert!(monitor_cancel_requested(&run_id));
         drop(monitor);
         assert!(!monitor_is_active(&run_id));
+    }
+
+    #[test]
+    fn record_prompt_write_intended_rejects_terminal_or_failed_claims() {
+        let temp = tempfile::tempdir().unwrap();
+        let registry = TurnClaimRegistry::new(temp.path().to_path_buf());
+        let run_id = id(91);
+        registry
+            .claim(&run_id, &id(92), &id(93), None, None, "codex")
+            .unwrap();
+        registry
+            .mark_terminal(&run_id, "run_cancelled", Some("cancelled".into()))
+            .unwrap();
+        let err = registry.record_prompt_write_intended(&run_id).unwrap_err();
+        assert!(err.to_string().contains("in state terminal"));
+        assert_eq!(
+            registry.read(&run_id).unwrap().prompt_fence,
+            PromptFence::Unsent
+        );
     }
 }

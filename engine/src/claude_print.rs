@@ -904,10 +904,16 @@ async fn adopt_parked_turn(
     registry.mark_provider_binding(&config.run_id, &invocation.provider_thread_id, None)?;
     sink.post_phase("thinking", None).await;
     if let Err(error) = invocation
-        .send_user_input(
+        .send_user_input_with_fence(
             turn_binding(config, TurnOrigin::User),
             &config.prompt,
             &config.image_paths,
+            || {
+                registry
+                    .record_prompt_write_intended(&config.run_id)
+                    .context("persisting Claude parked pre-write delivery fence")?;
+                Ok(())
+            },
         )
         .await
     {
@@ -918,6 +924,7 @@ async fn adopt_parked_turn(
         }
         return Err(error).context("writing user input to parked Claude invocation");
     }
+    let _ = registry.record_prompt_accepted(&config.run_id);
     let monitor = crate::turn_claims::register_monitor(&config.run_id);
     let monitored_invocation = invocation.clone();
     tokio::spawn(async move {
@@ -1029,6 +1036,13 @@ async fn bind_wake_turn(
         sink.post_delegation_snapshot(snapshot).await;
     }
     if is_user_turn {
+        if let Err(error) = claims
+            .record_prompt_write_intended(&config.run_id)
+            .context("persisting Claude wake pre-write delivery fence")
+        {
+            invocation.close_input().await.ok();
+            return Err(error);
+        }
         if let Err(error) = invocation
             .write_turn_input(
                 &config.prompt,
@@ -1040,6 +1054,7 @@ async fn bind_wake_turn(
             invocation.close_input().await.ok();
             return Err(error).context("writing user input to Claude Console response");
         }
+        let _ = claims.record_prompt_accepted(&config.run_id);
         if let Some(outcome) = invocation.finish_pending_user_input() {
             let closed = complete_idle(&invocation, &sink, outcome).await;
             if closed {

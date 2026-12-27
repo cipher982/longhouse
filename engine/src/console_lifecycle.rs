@@ -660,6 +660,22 @@ impl ConsoleInvocation {
         text: &str,
         images: &[PathBuf],
     ) -> Result<()> {
+        self.send_user_input_with_fence(binding, text, images, || Ok(()))
+            .await
+    }
+
+    /// Transition a parked invocation to `Responding`, run `before_write`
+    /// (typically persisting `PromptFence::WriteIntended`) AFTER confirming
+    /// `InvocationState::Parked` and BEFORE writing the first byte, then write
+    /// the prompt. If `before_write` fails, rolls back to `Parked` without
+    /// writing anything to the provider.
+    pub async fn send_user_input_with_fence(
+        &self,
+        binding: TurnBinding,
+        text: &str,
+        images: &[PathBuf],
+        before_write: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         let echoes = self
             .input
             .lock()
@@ -674,6 +690,7 @@ impl ConsoleInvocation {
             if binding.origin != TurnOrigin::User {
                 bail!("only a user turn can write input into a parked invocation");
             }
+            before_write()?;
             client_request_id = binding.client_request_id.clone();
             state.phase = InvocationState::Responding;
             state.current_turn = Some(binding.clone());
@@ -3045,6 +3062,71 @@ mod tests {
             )
             .unwrap_err();
         assert!(error.is::<WakeTargetGone>());
+    }
+
+    #[tokio::test]
+    async fn send_user_input_with_fence_skips_when_not_parked_and_aborts_on_fence_error() {
+        let invocation = invocation();
+        let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let called_ref = called.clone();
+        // Responding invocation rejects with InvocationNotParked without calling before_write.
+        let err = invocation
+            .send_user_input_with_fence(
+                TurnBinding {
+                    run_id: "run-2".to_string(),
+                    turn_id: None,
+                    client_request_id: None,
+                    origin: TurnOrigin::User,
+                },
+                "hello",
+                &[],
+                move || {
+                    called_ref.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(err.is::<InvocationNotParked>());
+        assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
+
+        // Park the invocation (with a pending item so idle parks rather than closes).
+        invocation.replace_pending(
+            vec![PendingItem {
+                id: "bg-1".to_string(),
+                kind: "monitor".to_string(),
+                status: "running".to_string(),
+                description: None,
+                ..Default::default()
+            }],
+            vec![],
+        );
+        invocation.idle(IdleSignal {
+            terminal_state: "run_completed".to_string(),
+            exit_code: Some(0),
+            stderr: None,
+            terminal_reason: None,
+        });
+        assert_eq!(invocation.state(), InvocationState::Parked);
+
+        // If the pre-write fence fails, no bytes are written and state stays Parked.
+        let err = invocation
+            .send_user_input_with_fence(
+                TurnBinding {
+                    run_id: "run-3".to_string(),
+                    turn_id: None,
+                    client_request_id: None,
+                    origin: TurnOrigin::User,
+                },
+                "should not be written",
+                &[],
+                || anyhow::bail!("fence write failed"),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("fence write failed"));
+        assert_eq!(invocation.state(), InvocationState::Parked);
+        assert_eq!(invocation.latest_turn().run_id, "run-1");
     }
 }
 #[cfg(test)]

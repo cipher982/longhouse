@@ -1963,10 +1963,16 @@ async fn adopt_parked_turn(
     persist_rebound_claim(&claims, config, &invocation, &run, &TurnOrigin::User)?;
     sink.post_phase("thinking", None, 0).await;
     if let Err(error) = invocation
-        .send_user_input(
+        .send_user_input_with_fence(
             turn_binding(config, TurnOrigin::User),
             &config.prompt,
             &config.image_paths,
+            || {
+                claims
+                    .record_prompt_write_intended(&config.run_id)
+                    .context("persisting OMP parked pre-write delivery fence")?;
+                Ok(())
+            },
         )
         .await
     {
@@ -2033,6 +2039,26 @@ async fn bind_wake_turn(
             .await;
     }
     if origin == TurnOrigin::User {
+        if let Err(error) = claims
+            .record_prompt_write_intended(&config.run_id)
+            .context("persisting OMP wake pre-write delivery fence")
+        {
+            invocation.close_input().await.ok();
+            if !cleanup_live_claim(&config.run_id).await {
+                invocation.handoff_conversation_lock_for_restart();
+            }
+            settle_omp_invocation_turns(
+                &invocation,
+                &sink,
+                "run_failed",
+                &format!("persisting OMP wake pre-write fence failed: {error}"),
+                None,
+            )
+            .await;
+            invocation.process_exited();
+            crate::console_lifecycle::unregister(&invocation.launch_id);
+            return Err(error);
+        }
         if let Err(error) = invocation
             .write_input(&config.prompt, &config.image_paths)
             .await

@@ -2108,10 +2108,20 @@ async fn bind_codex_wake_turn(
     drop(starting);
     if is_user_turn {
         // The host may bind a waiting user message to a native wake. Codex
-        // already started that turn, so deliver the message as a steer.
+        // already started that turn, so persist `WriteIntended` before
+        // steering the message in and mark `Accepted` only once the steer
+        // succeeds.
+        claims
+            .record_prompt_write_intended(&config.run_id)
+            .context("persisting Codex wake pre-steer delivery fence")?;
         steer_codex_console_turn(&config.run_id, &config.prompt, &config.image_paths)
             .await
             .map_err(anyhow::Error::msg)?;
+        let _ = claims.record_prompt_accepted(&config.run_id);
+    } else {
+        // Native background wake (no user prompt to steer): the turn is
+        // already running in Codex, so mark accepted for restart recovery.
+        let _ = claims.record_prompt_accepted(&config.run_id);
     }
     Ok(CodexExecRunSummary {
         session_id: config.session_id,
@@ -2209,10 +2219,13 @@ fn replay_codex_output(
     claim: &crate::turn_claims::TurnClaim,
     stdout_path: &Path,
 ) -> Result<(AppServerProjection, Option<String>)> {
-    if claim.adopted_parked_invocation && claim.start_stdout_offset.is_none() {
+    if claim.adopted_parked_invocation
+        && claim.start_stdout_offset.is_none()
+        && claim.prompt_fence != crate::turn_claims::PromptFence::Accepted
+    {
         // A parked worker's stdout holds prior turns. Without a recorded
-        // per-run start offset we must never fall back to offset 0 and adopt
-        // an earlier turn's ID.
+        // per-run start offset (and before a wake turn is accepted) we must
+        // never fall back to offset 0 and adopt an earlier turn's ID.
         return Ok((AppServerProjection::default(), None));
     }
     let checkpoint = claim.projected_stdout_offset;
@@ -2329,6 +2342,8 @@ async fn recover_codex_exec_turns_with_credentials(
         return Ok(0);
     };
     let adopted = recover_live_codex_exec_claims_with_list(
+        &registry,
+        &outbox_dir,
         live_candidates,
         machine_name,
         &process_facts,
@@ -2444,6 +2459,7 @@ fn recovered_codex_config(
 #[cfg_attr(not(test), allow(dead_code))]
 async fn recover_live_codex_exec_claims(
     registry: &crate::turn_claims::TurnClaimRegistry,
+    outbox_dir: &Path,
     machine_name: &str,
     process_facts: &std::collections::HashMap<u32, crate::process_identity::ProcessFact>,
     local_db_path: Option<PathBuf>,
@@ -2452,6 +2468,8 @@ async fn recover_live_codex_exec_claims(
 ) -> Result<usize> {
     let candidates = codex_recovery_claims(registry)?;
     recover_live_codex_exec_claims_with_list(
+        registry,
+        outbox_dir,
         candidates,
         machine_name,
         process_facts,
@@ -2462,7 +2480,10 @@ async fn recover_live_codex_exec_claims(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn recover_live_codex_exec_claims_with_list(
+    registry: &crate::turn_claims::TurnClaimRegistry,
+    outbox_dir: &Path,
     candidates: Vec<crate::turn_claims::TurnClaim>,
     machine_name: &str,
     process_facts: &std::collections::HashMap<u32, crate::process_identity::ProcessFact>,
@@ -2519,7 +2540,12 @@ async fn recover_live_codex_exec_claims_with_list(
             tracing::warn!(run_id = %claim.run_id, "Leaving live Codex claim without a launch id");
             continue;
         };
-        if crate::console_lifecycle::lookup_launch(&launch_id).is_some() {
+        if crate::console_lifecycle::lookup_launch(&launch_id).is_some()
+            || console_starting_registry()
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .contains_key(&claim.run_id)
+        {
             continue;
         }
         let (stdout_path, stderr_path, fifo_path, thread_path) = match codex_claim_io_paths(&claim)
@@ -2547,10 +2573,48 @@ async fn recover_live_codex_exec_claims_with_list(
             }
         };
         let Some(provider_turn_id) = provider_turn_id else {
-            tracing::warn!(
-                run_id = %claim.run_id,
-                "Leaving live Codex claim without a completed turn/start response"
-            );
+            if claim.state != "spawned" {
+                tracing::warn!(
+                    run_id = %claim.run_id,
+                    state = %claim.state,
+                    "Leaving non-spawned live Codex claim without a completed turn/start response"
+                );
+                continue;
+            }
+            // The worker's exact process-group identity is verified above, and
+            // stdout holds no completed `turn/start` response to adopt. Stop
+            // the orphaned worker first; only once it is proven gone, settle
+            // the claim from its durable `PromptFence` so the session is never
+            // wedged in `active` / `Activity unknown`.
+            let outcome = crate::process_group::shutdown_group(
+                process_group_id,
+                crate::process_group::DEFAULT_GRACE,
+            )
+            .await;
+            if !outcome.is_gone() {
+                tracing::warn!(
+                    run_id = %claim.run_id,
+                    process_group_id,
+                    outcome = outcome.as_str(),
+                    "Could not stop unadoptable Codex Console worker; leaving claim for next scan"
+                );
+                continue;
+            }
+            let detail = match claim.prompt_fence {
+                crate::turn_claims::PromptFence::Unsent => {
+                    "Machine Agent restarted before sending the prompt to Codex"
+                }
+                crate::turn_claims::PromptFence::WriteIntended => {
+                    "Machine Agent restarted after Codex prompt write began without confirming delivery; check the session before retrying"
+                }
+                crate::turn_claims::PromptFence::Accepted => {
+                    "Machine Agent restarted and could not resume the Codex turn; check the session before retrying"
+                }
+            };
+            if settle_codex_restart_claim(registry, outbox_dir, machine_name, &claim, detail, true)
+            {
+                adopted += 1;
+            }
             continue;
         };
         let Some(provider_thread_id) = claim
@@ -2681,12 +2745,33 @@ fn codex_process_is_group_leader(pid: u32, process_group_id: i32) -> bool {
     crate::process_group::leader_group_for(pid) == Some(process_group_id)
 }
 
+fn codex_restart_terminal_for_fence(
+    claim: &crate::turn_claims::TurnClaim,
+    unadoptable_live: bool,
+) -> (&'static str, &'static str) {
+    if claim.cancel_requested_at.is_some() {
+        return ("run_cancelled", "run_cancelled");
+    }
+    match claim.prompt_fence {
+        crate::turn_claims::PromptFence::Unsent => ("run_failed", "provider_launch_failed"),
+        crate::turn_claims::PromptFence::WriteIntended => ("run_failed", "delivery_unknown"),
+        crate::turn_claims::PromptFence::Accepted => {
+            if unadoptable_live {
+                ("run_failed", "delivery_unknown")
+            } else {
+                ("run_cancelled", "machine_agent_restart")
+            }
+        }
+    }
+}
+
 fn settle_codex_restart_claim(
     registry: &crate::turn_claims::TurnClaimRegistry,
     outbox_dir: &Path,
     machine_name: &str,
     claim: &crate::turn_claims::TurnClaim,
     detail: &str,
+    unadoptable_live: bool,
 ) -> bool {
     let result = (|| -> Result<bool> {
         let claim = registry.read(&claim.run_id)?;
@@ -2725,18 +2810,20 @@ fn settle_codex_restart_claim(
                 }
             }
         }
+        let (terminal_state, terminal_reason) =
+            codex_restart_terminal_for_fence(&claim, unadoptable_live);
         let event = codex_exec_recovery_terminal_event(
             &claim,
             machine_name,
-            "run_cancelled",
-            "machine_agent_restart",
+            terminal_state,
+            terminal_reason,
             detail,
         );
         match crate::outbox::retain_and_enqueue_terminal_event(
             registry,
             outbox_dir,
             &claim.run_id,
-            "run_cancelled",
+            terminal_state,
             Some(detail.to_string()),
             event,
         ) {
@@ -2813,7 +2900,14 @@ fn reconcile_codex_exec_claims_with_list(
                 }
                 let detail =
                     format!("Codex Console worker stopped during Machine Agent restart ({reason})");
-                if settle_codex_restart_claim(registry, outbox_dir, machine_name, &claim, &detail) {
+                if settle_codex_restart_claim(
+                    registry,
+                    outbox_dir,
+                    machine_name,
+                    &claim,
+                    &detail,
+                    false,
+                ) {
                     recovered += 1;
                 }
             }
@@ -2866,6 +2960,25 @@ fn codex_exec_recovery_terminal_event(
     terminal_reason: &str,
     detail: &str,
 ) -> Value {
+    let mut payload = json!({
+        "managed_transport": CODEX_EXEC_RUNTIME_SOURCE,
+        "execution_lifetime": "persistent",
+        "terminal_state": terminal_state,
+        "terminal_reason": terminal_reason,
+        "terminal_source": CODEX_EXEC_RUNTIME_SOURCE,
+        "exit_code": Value::Null,
+        "stderr_tail": detail,
+        "turn_id": claim.turn_id,
+        "client_request_id": claim.client_request_id,
+        "invocation": {
+            "id": claim.launch_id.clone().unwrap_or_else(|| claim.run_id.clone()),
+            "state": "closed",
+            "pending_count": claim.pending_count,
+        },
+    });
+    if claim.prompt_fence == crate::turn_claims::PromptFence::Accepted {
+        payload["prompt_delivered"] = json!(true);
+    }
     json!({
         "runtime_key": format!("codex:{}", claim.session_id),
         "session_id": claim.session_id,
@@ -2879,22 +2992,7 @@ fn codex_exec_recovery_terminal_event(
         "tool_name": Value::Null,
         "occurred_at": Utc::now().to_rfc3339(),
         "dedupe_key": format!("codex-exec:{}:{}:terminal", claim.session_id, claim.run_id),
-        "payload": {
-            "managed_transport": CODEX_EXEC_RUNTIME_SOURCE,
-            "execution_lifetime": "persistent",
-            "terminal_state": terminal_state,
-            "terminal_reason": terminal_reason,
-            "terminal_source": CODEX_EXEC_RUNTIME_SOURCE,
-            "exit_code": Value::Null,
-            "stderr_tail": detail,
-            "turn_id": claim.turn_id,
-            "client_request_id": claim.client_request_id,
-            "invocation": {
-                "id": claim.launch_id.clone().unwrap_or_else(|| claim.run_id.clone()),
-                "state": "closed",
-                "pending_count": claim.pending_count,
-            },
-        }
+        "payload": payload,
     })
 }
 
@@ -3581,6 +3679,23 @@ async fn run_codex_invocation(
                             .downcast_ref::<CodexTurnFailure>()
                             .and_then(|failure| failure.auth_reason)
                     });
+                    let fence_reason = if interrupted {
+                        "run_cancelled"
+                    } else if let Some(auth) = auth_reason {
+                        auth
+                    } else {
+                        match crate::turn_claims::default_registry()
+                            .and_then(|registry| registry.read(&current_config.run_id))
+                            .map(|claim| claim.prompt_fence)
+                        {
+                            Ok(crate::turn_claims::PromptFence::Unsent) => "provider_launch_failed",
+                            Ok(crate::turn_claims::PromptFence::WriteIntended) => {
+                                "delivery_unknown"
+                            }
+                            Ok(crate::turn_claims::PromptFence::Accepted) => terminal_state,
+                            Err(_) => "delivery_unknown",
+                        }
+                    };
                     // A warm worker's stderr can predate this turn by hours.
                     let detail = (!interrupted).then(|| format!("{error:#}"));
                     let pending_count = invocation.pending_count();
@@ -3589,7 +3704,7 @@ async fn run_codex_invocation(
                         .sink
                         .post_terminal_with_reason(
                             terminal_state,
-                            auth_reason.unwrap_or(terminal_state),
+                            fence_reason,
                             None,
                             detail,
                             &launch_id,
@@ -4003,13 +4118,23 @@ async fn run_app_server_turn(
     let ran_command = command_request.is_some();
     let message = crate::slash_input::message_text(prompt);
     let expected_turn_id = if let Some(turn_id) = existing_turn_id {
-        // Bound to a running turn (e.g. background wake or recovered monitor):
-        // mark accepted and emit `prompt_delivered` (idempotent per run_id) so
-        // receipts never stay stuck in `delivering`.
-        if let Ok(registry) = crate::turn_claims::default_registry() {
-            let _ = registry.record_prompt_accepted(&sink.run_id);
+        // Bound to a running turn (background wake, user-bound wake, or
+        // recovered monitor). A user message bound to a native wake is marked
+        // accepted only after `bind_codex_wake_turn` steers the user's text in;
+        // every other case already has its turn accepted by Codex.
+        let is_pending_user_wake = crate::turn_claims::default_registry()
+            .and_then(|registry| registry.read(&sink.run_id))
+            .is_ok_and(|claim| {
+                claim.origin.as_deref() == Some("user")
+                    && claim.adopted_parked_invocation
+                    && claim.prompt_fence != crate::turn_claims::PromptFence::Accepted
+            });
+        if !is_pending_user_wake {
+            if let Ok(registry) = crate::turn_claims::default_registry() {
+                let _ = registry.record_prompt_accepted(&sink.run_id);
+            }
+            sink.post_prompt_delivered().await;
         }
-        sink.post_prompt_delivered().await;
         turn_id
     } else if let Some((method, params, turn)) = command_request {
         sink.post_provider_binding(provider_thread_id, thread_path)
@@ -8051,10 +8176,12 @@ for line in sys.stdin:
             .to_string();
         let run_id = uuid::Uuid::new_v4().to_string();
         seed_codex_claim(&registry, &run_id, Some(pid), Some(old_start));
+        let outbox = root.join("outbox");
         let process_facts = crate::process_identity::try_collect_process_facts_by_pid().unwrap();
         assert_eq!(
             recover_live_codex_exec_claims(
                 &registry,
+                &outbox,
                 "fake-box",
                 &process_facts,
                 None,
@@ -8364,6 +8491,7 @@ for line in sys.stdin:
                 json!({"transport": "codex_app_server"}),
             )
             .unwrap();
+        registry.record_prompt_accepted(run_id).unwrap();
 
         assert_eq!(
             reconcile_codex_exec_claims(
@@ -8482,19 +8610,126 @@ for line in sys.stdin:
                 json!({"transport": CODEX_EXEC_RUNTIME_SOURCE}),
             )
             .unwrap();
+        registry.record_prompt_accepted(run_id).unwrap();
     }
 
     #[tokio::test]
-    async fn recovery_leaves_a_live_worker_alone_before_its_first_ack() {
+    async fn recovery_settles_unadoptable_live_worker_from_prompt_fence() {
+        let _guard = crate::console_adapter::agent_state_guard();
+        for (fence, expected_reason) in [
+            (
+                crate::turn_claims::PromptFence::Unsent,
+                "provider_launch_failed",
+            ),
+            (
+                crate::turn_claims::PromptFence::WriteIntended,
+                "delivery_unknown",
+            ),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let registry = crate::turn_claims::TurnClaimRegistry::new(temp.path().join("claims"));
+            let outbox = temp.path().join("outbox");
+            let (mut child, start) = spawn_fake_codex_process(temp.path());
+            let pid = child.id();
+            let pgid = i32::try_from(pid).unwrap();
+            let run_id = uuid::Uuid::new_v4().to_string();
+            let launch_id = uuid::Uuid::new_v4().to_string();
+            registry
+                .claim(
+                    &run_id,
+                    "11111111-1111-4111-8111-111111111111",
+                    "44444444-4444-4444-8444-444444444444",
+                    Some("55555555-5555-4555-8555-555555555555"),
+                    None,
+                    "codex",
+                )
+                .unwrap();
+            let run_dir = temp.path().join("run");
+            fs::create_dir_all(&run_dir).unwrap();
+            let stdout_path = run_dir.join("stdout.log");
+            let stderr_path = run_dir.join("stderr.log");
+            let fifo_path = run_dir.join(crate::console_rpc::RPC_STDIN);
+            fs::write(&stdout_path, b"").unwrap();
+            fs::write(&stderr_path, b"").unwrap();
+            crate::console_rpc::create_fifo(&fifo_path).unwrap();
+            registry
+                .mark_spawned_invocation(
+                    &run_id,
+                    pid,
+                    pgid,
+                    Some(start),
+                    CODEX_EXEC_ADAPTER,
+                    &launch_id,
+                    None,
+                    &stdout_path.to_string_lossy(),
+                    &stderr_path.to_string_lossy(),
+                    json!({
+                        "argv": ["codex"],
+                        "thread_path": null,
+                        "rpc_stdin": fifo_path.display().to_string(),
+                        "cwd": temp.path().display().to_string(),
+                    }),
+                )
+                .unwrap();
+            registry
+                .record_invocation_turn(&run_id, "user", false)
+                .unwrap();
+            if fence == crate::turn_claims::PromptFence::WriteIntended {
+                registry.record_prompt_write_intended(&run_id).unwrap();
+            }
+
+            // Reap the fake child in the background so it does not linger as a
+            // zombie after recovery sends SIGTERM to its process group.
+            let reaper = tokio::task::spawn_blocking(move || child.wait());
+            let facts = crate::process_identity::try_collect_process_facts_by_pid().unwrap();
+            assert_eq!(
+                recover_live_codex_exec_claims(
+                    &registry,
+                    &outbox,
+                    "cinder",
+                    &facts,
+                    None,
+                    "http://127.0.0.1:1",
+                    "token",
+                )
+                .await
+                .unwrap(),
+                1
+            );
+            let _ = reaper.await;
+            let settled = registry.read(&run_id).unwrap();
+            assert_eq!(settled.state, "terminal");
+            let term = settled
+                .terminal_event
+                .as_ref()
+                .expect("expected terminal_event");
+            assert_eq!(term["payload"]["terminal_state"], "run_failed");
+            assert_eq!(term["payload"]["terminal_reason"], expected_reason);
+            assert!(term["payload"].get("prompt_delivered").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn recovery_skips_in_process_starting_codex_worker() {
         let _guard = crate::console_adapter::agent_state_guard();
         let temp = tempfile::tempdir().unwrap();
         let registry = crate::turn_claims::TurnClaimRegistry::new(temp.path().join("claims"));
+        let outbox = temp.path().join("outbox");
         let (mut child, start) = spawn_fake_codex_process(temp.path());
         let pid = child.id();
         let pgid = i32::try_from(pid).unwrap();
         let run_id = uuid::Uuid::new_v4().to_string();
         let launch_id = uuid::Uuid::new_v4().to_string();
-        seed_codex_claim(&registry, &run_id, Some(pid), Some(start.clone()));
+        registry
+            .claim(
+                &run_id,
+                "11111111-1111-4111-8111-111111111111",
+                "44444444-4444-4444-8444-444444444444",
+                Some("55555555-5555-4555-8555-555555555555"),
+                None,
+                "codex",
+            )
+            .unwrap();
         let run_dir = temp.path().join("run");
         fs::create_dir_all(&run_dir).unwrap();
         let stdout_path = run_dir.join("stdout.log");
@@ -8522,14 +8757,12 @@ for line in sys.stdin:
                 }),
             )
             .unwrap();
-        registry
-            .record_invocation_turn(&run_id, "user", false)
-            .unwrap();
-
+        let _starting = ConsoleStartingGuard::new(&run_id);
         let facts = crate::process_identity::try_collect_process_facts_by_pid().unwrap();
         assert_eq!(
             recover_live_codex_exec_claims(
                 &registry,
+                &outbox,
                 "cinder",
                 &facts,
                 None,
@@ -8543,7 +8776,7 @@ for line in sys.stdin:
         assert!(child.try_wait().unwrap().is_none());
         assert_eq!(registry.read(&run_id).unwrap().state, "spawned");
         child.kill().unwrap();
-        child.wait().unwrap();
+        let _ = child.wait();
     }
 
     #[test]
@@ -8716,6 +8949,7 @@ for line in sys.stdin:
                 json!({"transport": "codex_app_server"}),
             )
             .unwrap();
+        registry.record_prompt_accepted(run_id).unwrap();
 
         // `None` is what `try_collect_process_facts_by_pid` returns when `ps`
         // fails to run or returns an incoherent scan -- not when the machine
@@ -8911,6 +9145,7 @@ for line in sys.stdin:
             "cinder",
             &completed,
             "Machine Agent restarted",
+            false,
         ));
         assert_eq!(
             registry.read(&run_id).unwrap().invocation_state.as_deref(),
@@ -8923,6 +9158,7 @@ for line in sys.stdin:
             "cinder",
             &completed,
             "Machine Agent restarted",
+            false,
         ));
         let reloaded = crate::turn_claims::TurnClaimRegistry::new(temp.path().join("claims"))
             .read(&run_id)
@@ -10222,7 +10458,16 @@ for raw in sys.stdin:
         let mut parked_without_offset = claim.clone();
         parked_without_offset.adopted_parked_invocation = true;
         parked_without_offset.start_stdout_offset = None;
+        parked_without_offset.prompt_fence = crate::turn_claims::PromptFence::Unsent;
         let (_proj, turn_id) = replay_codex_output(&parked_without_offset, &stdout_path).unwrap();
         assert_eq!(turn_id, None);
+
+        // An accepted wake turn (adopted=true, no start_stdout_offset, fence=Accepted)
+        // MUST still recover its latest turn ID across restart.
+        let mut accepted_wake = parked_without_offset.clone();
+        accepted_wake.prompt_fence = crate::turn_claims::PromptFence::Accepted;
+        accepted_wake.turn_start_request_id = None;
+        let (_proj, turn_id) = replay_codex_output(&accepted_wake, &stdout_path).unwrap();
+        assert_eq!(turn_id.as_deref(), Some("turn-old"));
     }
 }

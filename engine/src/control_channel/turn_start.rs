@@ -984,7 +984,7 @@ pub(super) async fn execute_turn_start(
     };
 
     match launch_result {
-        Ok(result) => {
+        Ok(mut result) => {
             if let Some(dir) = staging_dir.clone() {
                 crate::input_attachments::schedule_console_cleanup(dir, run_id.clone());
             }
@@ -1003,6 +1003,16 @@ pub(super) async fn execute_turn_start(
                 // Transfer ownership of the newly forked conversation DB to agy.
                 staged_agy.disarm_drop();
             }
+            // If the durable fence already reached `Accepted` during launch
+            // (e.g. a Codex user turn steered into a wake or a sync-write
+            // adapter), reflect that truth on the immediate reply.
+            if let Ok(claim) = registry.read(&run_id) {
+                if claim.prompt_fence == crate::turn_claims::PromptFence::Accepted {
+                    if let Some(obj) = result.as_object_mut() {
+                        obj.insert("prompt_delivered".to_string(), json!(true));
+                    }
+                }
+            }
             // Every Console adapter records its spawned invocation claim
             // before returning the acknowledgement, so Stop can reach the
             // process from then on. Starting the provider and delivering the
@@ -1015,12 +1025,12 @@ pub(super) async fn execute_turn_start(
             let message = format!("{err:#}");
             // Inspect the pre-transmission fence before marking failed:
             // `Unsent` preserves specific pre-write launch errors (auth, bad
-            // model) and safe Retry; `WriteIntended` or `Accepted` fails closed
-            // as `delivery_unknown`.
+            // model) and safe Retry; `WriteIntended`, `Accepted`, or an
+            // unreadable claim fails closed as `delivery_unknown`.
             let delivery_uncertain = registry
                 .read(&run_id)
-                .ok()
-                .is_some_and(|claim| claim.prompt_fence != crate::turn_claims::PromptFence::Unsent);
+                .map(|claim| claim.prompt_fence != crate::turn_claims::PromptFence::Unsent)
+                .unwrap_or(true);
             let _ = registry.mark_failed(&run_id, &message);
             Err(CommandError {
                 code: if delivery_uncertain {
