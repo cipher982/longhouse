@@ -1248,11 +1248,11 @@ ios-transcript-stability: ## @internal Replay content changes against the iOS tr
 	@bun scripts/qa/ios-transcript-stability.ts $(if $(ONLY),--only=$(ONLY),) $(if $(DARK),--dark,) $(if $(FILM),--film,) $(if $(OUT),--out=$(OUT),)
 
 ui-gallery: ## @internal Render every fixture page/scene at desktop, wide and phone sizes into one HTML contact sheet (ONLY=substring, JOBS=n)
-	@bunx tsx scripts/ui/ui-gallery.ts $(if $(ONLY),--only=$(ONLY),) $(if $(JOBS),--jobs=$(JOBS),) $(if $(OUTPUT),--output=$(OUTPUT),)
+	@bun scripts/ui/ui-gallery.ts $(if $(ONLY),--only=$(ONLY),) $(if $(JOBS),--jobs=$(JOBS),) $(if $(OUTPUT),--output=$(OUTPUT),)
 
-ui-sweep: ## Open every menu on every fixture page/scene at desktop, wide and phone sizes; fail if one lands off-screen, covered or clipped (ONLY=, JOBS=)
+ui-sweep: ## Open every menu on every fixture page/scene at desktop, wide, short and phone sizes; fail if one lands off-screen, covered or clipped (ONLY=, JOBS=)
 	@$(MAKE) --no-print-directory ensure-playwright-browser
-	@bunx tsx scripts/ui/ui-gallery.ts --sweep $(if $(ONLY),--only=$(ONLY),) $(if $(JOBS),--jobs=$(JOBS),) $(if $(OUTPUT),--output=$(OUTPUT),)
+	@bun scripts/ui/ui-gallery.ts --sweep $(if $(ONLY),--only=$(ONLY),) $(if $(JOBS),--jobs=$(JOBS),) $(if $(OUTPUT),--output=$(OUTPUT),)
 
 test-ui-sweep: ## @internal ui-sweep in the isolated test container (the CI lane; ARGS=--viewports=mobile shards it); report and frames land in artifacts/ui-sweep
 	@$(MAKE) --no-print-directory ensure-playwright-browser

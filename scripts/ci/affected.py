@@ -84,8 +84,8 @@ FILTER_PLANS: dict[str, FilterPlan] = {
     ),
     "ui_sweep": FilterPlan(
         ("ubuntu-24.04-arm",),
-        ("make test-ui-sweep ARGS=--viewports=desktop", "make test-ui-sweep ARGS=--viewports=mobile"),
-        "A push sweeps the desktop and mobile sizes; the nightly sweep adds wide.",
+        ("make test-ui-sweep ARGS=--viewports=short", "make test-ui-sweep ARGS=--viewports=mobile"),
+        "A push sweeps the short and mobile sizes; the nightly sweep adds desktop and wide.",
     ),
     "session_replay": FilterPlan(
         ("ubuntu-24.04-arm",),

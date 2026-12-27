@@ -1696,7 +1696,7 @@ export async function installSceneMocks(
     }
 
     if (LAUNCH_MODEL_SCENES.includes(scene) && pathname === "/api/timeline/machines") {
-      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(LAUNCH_MODEL_PICKER_MACHINES) });
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(scene === "launch-workspace-picker" ? LAUNCH_SIGNED_OUT_MACHINES : LAUNCH_MODEL_PICKER_MACHINES) });
       return;
     }
 
@@ -1719,6 +1719,9 @@ export async function installSceneMocks(
               { path: "/Users/you/git/me", label: "~/git/me", git_repo: "git@github.com:cipher982/me.git", git_branch: "main", last_used_at: null, session_count: 5 },
               { path: "/Users/you/git/zerg/longhouse", label: "~/git/zerg/longhouse", git_repo: "git@github.com:cipher982/longhouse.git", git_branch: "main", last_used_at: null, session_count: 22, device_id: "cinder" },
               { path: "/Users/you/git/sauron", label: "~/git/sauron", git_repo: "git@github.com:cipher982/sauron.git", git_branch: "main", last_used_at: null, session_count: 3 },
+              ...["hatch", "glasses", "website", "driving"].map((name) => ({
+                path: `/Users/you/git/${name}`, label: `~/git/${name}`, git_repo: null, git_branch: null, last_used_at: null, session_count: 1,
+              })),
             ]
           : [{ path: "/Users/you/git/longhouse", label: "longhouse", git_repo: null, last_used_at: null, session_count: 3 }];
       await route.fulfill({
@@ -1846,6 +1849,21 @@ const LAUNCH_MODEL_PICKER_MACHINES = {
       },
     },
   ],
+};
+
+// The same machine with an agent signed out: its row under the box moves the
+// chips up, which leaves their menus the least room.
+const LAUNCH_SIGNED_OUT_MACHINES = {
+  machines: LAUNCH_MODEL_PICKER_MACHINES.machines.map((machine) => ({
+    ...machine,
+    supports: [...machine.supports, "opencode.sign_in"],
+    launch: {
+      ...machine.launch,
+      unavailable_providers: [
+        { provider: "opencode", reason: "not_authenticated", remediation: "Sign in to opencode on this machine" },
+      ],
+    },
+  })),
 };
 
 /**

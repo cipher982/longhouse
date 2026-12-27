@@ -16,7 +16,7 @@
 #   hosted-live-qa             Hosted Live QA of the newest published runtime image on its own disposable rh-* tenant of the
 #                              canary control plane, created for the run and deprovisioned after it (Release runs it on the
 #                              canary tenant, before a deploy of a dogfood-sensitive range)
-#   ui-sweep                   every menu on every fixture scene at desktop, wide and mobile
+#   ui-sweep                   every menu on every fixture scene at desktop, wide, short and mobile
 #   console-served-state       stock provider CLIs against a loopback fake model, asserted on the browser-served surface
 #   lighthouse                 Lighthouse (image sizes and bundle size run in CI on every web change)
 #   smoke                      scripts/qa/smoke-prod.sh against the hosted canary
@@ -65,12 +65,12 @@ jobs:
     env:
       LONGHOUSE_TEST_CPUS: "4"
       LONGHOUSE_TEST_MEMORY: "8g"
-    # One size at a time: three at once would hold all three of this repo's crunch slots.
+    # One size at a time: several at once would hold all three of this repo's crunch slots.
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
-        viewport: [desktop, wide, mobile]
+        viewport: [desktop, wide, short, mobile]
     name: "UI popover sweep (${{ matrix.viewport }})"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0

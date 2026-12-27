@@ -438,27 +438,28 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.ui_sweep == 'true' || github.event_name == 'workflow_dispatch') }}
     runs-on: ci-fast
-    # Opens every menu on every fixture scene at three sizes and fails when one
+    # Opens every menu on every fixture scene and fails when one
     # lands off-screen, covered or clipped (scripts/ui/popover-sweep.ts). A
-    # browser check verifies after the fact. One job per viewport: all three in one
+    # browser check verifies after the fact. One job per viewport: three in one
     # guest took 19m24s with 3 Chromiums on 4 vCPUs and timed a screenshot out.
     # A shard (37 captures, 2 at a time) took 5m48s on crunch; this runner ran
     # the sweep 1.8x slower than crunch, so ~10.5 min, and 15 min is the cap.
     #
-    # A push sweeps desktop and mobile; wide waits for the nightly. All three
-    # sizes held three of this repo's three crunch slots for about 4.7 minutes
+    # A push sweeps short (a laptop window with the browser's bars, where menus
+    # have the least room) and mobile; desktop and wide wait for the nightly.
+    # Three sizes held three of this repo's three crunch slots for about 4.7 minutes
     # each on every frontend push (155 slot-minutes a day on 2026-11-11/12), so
-    # wide stays nightly. Desktop alone missed two mobile-only regressions on
+    # the roomy sizes stay nightly. Desktop alone missed two mobile-only regressions on
     # 2026-11-15 (the evidence panel clipped at the left edge, the Jump to live
     # pill over the model chip), and queue waits are about a minute, so mobile
     # earns its slot. It runs for the web app and scripts/ui only (the ui_sweep
     # path filter), not for every scripts/ change. provider-nightly.yml runs all
-    # three once a day whatever changed, where Sauron's ci-scheduled-red watches
-    # it; a manual run here also does all three.
+    # four once a day whatever changed, where Sauron's ci-scheduled-red watches
+    # it; a manual run here also does all four.
     strategy:
       fail-fast: false
       matrix:
-        viewport: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["desktop","wide","mobile"]' || '["desktop","mobile"]') }}
+        viewport: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["desktop","wide","short","mobile"]' || '["short","mobile"]') }}
     name: "UI popover sweep (${{ matrix.viewport }})"
     env:
       # The hosted arm64 runner has 4 vCPUs; the guest defaults to 2.

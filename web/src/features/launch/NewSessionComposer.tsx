@@ -13,6 +13,7 @@ import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as 
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 
 import type { MachineDirectoryEntry } from "@/shared/api/index";
+import { useFitMenus } from "@/shared/hooks/useFitMenus";
 import { Spinner } from "@/shared/ui";
 import { useReadinessFlag } from "@/shared/lib/readiness-contract";
 import { getProviderLabel } from "@/shared/lib/providers";
@@ -143,27 +144,7 @@ function ComposerView({form, discard}: {form: ReturnType<typeof useLaunchForm>; 
   // machine for a few seconds, and swapping the draft out for the empty state
   // looked like the text and images were gone. Start waits instead.
   const [composerShown, setComposerShown] = useState(false);
-  // On phones the menus open above the whole row. The prompt, wrapped
-  // controls and provider sign-in instructions can each move that row.
-  useEffect(() => {
-    const row = chipsRef.current;
-    const pane = row?.closest(".new-session");
-    const content = row?.closest(".new-session__inner");
-    if (!row || !pane || !content || typeof ResizeObserver === "undefined") return;
-    const measure = () => {
-      const room = row.getBoundingClientRect().top - Math.max(0, pane.getBoundingClientRect().top);
-      row.style.setProperty("--launch-menu-room", `${room}px`);
-    };
-    const observer = new ResizeObserver(measure);
-    observer.observe(pane);
-    observer.observe(content);
-    observer.observe(row);
-    pane.addEventListener("scroll", measure);
-    return () => {
-      observer.disconnect();
-      pane.removeEventListener("scroll", measure);
-    };
-  }, [composerShown]);
+  useFitMenus(chipsRef, composerShown);
   useEffect(() => {
     if (ready) setComposerShown(true);
   }, [ready]);

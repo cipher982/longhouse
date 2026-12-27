@@ -6,11 +6,13 @@
  * passes every capture; the composer's model menu did exactly that until a
  * user hit it (2026-10-06). This opens each disclosure and popup trigger in
  * turn and checks whatever it opens as an overlay (absolute or fixed
- * position) against three rules:
+ * position) against four rules:
  *
  *   1. inside the viewport,
  *   2. on top: the element at its centre and inset corners is the overlay,
- *   3. not cut off by an ancestor that clips (overflow other than visible).
+ *   3. not cut off by an ancestor that clips (overflow other than visible),
+ *   4. not hiding its own content: an overlay that is too short for what it
+ *      holds has to scroll, or the rest can never be reached.
  *
  * A full-screen overlay (a modal's backdrop wrapper) passes those trivially,
  * so its content panels are judged too, unless the wrapper scrolls. A
@@ -29,7 +31,7 @@
  * already open are judged on arrival.
  *
  * Used by `ui-capture --sweep`, which `make ui-sweep` runs for every fixture
- * scene at desktop, wide and phone sizes.
+ * scene at desktop, wide, short and phone sizes.
  */
 import "../playwright-store-auto.mjs";
 import type { Page } from "playwright";
@@ -37,7 +39,7 @@ import type { Page } from "playwright";
 export type PopoverFailure = {
   trigger: string;
   overlay: string;
-  rule: "viewport" | "occluded" | "clipped" | "unreachable" | "never-opened";
+  rule: "viewport" | "occluded" | "clipped" | "cut" | "unreachable" | "never-opened";
   detail: string;
 };
 
@@ -121,7 +123,7 @@ const CHECK_OVERLAYS = `((mode, parent, trigger) => {
   const inlineRegion =
     controlled && !/^(absolute|fixed)$/.test(getComputedStyle(controlled).position) ? controlled : null;
   const candidates = mode === "open"
-    ? document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [role="listbox"]')
+    ? document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [role="listbox"], [data-popover-panel]')
     : document.querySelectorAll("body *");
   for (const el of candidates) {
     if (mode === "new" && el.__sweepWasVisible) continue;
@@ -199,6 +201,11 @@ const CHECK_OVERLAYS = `((mode, parent, trigger) => {
     }
     if (clipped) {
       failures.push({ overlay: name, rule: "clipped", detail: "cut off by " + clipped });
+      continue;
+    }
+    const own = getComputedStyle(el);
+    if (/(hidden|clip)/.test(own.overflowY) && el.scrollHeight > el.clientHeight + 2) {
+      failures.push({ overlay: name, rule: "cut", detail: "hides " + (el.scrollHeight - el.clientHeight) + "px of its own content and does not scroll" });
       continue;
     }
     // Sample inside the rounded corner, or the point lands on the page behind it.

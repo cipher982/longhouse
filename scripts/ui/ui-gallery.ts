@@ -16,7 +16,7 @@
  * what `make ui-sweep` and CI run.
  *
  * Usage:
- *   bunx tsx scripts/ui/ui-gallery.ts [--jobs=4] [--only=session] [--viewports=desktop,wide,mobile] [--output=DIR] [--sweep]
+ *   bunx tsx scripts/ui/ui-gallery.ts [--jobs=4] [--only=session] [--viewports=desktop,wide,short,mobile] [--output=DIR] [--sweep]
  */
 
 import { execSync, spawn, type ChildProcess } from "child_process";
@@ -28,6 +28,9 @@ import { ensureFrontend, REPO_ROOT } from "./frontend";
 const VIEWPORTS = {
   desktop: "1440x900",
   wide: "2000x1200",
+  // A laptop window with the browser's own bars, or half a split screen. Menus
+  // sized for a tall window opened past its top edge and no taller size saw it.
+  short: "1280x620",
   mobile: "mobile",
 } as const;
 type ViewportKey = keyof typeof VIEWPORTS;
