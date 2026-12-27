@@ -6496,7 +6496,7 @@ export interface components {
              * Flow
              * @enum {string}
              */
-            flow: "device_code" | "paste_code";
+            flow: "approve" | "device_code" | "paste_code";
             /**
              * Prerequisite
              * @description Provider account setting required before the flow works.

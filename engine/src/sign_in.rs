@@ -9,8 +9,7 @@
 //! (`sign_in`) is ever run.
 //!
 //! Each provider may declare a `sign_in` block in `schemas/managed_providers.yml`
-//! (`disposition`, `argv`, `flow` of `device_code` or `paste_code`, optional
-//! `prerequisite`), validated by `_validate_sign_in` in
+//! (`disposition`, `argv`, `flow`, optional `prerequisite`), validated by `_validate_sign_in` in
 //! `server/zerg/provider_contract/managed_provider_contract_manifest.py`. The
 //! engine advertises `<provider>.sign_in` only when the block is implemented
 //! and the CLI is on PATH. Machine commands are `provider.sign_in.start
@@ -20,9 +19,11 @@
 //! provider ready.
 //!
 //! Attempts live only in this process's memory: a restart ends them and the
-//! user starts again. One attempt per provider. GitHub `gh`, OMP, OpenCode and
-//! Cursor have no `sign_in` block; add one when their headless login shape is
-//! observed.
+//! user starts again. One attempt per provider. OMP, Pi and OpenCode sign in to
+//! many model providers rather than to one account, so they have no block.
+//!
+//! Flows: `device_code` (open the page, type the code shown), `paste_code` (open
+//! the page, bring its code back) and `approve` (open the page; nothing to type).
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -119,6 +120,8 @@ pub async fn start(contract: &Value, binary: OsString) -> Result<Value, SignInEr
         .args(&argv)
         .env("NO_COLOR", "1")
         .env("TERM", "dumb")
+        // Cursor opens a browser on the machine unless told not to.
+        .env("NO_OPEN_BROWSER", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

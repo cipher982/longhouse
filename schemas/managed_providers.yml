@@ -719,12 +719,10 @@ providers:
   marketing_name: OpenCode
   provider_cli_binary: opencode
   provider_cli_env: LONGHOUSE_OPENCODE_BIN
-  # `opencode auth list` renders its credential store, but its logged-out
-  # behaviour is unverified, so nothing is declared. Readiness reports unknown
-  # rather than guessing a provider is usable.
+  # With an empty HOME, `opencode run` answered on its free model (1.19.6).
   auth_probe:
-    disposition: not_implemented
-    owner_action: "observe `opencode auth list` with an empty credential store and record whether it signals absence by exit code or output"
+    disposition: not_required
+    reason: "OpenCode runs on its free models without an account"
   requires_longhouse_cli: false
   managed_transport: opencode_server_bridge
   console_adapter: opencode_run
@@ -978,12 +976,18 @@ providers:
   marketing_name: Antigravity CLI
   provider_cli_binary: agy
   provider_cli_env: LONGHOUSE_ANTIGRAVITY_BIN
-  # agy 1.5.9 still has no auth, login or status subcommand (sign-in is the
-  # interactive `/login` or ACP auth methods), so there is no non-interactive
-  # surface to ask. Readiness stays unknown until upstream adds one.
+  # Observed on 1.6.4: `agy login --status` exits 0 signed in, 1 signed out, and
+  # ignores GEMINI_API_KEY. An agy without `login` exits 2.
   auth_probe:
-    disposition: upstream_absent
-    reason: "the agy CLI has no auth/login/status subcommand (checked on 1.5.9)"
+    disposition: implemented
+    argv: [login, --status]
+    format: exit_code
+    env_credentials: [GEMINI_API_KEY]
+  # Prints a Google URL, then waits on stdin for the authorization code.
+  sign_in:
+    disposition: implemented
+    argv: [login, --no-browser]
+    flow: paste_code
   requires_longhouse_cli: false
   managed_transport: antigravity_hook_inbox
   console_adapter: antigravity_acp
@@ -1294,11 +1298,19 @@ providers:
   marketing_name: Cursor Agent
   provider_cli_binary: cursor-agent
   provider_cli_env: LONGHOUSE_CURSOR_BIN
-  # `cursor-agent status` reports "Logged in as <email>", but its logged-out
-  # behaviour is unverified, so nothing is declared.
+  # Observed on 2026.12.23: the exit code is 0 either way, `isAuthenticated` is
+  # the answer, and it ignores CURSOR_API_KEY.
   auth_probe:
-    disposition: not_implemented
-    owner_action: "observe `cursor-agent status` with no Cursor credential and record whether it signals absence by exit code or output"
+    disposition: implemented
+    argv: [status, --format, json]
+    format: json
+    logged_in_field: isAuthenticated
+    env_credentials: [CURSOR_API_KEY, CURSOR_AUTH_TOKEN]
+  # Prints a cursor.com URL and finishes on its own once it is approved.
+  sign_in:
+    disposition: implemented
+    argv: [login]
+    flow: approve
   requires_longhouse_cli: false
   # cursor_helm is the LIVE control plane (interactive TUI + remote steer via
   # PTY pass-through + per-session Unix socket; launcher owns the PTY master and
@@ -1542,13 +1554,14 @@ providers:
   marketing_name: Pi Agent
   provider_cli_binary: pi
   provider_cli_env: LONGHOUSE_PI_BIN
-  # pi offers only `auth print-api-key` and `auth print-bearer-token`, both of
-  # which write the credential itself to stdout. Longhouse does not run a
-  # command whose output is a secret, so this is refused by policy rather than
-  # missing upstream.
+  # Pi lists only models it holds a credential for, environment keys included.
+  # `pi auth check` answers for one named model provider at a time (1.12.0).
   auth_probe:
-    disposition: policy_disabled
-    reason: "pi's only auth surface prints the credential to stdout"
+    disposition: implemented
+    argv: [--list-models]
+    format: text
+    signed_out_text: "No models available"
+    signed_out_help: "Run `pi auth login` on this machine to add a model provider"
   requires_longhouse_cli: true
   # Helm keeps the stock terminal; Console owns one print invocation per turn.
   managed_transport: pi_helm_channel
@@ -1793,9 +1806,14 @@ providers:
   marketing_name: Oh My Pi
   provider_cli_binary: omp
   provider_cli_env: LONGHOUSE_OMP_BIN
+  # OMP lists only models it holds a credential for, environment keys included.
+  # It prints no credential, and Longhouse still never reads or replaces one.
   auth_probe:
-    disposition: policy_disabled
-    reason: "OMP owns its native profile credentials; Longhouse does not probe or replace them"
+    disposition: implemented
+    argv: [models, --json]
+    format: json
+    logged_in_field: models
+    signed_out_help: "Run `omp login` on this machine to add a model provider"
   requires_longhouse_cli: false
   managed_transport: omp_helm_channel
   console_adapter: omp_print

@@ -171,7 +171,7 @@ function ProviderSignInRow({
             </form>
           )}
           <p className="launch-signin-note">
-            {codeSent || attempt.flow === "device_code"
+            {codeSent || attempt.flow !== "paste_code"
               ? `Waiting for ${machine.machine_name} to confirm the sign-in…`
               : "The code appears on the page after you approve."}
           </p>

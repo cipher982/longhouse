@@ -129,7 +129,7 @@ struct ProviderSignInRow: View {
                             .disabled(busy || code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
-                Text(codeSent || attempt.flow == "device_code"
+                Text(codeSent || attempt.flow != "paste_code"
                      ? "Waiting for \(machineName) to confirm the sign-in…"
                      : "Approve on the \(displayName) page, copy the code it shows, then close the page and paste the code here.")
                     .font(.footnote)
@@ -167,8 +167,8 @@ struct ProviderSignInRow: View {
             let started = try await api.startProviderSignIn(deviceId: deviceId, provider: item.provider)
             attempt = started
             // A device code is typed into the page, so it is shown first and
-            // the button opens the page. A paste-back page has nothing to wait for.
-            if started.flow == "paste_code" { openPage(started) }
+            // the button opens the page. The other pages have nothing to wait for.
+            if started.flow != "device_code" { openPage(started) }
         } catch {
             errorText = (error as? LocalizedError)?.errorDescription ?? "Could not start sign-in."
         }

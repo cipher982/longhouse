@@ -1862,6 +1862,59 @@ mod tests {
         }
     }
 
+    /// What each real CLI prints with an empty home (Clifford, 2026-12-27). An
+    /// `unknown` agent is still offered, so one that cannot say it is signed out
+    /// is offered signed out, and its first turn fails.
+    #[test]
+    fn every_agent_that_needs_an_account_says_it_is_signed_out() {
+        let _guard = crate::console_adapter::agent_state_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let clis = [
+            (
+                "claude",
+                "LONGHOUSE_CLAUDE_BIN",
+                "echo '{\"loggedIn\": false}'",
+            ),
+            ("codex", "LONGHOUSE_CODEX_BIN", "exit 1"),
+            (
+                "cursor",
+                "LONGHOUSE_CURSOR_BIN",
+                "echo '{\"isAuthenticated\": false}'",
+            ),
+            ("antigravity", "LONGHOUSE_ANTIGRAVITY_BIN", "exit 1"),
+            ("omp", "LONGHOUSE_OMP_BIN", "echo '{\"models\":[]}'"),
+            (
+                "pi",
+                "LONGHOUSE_PI_BIN",
+                "echo 'No models available. Use /login'",
+            ),
+            ("opencode", "LONGHOUSE_OPENCODE_BIN", "exit 1"),
+        ];
+        let mut env = vec![
+            ("CURSOR_API_KEY", None),
+            ("CURSOR_AUTH_TOKEN", None),
+            ("GEMINI_API_KEY", None),
+        ];
+        for (provider, var, body) in clis {
+            let path = temp.path().join(provider);
+            write_test_executable(&path, &format!("#!/bin/sh\n{body}\n"));
+            env.push((var, Some(path.into_os_string())));
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let snapshot = temp_env::with_vars(env, || runtime.block_on(provider_readiness_snapshot()));
+        for (provider, entry) in snapshot.as_object().unwrap() {
+            let expected = if provider == "opencode" {
+                "ready"
+            } else {
+                "not_authenticated"
+            };
+            assert_eq!(entry["state"], expected, "{provider}");
+        }
+    }
+
     #[test]
     fn managed_provider_contract_manifest_includes_operation_evidence() {
         let payload: Value = serde_json::from_str(MANAGED_PROVIDER_CONTRACTS_JSON).unwrap();

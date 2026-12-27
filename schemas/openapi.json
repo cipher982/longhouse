@@ -7366,6 +7366,7 @@
           },
           "flow": {
             "enum": [
+              "approve",
               "device_code",
               "paste_code"
             ],

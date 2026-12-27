@@ -240,8 +240,9 @@ def _validate_operation_disposition(*, provider: str, operation: str, entry: dic
         )
 
 
-_AUTH_PROBE_DISPOSITIONS = _CAPABILITY_DISPOSITIONS
-_AUTH_PROBE_FORMATS = frozenset({"exit_code", "json"})
+# `not_required`: the provider runs without an account.
+_AUTH_PROBE_DISPOSITIONS = _CAPABILITY_DISPOSITIONS | {"not_required"}
+_AUTH_PROBE_FORMATS = frozenset({"exit_code", "json", "text"})
 
 
 def _validate_auth_probe(item: dict[str, Any]) -> None:
@@ -289,9 +290,14 @@ def _validate_auth_probe(item: dict[str, Any]) -> None:
         for unexpected in ("logged_in_field", "plan_field", "credential_override_field"):
             if unexpected in probe:
                 raise ValueError(f"managed provider contract {provider}: auth_probe.{unexpected} requires format json")
+    if (probe_format == "text") != bool(str(probe.get("signed_out_text") or "").strip()):
+        raise ValueError(f"managed provider contract {provider}: auth_probe.signed_out_text goes with format text, and only with it")
+    names = probe.get("env_credentials", [])
+    if not isinstance(names, list) or not all(isinstance(name, str) and name for name in names):
+        raise ValueError(f"managed provider contract {provider}: auth_probe.env_credentials must be a list of variable names")
 
 
-_SIGN_IN_FLOWS = frozenset({"device_code", "paste_code"})
+_SIGN_IN_FLOWS = frozenset({"approve", "device_code", "paste_code"})
 
 
 def _validate_sign_in(item: dict[str, Any]) -> None:
@@ -308,8 +314,8 @@ def _validate_sign_in(item: dict[str, Any]) -> None:
     if not isinstance(block, dict):
         raise ValueError(f"managed provider contract {provider}: sign_in must be an object")
     disposition = block.get("disposition")
-    if disposition not in _AUTH_PROBE_DISPOSITIONS:
-        raise ValueError(f"managed provider contract {provider}: sign_in.disposition must be one of {sorted(_AUTH_PROBE_DISPOSITIONS)}")
+    if disposition not in _CAPABILITY_DISPOSITIONS:
+        raise ValueError(f"managed provider contract {provider}: sign_in.disposition must be one of {sorted(_CAPABILITY_DISPOSITIONS)}")
     if disposition != "implemented":
         required = "owner_action" if disposition == "not_implemented" else "reason"
         if not str(block.get(required) or "").strip():

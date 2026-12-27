@@ -517,6 +517,37 @@ describe("NewSessionComposer", () => {
     expect(screen.getByLabelText("Agent: Claude")).toBeInTheDocument();
   });
 
+  it("waits for a sign-in that only needs approving, with no code to paste", async () => {
+    apiMocks.listMachines.mockResolvedValue({
+      machines: [
+        machine({
+          device_id: "workbench",
+          machine_name: "workbench",
+          control_operations_by_provider: { cursor: ["turn_start"], omp: ["turn_start"] },
+          supports: ["cursor.turn_start", "omp.turn_start", "cursor.sign_in"],
+          launch: {
+            blocked_by: null,
+            providers: [{ provider: "omp" }],
+            default_provider: "omp",
+            unavailable_providers: [
+              { provider: "cursor", reason: "not_authenticated", remediation: "Sign in to Cursor on this machine" },
+            ],
+          },
+        }),
+      ],
+    });
+    apiMocks.startProviderSignIn.mockResolvedValue({
+      attempt_id: "a-cursor", provider: "cursor", flow: "approve", verification_url: "https://cursor.com/login",
+      user_code: null, prerequisite: null, expires_in_secs: 900,
+    });
+    const user = userEvent.setup();
+    renderModal();
+    await user.click(await screen.findByTestId("launch-provider-signin-cursor"));
+    const panel = await screen.findByTestId("launch-signin-panel-cursor");
+    expect(panel).toHaveTextContent("Waiting for workbench to confirm the sign-in");
+    expect(within(panel).queryByRole("textbox")).toBeNull();
+  });
+
   it("prefills the top-ranked workspace and lets you pick another by label", async () => {
     apiMocks.listMachines.mockResolvedValue({
       machines: [machine({ device_id: "cinder", machine_name: "cinder", online: true })],

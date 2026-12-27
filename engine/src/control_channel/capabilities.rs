@@ -346,7 +346,7 @@ pub(super) async fn provider_readiness_snapshot() -> Value {
         let on_path = binary.as_ref().is_some_and(|value| {
             command_value_exists_in_path(value.as_os_str(), path_value.as_deref())
         });
-        crate::provider_readiness::readiness_for_contract(contract, binary, on_path)
+        crate::provider_readiness::current_readiness(contract, binary, on_path)
     });
     let mut readiness =
         crate::provider_readiness::readiness_map(futures_util::future::join_all(pending).await);

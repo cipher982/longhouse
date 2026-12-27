@@ -8,8 +8,9 @@
 //!
 //! The probe is declared per provider in `schemas/managed_providers.yml` and
 //! travels in the embedded contract manifest, so the engine never decides for
-//! itself what authenticated means. Providers with no safe way to ask report
-//! `unknown`; nothing here guesses.
+//! itself what authenticated means. A provider whose probe cannot answer
+//! reports `unknown`; nothing here guesses. `unknown` still launches, so a
+//! provider without a probe is offered while signed out: give each one a probe.
 //!
 //! **What readiness proves is asymmetric, and the weak direction is the useful
 //! one.** A local status command can prove a credential is *absent* cheaply and
@@ -20,10 +21,11 @@
 //! means "installed, and holding a credential the CLI itself accepts as
 //! present" -- never "a turn will succeed". The only proof of that is a turn.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::ffi::OsString;
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -90,12 +92,18 @@ impl ProviderReadiness {
 
 /// What the manifest says about asking this provider.
 enum ProbePlan<'a> {
+    /// The provider runs without an account.
+    NotRequired,
     ExitCode {
         argv: Vec<&'a str>,
     },
     Json {
         argv: Vec<&'a str>,
         fields: JsonFields<'a>,
+    },
+    Text {
+        argv: Vec<&'a str>,
+        signed_out: &'a str,
     },
     /// No probe to run, and the manifest's stated reason why.
     Unavailable {
@@ -114,6 +122,9 @@ fn probe_plan(contract: &Value) -> ProbePlan<'_> {
         return ProbePlan::Unavailable { reason: None };
     };
     let disposition = probe.get("disposition").and_then(Value::as_str);
+    if disposition == Some("not_required") {
+        return ProbePlan::NotRequired;
+    }
     if disposition != Some("implemented") {
         // `not_implemented` carries the observation that would close it;
         // `upstream_absent` and `policy_disabled` carry why they are decisions.
@@ -145,8 +156,27 @@ fn probe_plan(contract: &Value) -> ProbePlan<'_> {
                 },
             }
         }
+        Some("text") => match probe.get("signed_out_text").and_then(Value::as_str) {
+            Some(signed_out) => ProbePlan::Text { argv, signed_out },
+            None => ProbePlan::Unavailable { reason: None },
+        },
         _ => ProbePlan::ExitCode { argv },
     }
+}
+
+/// The environment credential a provider would use, when one is set. Status
+/// commands do not see these: `CURSOR_API_KEY=… cursor-agent status` answers
+/// "Not logged in", and a turn runs on the key all the same.
+fn env_credential<'a>(
+    contract: &'a Value,
+    env_lookup: impl Fn(&str) -> Option<OsString>,
+) -> Option<&'a str> {
+    contract
+        .pointer("/auth_probe/env_credentials")?
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|name| env_lookup(name).is_some_and(|value| !value.is_empty()))
 }
 
 /// Read a JSON probe's stdout.
@@ -161,7 +191,12 @@ fn interpret_json(
     let Ok(payload) = serde_json::from_str::<Value>(stdout.trim()) else {
         return (ReadinessState::Unknown, None, None);
     };
-    let logged_in = payload.get(fields.logged_in).and_then(Value::as_bool);
+    // A list is the accounts or models the CLI can use: none means signed out.
+    let logged_in = payload.get(fields.logged_in).and_then(|value| {
+        value
+            .as_bool()
+            .or(value.as_array().map(|list| !list.is_empty()))
+    });
     let credential_override = fields
         .credential_override
         .and_then(|field| payload.get(field))
@@ -195,11 +230,27 @@ fn interpret_json(
     }
 }
 
-fn remediation_for(state: ReadinessState, binary: &str) -> Option<String> {
+fn remediation_for(state: ReadinessState, contract: &Value) -> Option<String> {
+    let name = |field: &str| {
+        contract
+            .get(field)
+            .or_else(|| contract.get("provider"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    };
     match state {
         ReadinessState::Ready => None,
-        ReadinessState::CliMissing => Some(format!("Install the {binary} CLI on this machine")),
-        ReadinessState::NotAuthenticated => Some(format!("Sign in to {binary} on this machine")),
+        ReadinessState::CliMissing => Some(format!(
+            "Install the {} CLI on this machine",
+            name("provider_cli_binary")
+        )),
+        ReadinessState::NotAuthenticated => Some(
+            contract
+                .pointer("/auth_probe/signed_out_help")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("Sign in to {} on this machine", name("display_name"))),
+        ),
         // There is no honest instruction for a provider we cannot even ask
         // about. The manifest's sentence explains the gap and belongs in
         // `detail`; putting it here would hand a user our own backlog note as
@@ -231,12 +282,23 @@ pub async fn readiness_for_contract(
             state: ReadinessState::CliMissing,
             detail: None,
             credential_override: None,
-            remediation: remediation_for(ReadinessState::CliMissing, &display_binary),
+            remediation: remediation_for(ReadinessState::CliMissing, contract),
         };
     }
 
+    let ready = |detail: Option<String>, credential_override: Option<String>| ProviderReadiness {
+        provider: provider.clone(),
+        state: ReadinessState::Ready,
+        detail,
+        credential_override,
+        remediation: None,
+    };
+    if let Some(name) = env_credential(contract, |name| std::env::var_os(name)) {
+        return ready(Some(format!("billing to {name}")), Some(name.to_string()));
+    }
     let plan = probe_plan(contract);
-    let (argv, json_fields) = match &plan {
+    let argv = match &plan {
+        ProbePlan::NotRequired => return ready(None, None),
         ProbePlan::Unavailable { reason } => {
             return ProviderReadiness {
                 provider,
@@ -246,8 +308,9 @@ pub async fn readiness_for_contract(
                 remediation: None,
             };
         }
-        ProbePlan::ExitCode { argv } => (argv, None),
-        ProbePlan::Json { argv, fields } => (argv, Some(fields)),
+        ProbePlan::ExitCode { argv }
+        | ProbePlan::Json { argv, .. }
+        | ProbePlan::Text { argv, .. } => argv,
     };
 
     let binary = binary.unwrap_or_else(|| OsString::from(&display_binary));
@@ -255,23 +318,33 @@ pub async fn readiness_for_contract(
     let (state, detail, credential_override) = match output {
         // A probe that could not be executed says nothing about the credential.
         None => (ReadinessState::Unknown, None, None),
-        Some((exit_ok, stdout)) => match json_fields {
-            Some(fields) => interpret_json(fields, &stdout),
-            None if exit_ok => (ReadinessState::Ready, None, None),
-            None => (ReadinessState::NotAuthenticated, None, None),
+        Some((exit, stdout)) => match &plan {
+            ProbePlan::Json { fields, .. } => interpret_json(fields, &stdout),
+            ProbePlan::Text { signed_out, .. } if stdout.contains(signed_out) => {
+                (ReadinessState::NotAuthenticated, None, None)
+            }
+            _ => match (exit, &plan) {
+                (Some(0), _) => (ReadinessState::Ready, None, None),
+                // Only 1 is a "no". A CLI too old for the command exits 2 with
+                // its usage, and that is no answer.
+                (Some(1), ProbePlan::ExitCode { .. }) => {
+                    (ReadinessState::NotAuthenticated, None, None)
+                }
+                _ => (ReadinessState::Unknown, None, None),
+            },
         },
     };
 
     ProviderReadiness {
         provider,
-        remediation: remediation_for(state, &display_binary),
+        remediation: remediation_for(state, contract),
         state,
         detail,
         credential_override,
     }
 }
 
-async fn run_probe(binary: &OsStr, argv: &[&str]) -> Option<(bool, String)> {
+async fn run_probe(binary: &OsStr, argv: &[&str]) -> Option<(Option<i32>, String)> {
     let mut command = tokio::process::Command::new(binary);
     crate::managed_identity::ManagedIdentity::scrub(&mut command);
     command.args(argv);
@@ -280,7 +353,7 @@ async fn run_probe(binary: &OsStr, argv: &[&str]) -> Option<(bool, String)> {
     let output = tokio::time::timeout(PROBE_TIMEOUT, command.output()).await;
     match output {
         Ok(Ok(output)) => Some((
-            output.status.success(),
+            output.status.code(),
             String::from_utf8_lossy(&output.stdout).into_owned(),
         )),
         // Both a spawn failure and a timeout mean unanswered, not signed out.
@@ -288,6 +361,46 @@ async fn run_probe(binary: &OsStr, argv: &[&str]) -> Option<(bool, String)> {
         // that was never the problem.
         _ => None,
     }
+}
+
+/// How long a "ready" answer stands before the CLI is asked again. Some probes
+/// take two seconds of CPU, and readiness is reported every minute. Every other
+/// answer is asked again each time, so a sign-in shows up at once; a login that
+/// lapses in between shows up as a refused turn (`provider_auth`).
+const READY_FOR: Duration = Duration::from_secs(10 * 60);
+
+type ReadyAnswers = Mutex<HashMap<(String, OsString), (Instant, ProviderReadiness)>>;
+
+/// [`readiness_for_contract`], asking a provider that is ready only now and then.
+pub async fn current_readiness(
+    contract: &Value,
+    binary: Option<OsString>,
+    binary_on_path: bool,
+) -> ProviderReadiness {
+    static READY: OnceLock<ReadyAnswers> = OnceLock::new();
+    let answers = READY.get_or_init(Default::default);
+    let key = (
+        contract
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        binary.clone().unwrap_or_default(),
+    );
+    if binary_on_path {
+        let held = answers.lock().expect("readiness lock").get(&key).cloned();
+        if let Some((_, answer)) = held.filter(|(at, _)| at.elapsed() < READY_FOR) {
+            return answer;
+        }
+    }
+    let answer = readiness_for_contract(contract, binary, binary_on_path).await;
+    let mut held = answers.lock().expect("readiness lock");
+    if answer.state == ReadinessState::Ready {
+        held.insert(key, (Instant::now(), answer.clone()));
+    } else {
+        held.remove(&key);
+    }
+    answer
 }
 
 /// Readiness keyed by provider, for the hello frame.
@@ -399,6 +512,86 @@ mod tests {
             probe_plan(&contract),
             ProbePlan::Unavailable { .. }
         ));
+    }
+
+    #[test]
+    fn an_empty_model_list_is_signed_out() {
+        // `omp models --json` lists only the models it holds a key for.
+        let fields = JsonFields {
+            logged_in: "models",
+            plan: None,
+            credential_override: None,
+        };
+        let state = |stdout| interpret_json(&fields, stdout).0;
+        assert_eq!(state(r#"{"models":[]}"#), ReadinessState::NotAuthenticated);
+        assert_eq!(state(r#"{"models":[{"id":"a"}]}"#), ReadinessState::Ready);
+    }
+
+    #[tokio::test]
+    async fn a_command_the_cli_does_not_know_is_no_answer() {
+        let state = |script: &'static str, probe: Value| async move {
+            let contract = serde_json::json!({
+                "provider": "p", "display_name": "Pee", "auth_probe": probe,
+            });
+            let mut contract = contract;
+            contract["auth_probe"]["argv"] = serde_json::json!(["-c", script]);
+            contract["auth_probe"]["disposition"] = "implemented".into();
+            readiness_for_contract(&contract, Some(OsString::from("/bin/sh")), true).await
+        };
+        let exit = || serde_json::json!({"format": "exit_code"});
+        assert_eq!(state("exit 0", exit()).await.state, ReadinessState::Ready);
+        let signed_out = state("exit 1", exit()).await;
+        assert_eq!(signed_out.state, ReadinessState::NotAuthenticated);
+        assert_eq!(
+            signed_out.remediation.as_deref(),
+            Some("Sign in to Pee on this machine")
+        );
+        assert_eq!(state("exit 2", exit()).await.state, ReadinessState::Unknown);
+
+        let text = || {
+            serde_json::json!({"format": "text", "signed_out_text": "No models available",
+                "signed_out_help": "Run `pee login` on this machine"})
+        };
+        assert_eq!(
+            state("echo model-a", text()).await.state,
+            ReadinessState::Ready
+        );
+        assert_eq!(state("exit 1", text()).await.state, ReadinessState::Unknown);
+        let signed_out = state("echo No models available.", text()).await;
+        assert_eq!(signed_out.state, ReadinessState::NotAuthenticated);
+        assert_eq!(
+            signed_out.remediation.as_deref(),
+            Some("Run `pee login` on this machine")
+        );
+    }
+
+    #[test]
+    fn a_key_in_the_environment_counts_as_signed_in() {
+        let contract = serde_json::json!({"auth_probe": {"env_credentials": ["CURSOR_API_KEY"]}});
+        let set = |value: &'static str| {
+            move |name: &str| (name == "CURSOR_API_KEY").then(|| OsString::from(value))
+        };
+        assert_eq!(env_credential(&contract, set("k")), Some("CURSOR_API_KEY"));
+        assert_eq!(env_credential(&contract, set("")), None);
+        assert_eq!(env_credential(&contract, |_| None), None);
+    }
+
+    #[tokio::test]
+    async fn a_ready_provider_is_not_asked_every_time_and_a_signed_out_one_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let signed_in = dir.path().join("signed-in");
+        let asked = dir.path().join("asked");
+        let contract = serde_json::json!({
+            "provider": "cache-test",
+            "auth_probe": {"disposition": "implemented", "format": "exit_code",
+                "argv": ["-c", format!("echo x >> {}; test -e {}", asked.display(), signed_in.display())]},
+        });
+        let ask = || current_readiness(&contract, Some(OsString::from("/bin/sh")), true);
+        assert_eq!(ask().await.state, ReadinessState::NotAuthenticated);
+        std::fs::write(&signed_in, "").unwrap();
+        assert_eq!(ask().await.state, ReadinessState::Ready);
+        assert_eq!(ask().await.state, ReadinessState::Ready);
+        assert_eq!(std::fs::read_to_string(&asked).unwrap().lines().count(), 2);
     }
 
     #[tokio::test]
