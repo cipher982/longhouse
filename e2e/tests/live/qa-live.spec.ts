@@ -686,14 +686,16 @@ test("launch picker: workspaces, models, and browser-cookie surfaces load cleanl
     true,
   );
 
-  // Shape + frecency contract: scores are present and descending, paths are
-  // absolute, and suggestions are scoped to the requested device (no env leak).
+  // The machine's own home comes first, as a new terminal opens there. The rest
+  // are ranked by use, each a path the machine can start in as written:
+  // absolute, or relative to its home.
+  expect(body.workspaces[0]?.path, "a new session starts in home").toBe("~");
   let previousScore = Infinity;
-  for (const workspace of body.workspaces) {
+  for (const workspace of body.workspaces.slice(1)) {
     expect(typeof workspace.path).toBe("string");
     expect(
-      workspace.path.startsWith("/"),
-      `workspace path should be absolute: ${workspace.path}`,
+      /^(\/|~\/)/.test(workspace.path),
+      `workspace path should be absolute or under home: ${workspace.path}`,
     ).toBe(true);
     expect(typeof workspace.label).toBe("string");
     expect(typeof workspace.score).toBe("number");

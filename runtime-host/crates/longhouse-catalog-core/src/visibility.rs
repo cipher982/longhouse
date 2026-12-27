@@ -265,12 +265,25 @@ fn admissible_workspace_facts<'a>(
     Some((path, used_at))
 }
 
+/// Scratch space the system clears: nobody starts work there on purpose.
+fn is_temp_folder(path: &str) -> bool {
+    ["/tmp", "/private/tmp", "/var/tmp", "/var/folders", "/private/var/folders"]
+        .iter()
+        .any(|root| {
+            path.strip_prefix(root)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
+}
+
 fn classify_workspace_candidate<'a>(
     facts: &'a WorkspaceSessionFacts,
     device_id: &str,
     since: DateTime<Utc>,
 ) -> Option<(&'a str, DateTime<Utc>)> {
     let admissible = admissible_workspace_facts(facts, device_id, since)?;
+    if is_temp_folder(admissible.0) {
+        return None;
+    }
     // Proven human workspace first
     if matches!(
         norm_token(facts.launch_actor.as_deref()).as_str(),
@@ -474,6 +487,7 @@ mod tests {
             used("laptop", "/Users/me/git/app", repo, None, 1),
             used("laptop", "/Users/me/git/work", None, Some("user"), 2),
             used("laptop", "/Users/me/git/work/", None, Some("user"), 3),
+            used("laptop", "/private/tmp/check", repo, Some("user"), 1),
             // Nobody chose this one, and nothing says it is a project.
             used("laptop", "/Users/me/scratch", None, None, 1),
             used("server", "/home/me/git/other", repo, Some("user"), 1),
