@@ -315,6 +315,37 @@ fn normalize_repo(value: Option<&str>) -> Option<String> {
     }
 }
 
+/// Where `parent` continues on `device_id`, and the folders offered there: the
+/// same folder, relative to home, when that machine has it; else the closest
+/// match among the folders it does have.
+async fn continue_folder(
+    state: &AppState,
+    owner_id: i64,
+    device_id: &str,
+    parent: &LoadedSession,
+) -> (String, Vec<Value>) {
+    let same = parent.cwd.as_deref().map(|cwd| match strip_home_prefix(Some(cwd)) {
+        Some(rel) if rel.is_empty() => "~".to_string(),
+        Some(rel) => format!("~/{rel}"),
+        None => cwd.to_string(),
+    });
+    match crate::launch_folders::read(state, owner_id, device_id, 180, same.as_deref()).await {
+        Ok(folders) => {
+            let folder = match same {
+                Some(same) if folders.has_wanted => same,
+                _ => resolve_default_target_cwd(
+                    parent.cwd.as_deref(),
+                    parent.git_repo.as_deref(),
+                    parent.project.as_deref(),
+                    &folders.here,
+                ),
+            };
+            (folder, folders.here)
+        }
+        Err(_) => ("~".to_string(), Vec::new()),
+    }
+}
+
 pub fn resolve_default_target_cwd(
     origin_cwd: Option<&str>,
     origin_git_repo: Option<&str>,
@@ -337,29 +368,29 @@ pub fn resolve_default_target_cwd(
 
     let valid_rows: Vec<&Value> = target_workspaces
         .iter()
-        .filter(|r| str_field(r, "cwd").is_some())
+        .filter(|r| str_field(r, "path").is_some())
         .collect();
 
     if let Some(ref repo) = origin_repo_norm {
         for row in &valid_rows {
             if normalize_repo(str_field(row, "git_repo")).as_deref() == Some(repo.as_str()) {
-                return str_field(row, "cwd").unwrap_or("~").to_string();
+                return str_field(row, "path").unwrap_or("~").to_string();
             }
         }
     }
     if !origin_cwd_clean.is_empty() {
         for row in &valid_rows {
-            let cand = str_field(row, "cwd").unwrap_or("").trim_end_matches('/');
+            let cand = str_field(row, "path").unwrap_or("").trim_end_matches('/');
             if cand == origin_cwd_clean {
-                return str_field(row, "cwd").unwrap_or("~").to_string();
+                return str_field(row, "path").unwrap_or("~").to_string();
             }
         }
     }
     if let Some(ref home_rel) = origin_home_rel {
         if !home_rel.is_empty() {
             for row in &valid_rows {
-                if strip_home_prefix(str_field(row, "cwd")).as_deref() == Some(home_rel.as_str()) {
-                    return str_field(row, "cwd").unwrap_or("~").to_string();
+                if strip_home_prefix(str_field(row, "path")).as_deref() == Some(home_rel.as_str()) {
+                    return str_field(row, "path").unwrap_or("~").to_string();
                 }
             }
         }
@@ -371,15 +402,15 @@ pub fn resolve_default_target_cwd(
                 .as_deref()
                 == Some(origin_project_norm.as_str())
             {
-                return str_field(row, "cwd").unwrap_or("~").to_string();
+                return str_field(row, "path").unwrap_or("~").to_string();
             }
         }
     }
     if !origin_basename.is_empty() && !matches!(origin_basename.as_str(), "~" | "users" | "home") {
         for row in &valid_rows {
-            let cand = str_field(row, "cwd").unwrap_or("").trim_end_matches('/');
+            let cand = str_field(row, "path").unwrap_or("").trim_end_matches('/');
             if cand.rsplit('/').next().unwrap_or("").to_ascii_lowercase() == origin_basename {
-                return str_field(row, "cwd").unwrap_or("~").to_string();
+                return str_field(row, "path").unwrap_or("~").to_string();
             }
         }
     }
@@ -1324,35 +1355,14 @@ pub async fn list_continuation_targets_handler(
             None
         };
 
-        let workspace_rows: Vec<Value> = if online || is_origin {
-            state
-                .catalog
-                .call(
-                    "machine.workspace.list.v2",
-                    json!({
-                        "owner_id": caller.owner_id,
-                        "device_id": did,
-                        "limit": 50,
-                        "days_back": 180,
-                    }),
-                )
-                .await
-                .ok()
-                .and_then(|v| v.get("workspaces").and_then(Value::as_array).cloned())
-                .unwrap_or_default()
+        let (folder, workspace_rows) = if online || is_origin {
+            continue_folder(&state, caller.owner_id, did, &parent).await
         } else {
-            Vec::new()
+            ("~".to_string(), Vec::new())
         };
-
-        let default_cwd = if is_origin {
-            parent.cwd.clone().unwrap_or_else(|| "~".to_string())
-        } else {
-            resolve_default_target_cwd(
-                parent.cwd.as_deref(),
-                parent.git_repo.as_deref(),
-                parent.project.as_deref(),
-                &workspace_rows,
-            )
+        let default_cwd = match parent.cwd.clone() {
+            Some(cwd) if is_origin => cwd,
+            _ => folder,
         };
 
         let mut workspaces = Vec::new();
@@ -1362,7 +1372,7 @@ pub async fn list_continuation_targets_handler(
             workspaces.push(default_cwd.clone());
         }
         for row in &workspace_rows {
-            if let Some(cand) = str_field(row, "cwd") {
+            if let Some(cand) = str_field(row, "path") {
                 if seen_ws.insert(cand.to_string()) {
                     workspaces.push(cand.to_string());
                 }
@@ -1722,27 +1732,9 @@ pub async fn create_session_continuation_handler(
     let resolved_cwd = if let Some(ec) = explicit_cwd {
         ec.to_string()
     } else {
-        let ws = state
-            .catalog
-            .call(
-                "machine.workspace.list.v2",
-                json!({
-                    "owner_id": caller.owner_id,
-                    "device_id": target_device,
-                    "limit": 50,
-                    "days_back": 180,
-                }),
-            )
+        continue_folder(&state, caller.owner_id, &target_device, &parent)
             .await
-            .ok()
-            .and_then(|v| v.get("workspaces").and_then(Value::as_array).cloned())
-            .unwrap_or_default();
-        resolve_default_target_cwd(
-            parent.cwd.as_deref(),
-            parent.git_repo.as_deref(),
-            parent.project.as_deref(),
-            &ws,
-        )
+            .0
     };
 
     let has_provider_thread_id = !changing_agent && parent.provider_session_id.is_some();

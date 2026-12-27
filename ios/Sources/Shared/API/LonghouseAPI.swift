@@ -1553,14 +1553,14 @@ extension LonghouseAPI {
         return components.url!
     }
 
-    func workspaceSuggestions(deviceId: String, limit: Int = 12) async throws -> [WorkspaceSuggestion] {
+    func workspaceSuggestions(deviceId: String, limit: Int = 30) async throws -> WorkspaceSuggestionsResponse {
         var request = URLRequest(url: Self.workspaceSuggestionsURL(baseURL: baseURL, deviceId: deviceId, limit: limit))
         request.addValue("application/json", forHTTPHeaderField: "Accept")
         let (data, httpResponse) = try await data(for: request)
         guard (200..<300).contains(httpResponse.statusCode) else {
             throw LonghouseAPIError.from(statusCode: httpResponse.statusCode)
         }
-        return try JSONDecoder.snakeCase.decode(WorkspaceSuggestionsResponse.self, from: data).workspaces
+        return try JSONDecoder.snakeCase.decode(WorkspaceSuggestionsResponse.self, from: data)
     }
     /// The launch picker's models for one machine and provider: what the CLI
     /// there lists, then what Longhouse saw run. The CLI stays the authority.

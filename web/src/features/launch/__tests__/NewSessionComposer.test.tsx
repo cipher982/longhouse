@@ -1142,7 +1142,7 @@ describe("NewSessionComposer", () => {
           score: 90,
           last_used_at: new Date().toISOString(),
           session_count: 5,
-          device_id: "cinder",
+          device_id: "cube-ws",
         },
       ],
     });
@@ -1170,11 +1170,10 @@ describe("NewSessionComposer", () => {
 
     renderModal({ initialDeviceId: "cube-ws" });
 
-    // The directory is the row title; git context and a borrowed workspace's
-    // source machine go on the second line.
+    // The directory is the row title; git context goes on the second line.
     expect(await screen.findByText("~/git/zerg/longhouse")).toBeInTheDocument();
     expect(screen.getByText("me · main")).toBeInTheDocument();
-    expect(screen.getByText("longhouse · main · on cinder")).toBeInTheDocument();
+    expect(screen.getByText("longhouse · main")).toBeInTheDocument();
 
     // The chip names the CLI's own default instead of asking for a choice.
     const modelChip = screen.getByTestId("launch-model-select");
@@ -1438,6 +1437,44 @@ describe("NewSessionComposer", () => {
     await user.click(screen.getByText("Discard"));
     expect(screen.getByTestId("launch-prompt")).toHaveValue("");
     expect(screen.queryByRole("img", { name: "shot.png" })).toBeNull();
+  });
+
+  it("starts in the machine's home, and stays home on another machine", async () => {
+    apiMocks.listMachines.mockResolvedValue({ machines: [machine(), machine({device_id: "other", machine_name: "other"})] });
+    apiMocks.fetchWorkspaceSuggestions.mockImplementation(async (id: string) => ({
+      device_id: id,
+      workspaces: [{ path: "~", label: "Home" }, { path: `/Users/user/${id}`, label: `~/${id}` }],
+    }));
+    renderModal();
+    const summary = screen.findByTestId("launch-workspace-select").then((chip) => chip.querySelector("summary"));
+    await waitFor(async () => expect(await summary).toHaveTextContent(/Home$/));
+    fireEvent.click(screen.getByTestId("launch-machine-select").querySelector("summary")!);
+    fireEvent.click(screen.getByRole("option", { name: /other/i }));
+    await screen.findByText("~/other");
+    expect(screen.getByTestId("launch-cwd-input")).toHaveValue("");
+    expect(await summary).toHaveTextContent(/Home$/);
+    await waitFor(() => expect(screen.getByTestId("launch-submit")).toBeEnabled());
+  });
+
+  it("starts a folder only another machine has on that machine", async () => {
+    apiMocks.listMachines.mockResolvedValue({ machines: [machine(), machine({device_id: "laptop", machine_name: "laptop"})] });
+    apiMocks.fetchWorkspaceSuggestions.mockImplementation(async (id: string) => ({
+      device_id: id,
+      workspaces: [{ path: "~", label: "Home" }],
+      elsewhere: id === "laptop" ? [] : [
+        { path: "/Users/me/git/work", label: "~/git/work", device_id: "laptop" },
+        { path: "/srv/gone", label: "/srv/gone", device_id: "asleep" },
+      ],
+    }));
+    renderModal();
+    const group = await screen.findByRole("group", { name: "On other machines", hidden: true });
+    expect(group).toHaveTextContent(/~\/git\/work\s*Starts on laptop/);
+    // A machine that cannot start a session offers nothing.
+    expect(group).not.toHaveTextContent("gone");
+    fireEvent.click(screen.getByText("~/git/work"));
+    expect(screen.getByTestId("launch-machine-select").querySelector("summary")).toHaveTextContent("laptop");
+    await waitFor(() => expect(screen.getByTestId("launch-submit")).toBeEnabled());
+    expect(screen.getByTestId("launch-cwd-input")).toHaveValue("/Users/me/git/work");
   });
 
   it.each([true, false])("matches home-relative paths without guessing another folder (match %s)", async (match) => {

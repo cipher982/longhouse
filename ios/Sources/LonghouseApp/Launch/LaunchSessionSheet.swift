@@ -81,6 +81,8 @@ struct LaunchSessionSheet: View {
     @State private var pick: LaunchModelPick?
     @ObservedObject private var modelCatalogs = MachineModelCatalogStore.shared
     @State private var workspaces: [WorkspaceSuggestion]
+    /// Folders only another machine has. Picking one starts the session there.
+    @State private var elsewhere: [WorkspaceSuggestion]
     @State private var loadingWorkspaces = false
     @State private var workspaceError: String?
     @State private var workspaceSelectionSource: WorkspaceSelectionSource = .implicitDefault
@@ -93,6 +95,7 @@ struct LaunchSessionSheet: View {
     init(
         previewMachines: [MachineDirectoryEntry]? = nil,
         previewWorkspaces: [WorkspaceSuggestion]? = nil,
+        previewElsewhere: [WorkspaceSuggestion] = [],
         previewModelChoices: MachineModelsResponse? = nil,
         preselectedDeviceId: String? = nil,
         onLaunchSelection: ((ConsoleLaunchSelection) -> Void)? = nil,
@@ -106,6 +109,7 @@ struct LaunchSessionSheet: View {
         self.onLaunched = onLaunched
         _machines = State(initialValue: previewMachines ?? [])
         _workspaces = State(initialValue: previewWorkspaces ?? [])
+        _elsewhere = State(initialValue: previewElsewhere)
         let start = previewMachines?.first { $0.deviceId == preselectedDeviceId } ?? previewMachines?.launchDefault
         _selectedDeviceId = State(initialValue: start?.deviceId ?? preselectedDeviceId ?? "")
         _selectedProvider = State(initialValue: start?.defaultProvider ?? "")
@@ -396,10 +400,18 @@ struct LaunchSessionSheet: View {
                     NavigationLink {
                         WorkspaceSelectionView(
                             workspaces: workspaces,
+                            elsewhere: elsewhere.filter { row in
+                                launchableMachines.contains { $0.deviceId == row.deviceId }
+                            },
+                            machineName: { id in machines.first { $0.deviceId == id }?.machineName ?? id },
                             selectedPath: normalizedCwd,
                             loading: loadingWorkspaces,
                             errorMessage: workspaceError
-                        ) { path in
+                        ) { path, deviceId in
+                            if let deviceId, deviceId != selectedDeviceId,
+                               let machine = machines.first(where: { $0.deviceId == deviceId }) {
+                                selectMachine(machine)
+                            }
                             cwd = path
                             workspaceSelectionSource = .explicitUserChoice
                             submitError = nil
@@ -536,6 +548,7 @@ struct LaunchSessionSheet: View {
             pick = nil
         }
         cwd = ""
+        elsewhere = []
         workspaceSelectionSource = .implicitDefault
         workspaceError = nil
         submitError = nil
@@ -572,9 +585,11 @@ struct LaunchSessionSheet: View {
         workspaceError = nil
         logger.info("workspace suggestions load started device=\(deviceId, privacy: .public) cache_hit=\(cacheHit, privacy: .public) cached_count=\(self.workspaces.count, privacy: .public)")
         do {
-            let suggestions = try await api.workspaceSuggestions(deviceId: deviceId)
+            let response = try await api.workspaceSuggestions(deviceId: deviceId)
             guard !Task.isCancelled, deviceId == selectedDeviceId else { return }
+            let suggestions = response.workspaces
             workspaces = suggestions
+            elsewhere = response.elsewhere ?? []
             let selection = resolveFreshWorkspaceSelection(
                 currentPath: normalizedCwd,
                 source: workspaceSelectionSource,
@@ -592,6 +607,8 @@ struct LaunchSessionSheet: View {
             if workspaces.isEmpty {
                 workspaceError = "Recent workspaces unavailable."
             }
+            // Every machine has a home folder, list or no list.
+            if normalizedCwd.isEmpty { cwd = "~" }
             logger.error("workspace suggestions load failed device=\(deviceId, privacy: .public) elapsed_ms=\(Int(Date().timeIntervalSince(startedAt) * 1000), privacy: .public) error=\(error.localizedDescription, privacy: .public)")
         }
     }
@@ -900,6 +917,30 @@ private func previewModelChoices(
         previewModelChoices: previewModelChoices()
     ) { _ in }
     .environmentObject(AppState())
+    .preferredColorScheme(.dark)
+    .emberChrome()
+}
+
+#Preview("Choose workspace · folders on other machines") {
+    NavigationStack {
+        WorkspaceSelectionView(
+            workspaces: [
+                WorkspaceSuggestion(path: "~", label: "Home"),
+                WorkspaceSuggestion(path: "~/git/zerg", label: "~/git/zerg"),
+                WorkspaceSuggestion(
+                    path: "/home/example/git/g55", label: "~/git/g55",
+                    gitRepo: "git@github.com:example/g55.git", gitBranch: "main"
+                ),
+            ],
+            elsewhere: [
+                WorkspaceSuggestion(path: "/Users/example/git/work", label: "~/git/work", deviceId: "cinder"),
+            ],
+            machineName: { $0 },
+            selectedPath: "~",
+            loading: false,
+            errorMessage: nil
+        ) { _, _ in }
+    }
     .preferredColorScheme(.dark)
     .emberChrome()
 }

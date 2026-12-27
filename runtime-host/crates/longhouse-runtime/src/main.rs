@@ -20,6 +20,7 @@ mod funnel;
 mod google_jwks;
 mod host_guard;
 mod http_util;
+mod launch_folders;
 mod live_preview;
 mod normalizer_pool;
 mod object_store;

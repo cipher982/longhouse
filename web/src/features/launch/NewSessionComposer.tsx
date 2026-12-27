@@ -12,7 +12,7 @@ import { createPortal } from "react-dom";
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 
-import type { MachineDirectoryEntry } from "@/shared/api/index";
+import type { MachineDirectoryEntry, WorkspaceSuggestion } from "@/shared/api/index";
 import { useFitMenus } from "@/shared/hooks/useFitMenus";
 import { Spinner } from "@/shared/ui";
 import { useReadinessFlag } from "@/shared/lib/readiness-contract";
@@ -27,6 +27,7 @@ import {
   launchProvidersForMachine,
   machineStatusClass,
   useLaunchForm,
+  HOME_FOLDER,
   workspaceGitLabel,
   workspaceRowTitle,
   workspaceTitle,
@@ -132,6 +133,9 @@ function ComposerView({form, discard}: {form: ReturnType<typeof useLaunchForm>; 
   const modelPickerRef = useRef<HTMLDetailsElement | null>(null);
   const workspacePickerRef = useRef<HTMLDetailsElement | null>(null);
   const workspaceSearchRef = useRef<HTMLInputElement | null>(null);
+  // What is being typed in "Other path". At rest the field is empty for home,
+  // so a path typed there never lands after a "~".
+  const [typedPath, setTypedPath] = useState<string | null>(null);
   const advancedPickerRef = useRef<HTMLDetailsElement | null>(null);
   const displayNameInputRef = useRef<HTMLInputElement | null>(null);
   const chipRefs = useRef([machinePickerRef, providerPickerRef, workspacePickerRef, advancedPickerRef]).current;
@@ -382,42 +386,38 @@ function ComposerView({form, discard}: {form: ReturnType<typeof useLaunchForm>; 
                   )}
                   {form.workspaces.length > 0 && (
                     <div className="launch-chip__list">
-                      {form.filteredWorkspaces.length > 0 ? (
-                        form.filteredWorkspaces.map((w) => {
-                          const onOther =
-                            w.device_id && form.deviceId && w.device_id !== form.deviceId
-                              ? deviceLabels[w.device_id] ?? w.device_id
-                              : null;
-                          const detail = [
-                            workspaceGitLabel(w),
-                            onOther ? `on ${onOther}` : null,
-                          ].filter(Boolean).join(" · ");
-                          const selected = w.path === form.cwd;
-                          const displayTitle = workspaceRowTitle(w.label);
-                          return (
-                            <button
-                              key={w.path}
-                              type="button"
-                              className={`launch-option-row launch-workspace-row${selected ? " is-selected" : ""}`}
-                              title={detail ? `${w.path}\n${detail}` : w.path}
-                              onClick={() => {
-                                form.chooseWorkspace(w.path);
+                      {form.filteredWorkspaces.map((w) => (
+                        <WorkspaceRow
+                          key={w.path}
+                          workspace={w}
+                          detail={workspaceGitLabel(w)}
+                          selected={w.path === form.cwd}
+                          onPick={() => {
+                            form.chooseWorkspace(w.path);
+                            close(workspacePickerRef);
+                          }}
+                        />
+                      ))}
+                      {form.filteredElsewhere.length > 0 ? (
+                        <div role="group" aria-labelledby="launch-elsewhere">
+                          <div id="launch-elsewhere" className="launch-machine-group-label">On other machines</div>
+                          {form.filteredElsewhere.map((w) => (
+                            <WorkspaceRow
+                              key={`${w.device_id}:${w.path}`}
+                              workspace={w}
+                              detail={`Starts on ${deviceLabels[w.device_id ?? ""] ?? w.device_id}`}
+                              selected={false}
+                              onPick={() => {
+                                form.chooseElsewhere(w);
                                 close(workspacePickerRef);
                               }}
-                            >
-                              <span className="launch-option-copy">
-                                <strong>{displayTitle}</strong>
-                                {detail ? <small>{detail}</small> : null}
-                              </span>
-                              <span className="launch-chip__option-mark" aria-hidden="true">
-                                {selected ? <CheckIcon /> : null}
-                              </span>
-                            </button>
-                          );
-                        })
-                      ) : (
+                            />
+                          ))}
+                        </div>
+                      ) : null}
+                      {form.filteredWorkspaces.length + form.filteredElsewhere.length === 0 ? (
                         <div className="launch-chip__empty">No matching workspaces. Enter a path below.</div>
-                      )}
+                      ) : null}
                     </div>
                   )}
                   {form.workspacesError && form.workspaces.length === 0 ? (
@@ -429,8 +429,12 @@ function ComposerView({form, discard}: {form: ReturnType<typeof useLaunchForm>; 
                     <span>Other path</span>
                     <input
                       type="text"
-                      value={form.cwd}
-                      onChange={(event) => form.setCwd(event.target.value)}
+                      value={typedPath ?? (form.cwd === HOME_FOLDER ? "" : form.cwd)}
+                      onChange={(event) => {
+                        setTypedPath(event.target.value);
+                        form.setCwd(event.target.value);
+                      }}
+                      onBlur={() => setTypedPath(null)}
                       placeholder="~/git/longhouse"
                       autoComplete="off"
                       spellCheck={false}
@@ -575,6 +579,30 @@ function ComposerView({form, discard}: {form: ReturnType<typeof useLaunchForm>; 
         )}
       </div>
     </div>
+  );
+}
+
+function WorkspaceRow({ workspace, detail, selected, onPick }: {
+  workspace: WorkspaceSuggestion;
+  detail: string | null;
+  selected: boolean;
+  onPick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={`launch-option-row launch-workspace-row${selected ? " is-selected" : ""}`}
+      title={detail ? `${workspace.path}\n${detail}` : workspace.path}
+      onClick={onPick}
+    >
+      <span className="launch-option-copy">
+        <strong>{workspaceRowTitle(workspace.label)}</strong>
+        {detail ? <small>{detail}</small> : null}
+      </span>
+      <span className="launch-chip__option-mark" aria-hidden="true">
+        {selected ? <CheckIcon /> : null}
+      </span>
+    </button>
   );
 }
 

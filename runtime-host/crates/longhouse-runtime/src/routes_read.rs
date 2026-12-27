@@ -138,26 +138,16 @@ async fn workspaces_impl(
         )
             .into_response();
     }
-    match state
-        .catalog
-        .call(
-            "machine.workspace.list.v2",
-            json!({
-                "owner_id": owner_id,
-                "device_id": device_id,
-                "limit": limit,
-                "days_back": days_back,
-            }),
-        )
-        .await
-    {
-        Ok(val) => {
-            let workspaces = val.get("workspaces").cloned().unwrap_or_else(|| json!([]));
+    match crate::launch_folders::read(&state, owner_id, &device_id, days_back, None).await {
+        Ok(mut folders) => {
+            folders.here.truncate(limit as usize);
+            folders.elsewhere.truncate(limit as usize);
             (
                 StatusCode::OK,
                 Json(json!({
                     "device_id": device_id,
-                    "workspaces": workspaces,
+                    "workspaces": folders.here,
+                    "elsewhere": folders.elsewhere,
                 })),
             )
                 .into_response()

@@ -505,6 +505,9 @@ pub(super) async fn execute_command(
             message: err.to_string(),
         });
     }
+    if command_type == COMMAND_WORKSPACE_CHECK {
+        return check_workspaces(&payload).await;
+    }
     if command_type == COMMAND_ARCHIVE_BACKLOG_CONTROL
         || command_type == COMMAND_ARCHIVE_BACKLOG_CONTROL_V2
     {

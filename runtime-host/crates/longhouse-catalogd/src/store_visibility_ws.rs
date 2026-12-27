@@ -223,6 +223,8 @@ pub(crate) fn live_console_turn_dto(
 }
 
 impl CatalogReadStore {
+    /// The folders the owner used on every machine, `device_id`'s own first:
+    /// up to `limit` rows per machine, each naming the machine it was used on.
     pub fn list_machine_workspaces(
         &self,
         owner_id: i64,
@@ -234,53 +236,54 @@ impl CatalogReadStore {
         let observed_at = Utc::now();
         let since_ts = format_sqlite_naive_utc(observed_at - Duration::days(days_back));
         self.with_snapshot(deadline_mono_ns, |conn| {
-            let mut owner_device_ids: Vec<String> = Vec::new();
-            {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT DISTINCT device_id FROM device_tokens \
-                         WHERE owner_id = ?1 AND revoked_at IS NULL",
-                    )
-                    .map_err(StoreError::from)?;
-                let rows = stmt
-                    .query_map([owner_id], |r| r.get::<_, Option<String>>(0))
-                    .map_err(StoreError::from)?;
-                for r in rows {
-                    if let Some(d) = r.map_err(StoreError::from)? {
-                        if !d.trim().is_empty() {
-                            owner_device_ids.push(d);
-                        }
-                    }
-                }
-            }
-
+            let mut device_ids: Vec<String> = conn
+                .prepare(
+                    "SELECT DISTINCT device_id FROM device_tokens \
+                     WHERE owner_id = ?1 AND revoked_at IS NULL AND trim(device_id) != '' \
+                     ORDER BY device_id",
+                )
+                .map_err(StoreError::from)?
+                .query_map([owner_id], |r| r.get::<_, String>(0))
+                .map_err(StoreError::from)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(StoreError::from)?;
             let mut limit_exceeded = false;
             let mut workspaces = Vec::new();
+            if !device_ids.iter().any(|d| d == device_id) {
+                device_ids.clear();
+            }
+            device_ids.sort_by_key(|d| d != device_id);
 
-            if owner_device_ids.iter().any(|d| d == device_id) {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT c.device_id, c.provider, c.environment, c.project, c.cwd, \
+                            c.git_repo, c.git_branch, c.last_activity_at, c.started_at, \
+                            c.origin_kind, c.hidden_from_default_timeline, \
+                            c.user_hidden_from_timeline, c.launch_actor, t.branch_kind \
+                     FROM live_session_catalog c \
+                     LEFT JOIN live_session_threads t \
+                       ON t.session_id = c.session_id AND t.is_primary = 1 \
+                     WHERE c.device_id = ?1 \
+                       AND COALESCE(c.last_activity_at, c.started_at) >= ?2 \
+                     ORDER BY COALESCE(c.last_activity_at, c.started_at) DESC, \
+                              c.session_id DESC \
+                     LIMIT ?3 OFFSET ?4",
+                )
+                .map_err(StoreError::from)?;
+            for device in &device_ids {
+                // The asked-about machine's whole window; the others' newest page.
+                let own = device == device_id;
+                let max_pages = if own { WORKSPACE_CANDIDATE_MAX_PAGES } else { 1 };
                 let mut candidates: Vec<WorkspaceSessionFacts> = Vec::new();
-                let page_fetch = (WORKSPACE_CANDIDATE_PAGE_SIZE + 1) as i64;
-                for page in 0..WORKSPACE_CANDIDATE_MAX_PAGES {
-                    let offset = (page * WORKSPACE_CANDIDATE_PAGE_SIZE) as i64;
-                    let mut stmt = conn
-                        .prepare(
-                            "SELECT c.device_id, c.provider, c.environment, c.project, c.cwd, \
-                                    c.git_repo, c.git_branch, c.last_activity_at, c.started_at, \
-                                    c.origin_kind, c.hidden_from_default_timeline, \
-                                    c.user_hidden_from_timeline, c.launch_actor, t.branch_kind \
-                             FROM live_session_catalog c \
-                             LEFT JOIN live_session_threads t \
-                               ON t.session_id = c.session_id AND t.is_primary = 1 \
-                             WHERE c.device_id = ?1 \
-                               AND COALESCE(c.last_activity_at, c.started_at) >= ?2 \
-                             ORDER BY COALESCE(c.last_activity_at, c.started_at) DESC, \
-                                      c.session_id DESC \
-                             LIMIT ?3 OFFSET ?4",
-                        )
-                        .map_err(StoreError::from)?;
+                for page in 0..max_pages {
                     let rows: Vec<WorkspaceSessionFacts> = stmt
                         .query_map(
-                            params![device_id, since_ts, page_fetch, offset],
+                            params![
+                                device,
+                                since_ts,
+                                (WORKSPACE_CANDIDATE_PAGE_SIZE + 1) as i64,
+                                (page * WORKSPACE_CANDIDATE_PAGE_SIZE) as i64
+                            ],
                             ws_facts_from_row,
                         )
                         .map_err(StoreError::from)?
@@ -288,73 +291,21 @@ impl CatalogReadStore {
                         .map_err(StoreError::from)?;
                     let has_more = rows.len() > WORKSPACE_CANDIDATE_PAGE_SIZE;
                     candidates.extend(rows.into_iter().take(WORKSPACE_CANDIDATE_PAGE_SIZE));
-                    limit_exceeded = has_more;
+                    if own {
+                        limit_exceeded = has_more;
+                    }
                     if !has_more {
                         break;
                     }
                 }
-
-                let mut ranked = rank_human_workspace_candidates(
-                    &candidates,
-                    device_id,
-                    observed_at,
-                    days_back,
-                    limit,
-                    &[],
-                );
-
-                let other_device_ids: Vec<&str> = owner_device_ids
-                    .iter()
-                    .map(String::as_str)
-                    .filter(|&d| d != device_id)
-                    .collect();
-                if ranked.len() < limit && !other_device_ids.is_empty() {
-                    let ph: String = (0..other_device_ids.len())
-                        .map(|i| format!("?{}", i + 3))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let q = format!(
-                        "SELECT c.device_id, c.provider, c.environment, c.project, c.cwd, \
-                                c.git_repo, c.git_branch, c.last_activity_at, c.started_at, \
-                                c.origin_kind, c.hidden_from_default_timeline, \
-                                c.user_hidden_from_timeline, c.launch_actor, t.branch_kind \
-                         FROM live_session_catalog c \
-                         LEFT JOIN live_session_threads t \
-                           ON t.session_id = c.session_id AND t.is_primary = 1 \
-                         WHERE c.device_id IN ({ph}) \
-                           AND c.git_repo IS NOT NULL AND c.git_repo != '' \
-                           AND COALESCE(c.last_activity_at, c.started_at) >= ?1 \
-                         ORDER BY COALESCE(c.last_activity_at, c.started_at) DESC, \
-                                  c.session_id DESC \
-                         LIMIT ?2"
-                    );
-                    let remote_limit = WORKSPACE_CANDIDATE_PAGE_SIZE as i64;
-                    let mut binds: Vec<&dyn rusqlite::ToSql> =
-                        Vec::with_capacity(other_device_ids.len() + 2);
-                    binds.push(&since_ts);
-                    binds.push(&remote_limit);
-                    for d in &other_device_ids {
-                        binds.push(d);
-                    }
-                    let mut stmt = conn.prepare(&q).map_err(StoreError::from)?;
-                    let remote_candidates: Vec<WorkspaceSessionFacts> = stmt
-                        .query_map(rusqlite::params_from_iter(binds), ws_facts_from_row)
-                        .map_err(StoreError::from)?
-                        .collect::<Result<Vec<_>, _>>()
-                        .map_err(StoreError::from)?;
-                    if !remote_candidates.is_empty() {
-                        ranked = rank_human_workspace_candidates(
-                            &candidates,
-                            device_id,
-                            observed_at,
-                            days_back,
-                            limit,
-                            &remote_candidates,
-                        );
-                    }
-                }
-
-                workspaces = ranked
+                workspaces.extend(
+                    rank_human_workspace_candidates(
+                        &candidates,
+                        device,
+                        observed_at,
+                        days_back,
+                        limit,
+                    )
                     .into_iter()
                     .map(|e| {
                         json!({
@@ -367,8 +318,8 @@ impl CatalogReadStore {
                             "session_count": e.session_count,
                             "device_id": e.device_id,
                         })
-                    })
-                    .collect();
+                    }),
+                );
             }
 
             let cseq = Self::current_commit_seq(conn)?;

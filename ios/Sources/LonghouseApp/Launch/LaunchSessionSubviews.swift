@@ -376,20 +376,23 @@ struct WorkspaceSelectionView: View {
     @Environment(\.dismiss) private var dismiss
 
     let workspaces: [WorkspaceSuggestion]
+    let elsewhere: [WorkspaceSuggestion]
+    let machineName: (String) -> String
     let selectedPath: String
     let loading: Bool
     let errorMessage: String?
-    let onSelect: (String) -> Void
+    /// The folder, and the machine it is on when that is another one.
+    let onSelect: (String, String?) -> Void
 
     @State private var search = ""
     @State private var manualPath = ""
     @State private var selectionStartedAt: Date?
     private let logger = Logger(subsystem: "ai.longhouse.ios", category: "LaunchSession")
 
-    private var filtered: [WorkspaceSuggestion] {
+    private func filtered(_ rows: [WorkspaceSuggestion]) -> [WorkspaceSuggestion] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !query.isEmpty else { return workspaces }
-        return workspaces.filter { $0.label.lowercased().contains(query) || $0.path.lowercased().contains(query) }
+        guard !query.isEmpty else { return rows }
+        return rows.filter { $0.label.lowercased().contains(query) || $0.path.lowercased().contains(query) }
     }
 
     private var normalizedManualPath: String { manualPath.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -404,33 +407,24 @@ struct WorkspaceSelectionView: View {
                 Text(errorMessage).foregroundStyle(.secondary)
                     .listRowBackground(Ember.card)
             }
-            if !filtered.isEmpty {
+            let recent = filtered(workspaces)
+            if !recent.isEmpty {
                 Section("Recent") {
-                    ForEach(filtered) { workspace in
-                        Button {
-                            selectionStartedAt = Date()
-                            logger.info("workspace row tapped path=\(workspace.path, privacy: .public) loading=\(loading, privacy: .public) visible_count=\(filtered.count, privacy: .public)")
-                            onSelect(workspace.path)
-                            dismiss()
-                        } label: {
-                            HStack(spacing: 12) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(workspace.label).foregroundStyle(.primary).lineLimit(1)
-                                    if let gitLabel = workspace.gitLabel {
-                                        Text(gitLabel)
-                                            .font(.subheadline)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                    }
-                                }
-                                Spacer()
-                                if workspace.path == selectedPath { Image(systemName: "checkmark") }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
+                    ForEach(recent) { workspace in
+                        row(workspace, detail: workspace.gitLabel, selected: workspace.path == selectedPath) {
+                            onSelect(workspace.path, nil)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("launch-workspace-row-\(workspace.path)")
+                    }
+                }
+                .listRowBackground(Ember.card)
+            }
+            let others = filtered(elsewhere)
+            if !others.isEmpty {
+                Section("On other machines") {
+                    ForEach(others) { workspace in
+                        row(workspace, detail: "Starts on \(machineName(workspace.deviceId ?? ""))", selected: false) {
+                            onSelect(workspace.path, workspace.deviceId)
+                        }
                     }
                 }
                 .listRowBackground(Ember.card)
@@ -440,7 +434,7 @@ struct WorkspaceSelectionView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled(true)
                 Button("Use this path") {
-                    onSelect(normalizedManualPath)
+                    onSelect(normalizedManualPath, nil)
                     dismiss()
                 }
                 .foregroundStyle(isLaunchFolder(normalizedManualPath) ? Ember.gold : Ember.textMuted)
@@ -463,6 +457,38 @@ struct WorkspaceSelectionView: View {
             }
         }
         .task { await monitorMainActorStalls() }
+    }
+
+    private func row(
+        _ workspace: WorkspaceSuggestion,
+        detail: String?,
+        selected: Bool,
+        onPick: @escaping () -> Void
+    ) -> some View {
+        Button {
+            selectionStartedAt = Date()
+            logger.info("workspace row tapped path=\(workspace.path, privacy: .public) loading=\(loading, privacy: .public)")
+            onPick()
+            dismiss()
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(workspace.label).foregroundStyle(.primary).lineLimit(1)
+                    if let detail {
+                        Text(detail)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer()
+                if selected { Image(systemName: "checkmark") }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("launch-workspace-row-\(workspace.path)")
     }
 
     private func monitorMainActorStalls() async {

@@ -191,6 +191,8 @@ public struct WorkspaceSuggestion: Codable, Sendable, Hashable, Identifiable {
     public let score: Double
     public let lastUsedAt: String?
     public let sessionCount: Int
+    /// The machine the folder is on.
+    public let deviceId: String?
 
     public var id: String { path }
 
@@ -213,7 +215,8 @@ public struct WorkspaceSuggestion: Codable, Sendable, Hashable, Identifiable {
         gitBranch: String? = nil,
         score: Double = 0,
         lastUsedAt: String? = nil,
-        sessionCount: Int = 0
+        sessionCount: Int = 0,
+        deviceId: String? = nil
     ) {
         self.path = path
         self.label = label
@@ -222,12 +225,16 @@ public struct WorkspaceSuggestion: Codable, Sendable, Hashable, Identifiable {
         self.score = score
         self.lastUsedAt = lastUsedAt
         self.sessionCount = sessionCount
+        self.deviceId = deviceId
     }
 }
 
 public struct WorkspaceSuggestionsResponse: Decodable, Sendable {
     public let deviceId: String
+    /// Folders a session can start in on this machine, its home first.
     public let workspaces: [WorkspaceSuggestion]
+    /// Folders this machine lacks; each names a connected machine that has it.
+    public let elsewhere: [WorkspaceSuggestion]?
 }
 /// One pickable model. `machine` rows are what the provider CLI on that
 /// machine lists from its own files; `history` rows are models Longhouse saw run.

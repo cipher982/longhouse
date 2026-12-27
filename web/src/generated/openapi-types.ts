@@ -11325,7 +11325,7 @@ export interface components {
         WorkspaceSuggestion: {
             /**
              * Device Id
-             * @description Machine that supplied this workspace suggestion; differs from response device_id when borrowed from another machine.
+             * @description Machine the folder is on. Differs from the response device_id for rows in elsewhere.
              */
             device_id?: string | null;
             /**
@@ -11345,7 +11345,7 @@ export interface components {
             label: string;
             /**
              * Last Used At
-             * @description Most recent activity in this cwd on this machine.
+             * @description Most recent activity in this folder on any machine.
              */
             last_used_at?: string | null;
             /**
@@ -11360,7 +11360,7 @@ export interface components {
             score: number;
             /**
              * Session Count
-             * @description Sessions launched in this cwd within the lookback window.
+             * @description Sessions started in this folder on any machine within the lookback window.
              */
             session_count: number;
         };
@@ -11371,7 +11371,15 @@ export interface components {
              * @description Machine the suggestions are scoped to.
              */
             device_id: string;
-            /** Workspaces */
+            /**
+             * Elsewhere
+             * @description Folders this machine lacks. Each row's device_id is a connected machine that has it.
+             */
+            elsewhere?: components["schemas"]["WorkspaceSuggestion"][];
+            /**
+             * Workspaces
+             * @description Folders a session can start in on this machine, its home first. A folder used only on another machine is included when this one has it too.
+             */
             workspaces?: components["schemas"]["WorkspaceSuggestion"][];
         };
         /** ConsoleSessionCreateResponse */

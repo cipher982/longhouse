@@ -63,7 +63,10 @@ export type WorkspaceSuggestion = {
 
 export type WorkspaceSuggestionsResponse = {
   device_id: string;
+  /** Folders a session can start in on this machine, its home first. */
   workspaces: WorkspaceSuggestion[];
+  /** Folders this machine lacks; each row's `device_id` is a connected machine that has it. */
+  elsewhere?: WorkspaceSuggestion[];
 };
 
 export async function fetchWorkspaceSuggestions(

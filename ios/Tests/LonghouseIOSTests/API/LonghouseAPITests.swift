@@ -1121,6 +1121,15 @@ struct LonghouseAPITests {
               "last_used_at": null,
               "session_count": 120
             }
+          ],
+          "elsewhere": [
+            {
+              "path": "/home/example/git/work",
+              "label": "~/git/work",
+              "score": 10.0,
+              "session_count": 3,
+              "device_id": "server"
+            }
           ]
         }
         """
@@ -1137,6 +1146,7 @@ struct LonghouseAPITests {
         #expect(first.gitBranch == "main")
         #expect(first.sessionCount == 422)
         #expect(decoded.workspaces[1].gitRepo == nil)
+        #expect(decoded.elsewhere?.map(\.deviceId) == ["server"])
     }
 
     @Test

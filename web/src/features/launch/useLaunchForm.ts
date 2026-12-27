@@ -36,7 +36,9 @@ import { MACHINE_DIRECTORY_QUERY_KEY, useMachineDirectory } from "@/features/mac
 import { useComposerAttachments } from "@/features/session/chat/useComposerAttachments";
 import { effortToSend, findMatchingModelRow } from "./modelSearch";
 
-const WORKSPACE_LIMIT = 12;
+const WORKSPACE_LIMIT = 30;
+/** The machine's own home folder; its Machine Agent expands it. */
+export const HOME_FOLDER = "~";
 
 function portablePath(path: string) {
   return path.trim().replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, "~").replace(/\/+$/, "");
@@ -193,6 +195,11 @@ export function useLaunchForm({
     staleTime: 15_000,
   });
   const workspaces = useMemo(() => workspacesQuery.data?.workspaces ?? [], [workspacesQuery.data]);
+  // Folders only another machine has. Picking one starts the session there.
+  const elsewhere = useMemo(
+    () => (workspacesQuery.data?.elsewhere ?? []).filter((w) => launchable.some((m) => m.device_id === w.device_id)),
+    [workspacesQuery.data, launchable],
+  );
   // The picker's own query, so the two share one fetch.
   const modelsQuery = useMachineModels(deviceId || null, provider);
   const picked = pickedModels[provider];
@@ -217,7 +224,10 @@ export function useLaunchForm({
   const setModel = useCallback((next: string) => pickModel({ model: next }), [pickModel]);
   const setEffort = useCallback((next: string | null) => pickModel({ effort: next }), [pickModel]);
 
-  const startFolder = previousFolder ? matchingWorkspace(workspaces, previousFolder) : workspaces.at(0)?.path;
+  // The server lists the machine's home first, so home needs no wait for the list.
+  const startFolder = previousFolder
+    ? matchingWorkspace(workspaces, previousFolder)
+    : (workspaces.at(0)?.path ?? HOME_FOLDER);
   const cwd = pickedCwd ?? startFolder ?? "";
   const pendingPath = previousFolder && !cwd ? previousFolder.path : "";
 
@@ -239,17 +249,12 @@ export function useLaunchForm({
       ? `${usual.machine_name} ${usual.online ? "can't start sessions right now" : "is offline"}, using ${selectedMachine.machine_name}.`
       : null;
 
-  const filteredWorkspaces = useMemo(() => {
+  const [filteredWorkspaces, filteredElsewhere] = useMemo(() => {
     const q = workspaceSearch.trim().toLowerCase();
-    if (!q) return workspaces;
-    return workspaces.filter(
-      (w) =>
-        w.path.toLowerCase().includes(q) ||
-        w.label.toLowerCase().includes(q) ||
-        (w.git_branch ?? "").toLowerCase().includes(q) ||
-        (w.git_repo ?? "").toLowerCase().includes(q),
-    );
-  }, [workspaces, workspaceSearch]);
+    const matches = (w: Workspace) =>
+      [w.path, w.label, w.git_branch, w.git_repo].some((field) => field?.toLowerCase().includes(q));
+    return [workspaces.filter(matches), elsewhere.filter(matches)];
+  }, [workspaces, elsewhere, workspaceSearch]);
 
   // Once a draft exists its machine, agent, folder and model hold still: a
   // machine reconnecting, or a launch from the phone, must not retarget it. An agent
@@ -303,6 +308,16 @@ export function useLaunchForm({
     setPickedCwd(path);
     setError(null);
   }, []);
+
+  const chooseElsewhere = useCallback(
+    (workspace: Workspace) => {
+      const machine = launchable.find((m) => m.device_id === workspace.device_id);
+      if (!machine) return;
+      chooseMachine(machine);
+      chooseWorkspace(workspace.path);
+    },
+    [launchable, chooseMachine, chooseWorkspace],
+  );
 
   const submit = useCallback(async () => {
     if ((!canSubmit && !firstInputFailure) || inFlight.current) return;
@@ -440,6 +455,7 @@ export function useLaunchForm({
     workspaces,
     workspacesError: workspacesQuery.isError,
     filteredWorkspaces,
+    filteredElsewhere,
     workspaceSearch,
     setWorkspaceSearch,
     displayName,
@@ -452,6 +468,7 @@ export function useLaunchForm({
     chooseMachine,
     chooseProvider,
     chooseWorkspace,
+    chooseElsewhere,
     submit,
   };
 }
@@ -483,6 +500,7 @@ export function compactPath(path: string): string {
 export function workspaceTitle(cwd: string): string {
   if (!cwd) return "Choose a workspace";
   const path = compactPath(cwd);
+  if (path === HOME_FOLDER) return "Home";
   if (path.length <= 24) return path;
   const tail = path.split("/").filter(Boolean).slice(-2).join("/");
   return `…/${tail}`;

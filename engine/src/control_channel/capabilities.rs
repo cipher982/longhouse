@@ -275,6 +275,7 @@ pub(super) fn control_supports_for_path_with_env(
         CAPABILITY_CONSOLE_TURN_STEER_ATTACHMENTS.to_string(),
         COMMAND_PROVIDER_MODELS_REFRESH.to_string(),
         COMMAND_PROVIDER_PROBE_MODEL.to_string(),
+        COMMAND_WORKSPACE_CHECK.to_string(),
     ];
     let longhouse_available = command_exists_in_path(DEFAULT_LONGHOUSE_BIN, path_value);
     for contract in managed_provider_contract_items() {

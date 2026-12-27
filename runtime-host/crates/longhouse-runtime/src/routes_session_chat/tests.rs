@@ -309,8 +309,8 @@ fn continuation_brief_formats_ledger_sanitizes_tags_and_validates_cwd() {
     assert!(validate_target_cwd("/work/bad\x07char").is_err());
 
     let ws = vec![
-        json!({"cwd": "/home/david/git/other", "project": "other", "git_repo": "github.com/x/other"}),
-        json!({"cwd": "/home/david/git/longhouse", "project": "longhouse", "git_repo": "git@github.com:cipher982/longhouse.git"}),
+        json!({"path": "/home/david/git/other", "project": "other", "git_repo": "github.com/x/other"}),
+        json!({"path": "/home/david/git/longhouse", "project": "longhouse", "git_repo": "git@github.com:cipher982/longhouse.git"}),
     ];
     assert_eq!(
         resolve_default_target_cwd(

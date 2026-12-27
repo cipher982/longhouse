@@ -18951,7 +18951,7 @@
                 "type": "null"
               }
             ],
-            "description": "Machine that supplied this workspace suggestion; differs from response device_id when borrowed from another machine.",
+            "description": "Machine the folder is on. Differs from the response device_id for rows in elsewhere.",
             "title": "Device Id"
           },
           "git_branch": {
@@ -18993,7 +18993,7 @@
                 "type": "null"
               }
             ],
-            "description": "Most recent activity in this cwd on this machine.",
+            "description": "Most recent activity in this folder on any machine.",
             "title": "Last Used At"
           },
           "path": {
@@ -19007,7 +19007,7 @@
             "type": "number"
           },
           "session_count": {
-            "description": "Sessions launched in this cwd within the lookback window.",
+            "description": "Sessions started in this folder on any machine within the lookback window.",
             "title": "Session Count",
             "type": "integer"
           }
@@ -19028,7 +19028,16 @@
             "title": "Device Id",
             "type": "string"
           },
+          "elsewhere": {
+            "description": "Folders this machine lacks. Each row's device_id is a connected machine that has it.",
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceSuggestion"
+            },
+            "title": "Elsewhere",
+            "type": "array"
+          },
           "workspaces": {
+            "description": "Folders a session can start in on this machine, its home first. A folder used only on another machine is included when this one has it too.",
             "items": {
               "$ref": "#/components/schemas/WorkspaceSuggestion"
             },

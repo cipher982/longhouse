@@ -3,7 +3,7 @@
 //! (`rank_human_workspace_candidates`).
 
 use chrono::{DateTime, Duration, Utc};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 pub const INTERNAL_CANARY_PROVIDER_ALIASES: &[&str] = &["canary", "cnary"];
 pub const INTERNAL_CANARY_LABEL_PREFIXES: &[&str] = &["canary", "cnary"];
@@ -319,37 +319,6 @@ fn compact_path(path: &str) -> String {
     }
 }
 
-fn normalize_git_repo(git_repo: Option<&str>) -> Option<String> {
-    let mut raw = git_repo.unwrap_or("").trim().to_ascii_lowercase();
-    if raw.is_empty() {
-        return None;
-    }
-    for prefix in ["https://", "http://", "ssh://"] {
-        if let Some(rest) = raw.strip_prefix(prefix) {
-            raw = rest.to_string();
-            break;
-        }
-    }
-    if let Some(rest) = raw.strip_prefix("git@") {
-        if let Some((host, tail)) = rest.split_once(':') {
-            raw = format!("{host}/{tail}");
-        } else {
-            raw = rest.to_string();
-        }
-    }
-    while raw.ends_with('/') {
-        raw.pop();
-    }
-    if let Some(stripped) = raw.strip_suffix(".git") {
-        raw = stripped.to_string();
-    }
-    if raw.is_empty() {
-        None
-    } else {
-        Some(raw)
-    }
-}
-
 #[derive(Default)]
 struct WsGroup {
     count: i64,
@@ -383,21 +352,17 @@ fn to_sorted_entries(groups: HashMap<String, WsGroup>) -> Vec<WorkspaceSuggestio
     built
 }
 
-/// Mirrors `zerg.services.workspace_suggestion_projection.rank_human_workspace_candidates`.
+/// The folders a person used on `device_id`, most used first. Which of them
+/// another machine also has is a question for that machine, not for history.
 pub fn rank_human_workspace_candidates(
     facts: &[WorkspaceSessionFacts],
     device_id: &str,
     now: DateTime<Utc>,
     days_back: i64,
     limit: usize,
-    remote_facts: &[WorkspaceSessionFacts],
 ) -> Vec<WorkspaceSuggestionEntry> {
     let since = now - Duration::days(days_back);
     let mut groups: HashMap<String, WsGroup> = HashMap::new();
-    let mut local_repos: HashSet<String> = HashSet::new();
-    let mut target_home_prefix: Option<String> = None;
-    let mut target_home_seen_at: Option<DateTime<Utc>> = None;
-
     for item in facts {
         let Some((path, used_at)) = classify_workspace_candidate(item, device_id, since) else {
             continue;
@@ -413,63 +378,8 @@ pub fn rank_human_workspace_candidates(
             group.git_repo = item.git_repo.clone();
             group.git_branch = item.git_branch.clone();
         }
-        if let Some(repo_key) = normalize_git_repo(item.git_repo.as_deref()) {
-            local_repos.insert(repo_key);
-        }
-        if let Some((prefix, _)) = home_prefix_and_rel(path) {
-            if target_home_seen_at.map(|t| used_at > t).unwrap_or(true) {
-                target_home_prefix = Some(prefix);
-                target_home_seen_at = Some(used_at);
-            }
-        }
     }
-
     let mut entries = to_sorted_entries(groups);
-
-    if !remote_facts.is_empty() && entries.len() < limit {
-        let local_paths: HashSet<String> = entries.iter().map(|e| e.path.clone()).collect();
-        let mut remote_groups: HashMap<String, WsGroup> = HashMap::new();
-        for item in remote_facts {
-            let remote_dev = item.device_id.as_deref().unwrap_or("").trim();
-            if remote_dev.is_empty() || remote_dev == device_id {
-                continue;
-            }
-            let Some((raw_path, used_at)) = classify_workspace_candidate(item, remote_dev, since)
-            else {
-                continue;
-            };
-            let Some(repo_key) = normalize_git_repo(item.git_repo.as_deref()) else {
-                continue;
-            };
-            if local_repos.contains(&repo_key) {
-                continue;
-            }
-            let Some((_, rel)) = home_prefix_and_rel(raw_path) else {
-                continue;
-            };
-            let rewritten_path = match &target_home_prefix {
-                Some(prefix) if !rel.is_empty() => format!("{prefix}/{rel}"),
-                Some(prefix) => prefix.clone(),
-                None if !rel.is_empty() => format!("~/{rel}"),
-                None => "~".to_string(),
-            };
-            if local_paths.contains(&rewritten_path) {
-                continue;
-            }
-            let group = remote_groups.entry(rewritten_path).or_default();
-            group.count += 1;
-            group.score += usage_weight(now, used_at);
-            if group.last_used_at.map(|t| used_at > t).unwrap_or(true) {
-                group.last_used_at = Some(used_at);
-                group.git_repo = item.git_repo.clone();
-                group.git_branch = item.git_branch.clone();
-                group.device_id = Some(remote_dev.to_string());
-            }
-        }
-        let remaining = limit.saturating_sub(entries.len());
-        entries.extend(to_sorted_entries(remote_groups).into_iter().take(remaining));
-    }
-
     entries.truncate(limit);
     entries
 }
@@ -534,65 +444,40 @@ mod tests {
     }
 
     #[test]
-    fn workspace_ranking_prefers_local_and_rewrites_remote_home_prefix() {
+    fn a_folder_that_is_no_git_repo_ranks_by_use_like_any_other() {
         let now = Utc.with_ymd_and_hms(2026, 12, 12, 0, 0, 0).unwrap();
-        let local = vec![WorkspaceSessionFacts {
-            device_id: Some("cinder".into()),
-            provider: Some("claude".into()),
-            environment: Some("mac".into()),
-            project: Some("zerg".into()),
-            cwd: Some("/Users/david/git/zerg".into()),
-            git_repo: Some("git@github.com:cipher982/longhouse.git".into()),
-            git_branch: Some("main".into()),
-            last_activity_at: Some(now - Duration::hours(2)),
-            started_at: Some(now - Duration::hours(3)),
-            origin_kind: None,
-            hidden_from_default_timeline: false,
-            user_hidden_from_timeline: false,
-            launch_actor: Some("user".into()),
-            is_sidechain: false,
-        }];
-        let remote = vec![
+        let used = |device: &str, cwd: &str, repo: Option<&str>, actor: Option<&str>, hours: i64| {
             WorkspaceSessionFacts {
-                device_id: Some("cube-ws".into()),
+                device_id: Some(device.into()),
                 provider: Some("claude".into()),
-                environment: Some("linux".into()),
-                project: Some("other".into()),
-                cwd: Some("/home/david/git/other".into()),
-                git_repo: Some("https://github.com/cipher982/other.git".into()),
-                git_branch: Some("main".into()),
-                last_activity_at: Some(now - Duration::hours(1)),
-                started_at: Some(now - Duration::hours(1)),
+                environment: Some("production".into()),
+                project: None,
+                cwd: Some(cwd.into()),
+                git_repo: repo.map(String::from),
+                git_branch: None,
+                last_activity_at: Some(now - Duration::hours(hours)),
+                started_at: Some(now - Duration::hours(hours)),
                 origin_kind: None,
                 hidden_from_default_timeline: false,
                 user_hidden_from_timeline: false,
-                launch_actor: None,
+                launch_actor: actor.map(String::from),
                 is_sidechain: false,
-            },
-            // Same repo as local -> deduplicated out
-            WorkspaceSessionFacts {
-                device_id: Some("cube-ws".into()),
-                provider: Some("claude".into()),
-                environment: Some("linux".into()),
-                project: Some("zerg".into()),
-                cwd: Some("/home/david/git/zerg".into()),
-                git_repo: Some("https://github.com/cipher982/longhouse".into()),
-                git_branch: Some("main".into()),
-                last_activity_at: Some(now - Duration::hours(1)),
-                started_at: Some(now - Duration::hours(1)),
-                origin_kind: None,
-                hidden_from_default_timeline: false,
-                user_hidden_from_timeline: false,
-                launch_actor: Some("user".into()),
-                is_sidechain: false,
-            },
+            }
+        };
+        let repo = Some("git@github.com:me/app.git");
+        let facts = [
+            used("laptop", "/Users/me/git/app", repo, None, 1),
+            used("laptop", "/Users/me/git/work", None, Some("user"), 2),
+            used("laptop", "/Users/me/git/work", None, Some("user"), 3),
+            // Nobody chose this one, and nothing says it is a project.
+            used("laptop", "/Users/me/scratch", None, None, 1),
+            used("server", "/home/me/git/other", repo, Some("user"), 1),
         ];
-        let ranked = rank_human_workspace_candidates(&local, "cinder", now, 30, 5, &remote);
-        assert_eq!(ranked.len(), 2);
-        assert_eq!(ranked[0].path, "/Users/david/git/zerg");
-        assert_eq!(ranked[0].label, "~/git/zerg");
-        assert_eq!(ranked[1].path, "/Users/david/git/other");
-        assert_eq!(ranked[1].device_id.as_deref(), Some("cube-ws"));
+        let ranked = rank_human_workspace_candidates(&facts, "laptop", now, 30, 5);
+        let labels: Vec<_> = ranked.iter().map(|e| (e.label.as_str(), e.session_count)).collect();
+        assert_eq!(labels, [("~/git/work", 2), ("~/git/app", 1)]);
+        assert_eq!(ranked[0].device_id.as_deref(), Some("laptop"));
+        assert_eq!(rank_human_workspace_candidates(&facts, "laptop", now, 30, 1).len(), 1);
     }
 
     #[test]

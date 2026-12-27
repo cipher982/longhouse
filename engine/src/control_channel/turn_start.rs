@@ -47,6 +47,28 @@ pub(super) fn resolve_console_cwd(
     Ok(cwd)
 }
 
+/// The named folders a turn could start in, by the same path rules a turn uses.
+pub(super) async fn check_workspaces(payload: &Value) -> std::result::Result<Value, CommandError> {
+    let paths: Vec<String> = payload["paths"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|path| path.as_str().map(String::from))
+        .collect();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let present = tokio::task::spawn_blocking(move || present_folders(paths, home.as_deref()))
+        .await
+        .map_err(CommandError::command_failed)?;
+    Ok(json!({ "present": present }))
+}
+
+fn present_folders(paths: Vec<String>, home: Option<&Path>) -> Vec<String> {
+    paths
+        .into_iter()
+        .filter(|path| resolve_console_cwd(path, home).is_ok_and(|cwd| cwd.is_dir()))
+        .collect()
+}
+
 pub(super) async fn execute_turn_start(
     frame: &Value,
     payload: &Value,
@@ -1043,6 +1065,16 @@ mod tests {
 
         assert_eq!(result["terminal_reason"], "provider_auth_missing");
         assert_eq!(result["stderr_tail"], "No API key found for openai");
+    }
+
+    #[test]
+    fn a_workspace_check_names_only_folders_a_turn_could_start_in() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("git/zerg")).unwrap();
+        std::fs::write(home.path().join("notes.txt"), "").unwrap();
+        let asked = ["~", "~/git/zerg", "~/git/gone", "~/notes.txt", "git/zerg"];
+        let present = present_folders(asked.map(String::from).to_vec(), Some(home.path()));
+        assert_eq!(present, ["~", "~/git/zerg"]);
     }
 
     #[test]
