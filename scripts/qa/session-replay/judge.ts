@@ -22,7 +22,7 @@ function first(found: Array<{ t: number; what: string }>) {
   return found.length ? `${Math.round(found[0].t)} ms: ${found[0].what}` : undefined;
 }
 
-export function judge(tape: Tape, { frames, truth }: Played): Check[] {
+export function judge(tape: Tape, { frames, truth, reads, fetchMs }: Played): Check[] {
   const out: Check[] = [];
   const add = (name: string, value: number, budget: number, unit: string, evidence?: string) =>
     out.push({ name, value: Math.round(value * 10) / 10, budget, unit, pass: value <= budget, evidence: value <= budget ? undefined : evidence });
@@ -154,12 +154,16 @@ export function judge(tape: Tape, { frames, truth }: Played): Check[] {
   // the read itself, and a frame, so 1.5 s.
   // The limits count time the page was drawing: in a frame that took longer than
   // STALL_MS the machine, not the page, set the pace (a loaded host stalls for seconds).
+  // Nor does the page answer for a read the host took longer over than it was told to.
   const drawn: number[] = [];
   frames.forEach((f, i) => drawn.push(i === 0 ? f.t : drawn[i - 1] + Math.min(f.t - frames[i - 1].t, STALL_MS)));
   const drawnSince = (at: number) => {
     const from = frames.findIndex((f) => f.t > at);
     return (i: number) => (from < 0 || i < from ? 0 : drawn[i] - drawn[from] + Math.min(frames[from].t - at, STALL_MS));
   };
+  const hostLate = (from: number, to: number) => reads
+    .filter((read) => read.answered > from && read.asked < to)
+    .reduce((sum, read) => sum + Math.max(0, read.answered - Math.max(read.asked, from) - fetchMs), 0);
   const quiet: Array<{ t: number; what: string }> = [];
   const claims = truth.filter((x) => x.step.kind === "activity" || x.step.kind === "drop-stream" || x.step.kind === "reconnect");
   let offline = false;
@@ -168,7 +172,7 @@ export function judge(tape: Tape, { frames, truth }: Played): Check[] {
     if (claim.step.state === "quiescent" || offline) return;
     const until = claims[i + 1]?.t ?? Infinity;
     const since = drawnSince(claim.t);
-    frames.forEach((f, n) => { if (since(n) > 1_500 && f.t < until && !f.live) quiet.push({ t: f.t, what: `no live line while working (frame ${Math.round(n > 0 ? f.t - frames[n - 1].t : 0)} ms after one showing "${frames[n - 1]?.live ?? ""}")` }); });
+    frames.forEach((f, n) => { if (!f.live && f.t < until && since(n) > 1_500 + hostLate(claim.t, f.t)) quiet.push({ t: f.t, what: `no live line while working (frame ${Math.round(n > 0 ? f.t - frames[n - 1].t : 0)} ms after one showing "${frames[n - 1]?.live ?? ""}")` }); });
   });
   add("frames working unseen", quiet.length, 0, "frames", first(quiet));
 

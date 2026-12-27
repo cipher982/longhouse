@@ -33,7 +33,9 @@ export interface Frame {
   gap: number;
   scrollTop: number;
 }
-export interface Played { frames: Frame[]; truth: Array<{ t: number; step: Step }> }
+/** A read of the session's state, as the page timed it. */
+export interface HostRead { asked: number; answered: number }
+export interface Played { frames: Frame[]; truth: Array<{ t: number; step: Step }>; reads: HostRead[]; fetchMs: number }
 
 const INIT = `
 (() => {
@@ -100,10 +102,13 @@ const INIT = `
       gap: list ? list.scrollHeight - list.clientHeight - list.scrollTop : 0, scrollTop: list ? list.scrollTop : 0 };
   }
   function tick() { if (!on) return; frames.push(read()); requestAnimationFrame(tick); }
-  window.__film = { start() { frames = []; t0 = performance.now(); on = true; requestAnimationFrame(tick); }, stop() { on = false; frames.push(read()); return frames; } };
+  window.__film = { start() { frames = []; t0 = performance.now(); on = true; requestAnimationFrame(tick); }, stop() { on = false; frames.push(read()); return frames; },
+    now() { return performance.now() - t0; },
+    reads() { return performance.getEntriesByType("resource").filter((e) => new URL(e.name).pathname.endsWith("/workspace") && e.startTime >= t0).map((e) => ({ asked: e.startTime - t0, answered: e.responseEnd - t0 })); } };
+  performance.setResourceTimingBufferSize(5000);
 })();`;
 
-type Win = { __stream: { emit(t: string, p: unknown): void; drop(): void; back(): void; restart(epoch: string): void }; __film: { start(): void; stop(): Frame[] } };
+type Win = { __stream: { emit(t: string, p: unknown): void; drop(): void; back(): void; restart(epoch: string): void }; __film: { start(): void; stop(): Frame[]; now(): number; reads(): HostRead[] } };
 
 export class Player {
   context!: BrowserContext;
@@ -391,13 +396,19 @@ export class Player {
       const wait = this.t0 + at - Date.now();
       if (wait > 0) await sleep(wait);
       while (onMoment && marks.length && at >= marks[0]) { marks.shift(); await onMoment(`${Math.round((at / end) * 100)}`); }
-      truth.push({ t: Date.now() - this.t0, step });
+      const told = { t: Date.now() - this.t0, step };
+      truth.push(told);
       await this.apply(step);
+      // The page is told of work by a wake; a loaded host delivers it late.
+      if (step.kind === "activity") told.t = await this.page.evaluate(() => (window as unknown as Win).__film.now());
     }
     await sleep(this.tailSettleMs);
     if (onMoment) await onMoment("end");
-    const frames = await this.page.evaluate(() => (window as unknown as Win).__film.stop());
-    return { frames, truth };
+    const { frames, reads } = await this.page.evaluate(() => {
+      const film = (window as unknown as Win).__film;
+      return { frames: film.stop(), reads: film.reads() };
+    });
+    return { frames, truth, reads, fetchMs: this.fetchMs };
   }
 
   async close() { await this.context?.close(); }
