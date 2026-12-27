@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 import Testing
@@ -2571,10 +2572,16 @@ struct SessionViewModelTests {
 
         NotificationCenter.default.post(name: UIApplication.significantTimeChangeNotification, object: nil)
         let webView = try #require(Self.transcriptWebView(in: window))
+        // Every change is recorded: the reload can bring the frame back within
+        // milliseconds of the cover, between two polls.
+        var readiness: [Bool] = []
+        let recording = model.$isTranscriptFrameReady.sink { readiness.append($0) }
+        defer { recording.cancel() }
         webView.navigationDelegate?.webViewWebContentProcessDidTerminate?(webView)
-        await waitForCondition("the lost process covers the transcript") { !model.isTranscriptFrameReady }
 
-        await waitForCondition("the reloaded transcript is on screen", timeout: .seconds(20)) { model.isTranscriptFrameReady }
+        await waitForCondition("the lost process covers the transcript and the reload brings it back", timeout: .seconds(20)) {
+            readiness.contains(false) && readiness.last == true
+        }
     }
 
     private static func transcriptWebView(in view: UIView) -> TranscriptWebView? {
