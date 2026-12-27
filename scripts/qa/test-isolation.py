@@ -337,6 +337,8 @@ def _build_local_test_image(scratch: Path, ref: str, expected_manifest: str) -> 
         f"TEST_MANIFEST_SHA={expected_manifest}",
         "--label",
         f"{LABEL}.image=true",
+        # BuildKit does not follow dockerd's own cgroup-parent, so a host that caps its containers names the cgroup here.
+        *(["--cgroup-parent", cgroup] if (cgroup := os.environ.get("LONGHOUSE_BUILD_CGROUP")) else []),
         "-f",
         str(context / "docker/test.dockerfile"),
         "-t",

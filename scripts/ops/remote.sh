@@ -173,6 +173,7 @@ if [ ! -d .git ]; then
   git init -q -b main . && git add -A -f && git -c user.name=remote -c user.email=remote@localhost commit -q -m "remote sync $run"
 fi
 export REMOTE_OUT="$base/out" REMOTE_RUN="$run" REMOTE_SLOT="$slot"
+LONGHOUSE_BUILD_CGROUP="$(systemctl show agent-docker.slice -p ControlGroup --value 2>/dev/null)"; export LONGHOUSE_BUILD_CGROUP
 eval "$extra_env"
 # Sizing defaults come after --env so an override moves the container and its xdist workers together. The
 # container's memory follows its CPU count when LONGHOUSE_TEST_MEMORY is unset (scripts/qa/test-isolation.py).
