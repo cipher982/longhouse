@@ -343,6 +343,17 @@ def test_the_two_message_check_wants_a_reset_a_complete_first_message_and_the_to
     assert tt.preview_segments(["a", "a b", "c", "c d"]) == [["a", "a b"], ["c", "c d"]]
 
 
+def test_startup_check_skips_title_requests_but_cannot_be_rescued_by_a_later_message() -> None:
+    from zerg.qa.terminal_truth_providers import _first_agent_request
+
+    title = {"turn_id": "a", "has_tools": False, "observed_text": False}
+    first = {"turn_id": "a", "has_tools": True, "observed_text": False}
+    later = {"turn_id": "a", "has_tools": True, "observed_text": True}
+    assert _first_agent_request([title, first, later], ["a"]) is first
+    assert _first_agent_request([title], ["a"]) is title
+    assert _first_agent_request([later], ["elsewhere"]) is None
+
+
 def test_every_managed_launch_has_a_startup_context_check() -> None:
     from zerg.provider_contract.managed_provider_contracts import all_managed_provider_contracts
     from zerg.qa.terminal_truth_providers import FAKE_PROVIDERS

@@ -184,6 +184,13 @@ def pace_json(pace: Pacing) -> dict[str, Any]:
     }
 
 
+def _first_agent_request(turns: Sequence[dict[str, Any]], turn_ids: Sequence[str]) -> dict[str, Any] | None:
+    # Title and routing calls also contain the user's nonce. Prefer the first
+    # request with the agent's tools, falling back to the first for a tool-free agent.
+    matched = [t for t in turns if t["turn_id"] in turn_ids]
+    return next((t for t in matched if t["has_tools"]), matched[0] if matched else None)
+
+
 class ScriptedModel:
     """The scripted model server as a child process, holding every turn of a pass (one per cell, matched by its nonce)."""
 
@@ -260,12 +267,13 @@ class ScriptedModel:
         return 0
 
     def first_request_has_session_note(self, turn_ids: Sequence[str]) -> bool | None:
-        """First matching request only, ignoring unrelated setup and title generation."""
+        """Check only the first agent request, before any replies or tool results."""
 
         with contextlib.suppress(OSError, ValueError, KeyError):
             with urllib.request.urlopen(f"{self.endpoint}/_scripted_model/ledger", timeout=5) as response:
                 turns = json.load(response)["turns"]
-            return next((t.get("observed_text") for t in turns if t["turn_id"] in turn_ids), None)
+            first = _first_agent_request(turns, turn_ids)
+            return first["observed_text"] if first is not None else None
         return None
 
     def received_requests(self, turn_ids: Sequence[str]) -> int:

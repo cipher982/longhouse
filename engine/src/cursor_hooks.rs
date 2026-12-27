@@ -152,9 +152,15 @@ pub fn lifecycle(event: &str) {
         .get("conversation_id")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let Some(owner) = crate::conversation_lock::ExecutionOwner::for_process(&home(), "cursor")
-    else {
-        println!("{{}}");
+    use crate::conversation_lock::ExecutionOwner;
+    let Some(owner) = ExecutionOwner::for_process(&home(), "cursor") else {
+        // Console publishes only a process identity. Its launch note requires
+        // no Helm channel, and this path can neither bind nor mutate a session.
+        if event == "sessionStart" && ExecutionOwner::is_managed_process(&home(), "cursor") {
+            println!("{}", lifecycle_answer(event, &payload));
+        } else {
+            println!("{{}}");
+        }
         return;
     };
     let answer = lifecycle_answer(event, &payload);

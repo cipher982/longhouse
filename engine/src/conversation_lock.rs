@@ -309,7 +309,17 @@ impl ExecutionOwner {
         Some(owner)
     }
 
+    /// Read-only launch context can use process identity alone. Never return
+    /// an owner or authorize a callback without the published channel.
+    pub fn is_managed_process(home: &Path, provider: &str) -> bool {
+        Self::process_owner(&home.join("managed-local/conversation-locks"), provider).is_some()
+    }
+
     fn caller(root: &Path, provider: &str) -> Option<(PathBuf, Self)> {
+        Self::process_owner(root, provider).filter(|(_, owner)| !owner.channel.is_null())
+    }
+
+    fn process_owner(root: &Path, provider: &str) -> Option<(PathBuf, Self)> {
         // A hook may be invoked through a shell. Never walk through a
         // second provider to find a matching ancestor. In particular, a
         // nested --resume of the same UUID still has a different owner.
@@ -318,8 +328,7 @@ impl ExecutionOwner {
             let path = owner_path(root, provider, pid);
             if let Some(owner) = Self::read(&path) {
                 // A crash can leave a file. A recycled PID has no claim.
-                return (pid == owner.pid && !owner.channel.is_null() && owner.is_alive())
-                    .then_some((path, owner));
+                return (pid == owner.pid && owner.is_alive()).then_some((path, owner));
             }
             let (command, parent) = crate::process_identity::process_comm_and_parent(pid)?;
             match Path::new(&command)
@@ -1005,6 +1014,8 @@ mod tests {
             lock.publish_owner("run", pid).unwrap();
             lock.bind_native("native").unwrap();
             lock.bind_native("native").unwrap();
+            assert!(ExecutionOwner::is_managed_process(home, provider));
+            assert!(ExecutionOwner::for_callback(home, provider, "native").is_none());
             assert!(ExecutionOwner::after_clear(home, provider, "new").is_none());
             assert!(ExecutionOwner::for_process(home, provider).is_none());
             // Simulate a dead supervisor. Its kernel locks have gone, the
@@ -1014,6 +1025,7 @@ mod tests {
             assert!(ConversationLock::acquire(home, provider, "other", Some("native")).is_err());
             assert!(ConversationLock::acquire(home, "codex", "parent", None).is_err());
             drop(publication);
+            assert!(!ExecutionOwner::is_managed_process(home, provider));
             ConversationLock::acquire(home, provider, "parent", Some("native")).unwrap();
         }
     }

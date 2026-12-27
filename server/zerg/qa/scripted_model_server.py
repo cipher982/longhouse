@@ -2130,7 +2130,9 @@ class ThreadedServer(ThreadingHTTPServer):
             "observed_task_notification_ids": task_ids,
         }
         if expected := os.environ.get("TT_OBSERVE_TEXT"):
-            entry["observed_text"] = expected in all_text
+            # MCP server instructions can travel as a tool namespace description.
+            entry["observed_text"] = expected in all_text or any(expected in text for text in _string_leaves(payload.get("tools")))
+            entry["has_tools"] = bool(payload.get("tools"))
         with self._receipt_lock:
             self._ledger_turns.append(entry)
 
