@@ -46,13 +46,13 @@ FILTER_PLANS: dict[str, FilterPlan] = {
     "backend": FilterPlan(
         ("ubuntu-24.04-arm",),
         ("make test",),
-        "Backend tests are a full suite (~3.5min serial locally; CI runs three ~1.7min shards).",
+        "Backend tests are a full suite.",
     ),
     "frontend": FilterPlan(("ubuntu-24.04-arm",), ("make test-frontend",)),
     "engine": FilterPlan(("ubuntu-24.04-arm",), ("make test-engine",)),
     "runtime_host": FilterPlan(
         ("ubuntu-24.04-arm",),
-        ("make runtime-host-test",),
+        ("make test-runtime-host",),
         "Runtime-host Rust workspace tests plus the Rust/Python parity suite (CI job Runtime Host (Rust) tests & parity).",
     ),
     "schemas": FilterPlan(
@@ -90,7 +90,7 @@ FILTER_PLANS: dict[str, FilterPlan] = {
     "session_replay": FilterPlan(
         ("ubuntu-24.04-arm",),
         (),
-        "The browser replays run in CI's Session replay and Small checks jobs (make test-session-replay and the transcript-stability targets).",
+        "The browser replays run in CI's Session replay and Transcript stability jobs (make test-session-replay and the transcript-stability targets).",
     ),
     "runtime_image": FilterPlan(
         ("cube-maint",),
@@ -380,15 +380,17 @@ def gate_plan(root: Path, result: dict[str, Any], *, backend_select: Any | None 
     if not files:
         return {"lanes": [], "ci_only": [], "notes": ["no committed changes against the base"], "backend": None}
 
-    if "engine" in cats and any(f.startswith("engine/") for f in files):
+    if any(f.startswith("engine/") for f in files):
         lanes.append(Lane("rustfmt", "cargo fmt --manifest-path engine/Cargo.toml -- --check", "local",
-                          "CI Engine rustfmt gate (engine/**)"))
+                          "CI Validation checks it too; this fails in a second"))
     lanes.append(Lane("validate", "make validate", "remote", "CI Validation runs on every push"))
-    if cats & {"backend", "engine", "schemas", "scripts", "ci_plumbing"}:
-        lanes.append(Lane("managed-launch", "make test-managed-launch-lifecycle", "remote",
-                          "CI Managed launch lifecycle (backend, engine, schemas, scripts or CI plumbing changed)"))
+    if cats & {"backend", "engine", "runtime_host", "schemas", "scripts", "ci_plumbing", "e2e"}:
+        lanes.append(Lane("engine-to-host", "make test-e2e-engine", "remote",
+                          "CI Engine to host (backend, engine, runtime host, schemas, scripts, e2e or CI plumbing changed)"))
+    if cats & {"runtime_host", "backend", "schemas"}:
+        lanes.append(Lane("runtime-host", "make test-runtime-host", "remote", "CI Runtime Host (Rust) tests & parity"))
     if cats & {"backend", "scripts", "schemas", "engine"}:
-        # CI runs the shards for backend|scripts; schemas and engine feed generated files the tests read.
+        # CI runs the backend suite for backend|scripts; schemas and engine feed generated files the tests read.
         if backend_select is None:
             from importlib import util as _u
 
@@ -408,10 +410,8 @@ def gate_plan(root: Path, result: dict[str, Any], *, backend_select: Any | None 
         backend = selection.as_dict()
     else:
         backend = None
-    if cats & {"engine", "backend"}:
-        lanes.append(Lane("engine", "make test-engine", "remote", "CI Engine tests (engine/** or server/** changed)"))
-        lanes.append(Lane("shipper-e2e", "make test-shipper-e2e", "remote",
-                          "CI Shipper pipeline E2E (fixture -> engine -> API -> DB)"))
+    if "engine" in cats:
+        lanes.append(Lane("engine", "make test-engine", "remote", "CI Engine tests"))
     if "frontend" in cats:
         lanes.append(Lane("frontend", "make test-frontend", "remote", "CI Frontend tests"))
     tt_paths = terminal_truth_paths(root)

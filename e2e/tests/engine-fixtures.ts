@@ -1,12 +1,11 @@
-import { expect } from "@playwright/test";
-import { signalProcessGroup } from "../test-runtime.js";
-import { execFile, execFileSync, spawn } from "child_process";
+import { execFile, execFileSync } from "child_process";
 import fs from "fs";
 import http from "http";
 import type { AddressInfo } from "net";
 import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
+import { startRuntimeHost } from "./runtime-host";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -146,20 +145,18 @@ export function makeTempEngineDir(prefix: string): string {
 }
 
 /**
- * Forward requests from the standalone Rust CLI through a loopback proxy that
- * tags each request with X-Test-Worker so ingested rows land in this worker's DB.
+ * Forward the engine's requests through a loopback proxy that rewrites them into what an engine from
+ * before the parser upgrade sent.
  */
-export async function withWorkerHeaderProxy<T>(
+export async function withPriorEngineProxy<T>(
   backendUrl: string,
-  workerId: string,
+  prior: { generation: string; witnessedEmpty: boolean },
   fn: (proxyUrl: string) => Promise<T> | T,
-  prior?: { generation: string; witnessedEmpty: boolean },
 ): Promise<T> {
   const upstream = new URL(backendUrl);
   const server = http.createServer((req, res) => {
     const headers: http.OutgoingHttpHeaders = {
       ...req.headers,
-      "x-test-worker": workerId,
       host: upstream.host,
     };
     const fail = (error: unknown) => {
@@ -167,7 +164,7 @@ export async function withWorkerHeaderProxy<T>(
       if (!res.headersSent) res.writeHead(502, { "content-type": "text/plain" });
       res.end(String(error));
     };
-    const priorEnvelope = prior && req.url?.includes("/storage/v2/envelopes");
+    const priorEnvelope = req.url?.includes("/storage/v2/envelopes");
     if (priorEnvelope) delete headers["content-length"];
     const proxyReq = http.request(
       {
@@ -178,7 +175,7 @@ export async function withWorkerHeaderProxy<T>(
         headers,
       },
       (proxyRes) => {
-        if (prior && req.url?.includes("/storage/v2/capabilities")) {
+        if (req.url?.includes("/storage/v2/capabilities")) {
           // Negotiate plain JSON for the pre-upgrade engine fixture.
           let body = "";
           proxyRes.on("data", (chunk) => { body += chunk; });
@@ -235,7 +232,6 @@ export async function withWorkerHeaderProxy<T>(
 }
 
 // Restart only this fixture's host, retaining its database and raw object store.
-// Reuse the suite's production web build and the regular backend process owner.
 export async function withUpgradeHost(
   root: string,
   port: number,
@@ -245,12 +241,9 @@ export async function withUpgradeHost(
   const normalizer = process.env.LONGHOUSE_NORMALIZER_BIN ||
     path.join(path.dirname(ensureEngineBinary()), "longhouse-normalizer");
   fs.accessSync(normalizer, fs.constants.X_OK);
-  const child = spawn(process.execPath, [path.join(REPO_ROOT, "e2e/spawn-test-backend.js"), "--worker-owned"], {
+  const host = await startRuntimeHost(root, {
+    port,
     env: {
-      ...process.env,
-      E2E_DB_DIR: path.join(root, "db"),
-      E2E_BACKEND_PORT: String(port),
-      FRONTEND_DIST_DIR: path.join(process.env.LONGHOUSE_TEST_ROOT!, "web-dist"),
       // An available normalizer replaces Claude's wire render inline, even
       // if the host has not advertised the capability to the machine.
       LONGHOUSE_NORMALIZER_BIN: phase === "prior" ? "/dev/null" : normalizer,
@@ -258,28 +251,10 @@ export async function withUpgradeHost(
       LONGHOUSE_RENDER_SHADOW: phase === "prior" ? "0" : "1",
       LONGHOUSE_RENDER_SHADOW_BOOT_QUIET_SECONDS: phase === "paused" ? "3600" : "0",
     },
-    stdio: ["ignore", "inherit", "inherit", "ipc"],
   });
-  let backendPid: number | undefined;
-  child.once("message", (pid) => {
-    if (typeof pid === "number") backendPid = pid;
-  });
-  const url = `http://127.0.0.1:${port}`;
   try {
-    await expect.poll(async () => {
-      if (child.exitCode !== null) throw new Error(`Upgrade backend exited with ${child.exitCode}`);
-      return fetch(`${url}/api/health/db`).then((r) => r.ok, () => false);
-    }, { timeout: 15_000 }).toBe(true);
-    await run(url);
+    await run(host.url);
   } finally {
-    child.kill("SIGTERM");
-    try {
-      // The regular wrapper escalates after 5s. Bound the wait even if it hangs.
-      await expect.poll(() => child.exitCode ?? child.signalCode, { timeout: 7_000 }).not.toBeNull();
-    } catch (error) {
-      if (backendPid) signalProcessGroup(backendPid, "SIGKILL");
-      child.kill("SIGKILL");
-      throw error;
-    }
+    await host.stop();
   }
 }

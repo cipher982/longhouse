@@ -9,7 +9,9 @@ must.
 
 from __future__ import annotations
 
+import fcntl
 import importlib.util
+import signal
 import sys
 import tempfile
 from pathlib import Path
@@ -78,7 +80,7 @@ def test_a_dependency_pinned_at_the_project_version_is_not_normalized() -> None:
         assert key_of(stage(Path(before))) != key_of(stage(Path(after), retarget))
 
 
-def test_loading_the_cached_image_writes_nothing_to_stdout() -> None:
+def test_loading_the_cached_image_takes_no_lock_and_writes_nothing_to_stdout() -> None:
     """CI, 2026-11-13: `echo "ref=$(test-isolation.py --prepare)" >> $GITHUB_OUTPUT` broke on a cache hit, because
     `docker load` printed "Loaded image: ..." on the stdout the workflow reads as the image reference."""
     import os
@@ -102,6 +104,10 @@ def test_loading_the_cached_image_writes_nothing_to_stdout() -> None:
         cache = Path(temp) / "docker-images"
         cache.mkdir()
         (cache / f"longhouse-test-{'m' * 64}.tar").write_bytes(b"tar")
+        # Another job holds the build lock: loading must not wait for it.
+        building = open(cache / f"longhouse-test-{'m' * 64}.lock", "w")
+        fcntl.flock(building, fcntl.LOCK_EX)
+        signal.alarm(20)
         captured = Path(temp) / "stdout"
         environment = {k: os.environ.get(k) for k in ("LONGHOUSE_CI_IMAGE_CACHE_DIR", "LONGHOUSE_TEST_IMAGE_REF")}
         os.environ["LONGHOUSE_CI_IMAGE_CACHE_DIR"] = str(cache)
@@ -120,6 +126,8 @@ def test_loading_the_cached_image_writes_nothing_to_stdout() -> None:
                     sys.stdout.flush()
                     os.dup2(real_stdout, 1)
         finally:
+            signal.alarm(0)
+            building.close()
             os.close(real_stdout)
             isolation.docker, isolation.inspect_image, isolation.validate_image, isolation.manifest_sha256 = saved
             for key, value in environment.items():
@@ -132,7 +140,7 @@ def test_loading_the_cached_image_writes_nothing_to_stdout() -> None:
 
 
 if __name__ == "__main__":
-    test_loading_the_cached_image_writes_nothing_to_stdout()
+    test_loading_the_cached_image_takes_no_lock_and_writes_nothing_to_stdout()
     test_release_version_bump_keeps_the_image_key()
     test_a_dependency_change_still_changes_the_image_key()
     test_a_dependency_pinned_at_the_project_version_is_not_normalized()

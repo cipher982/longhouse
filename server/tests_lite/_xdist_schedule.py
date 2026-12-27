@@ -10,7 +10,7 @@ things make that work here:
   suite) is grouped with the other users of that fixture, so the fixture is still built once per run rather than
   once per worker that happens to draw one of its tests.
 - Tests of the files that hold the longest single tests (``_LONGEST_TEST_SECONDS``) go first, longest first, then
-  the rest of ``_shard._HEAVY_FILE_WEIGHTS`` by weight, so the long tests start in the first wave and the short
+  the rest of ``_FILE_SECONDS`` by weight, so the long tests start in the first wave and the short
   ones fill the gaps after them. A 75 s test that starts last is a 75 s tail. The order is a pure function of
   the collected ids, so every worker computes the same one (xdist requires identical collections).
 
@@ -19,21 +19,26 @@ things make that work here:
 
 import pytest
 
-from tests_lite._shard import _HEAVY_FILE_WEIGHTS
-
 _SHARED_SCOPES = frozenset({"class", "module", "package", "session"})
-_WEIGHTS = dict(_HEAVY_FILE_WEIGHTS)
-# The longest single test of each file that has one over 10 s, measured with _HEAVY_FILE_WEIGHTS.
+# The slow files and the seconds their tests take in all.
+_FILE_SECONDS = {
+    "tests_lite/test_pi_family_helm_fake_lifecycle.py": 96.0,
+    "tests_lite/test_pi_family_turn_oracle.py": 59.0,
+    "tests_lite/test_scripted_model_pacing.py": 18.0,
+    "tests_lite/test_provider_resume_factory.py": 16.0,
+    "tests_lite/test_omp_qa_producers.py": 11.0,
+    "tests_lite/test_terminal_truth_kinds.py": 8.0,
+}
+# The longest single test of each file that has one over 10 s.
 _LONGEST_TEST_SECONDS = {
     "tests_lite/test_pi_family_turn_oracle.py": 19.0,
     "tests_lite/test_pi_family_helm_fake_lifecycle.py": 15.0,
-    "tests_lite/test_catalogd_supervisor.py": 12.0,
 }
 
 
 def _start_order(item: pytest.Item) -> tuple[float, float]:
     path = item.nodeid.split("::", 1)[0]
-    return (-_LONGEST_TEST_SECONDS.get(path, 0.0), -_WEIGHTS.get(path, 0.0))
+    return (-_LONGEST_TEST_SECONDS.get(path, 0.0), -_FILE_SECONDS.get(path, 0.0))
 
 
 def _shared_fixture_group(item: pytest.Item) -> str | None:

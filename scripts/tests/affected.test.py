@@ -284,12 +284,15 @@ def lane_names(*paths: str) -> list[str]:
 
 def test_gate_adds_the_lanes_ci_runs_for_each_path() -> None:
     engine = lane_names("engine/src/main.rs")
-    for name in ("rustfmt", "validate", "managed-launch", "engine"):
+    for name in ("rustfmt", "validate", "engine-to-host", "engine"):
         assert name in engine, (name, engine)
     # a docs-only change still runs the unconditional CI lanes
     assert lane_names("docs/x.md") == ["validate"]
     assert "frontend" in lane_names("web/src/a.ts")
-    assert "managed-launch" not in lane_names("web/src/a.ts")
+    host = lane_names("runtime-host/crates/longhouse-runtime/src/main.rs")
+    for name in ("runtime-host", "engine-to-host"):
+        assert name in host, (name, host)
+    assert "engine-to-host" not in lane_names("ios/Sources/a.swift")
 
 
 def test_gate_runs_a_terminal_truth_lane_for_its_paths() -> None:

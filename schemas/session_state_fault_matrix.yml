@@ -41,7 +41,7 @@ scenarios:
   - id: F06
     fault: bridge_death_execution_survives
     deterministic:
-      - server/tests_lite/test_codex_bridge_flock.py::test_engine_acquires_lock_then_releases_on_sigkill
+      - server/tests/integration/test_codex_bridge_flock.py::test_engine_acquires_lock_then_releases_on_sigkill
       - runtime-host/crates/longhouse-catalog-core/src/control.rs::authorize_exact_control_checks_expiry_and_grant
     live: required
     expect: [execution_not_called_residue, control_actions_denied]

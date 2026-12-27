@@ -31,6 +31,8 @@ export const APPEAR_IN_LIVE_NOW_BUDGET_MS = 10_000;
 export const ACTIVITY_REPORT_INTERVAL_MS = 5_000;
 export const ACTIVITY_OBSERVATION_MS = 20_000;
 const RAIL_CLOCK_TICK_MS = 60_000;
+/** The local stack's rail clock: the same clock, ticking often enough that the case need not wait out a minute. */
+export const FAST_RAIL_CLOCK_TICK_MS = 5_000;
 const RAIL_CLOCK_TICK_MARGIN_MS = 1_500;
 
 /** `machine` carries the device token (`X-Agents-Token`) for the Machine
@@ -103,6 +105,23 @@ export async function installRailProbes(page: Page): Promise<{ listReads: string
     if (url.pathname === RAIL_LIST_PATH) listReads.push(url.search);
   });
   return { listReads };
+}
+
+/** Make useWallClock's minute timers fire every `tickMs`. The clock still reads the real time, and no other
+ * timer changes: only a delay that ends on the minute, or a one-minute interval, is shortened. */
+async function quickenRailClock(page: Page, tickMs: number): Promise<void> {
+  await page.addInitScript(
+    ({ minute, tick }) => {
+      const { setTimeout: nativeTimeout, setInterval: nativeInterval } = window;
+      window.setTimeout = ((handler: TimerHandler, delay = 0, ...rest: unknown[]) => {
+        const endsOnTheMinute = delay > tick && Math.abs(minute - (Date.now() % minute) - delay) <= 5;
+        return nativeTimeout(handler, endsOnTheMinute ? tick : delay, ...rest);
+      }) as typeof window.setTimeout;
+      window.setInterval = ((handler: TimerHandler, delay = 0, ...rest: unknown[]) =>
+        nativeInterval(handler, delay === minute ? tick : delay, ...rest)) as typeof window.setInterval;
+    },
+    { minute: RAIL_CLOCK_TICK_MS, tick: tickMs },
+  );
 }
 
 /** Open `anchorSessionId`'s page wide enough for the docked rail and wait
@@ -366,6 +385,7 @@ export async function proveFlameStaysLit(
   { machine, reader }: GateClients,
   live: LiveHelmSession,
   listReads: string[],
+  railClockTickMs: number,
 ): Promise<FlameMeasurement> {
   const reportAcks: number[] = [await reportThinking(machine, live)];
   await appearUnderLiveNow(page, reader, live);
@@ -383,9 +403,12 @@ export async function proveFlameStaysLit(
   expect(windowMs, `served activity window ${JSON.stringify(activity)}`).toBeLessThan(
     RAIL_CLOCK_TICK_MS,
   );
-  // The first rail clock tick (aligned to the wall-clock minute, as
-  // useWallClock schedules it) at which the first claim is stale.
-  const staleTick = Math.ceil((firstValidUntil + 1) / RAIL_CLOCK_TICK_MS) * RAIL_CLOCK_TICK_MS;
+  // By then a rail clock tick has found the first claim stale. The real clock
+  // ticks on the minute; a quickened one, at most one tick after expiry.
+  const staleTick =
+    railClockTickMs === RAIL_CLOCK_TICK_MS
+      ? Math.ceil((firstValidUntil + 1) / RAIL_CLOCK_TICK_MS) * RAIL_CLOCK_TICK_MS
+      : firstValidUntil + railClockTickMs;
   const readsAtStart = listReads.length;
 
   await page.evaluate((id) => {
@@ -479,7 +502,7 @@ export type StatePropagationCase = "leave_live_now" | "flame_stays_lit";
  */
 export async function runStatePropagationCase(
   kind: StatePropagationCase,
-  { page, clients }: { page: Page; clients: GateClients },
+  { page, clients, railClockTickMs = RAIL_CLOCK_TICK_MS }: { page: Page; clients: GateClients; railClockTickMs?: number },
 ): Promise<LeaveLiveNowMeasurement | FlameMeasurement> {
   const { machine } = clients;
   const project = `state-propagation-${randomUUID().slice(0, 8)}`;
@@ -490,11 +513,12 @@ export async function runStatePropagationCase(
     await ingestAnchorSession(clients, { sessionId: anchorId, project });
     const live = await registerLiveHelmSession(machine, { sessionId: liveId, project, cwd });
     const { listReads } = await installRailProbes(page);
+    if (railClockTickMs !== RAIL_CLOCK_TICK_MS) await quickenRailClock(page, railClockTickMs);
     await openRailBeside(page, anchorId);
     const measurement =
       kind === "leave_live_now"
         ? await proveLeavesLiveNow(page, clients, live, listReads)
-        : await proveFlameStaysLit(page, clients, live, listReads);
+        : await proveFlameStaysLit(page, clients, live, listReads, railClockTickMs);
     console.log(formatMeasurement(kind, measurement));
     return measurement;
   } finally {

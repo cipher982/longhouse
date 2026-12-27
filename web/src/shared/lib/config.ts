@@ -159,8 +159,7 @@ function loadConfig(): AppConfig {
     }
   }
 
-  // When running behind the Vite proxy (e.g., Playwright E2E), force relative API paths
-  // to avoid CORS and ensure X-Test-Worker routing works.
+  // Behind the Vite proxy, relative API paths avoid CORS.
   if (import.meta.env.VITE_PROXY_TARGET && !isProduction) {
     apiBaseUrl = '/api';
   }

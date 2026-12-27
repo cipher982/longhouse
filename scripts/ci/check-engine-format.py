@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Run the engine rustfmt check when a rustfmt is installed.
 
-The same command as CI's "Engine rustfmt gate" step, run from `make validate`
-so a formatting miss is caught before a push. The test image carries rustfmt;
-a machine without one gets a one-line note and a pass.
+Run from `make validate`, and CI's Validation job is the only place CI checks it.
+The test image carries rustfmt; a machine without one gets a one-line note and a pass.
 """
 
 from __future__ import annotations

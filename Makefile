@@ -44,19 +44,19 @@ ENGINE_TEST_PROFILE := $(or $(CARGO_PROFILE),ci-test)
 # QA environment variable. One feature set for every ci-test build, so the
 # builds below share one artifact instead of overwriting each other's.
 ENGINE_TEST_FEATURES := --features qa-fault-injection
+# The same feature, named for a command that covers the whole engine workspace.
+ENGINE_WORKSPACE_FEATURES := --features longhouse-engine/qa-fault-injection
 # The synthetic shipper benches build CARGO_PROFILE (release when unset). When
 # that is the engine test profile they take its features too, so in
-# test-shipper-premerge they run the engine test-shipper-e2e just built instead
-# of compiling the crate again without the feature (38 s of the CI Engine tests
+# test-shipper-pipeline they run the engine test-shipper-e2e just built instead
+# of compiling the crate again without the feature (38 s of the CI Shipper E2E
 # job). The QA seams fire only under their QA variables, which a bench never sets.
 BENCH_PROFILE := $(or $(CARGO_PROFILE),release)
 BENCH_FEATURES := $(if $(filter $(ENGINE_TEST_PROFILE),$(BENCH_PROFILE)),$(ENGINE_TEST_FEATURES),)
 
-E2E_BACKEND_PORT ?=
-E2E_FRONTEND_PORT ?=
 PERF_PROOF_OUTPUT ?= artifacts/perf-proof/perf-proof.json
 
-.PHONY: ios-transcript-stability help check-push-readiness install-precommit-autofix dev dev-demo stop test test-backend-single test-session-state test-session-propagation-sla test-ios test-ios-perf test-ios-session-open profile-ios-live-cold benchmark-ios-transcript ios-marketing test-mobile-chat test-mobile-chat-stress test-mobile-chat-replay test-ios-helper test-frontend test-engine test-codex-console-warm-canary test-claude-console-live-canary test-cursor-console-live-canary test-omp-console-live-canary test-opencode-console-live-canary test-opencode-console-product-e2e test-console-served-state-e2e test-cursor-helm-gate0 test-cursor-helm-product-e2e test-e2e test-e2e-core qa-landing-live public-site hero-frames test-e2e-a11y test-e2e-single test-ci test-full install-engine validate validate-web-api-routes validate-web-layout validate-web-polls validate-dockerignore-copies validate-codemap validate-ios-transcript generate-ios-transcript validate-ws validate-sdk validate-ios-api validate-provider-brands validate-tool-tiers validate-makefile validate-build-identity validate-build-scripts validate-public-surface validate-managed-codex-contract validate-managed-session-contract validate-session-state-contract validate-phase-contract generate-phase-contract generate-managed-identity validate-managed-identity validate-qa-scripts validate-ops-scripts validate-managed-provider-contracts validate-coordination-contract validate-provider-capabilities generate-provider-capabilities validate-provider-census validate-transcript-shape-vectors provider-parity validate-session-state-fault-matrix validate-session-state-deep-health validate-no-python-device-path validate-ship-monitor validate-ship-register prepush-gate regen-ws generate-sdk generate-ios-api generate-provider-brands generate-provider-census qa-live hosted-shipper-mixed-bench render-shadow-proof qa-unmanaged render-canary cold-open-probe session-propagation-sla transcript-latency managed-claude-truth-probe managed-claude-poc deploy-server deploy-status launch-readiness funnel recall-eval ship-watch ship ci-sha prove release release-watch ui-capture ui-gallery ui-sweep test-ui-sweep test-transcript-stability test-ios-transcript-stability test-web-transcript-stability web-send-handoff test-web-send-handoff web-history-scroll test-web-history-scroll session-replay test-session-replay import-bench landing-screenshots demo-render qa-remote-scene qa-ui-workbench qa-ui-baseline qa-ui-baseline-update qa-ui-baseline-mobile qa-visual-compare test-shipper-e2e engine-compat test-engine-compat test-shipper-synthetic-bench test-shipper-premerge test-managed-launch-lifecycle test-install test-hosted-instance test-runtime-packaging-macos test-e2e-onboarding test-readmes test-codex-bridge-e2e test-hooks onboarding-funnel launch-gate-local lint-test-patterns import-smoke ensure-js-deps ensure-playwright-browser demo-db menubar-harness qa-oss dogfood dogfood-refresh dogfood-check dogfood-autorefresh observability-up observability-down send-timeline
+.PHONY: ios-transcript-stability help check-push-readiness install-precommit-autofix dev dev-demo stop test test-backend-single test-session-state test-session-propagation-sla test-ios test-ios-perf test-ios-session-open profile-ios-live-cold benchmark-ios-transcript ios-marketing test-mobile-chat test-mobile-chat-stress test-mobile-chat-replay test-ios-helper test-frontend test-engine test-codex-console-warm-canary test-claude-console-live-canary test-cursor-console-live-canary test-omp-console-live-canary test-opencode-console-live-canary test-opencode-console-product-e2e test-console-served-state-e2e test-cursor-helm-gate0 test-cursor-helm-product-e2e test-e2e test-e2e-core qa-landing-live public-site hero-frames test-e2e-a11y test-e2e-single test-ci test-full install-engine validate validate-web-api-routes validate-web-layout validate-web-polls validate-dockerignore-copies validate-codemap validate-ios-transcript generate-ios-transcript validate-ws validate-sdk validate-ios-api validate-provider-brands validate-tool-tiers validate-makefile validate-build-identity validate-build-scripts validate-public-surface validate-managed-codex-contract validate-managed-session-contract validate-session-state-contract validate-phase-contract generate-phase-contract generate-managed-identity validate-managed-identity validate-qa-scripts validate-ops-scripts validate-managed-provider-contracts validate-coordination-contract validate-provider-capabilities generate-provider-capabilities validate-provider-census validate-transcript-shape-vectors provider-parity validate-session-state-fault-matrix validate-session-state-deep-health validate-no-python-device-path validate-ship-monitor validate-ship-register prepush-gate regen-ws generate-sdk generate-ios-api generate-provider-brands generate-provider-census qa-live hosted-shipper-mixed-bench render-shadow-proof qa-unmanaged render-canary cold-open-probe session-propagation-sla transcript-latency managed-claude-truth-probe managed-claude-poc deploy-server deploy-status launch-readiness funnel recall-eval ship-watch ship ci-sha prove release release-watch ui-capture ui-gallery ui-sweep test-ui-sweep test-transcript-stability test-ios-transcript-stability test-web-transcript-stability web-send-handoff test-web-send-handoff web-history-scroll test-web-history-scroll session-replay test-session-replay import-bench landing-screenshots demo-render qa-remote-scene qa-ui-workbench qa-ui-baseline qa-ui-baseline-update qa-ui-baseline-mobile qa-visual-compare test-shipper-e2e engine-compat test-engine-compat test-shipper-synthetic-bench test-shipper-pipeline test-managed-launch-lifecycle test-e2e-engine test-e2e-signal test-runtime-host ensure-engine-test-bins test-install test-hosted-instance test-runtime-packaging-macos test-e2e-onboarding test-readmes test-codex-bridge-e2e test-hooks onboarding-funnel launch-gate-local lint-test-patterns import-smoke ensure-js-deps ensure-playwright-browser demo-db menubar-harness qa-oss dogfood dogfood-refresh dogfood-check dogfood-autorefresh observability-up observability-down send-timeline
 .PHONY: lint-frontend lint-engine validate-web-dead-code build-runtime-host ensure-runtime-host-test-bins runtime-host-test
 .PHONY: terminal-truth terminal-truth-selfcheck terminal-truth-mutations terminal-truth-all terminal-truth-engine web-paint
 .PHONY: test-opencode-console-steer-live-canary
@@ -400,11 +400,14 @@ ios-unit: ## Hermetic iOS unit tests on this machine (TEST=LonghouseIOSTests/Sui
 	@# the full unit and smoke suites on Wisp, so this is
 	@# an iteration loop, one documented command instead of an xcodebuild
 	@# invocation each agent re-derives with its own destination and scheme.
+	@# After a failure xcodebuild gathers a simulator sysdiagnose unless told not to: up to ten
+	@# minutes, holding the bench Mac's lock.
 	@$(MAKE) ios-project
 	@DESTINATION="$${IOS_DESTINATION:-$$(python3 scripts/ci/select_ios_simulator.py ios/XcodeHarness/LonghouseIOS.xcodeproj Longhouse)}"; \
 	DERIVED_DATA_PATH="$${IOS_DERIVED_DATA_PATH:-$$HOME/Library/Developer/Xcode/DerivedData/LonghouseIOS-UnitLocal}"; \
 	mkdir -p "$$DERIVED_DATA_PATH"; \
 	xcodebuild \
+		-collect-test-diagnostics never \
 		-project ios/XcodeHarness/LonghouseIOS.xcodeproj \
 		-scheme Longhouse \
 		-configuration Debug \
@@ -418,8 +421,7 @@ lint-frontend: ## @internal Frontend ESLint (zero warnings)
 
 lint-engine: ## Rust engine Clippy gate (strict -D warnings, prod unwrap_used denied)
 	@python3 scripts/build/generate_build_identity.py
-	@$(CARGO_ENGINE) clippy --manifest-path engine/Cargo.toml --profile $(ENGINE_TEST_PROFILE) -p longhouse-core --all-targets -- -D warnings
-	@$(CARGO_ENGINE) clippy --manifest-path engine/Cargo.toml --profile $(ENGINE_TEST_PROFILE) $(ENGINE_TEST_FEATURES) -p longhouse-engine --all-targets -- -D warnings
+	@$(CARGO_ENGINE) clippy --manifest-path engine/Cargo.toml --profile $(ENGINE_TEST_PROFILE) --workspace $(ENGINE_WORKSPACE_FEATURES) --all-targets -- -D warnings
 
 test-frontend: ## Frontend unit tests + type-check + lint (ARGS="src/path.test.ts" selects a focused run)
 	@# One vitest worker per CPU the guest actually has (Node's
@@ -445,8 +447,7 @@ test-engine: test-engine-omp-helm ## Rust engine tests (~20s; TEST=filter runs o
 	@# second invocation for the harnesses waited on the first (44 s, then 72 s,
 	@# on a 4-CPU CI guest). The integration tests need the binaries, so this
 	@# leaves longhouse-engine in place for the projection-failure proof below.
-	$(CARGO_ENGINE) nextest run --manifest-path engine/Cargo.toml --cargo-profile $(ENGINE_TEST_PROFILE) -p longhouse-core --lib --tests --no-run
-	$(CARGO_ENGINE) nextest run --manifest-path engine/Cargo.toml --cargo-profile $(ENGINE_TEST_PROFILE) $(ENGINE_TEST_FEATURES) -p longhouse-engine --bins --tests --no-run
+	$(CARGO_ENGINE) nextest run --manifest-path engine/Cargo.toml --cargo-profile $(ENGINE_TEST_PROFILE) --workspace $(ENGINE_WORKSPACE_FEATURES) --lib --bins --tests --no-run
 	@# The hosted normalizer bin compiles no tests (its module list cannot hold them); this fails when a
 	@# module the render path needs is missing from engine/src/normalizer.rs, before the image build does.
 	python3 scripts/build/cargo.py exec -- check --manifest-path engine/Cargo.toml --profile $(ENGINE_TEST_PROFILE) --bin longhouse-normalizer
@@ -466,7 +467,7 @@ test-engine: test-engine-omp-helm ## Rust engine tests (~20s; TEST=filter runs o
 	@# The projection-failure proof (test-engine-projection-failure) spends ~30s
 	@# waiting on a real daemon, nearly idle, so it runs beside the suite; both
 	@# report, and either failing fails the target.
-	@uv run --no-project python scripts/tests/daemon-projection-failure.test.py --engine "$$( $(CARGO_ARTIFACT) --profile $(ENGINE_TEST_PROFILE) --bin longhouse-engine )" & proof=$$!; status=0; $(CARGO_ENGINE) nextest run --manifest-path engine/Cargo.toml --cargo-profile $(ENGINE_TEST_PROFILE) -p longhouse-core --lib --tests && $(CARGO_ENGINE) test --manifest-path engine/Cargo.toml --profile $(ENGINE_TEST_PROFILE) -p longhouse-core --doc && $(CARGO_ENGINE) nextest run --manifest-path engine/Cargo.toml --cargo-profile $(ENGINE_TEST_PROFILE) $(ENGINE_TEST_FEATURES) -p longhouse-engine --bins --tests || status=$$?; wait $$proof || { proof_status=$$?; echo "daemon projection-failure proof failed ($$proof_status)" >&2; status=$$proof_status; }; exit $$status
+	@uv run --no-project python scripts/tests/daemon-projection-failure.test.py --engine "$$( $(CARGO_ARTIFACT) --profile $(ENGINE_TEST_PROFILE) --bin longhouse-engine )" & proof=$$!; status=0; $(CARGO_ENGINE) nextest run --manifest-path engine/Cargo.toml --cargo-profile $(ENGINE_TEST_PROFILE) --workspace $(ENGINE_WORKSPACE_FEATURES) --lib --bins --tests && $(CARGO_ENGINE) test --manifest-path engine/Cargo.toml --profile $(ENGINE_TEST_PROFILE) --workspace $(ENGINE_WORKSPACE_FEATURES) --doc || status=$$?; wait $$proof || { proof_status=$$?; echo "daemon projection-failure proof failed ($$proof_status)" >&2; status=$$proof_status; }; exit $$status
 else
 test-engine: test-engine-single ## Rust engine tests (~20s; TEST=filter runs one)
 endif
@@ -505,6 +506,22 @@ ensure-runtime-host-test-bins: ## @internal Build Rust runtime-host binaries wit
 		(cd runtime-host && CARGO_TARGET_DIR="$$rh_target" cargo build --locked --profile ci-test --bin longhouse-server --bin longhouse-catalogd --bin longhouse-searchd); \
 	fi
 
+ensure-engine-test-bins: ## @internal Build the engine's binaries as every engine lane runs them (one profile, one feature set)
+	@python3 scripts/build/generate_build_identity.py
+	$(CARGO_ENGINE) build --manifest-path engine/Cargo.toml --profile $(ENGINE_TEST_PROFILE) $(ENGINE_TEST_FEATURES)
+
+test-runtime-host: ## @internal Runtime Host Rust tests, then the server's in-process parity suite against the same build
+	@target=/work/.build/runtime-host-target; \
+	(cd runtime-host && unset TESTING && export CARGO_TARGET_DIR="$$target" && \
+		cargo nextest run --workspace --locked --cargo-profile ci-debug --no-fail-fast && \
+		cargo test --workspace --locked --profile ci-debug --doc && \
+		cargo build --locked --profile ci-debug --bin longhouse-server --bin longhouse-catalogd --bin longhouse-searchd) && \
+	cd server && TESTING=1 \
+		LONGHOUSE_SERVER_BIN="$$target/ci-debug/longhouse-server" LONGHOUSE_RUNTIME_BIN="$$target/ci-debug/longhouse-server" \
+		LONGHOUSE_CATALOGD_BIN="$$target/ci-debug/longhouse-catalogd" \
+		LONGHOUSE_SEARCHD_BIN="$$target/ci-debug/longhouse-searchd" \
+		uv run --extra dev pytest tests/integration/test_rust_runtime_inprocess.py -q
+
 runtime-host-test: build-runtime-host ## Run Rust runtime-host workspace tests and integration suite
 	cd runtime-host && cargo test --workspace --locked
 	cd server && TESTING=1 \
@@ -512,7 +529,7 @@ runtime-host-test: build-runtime-host ## Run Rust runtime-host workspace tests a
 		LONGHOUSE_RUNTIME_BIN="$(CURDIR)/runtime-host/target/debug/longhouse-server" \
 		LONGHOUSE_CATALOGD_BIN="$(CURDIR)/runtime-host/target/debug/longhouse-catalogd" \
 		LONGHOUSE_SEARCHD_BIN="$(CURDIR)/runtime-host/target/debug/longhouse-searchd" \
-		uv run --extra dev pytest tests_lite/test_rust_runtime_inprocess.py -q
+		uv run --extra dev pytest tests/integration/test_rust_runtime_inprocess.py -q
 
 test-codex-console-warm-canary: ## @internal Real stock-Codex Console warm-path canary
 	@python3 scripts/build/generate_build_identity.py
@@ -599,37 +616,45 @@ public-site: ## Build longhouse.ai's public pages and publish them to clifford-c
 hero-frames: ## Render the landing hero demo frame by frame (STEP=1 VIEWPORT=desktop|mobile) to artifacts/hero-frames/
 	bun scripts/qa/hero-frames.ts $(if $(STEP),--step=$(STEP),) $(if $(VIEWPORT),--viewport=$(VIEWPORT),)
 
-test-e2e-core: ## @internal Core E2E plus accessibility — no retries
+test-e2e-core: ## @internal Core E2E plus accessibility — no retries (the specs that ship through a real engine run in test-e2e-engine)
 	@# The axe pages are read-only and cost seconds once the backend and
 	@# frontend are up; a separate lane paid a whole container and boot for them.
 	@$(MAKE) ensure-playwright-browser ensure-runtime-host-test-bins
-	cd e2e && BACKEND_PORT=$(E2E_BACKEND_PORT) FRONTEND_PORT=$(E2E_FRONTEND_PORT) \
-		LONGHOUSE_HISTORICAL_MIN_FREE_BYTES=0 LONGHOUSE_HISTORICAL_MIN_FREE_RATIO=0 \
-		bunx playwright test --project=core --project=chromium --retries=0 --workers=1 \
+	cd e2e && LONGHOUSE_HISTORICAL_MIN_FREE_BYTES=0 LONGHOUSE_HISTORICAL_MIN_FREE_RATIO=0 \
+		bunx playwright test --project=core --project=chromium --retries=0 --workers=$(or $(PLAYWRIGHT_WORKERS),4) $(ARGS) \
 		tests/core/ tests/accessibility.spec.ts
+
+test-e2e-engine: ## Everything that drives a real engine against a real Runtime Host, from one build of each: shipper E2E and benches, managed launch lifecycle, engine to pixel
+	@# Three CI jobs each compiled both (about 105 s, one after the other) to run 10 to 40 s of tests.
+	@$(MAKE) --no-print-directory ensure-playwright-browser
+	@$(MAKE) --no-print-directory -j2 -Otarget ensure-runtime-host-test-bins ensure-engine-test-bins
+	@$(MAKE) --no-print-directory -k -j3 -Otarget CARGO_PROFILE=$(ENGINE_TEST_PROFILE) test-shipper-pipeline test-managed-launch-lifecycle test-e2e-signal
+
+test-e2e-signal: ## @internal Transcripts shipped by the real engine, read back in the browser
+	@$(MAKE) ensure-playwright-browser ensure-runtime-host-test-bins ensure-engine-test-bins
+	engine="$$($(CARGO_ARTIFACT) --profile $(ENGINE_TEST_PROFILE) --bin longhouse-engine)" && test -x "$$engine" && \
+	cd e2e && LONGHOUSE_HISTORICAL_MIN_FREE_BYTES=0 LONGHOUSE_HISTORICAL_MIN_FREE_RATIO=0 \
+		LONGHOUSE_ENGINE_BIN="$$engine" \
+		bunx playwright test --project=engine --retries=0 --workers=4
 
 test-e2e-a11y: ## @internal Accessibility checks
 	@$(MAKE) ensure-playwright-browser ensure-runtime-host-test-bins
-	cd e2e && BACKEND_PORT=$(E2E_BACKEND_PORT) FRONTEND_PORT=$(E2E_FRONTEND_PORT) \
-		LONGHOUSE_HISTORICAL_MIN_FREE_BYTES=0 LONGHOUSE_HISTORICAL_MIN_FREE_RATIO=0 \
+	cd e2e && LONGHOUSE_HISTORICAL_MIN_FREE_BYTES=0 LONGHOUSE_HISTORICAL_MIN_FREE_RATIO=0 \
 		bunx playwright test --project=chromium --workers=1 tests/accessibility.spec.ts
 
 test-e2e-single: ## @internal Run one E2E spec (TEST=tests/foo.spec.ts)
 	@$(MAKE) ensure-playwright-browser ensure-runtime-host-test-bins
 	@test -n "$(TEST)" || (echo "Usage: make test-e2e-single TEST=<spec>" && exit 1)
-	cd e2e && BACKEND_PORT=$(E2E_BACKEND_PORT) FRONTEND_PORT=$(E2E_FRONTEND_PORT) \
-		LONGHOUSE_HISTORICAL_MIN_FREE_BYTES=0 LONGHOUSE_HISTORICAL_MIN_FREE_RATIO=0 \
+	cd e2e && LONGHOUSE_HISTORICAL_MIN_FREE_BYTES=0 LONGHOUSE_HISTORICAL_MIN_FREE_RATIO=0 \
 		bunx playwright test $(TEST)
 
 test-e2e-onboarding: ## @internal Onboarding browser ring
 	@ONBOARDING_PLAYWRIGHT_PROJECT="$(PROJECT)" ./scripts/qa/qa-oss.sh --workdir $(CURDIR) --no-unit --no-e2e
 
 test-shipper-e2e: ## Shipper pipeline E2E (engine → API → DB)
-	@python3 scripts/build/generate_build_identity.py
-	@$(MAKE) ensure-runtime-host-test-bins
-	$(CARGO_ENGINE) build --manifest-path engine/Cargo.toml --profile $(ENGINE_TEST_PROFILE) $(ENGINE_TEST_FEATURES)
+	@$(MAKE) ensure-runtime-host-test-bins ensure-engine-test-bins
 	cd server && CARGO_PROFILE=$(ENGINE_TEST_PROFILE) LONGHOUSE_HISTORICAL_MIN_FREE_BYTES=0 LONGHOUSE_HISTORICAL_MIN_FREE_RATIO=0 \
-		uv run --extra dev pytest tests/integration/test_shipper_e2e.py -m integration -v
+		uv run --extra dev pytest tests/integration/test_shipper_e2e.py tests/integration/test_codex_bridge_flock.py -m integration -v
 
 # Deliberately not test-isolation-dispatched (not test-/qa-/provider-/ci-
 # prefixed): it needs real network to fetch a public GitHub release, which
@@ -672,8 +697,7 @@ perf-proof: ## Collect trendable startup/shipper/live perf proof JSON
 validate-perf-proof: ## Validate perf proof collector parsing and summary logic
 	@python3 scripts/tests/perf-proof.test.py
 
-test-shipper-premerge: ## Engine + shipper E2E (run before merging engine changes)
-	$(MAKE) test-engine TEST=
+test-shipper-pipeline: ## Shipper E2E and synthetic benches (with test-engine, what CI runs for an engine change)
 	$(MAKE) test-shipper-e2e
 	$(MAKE) test-shipper-synthetic-bench
 	$(MAKE) test-shipper-synthetic-live-bench
@@ -883,8 +907,7 @@ validate-python-types: ## @internal Backend static type check (basedpyright base
 	@cd server && uv run --extra dev basedpyright --threads 1 --baselinemode=discard
 
 validate-engine-format: ## @internal Engine Rust formatting, when a rustfmt is installed
-	@# The same command as CI's "Engine rustfmt gate" step, run here so a
-	@# formatting miss fails before a push instead of after a CI round trip.
+	@# CI's only formatting gate for the engine (its Validation job runs this).
 	@# The test image carries rustfmt, so this runs wherever `make validate`
 	@# does; on a machine with no rustfmt it says so and passes.
 	@python3 scripts/ci/check-engine-format.py
@@ -986,6 +1009,7 @@ validate-ops-scripts: ## @internal Ops script contracts
 	@python3 scripts/tests/launch-gates.test.py
 	@python3 scripts/tests/machine-upgrade-test.test.py
 	@python3 scripts/tests/test-isolation-image-key.test.py
+	@python3 scripts/tests/test-isolation-build-cache.test.py
 	@python3 scripts/tests/summarise-console-served-state.test.py
 	@python3 scripts/tests/console-served-state-mock-llm.test.py >/dev/null
 	@python3 scripts/tests/hosted-qa-verdict.test.py
@@ -1099,8 +1123,8 @@ validate-makefile: ## @internal Verify .PHONY vs documented targets
 	for t in $$(cat $(TARGET_FILES) | grep -E '^[a-zA-Z0-9_-]+:.*##' | sed -E 's/:.*##.*$$//'); do \
 		case " $$phony " in *" $$t "*) ;; *) echo "Not in .PHONY: $$t"; failed=1 ;; esac; \
 	done; \
-	web="$$( $(MAKE) --no-print-directory -n test-transcript-stability MODE=web-ci | grep '^bun scripts/ui/frontend.ts ' )"; \
-	for t in test-web-transcript-stability test-web-send-handoff; do \
+	web="$$( $(MAKE) --no-print-directory -n test-transcript-stability | grep '^bun scripts/ui/frontend.ts ' )"; \
+	for t in test-web-history-scroll test-web-send-handoff test-ios-transcript-stability test-web-transcript-stability; do \
 		case " $$web " in *" $$t "*) ;; *) echo "Missing CI replay: $$t"; failed=1 ;; esac; \
 	done; \
 	exit $$failed
@@ -1256,13 +1280,12 @@ ui-sweep: ## Open every menu on every fixture page/scene at desktop, wide, short
 
 test-ui-sweep: ## @internal ui-sweep in the isolated test container (the CI lane; ARGS=--viewports=mobile shards it); report and frames land in artifacts/ui-sweep
 	@$(MAKE) --no-print-directory ensure-playwright-browser
-	@bun scripts/ui/ui-gallery.ts --sweep --jobs=2 --output=artifacts/ui-sweep $(ARGS)
+	@bun scripts/ui/ui-gallery.ts --sweep --jobs=4 --output=artifacts/ui-sweep $(ARGS)
 
-# Share one isolated guest and one web bundle. CI selects iOS separately
-# because native-only changes need WebKit without the web replay suite.
-test-transcript-stability: $(if $(filter web-ci,$(MODE)),,test-ios-transcript-stability) ## Replay streaming/prepend stability checks for web and iOS
+# One isolated guest and one web bundle. CI runs the iOS replay alone when only native code changed.
+test-transcript-stability: ## Replay streaming/prepend stability checks for web and iOS
 	@$(MAKE) --no-print-directory ensure-js-deps
-	@bun scripts/ui/frontend.ts test-web-transcript-stability test-web-send-handoff $(if $(filter web-ci,$(MODE)),,test-web-history-scroll)
+	@bun scripts/ui/frontend.ts test-web-history-scroll test-web-send-handoff test-ios-transcript-stability test-web-transcript-stability
 
 test-ios-transcript-stability: ## @internal ios-transcript-stability in the isolated test container (the CI lane; its image carries Playwright WebKit); evidence lands in artifacts/ios-transcript-stability
 	@$(MAKE) --no-print-directory ensure-js-deps
@@ -1295,8 +1318,8 @@ session-replay: ## Replay whole turns on the web session page and judge every fr
 
 test-session-replay: ## @internal session-replay in CI: every generated tape plain, and the tapes in FAULT_TAPES with rows the host never serves, a host restart, a flood of rows between reads, a call that finishes after leaving the tail, a row above the reader changing height, a settle pass that stops serving held rows, a rebuild into a new render generation, or a flood onto a one-row transcript; evidence lands in artifacts/session-replay
 	@$(MAKE) --no-print-directory ensure-js-deps
-	@# One browser at a time: three on a 4-CPU CI container starved frames.
-	@bun scripts/qa/session-replay.ts --faults=none,never_served,restart,flood,evicted_call,reflow,settle_rewrite,rebuild,one_row_flood --jobs=1 $(if $(SHARD),--shard=$(SHARD)) --out=artifacts/session-replay
+	@# Four CPUs a browser: two in CI's 8-CPU container. Three on 4 CPUs starved frames.
+	@bun scripts/qa/session-replay.ts --faults=none,never_served,restart,flood,evicted_call,reflow,settle_rewrite,rebuild,one_row_flood --jobs=2 $(if $(SHARD),--shard=$(SHARD)) --out=artifacts/session-replay
 
 landing-screenshots: ## @internal Regenerate the landing showcase images (Timeline/Search/Session Detail) from the current UI with curated fixtures
 	@./scripts/ui/landing-screenshots.sh
@@ -1327,13 +1350,11 @@ qa-ui-workbench: ## @internal Capture fixture-backed timeline/session workbench 
 
 qa-ui-baseline: ## @internal Visual baseline check for app and public pages (Linux renders: run remotely, scripts/ops/remote.sh run make qa-ui-baseline)
 	@$(MAKE) ensure-playwright-browser ensure-runtime-host-test-bins
-	cd e2e && BACKEND_PORT=$(E2E_BACKEND_PORT) FRONTEND_PORT=$(E2E_FRONTEND_PORT) \
-		bunx playwright test --project=visual-baseline tests/ui_baseline_app.spec.ts tests/ui_baseline_public.spec.ts
+	cd e2e && bunx playwright test --project=visual-baseline tests/ui_baseline_app.spec.ts tests/ui_baseline_public.spec.ts
 
 qa-ui-baseline-update: ## @internal Rewrite visual baselines for app, public, and mobile pages (remotely via scripts/ops/remote.sh, so they stay Linux renders)
 	@$(MAKE) ensure-playwright-browser ensure-runtime-host-test-bins
-	cd e2e && BACKEND_PORT=$(E2E_BACKEND_PORT) FRONTEND_PORT=$(E2E_FRONTEND_PORT) \
-		bunx playwright test --project=visual-baseline --update-snapshots=all
+	cd e2e && bunx playwright test --project=visual-baseline --update-snapshots=all
 	@# Copied under artifacts/ because an isolated run returns only artifacts. Remotely:
 	@#   scripts/ops/remote.sh run 'make qa-ui-baseline-update && cp -r artifacts/test-isolation "$$REMOTE_OUT"/'
 	@# then copy .../files/1/ui-baselines/* into e2e/tests/ and commit.
@@ -1341,13 +1362,11 @@ qa-ui-baseline-update: ## @internal Rewrite visual baselines for app, public, an
 
 qa-ui-baseline-mobile: ## @internal Visual baseline check for mobile app pages (Linux renders: run via scripts/ops/remote.sh)
 	@$(MAKE) ensure-playwright-browser ensure-runtime-host-test-bins
-	cd e2e && BACKEND_PORT=$(E2E_BACKEND_PORT) FRONTEND_PORT=$(E2E_FRONTEND_PORT) \
-		bunx playwright test --project=visual-baseline tests/mobile/ui_baseline_mobile.spec.ts
+	cd e2e && bunx playwright test --project=visual-baseline tests/mobile/ui_baseline_mobile.spec.ts
 
 qa-visual-compare: ## @internal Compare current app screenshots against baselines; set SKIP_LLM=1 to skip LLM triage
 	@$(MAKE) ensure-playwright-browser
-	cd e2e && BACKEND_PORT=$(E2E_BACKEND_PORT) FRONTEND_PORT=$(E2E_FRONTEND_PORT) \
-		bunx playwright test --project=chromium tests/visual_compare.spec.ts --workers=1
+	cd e2e && bunx playwright test --project=chromium tests/visual_compare.spec.ts --workers=1
 
 menubar-harness: ## macOS menu bar harness, dispatched to the wisp runner (MODE=test|render-fixtures|render-trust-states|smoke|xcuitest)
 	@./scripts/qa/menubar-harness.sh $(or $(MODE),test)

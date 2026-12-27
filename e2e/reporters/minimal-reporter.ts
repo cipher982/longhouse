@@ -216,6 +216,11 @@ class MinimalReporter implements Reporter {
 
     log('');
     log(statusLine);
+    // Where the minutes go: a test that waits out a timer hides inside one total.
+    const slowest = [...this.results.passed].sort((a, b) => b.duration - a.duration).slice(0, 5);
+    for (const test of slowest.filter((t) => t.duration > 5000)) {
+      log(`  ${(test.duration / 1000).toFixed(1)}s  ${test.file.split('/').pop()}:${test.line}  ${test.title}`);
+    }
 
     // If failures, list them (max 10)
     if (failed.length > 0) {

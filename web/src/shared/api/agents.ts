@@ -1059,11 +1059,6 @@ export function connectTimelineSessionsStream(
   else if (options.skipInitialReplay) {
     params.set("skip_initial_replay", "true");
   }
-  const workerId =
-    typeof window !== "undefined" ? window.__TEST_WORKER_ID__ : undefined;
-  if (workerId !== undefined) {
-    params.set("worker", String(workerId));
-  }
   const queryString = params.toString();
   const url = buildUrl(
     `${TIMELINE_SESSIONS_PREFIX}/stream${queryString ? `?${queryString}` : ""}`,

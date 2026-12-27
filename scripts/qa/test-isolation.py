@@ -8,6 +8,7 @@ fixture mode. Dependency installation runs separately while building the image.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import io
 import json
@@ -46,7 +47,6 @@ OPTIONS = {
     "VERBOSE",
     "PYTEST_XDIST_WORKERS",
     "PYTEST_ADDOPTS",
-    "LONGHOUSE_TEST_SHARD",
     "PLAYWRIGHT_WORKERS",
     "IOS_TEST_SCHEMES",
     "IOS_TEST_FILTER",
@@ -345,6 +345,20 @@ def _build_local_test_image(scratch: Path, ref: str, expected_manifest: str) -> 
     )
 
 
+def _keep_built_image(scratch: Path, ref: str, manifest: str, tar_path: Path) -> None:
+    """Build the image and keep it for the other jobs, beside the one before it."""
+    _build_local_test_image(scratch, ref, manifest)
+    tmp_tar = tar_path.with_name(f".longhouse-test-{manifest}.{os.getpid()}.tar.tmp")
+    try:
+        docker("save", "-o", str(tmp_tar), ref)
+        os.replace(tmp_tar, tar_path)
+    finally:
+        tmp_tar.unlink(missing_ok=True)
+    tars = sorted(tar_path.parent.glob("longhouse-test-*.tar"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for old_tar in tars[2:]:
+        old_tar.unlink(missing_ok=True)
+
+
 def prepare_image(scratch: Path) -> ImagePreparation:
     started = time.monotonic()
     expected_manifest = manifest_sha256()
@@ -405,36 +419,37 @@ def prepare_image(scratch: Path) -> ImagePreparation:
         ci_cache_dir.mkdir(parents=True, exist_ok=True)
         tar_path = ci_cache_dir / f"longhouse-test-{expected_manifest}.tar"
         lock_path = ci_cache_dir / f"longhouse-test-{expected_manifest}.lock"
+
+        def load_kept_image() -> ImagePreparation | None:
+            if not tar_path.is_file():
+                return None
+            # `docker load` names the image on stdout, and `--prepare` prints one
+            # line there that the workflow reads as the image reference.
+            docker("load", "-i", str(tar_path), stdout=sys.stderr)
+            existing = inspect_image(ref)
+            if existing is None or existing.labels.get(MANIFEST_LABEL) != expected_manifest:
+                return None
+            return ImagePreparation(
+                ref=ref,
+                image_id=validate_image(ref, existing, expected_manifest),
+                seconds=round(time.monotonic() - started, 3),
+                cache="hit",
+                source="ci-cache-tar",
+            )
+
+        # The lock is for building only: the tar appears complete, in one rename. Under it, the fourteen jobs of
+        # a run loaded the image one after another and the last began its tests after 380 s.
+        if loaded := load_kept_image():
+            return loaded
         with open(lock_path, "w") as lock_file:
             fcntl.flock(lock_file, fcntl.LOCK_EX)
-            if tar_path.is_file():
-                # `docker load` names the image on stdout, and `--prepare` prints one
-                # line there that the workflow reads as the image reference.
-                docker("load", "-i", str(tar_path), stdout=sys.stderr)
-                existing = inspect_image(ref)
-                if existing is not None and existing.labels.get(MANIFEST_LABEL) == expected_manifest:
-                    image_id = validate_image(ref, existing, expected_manifest)
-                    return ImagePreparation(
-                        ref=ref,
-                        image_id=image_id,
-                        seconds=round(time.monotonic() - started, 3),
-                        cache="hit",
-                        source="ci-cache-tar",
-                    )
+            built_meanwhile = tar_path.is_file()
+            if not built_meanwhile:
+                _keep_built_image(scratch, ref, expected_manifest, tar_path)
+        if built_meanwhile:
+            if loaded := load_kept_image():
+                return loaded
             _build_local_test_image(scratch, ref, expected_manifest)
-            tmp_tar = ci_cache_dir / f".longhouse-test-{expected_manifest}.{os.getpid()}.tar.tmp"
-            try:
-                docker("save", "-o", str(tmp_tar), ref)
-                os.replace(tmp_tar, tar_path)
-            finally:
-                tmp_tar.unlink(missing_ok=True)
-            tars = sorted(
-                ci_cache_dir.glob("longhouse-test-*.tar"),
-                key=lambda p: p.stat().st_mtime,
-                reverse=True,
-            )
-            for old_tar in tars[2:]:
-                old_tar.unlink(missing_ok=True)
     else:
         _build_local_test_image(scratch, ref, expected_manifest)
 
@@ -709,7 +724,8 @@ MEMORY_TMP_TARGETS = frozenset(
         "test-engine-single",
         "test-engine-projection-failure",
         "test-shipper-e2e",
-        "test-shipper-premerge",
+        "test-shipper-pipeline",
+        "test-runtime-host",
         # A real Runtime Host and catalogd under /tmp: the same fsync tails
         # (catalogd 2 s deadline, 20 s run-end waits) failed this lane about
         # half the time on the shared CI disk.
@@ -755,12 +771,88 @@ def memory_backed_tmp(target: str) -> list[str]:
             "/tmp/longhouse-test/e2e-db:rw,exec,nosuid,size=2g,mode=1777",
             "--tmpfs",
             BROWSER_TMPDIR,
+            # The managed launch lifecycle's root in test-e2e-engine, for the reason above.
+            "--tmpfs",
+            "/tmp/lh:rw,exec,nosuid,size=2g,mode=1777",
         ]
     if target in BROWSER_TMP_TARGETS:
         return ["--tmpfs", BROWSER_TMPDIR]
     if target not in MEMORY_TMP_TARGETS:
         return []
     return ["--tmpfs", "/tmp:rw,exec,nosuid,size=2g,mode=1777"]
+
+
+# The Runtime Host binaries every server-backed lane compiles first (about 55 s, in eight CI jobs of one run).
+# CI's runner pods share a disk, so the first lane to build them keeps them there for the others and for later
+# commits: two of three main runs change nothing they are built from.
+RUNTIME_HOST_BUILD_CACHE = Path(os.environ.get("LONGHOUSE_CI_BUILD_CACHE_DIR", "/ci-cache/test-builds"))
+RUNTIME_HOST_BUILDS_KEPT = 8
+GUEST_RUNTIME_HOST_BUILD = "/work/.build/runtime-host-target/ci-test"
+RUNTIME_HOST_BINARIES = ("longhouse-catalogd", "longhouse-searchd", "longhouse-server")
+# Everything the build reads outside its image. scripts/tests/test-isolation-build-cache.test.py fails when the
+# Rust sources include a file that is not listed here.
+RUNTIME_HOST_BUILD_INPUTS = ("runtime-host/", "config/", "schemas/", "server/zerg/config/", "engine/tests/fixtures/")
+
+
+def runtime_host_build(archive: Path, image_id: str) -> Path | None:
+    """Where the binaries for this exact source, recipe and image are kept, or None off the CI host."""
+    root = RUNTIME_HOST_BUILD_CACHE
+    if not root.parent.is_dir() or not os.access(root.parent, os.W_OK):
+        return None
+    recipe = re.search(r"^ensure-runtime-host-test-bins:.*?(?=^\S|\Z)", (ROOT / "Makefile").read_text(), re.MULTILINE | re.DOTALL)
+    if recipe is None:
+        raise RuntimeError("Makefile has no ensure-runtime-host-test-bins recipe to key its build by")
+    key = hashlib.sha256(f"{image_id}\0{recipe[0]}\0".encode())
+    with tarfile.open(archive) as source:
+        for member in source:
+            if member.isdir() or not member.name.startswith(RUNTIME_HOST_BUILD_INPUTS):
+                continue
+            content = source.extractfile(member).read() if member.isfile() else member.linkname.encode()
+            key.update(f"{member.name}\0{member.mode:o}\0{len(content)}\0".encode() + content)
+    return root / f"runtime-host-{key.hexdigest()}"
+
+
+def keep_runtime_host_build(name: str, scratch: Path, entry: Path) -> None:
+    """Save the binaries a passing guest compiled. A lane that compiled none leaves nothing to save."""
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    partial = Path(tempfile.mkdtemp(prefix=".partial-", dir=entry.parent))
+    packed = scratch / "runtime-host-build.tar"
+    try:
+        for binary in RUNTIME_HOST_BINARIES:
+            # One at a time: in a copy of the whole directory Cargo's hard links to deps/ hold the content.
+            with packed.open("wb") as stream:
+                found = docker("cp", f"{name}:{GUEST_RUNTIME_HOST_BUILD}/{binary}", "-", check=False, stdout=stream, stderr=subprocess.DEVNULL)
+            if found.returncode:
+                return
+            with tarfile.open(packed) as built, (partial / binary).open("wb") as output:
+                member = built.next()
+                if member is None or not member.isfile():
+                    raise ValueError(f"the guest's {binary} is not a regular file")
+                with built.extractfile(member) as data:
+                    shutil.copyfileobj(data, output)
+        partial.chmod(0o755)
+        with contextlib.suppress(OSError):  # Another lane of this run saved the same build first.
+            partial.rename(entry)
+    finally:
+        shutil.rmtree(partial, ignore_errors=True)
+        packed.unlink(missing_ok=True)
+    kept = sorted(entry.parent.glob("runtime-host-*"), key=lambda path: path.stat().st_mtime, reverse=True)
+    for stale in kept[RUNTIME_HOST_BUILDS_KEPT:]:
+        shutil.rmtree(stale, ignore_errors=True)
+
+
+def give_runtime_host_build(name: str, entry: Path) -> None:
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w") as archive:
+        for binary in RUNTIME_HOST_BINARIES:
+            member = tarfile.TarInfo(binary)
+            path = entry / binary
+            member.size, member.mode, member.mtime = path.stat().st_size, 0o755, int(time.time())
+            with path.open("rb") as data:
+                archive.addfile(member, data)
+    docker("cp", "-", f"{name}:{GUEST_RUNTIME_HOST_BUILD}", input=packed.getvalue())
+    with contextlib.suppress(OSError):
+        os.utime(entry)  # Pruning keeps the most recently used.
 
 
 def collect_artifacts(name: str, scratch: Path, destination: Path) -> None:
@@ -1108,13 +1200,21 @@ def run_container(args: argparse.Namespace, options: dict[str, str]) -> int:
         # No bind mounts: even symlinks or absolute writes remain in the container.
         with archive.open("rb") as source:
             docker("cp", "-", name + ":/work", stdin=source)
+        runtime_host = None if args.image else runtime_host_build(archive, receipt["image_id"])
+        runtime_host_ready = runtime_host is not None and runtime_host.is_dir()
+        if runtime_host_ready:
+            give_runtime_host_build(name, runtime_host)
+        receipt["runtime_host_build"] = (
+            "none" if runtime_host is None else "hit" if runtime_host_ready else "miss"
+        )
         # Not /tmp: a tmpfs mounted there at start would hide it.
         docker("cp", "-", name + ":/opt", input=configuration.getvalue())
         configuration.close()
         print(
             f"[test-isolation] image={receipt['image_ref']} "
             f"id={receipt['image_id']} preparation={receipt['image_preparation_seconds']:.3f}s "
-            f"cache={receipt['image_cache']} source={receipt['image_source']}",
+            f"cache={receipt['image_cache']} source={receipt['image_source']} "
+            f"runtime-host-build={receipt['runtime_host_build']}",
             flush=True,
         )
         print(
@@ -1134,6 +1234,8 @@ def run_container(args: argparse.Namespace, options: dict[str, str]) -> int:
         # The guest's status is the step's verdict. 9e4b16bd0 dropped this
         # return and every containerized CI step passed with failing tests.
         receipt["exit_code"] = code
+        if code == 0 and runtime_host is not None and not runtime_host.is_dir():
+            keep_runtime_host_build(name, scratch, runtime_host)
         return code
     except KeyboardInterrupt:
         receipt["exit_code"] = 128 + (interrupted or signal.SIGINT)

@@ -4,7 +4,7 @@
  * logic the release gate runs on the QA instance.
  */
 import { test } from "../fixtures";
-import { runStatePropagationCase } from "../helpers/state-propagation";
+import { FAST_RAIL_CLOCK_TICK_MS, runStatePropagationCase } from "../helpers/state-propagation";
 
 test.describe("State propagation to the session rail", () => {
   test("a closed Helm run leaves Live now within 2 s, pushed", async ({ page, request }, testInfo) => {
@@ -20,10 +20,9 @@ test.describe("State propagation to the session rail", () => {
     page,
     request,
   }, testInfo) => {
-    // Up to ~80 s: the observation runs past the rail's next minute tick.
-    test.setTimeout(120_000);
     const measurement = await runStatePropagationCase("flame_stays_lit", {
       page,
+      railClockTickMs: FAST_RAIL_CLOCK_TICK_MS,
       clients: { machine: request, reader: request },
     });
     testInfo.annotations.push({ type: "flame_stays_lit", description: JSON.stringify(measurement) });

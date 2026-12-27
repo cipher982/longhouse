@@ -26,11 +26,10 @@ async function enrollMachine(
 
 async function connectConsoleMachine(
   backendUrl: string,
-  workerId: string,
   deviceId: string,
   token: string,
 ): Promise<{ commands: MachineCommand[]; close: () => Promise<void> }> {
-  const url = `${backendUrl.replace(/^http/, "ws")}/api/agents/control/ws?worker=${encodeURIComponent(workerId)}`;
+  const url = `${backendUrl.replace(/^http/, "ws")}/api/agents/control/ws`;
   const socket = new WebSocket(url, { headers: { "X-Agents-Token": token } });
   const commands: MachineCommand[] = [];
 
@@ -114,13 +113,11 @@ test.describe("Console lifecycle contract", () => {
   test("empty, active, queued, and terminal states remain live-control facts", async ({
     request,
     backendUrl,
-    workerId,
   }) => {
     const deviceId = `console-${randomUUID().slice(0, 8)}`;
     const token = await enrollMachine(request, deviceId);
     const machine = await connectConsoleMachine(
       backendUrl,
-      workerId,
       deviceId,
       token,
     );

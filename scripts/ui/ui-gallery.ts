@@ -40,6 +40,8 @@ type Job = { page: string; scene: string; variant?: string };
 // Every page/scene pair ui-capture.ts can render from fixtures alone.
 // Settings, profile and integrations have no fixture scene and are left out.
 const JOBS: Job[] = [
+  // First because it is the longest (one page per tone): started last, it would finish alone.
+  { page: "session-detail", scene: "session-tones" },
   { page: "session-detail", scene: "session-prose-idle" },
   { page: "session-detail", scene: "session-prose-idle", variant: "terminal" },
   { page: "session-detail", scene: "session-console" },
@@ -47,7 +49,6 @@ const JOBS: Job[] = [
   { page: "session-detail", scene: "session-unrecorded-inputs" },
   { page: "session-detail", scene: "session-detail-stress" },
   { page: "session-detail", scene: "session-detail-stress", variant: "terminal" },
-  { page: "session-detail", scene: "session-tones" },
   { page: "session-detail", scene: "session-question" },
   { page: "session-detail", scene: "session-attention" },
   { page: "session-detail", scene: "session-stale-observation" },
@@ -342,7 +343,7 @@ async function main() {
   console.log(`UI gallery: ${tasks.length} captures (${jobs.length} scenes x ${viewportKeys.length} viewports), ${jobsLimit} at a time`);
   console.log(`Output: ${outDir}`);
 
-  const stopFrontend = await ensureFrontend(frontendUrl, { handleSignals: false });
+  const stopFrontend = await ensureFrontend(frontendUrl, { handleSignals: false, bundled: true });
   const signalChildren = (signal: NodeJS.Signals) => {
     for (const child of children) {
       try {

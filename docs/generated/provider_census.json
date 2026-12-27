@@ -1834,6 +1834,13 @@
       ]
     },
     {
+      "path": "server/tests/integration/test_rust_runtime_inprocess.py",
+      "providers": [
+        "claude",
+        "codex"
+      ]
+    },
+    {
       "path": "server/tests/integration/test_shipper_e2e.py",
       "providers": [
         "antigravity",
@@ -1894,13 +1901,6 @@
         "omp",
         "opencode",
         "pi"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_rust_runtime_inprocess.py",
-      "providers": [
-        "claude",
-        "codex"
       ]
     },
     {

@@ -37,8 +37,8 @@ env:
   # Test jobs run on the `ci` VM's ARC lanes (runs-on: ci-*), which are larger than
   # GitHub-hosted runners and keep warm caches, and no job here uploads an Actions artifact: receipts go to the object store
   # (scripts/ops/ci_receipts.py) and evidence stays on the runner. Each isolated
-  # guest gets 4 CPUs / 8 GiB.
-  LONGHOUSE_TEST_CPUS: "4"
+  # guest gets 8 CPUs / 8 GiB, the most a runner pod may use.
+  LONGHOUSE_TEST_CPUS: "8"
   LONGHOUSE_TEST_MEMORY: "8g"
   # CI receipts live in the CI receipt object store (scripts/ops/ci_receipts.py).
   CI_RECEIPTS_S3_ENDPOINT: ${{ secrets.CI_RECEIPTS_S3_ENDPOINT }}
@@ -242,72 +242,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci/yield_failed_main_run.py
 
-  lifecycle:
-    # Split out of Validation, where it ran serially after `make validate` and
-    # was the longest single stretch of the CI critical path (~73 s of a 161 s
-    # job). As its own job it runs alongside Validation for one extra image pull.
-    needs: changes
-    # Gated on the surfaces that can invalidate it. This proof starts a real
-    # Runtime Host, real SQLite, real device-token auth and scripted provider
-    # binaries, so only a change to those surfaces can fail it; a docs,
-    # iOS-only or web-only push cannot, and paid ~6 minutes for the privilege
-    # until 2026-09-24.
-    if: ${{ !cancelled() && needs.changes.result == 'success' && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.backend == 'true' || needs.changes.outputs.engine == 'true' || needs.changes.outputs.schemas == 'true' || needs.changes.outputs.scripts == 'true' || needs.changes.outputs.ci_plumbing == 'true') }}
-    runs-on: ci-fast
-    name: "Managed launch lifecycle"
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          fetch-depth: 1
-
-      - name: Managed launch lifecycle against a real Runtime Host
-        timeout-minutes: 15
-        # Real FastAPI server, real SQLite, real device-token auth, real request
-        # validation, scripted provider binaries. The installer smoke's fake
-        # Runtime Host answers every request identically and therefore cannot
-        # catch a provider gate -- the exact hole the cursor outage fell through.
-        run: make test-managed-launch-lifecycle
-
-      - name: Record failure diagnostics receipt
-        # The ARC runner pod and the isolated container are gone when the job
-        # ends; the collected receipts (full server, catalogd and engine logs,
-        # tenant data dir summary) are the only record of why a flaky run
-        # failed. Stored as a CI receipt (object store), not a GitHub artifact.
-        # Fetch: python3 scripts/ops/ci_receipts.py get lifecycle-failure "$GITHUB_SHA" --dir DEST
-        if: ${{ failure() }}
-        run: |
-          if [[ -d artifacts/test-isolation ]]; then
-            tar -czf "$RUNNER_TEMP/lifecycle-failure.tgz" -C artifacts test-isolation
-            python3 scripts/ops/ci_receipts.py put lifecycle-failure "$GITHUB_SHA" "$RUNNER_TEMP/lifecycle-failure.tgz"
-          else
-            echo "No isolation receipts were written; nothing to record."
-          fi
-      # A failed run cannot release; if a newer main commit waits behind it,
-      # let that one start now (scripts/ci/yield_failed_main_run.py).
-      - name: Yield a failed main run to the newer commit waiting behind it
-        if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci/yield_failed_main_run.py
-
-  backend-shards:
+  # One job since the suite shrank from 3,349 tests to about 1,000 (Python server code moved to Rust): as three
+  # shards each spent a pod, a guest start and a Runtime Host build on about 25 s of tests.
+  backend-tests:
     timeout-minutes: 30
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.backend == 'true' || needs.changes.outputs.scripts == 'true' || github.event_name == 'workflow_dispatch') }}
     runs-on: ci-fast
-    name: "Backend tests shard ${{ matrix.shard }}/3"
-    # A hosted runner's four vCPUs take ~5 min for the whole suite even under
-    # xdist; three runners take ~2. "Backend tests" below is the one name that
-    # ship tooling waits on.
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2]
+    # Ship tooling waits on this name.
+    name: "Backend tests"
     env:
-      LONGHOUSE_TEST_SHARD: ${{ matrix.shard }}/3
       PYTEST_ADDOPTS: "--durations=25 --durations-min=2.0"
-
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -317,11 +262,9 @@ jobs:
         run: make test
 
       - name: Run Hosted-Instance Helper Tests
-        if: ${{ matrix.shard == 0 }}
         run: make test-hosted-instance
 
       - name: Run iOS simulator helper tests
-        if: ${{ matrix.shard == 0 }}
         run: make test-ios-helper
       # A failed run cannot release; if a newer main commit waits behind it,
       # let that one start now (scripts/ci/yield_failed_main_run.py).
@@ -331,75 +274,88 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci/yield_failed_main_run.py
 
-  backend-tests:
-    name: "Backend tests"
-    needs: backend-shards
-    # Skipped shards (backend unchanged) leave this skipped too, as before.
-    if: ${{ !cancelled() && needs.backend-shards.result != 'skipped' }}
-    runs-on: ci-gate
-    timeout-minutes: 5
-    steps:
-      - name: Every backend shard passed
-        env:
-          SHARDS: ${{ needs.backend-shards.result }}
-        run: |
-          echo "backend shards: $SHARDS"
-          [[ "$SHARDS" == "success" ]]
-
-  engine-tests:
-    timeout-minutes: 45
+  # Lint and the suite compile the engine with different settings: in one job they would share nothing.
+  engine-lint:
+    timeout-minutes: 20
     needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.engine == 'true' || needs.changes.outputs.backend == 'true' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.engine == 'true' || github.event_name == 'workflow_dispatch') }}
     runs-on: ci-fast
-    name: "Engine tests"
-
+    name: "Engine lint"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 1
 
-      - name: Rust toolchain for the format gate
-        if: ${{ needs.changes.outputs.engine == 'true' || github.event_name == 'workflow_dispatch' }}
-        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable branch head 2026-08-05
-        with:
-          components: rustfmt
-
-      - name: Engine rustfmt gate
-        # The suite below runs in a container that never checked formatting, so
-        # main drifted (15 files on 2026-10-10). Enforced here, not in
-        # pre-commit: rustfmt walks mod children, which the self-staging
-        # autofix wrapper cannot put back safely.
-        if: ${{ needs.changes.outputs.engine == 'true' || github.event_name == 'workflow_dispatch' }}
-        timeout-minutes: 5
-        run: cargo fmt --manifest-path engine/Cargo.toml -- --check
-
       - name: Engine clippy gate
-        # Runs offline inside the isolated test image via `make lint-engine`,
+        # Formatting is Validation's (validate-engine-format). Runs offline inside the isolated test image,
         # reusing prebuilt `ci-test` Cargo dependency metadata (~60s) instead of
         # recompiling ~240 crates from scratch on the runner host.
-        if: ${{ needs.changes.outputs.engine == 'true' || github.event_name == 'workflow_dispatch' }}
         timeout-minutes: 15
         run: make lint-engine
+      # A failed run cannot release; if a newer main commit waits behind it,
+      # let that one start now (scripts/ci/yield_failed_main_run.py).
+      - name: Yield a failed main run to the newer commit waiting behind it
+        if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/yield_failed_main_run.py
 
-      - name: Run engine and shipper suite in one isolated container
-        if: ${{ needs.changes.outputs.engine == 'true' || github.event_name == 'workflow_dispatch' }}
-        run: make test-shipper-premerge
+  engine-tests:
+    timeout-minutes: 30
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.engine == 'true' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ci-fast
+    name: "Engine tests"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 1
 
-      - name: Run Shipper Pipeline E2E (fixture → engine ship → API → DB)
-        if: ${{ needs.changes.outputs.engine != 'true' && github.event_name != 'workflow_dispatch' }}
-        run: make test-shipper-e2e
+      - name: Run the engine suite in one isolated container
+        run: make test-engine
+      # A failed run cannot release; if a newer main commit waits behind it,
+      # let that one start now (scripts/ci/yield_failed_main_run.py).
+      - name: Yield a failed main run to the newer commit waiting behind it
+        if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/yield_failed_main_run.py
+
+  engine-to-host:
+    # Everything that needs a compiled engine and a compiled Runtime Host, from one build of each: the shipper
+    # pipeline E2E and benches, the managed launch lifecycle, and transcripts shipped by the real engine and read
+    # back in the browser. As three jobs each compiled both, about 105 s, to run 10 to 40 s of tests.
+    #
+    # The lifecycle proof starts real SQLite, real device-token auth and real request validation with scripted
+    # provider binaries. The installer smoke's fake Runtime Host answers every request identically and therefore
+    # cannot catch a provider gate -- the exact hole the cursor outage fell through.
+    timeout-minutes: 20
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.backend == 'true' || needs.changes.outputs.engine == 'true' || needs.changes.outputs.runtime_host == 'true' || needs.changes.outputs.schemas == 'true' || needs.changes.outputs.scripts == 'true' || needs.changes.outputs.ci_plumbing == 'true' || needs.changes.outputs.e2e == 'true') }}
+    runs-on: ci-fast
+    name: "Engine to host"
+    env:
+      CI: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 1
+
+      - name: Drive a real engine against a real Runtime Host
+        timeout-minutes: 15
+        run: make test-e2e-engine
 
       - name: Record failure diagnostics receipt
         # The ARC runner pod and the isolated container are gone when the job
         # ends; the collected receipts (full server, catalogd and engine logs,
         # tenant data dir summary) are the only record of why a flaky run
         # failed. Stored as a CI receipt (object store), not a GitHub artifact.
-        # Fetch: python3 scripts/ops/ci_receipts.py get shipper-e2e-failure "$GITHUB_SHA" --dir DEST
+        # Fetch: python3 scripts/ops/ci_receipts.py get engine-to-host-failure "$GITHUB_SHA" --dir DEST
         if: ${{ failure() }}
         run: |
           if [[ -d artifacts/test-isolation ]]; then
-            tar -czf "$RUNNER_TEMP/shipper-e2e-failure.tgz" -C artifacts test-isolation
-            python3 scripts/ops/ci_receipts.py put shipper-e2e-failure "$GITHUB_SHA" "$RUNNER_TEMP/shipper-e2e-failure.tgz"
+            tar -czf "$RUNNER_TEMP/engine-to-host-failure.tgz" -C artifacts test-isolation
+            python3 scripts/ops/ci_receipts.py put engine-to-host-failure "$GITHUB_SHA" "$RUNNER_TEMP/engine-to-host-failure.tgz"
           else
             echo "No isolation receipts were written; nothing to record."
           fi
@@ -440,19 +396,14 @@ jobs:
     runs-on: ci-fast
     # Opens every menu on every fixture scene and fails when one
     # lands off-screen, covered or clipped (scripts/ui/popover-sweep.ts). A
-    # browser check verifies after the fact. One job per viewport: three in one
-    # guest took 19m24s with 3 Chromiums on 4 vCPUs and timed a screenshot out.
-    # A shard (37 captures, 2 at a time) took 5m48s on crunch; this runner ran
-    # the sweep 1.8x slower than crunch, so ~10.5 min, and 15 min is the cap.
+    # browser check verifies after the fact. One job per viewport, four captures at
+    # a time on 8 CPUs: under two minutes each.
     #
     # A push sweeps short (a laptop window with the browser's bars, where menus
     # have the least room) and mobile; desktop and wide wait for the nightly.
-    # Three sizes held three of this repo's three crunch slots for about 4.7 minutes
-    # each on every frontend push (155 slot-minutes a day on 2026-11-11/12), so
-    # the roomy sizes stay nightly. Desktop alone missed two mobile-only regressions on
-    # 2026-11-15 (the evidence panel clipped at the left edge, the Jump to live
-    # pill over the model chip), and queue waits are about a minute, so mobile
-    # earns its slot. It runs for the web app and scripts/ui only (the ui_sweep
+    # Desktop alone missed two mobile-only regressions on 2026-11-15 (the
+    # evidence panel clipped at the left edge, the Jump to live pill over the
+    # model chip). It runs for the web app and scripts/ui only (the ui_sweep
     # path filter), not for every scripts/ change. provider-nightly.yml runs all
     # four once a day whatever changed, where Sauron's ci-scheduled-red watches
     # it; a manual run here also does all four.
@@ -461,10 +412,6 @@ jobs:
       matrix:
         viewport: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["desktop","wide","short","mobile"]' || '["short","mobile"]') }}
     name: "UI popover sweep (${{ matrix.viewport }})"
-    env:
-      # The hosted arm64 runner has 4 vCPUs; the guest defaults to 2.
-      LONGHOUSE_TEST_CPUS: "4"
-
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -579,45 +526,6 @@ jobs:
         run: python3 scripts/ci/yield_failed_main_run.py
 
   # Bundle size and oversized images: a minute of work, only when the web app changed. Lighthouse stays in the nightly.
-  web-quality:
-    name: "Web size checks"
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.frontend == 'true' || github.event_name == 'workflow_dispatch') }}
-    runs-on: ci-fast
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          fetch-depth: 1
-      - name: Check for oversized images (>2MB)
-        run: |
-          found=0
-          while IFS= read -r -d '' file; do
-            size_bytes=$(stat -c%s "$file")
-            if [ "$size_bytes" -gt 2097152 ]; then
-              echo "::error::$file is $((size_bytes / 1048576)) MB (max 2 MB)"
-              found=1
-            fi
-          done < <(find web/public -type f \( -name "*.png" -o -name "*.jpg" -o -name "*.jpeg" -o -name "*.webp" -o -name "*.gif" \) -print0)
-          exit "$found"
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: "20"
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: "1.2.20"
-      - run: bun install --frozen-lockfile
-      - run: cd web && bun run build
-      - name: Check bundle size
-        run: cd web && node ./scripts/check-bundle-size.mjs
-      # A failed run cannot release; if a newer main commit waits behind it,
-      # let that one start now (scripts/ci/yield_failed_main_run.py).
-      - name: Yield a failed main run to the newer commit waiting behind it
-        if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci/yield_failed_main_run.py
-
   model-smoke:
     timeout-minutes: 20
     needs: changes
@@ -653,11 +561,8 @@ jobs:
         run: python3 scripts/ci/yield_failed_main_run.py
 
   small-checks:
-    # Four checks that each take under a minute, in one job. As four jobs they
-    # each waited for one of this repo's three crunch slots (median 2.6 to 4.0
-    # minutes of waiting for 0.3 to 0.7 minutes of work, 2026-11-11/12) and
-    # paid a checkout and a guest start apiece. Every step runs whatever the earlier ones did, so one failure
-    # does not hide another; the job is red if any step is.
+    # What does not need a job of its own. Every step runs whatever the earlier ones did, so one failure does not
+    # hide another; the job is red if any step is.
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' }}
     runs-on: ci-fast
@@ -676,7 +581,7 @@ jobs:
       - name: Run OSS onboarding fixture in the portable isolation boundary
         env:
           CI: "1"
-        if: ${{ !cancelled() && (needs.changes.outputs.backend == 'true' || needs.changes.outputs.frontend == 'true' || needs.changes.outputs.scripts == 'true' || github.event_name == 'workflow_dispatch') }}
+        if: ${{ !cancelled() && (needs.changes.outputs.backend == 'true' || needs.changes.outputs.runtime_host == 'true' || needs.changes.outputs.frontend == 'true' || needs.changes.outputs.scripts == 'true' || github.event_name == 'workflow_dispatch') }}
         timeout-minutes: 30
         run: |
           python3 scripts/qa/test-isolation.py \
@@ -684,7 +589,51 @@ jobs:
             --command env ONBOARDING_PLAYWRIGHT_PROJECT=onboarding-chromium \
               ./scripts/qa/qa-oss.sh --workdir /work --no-unit --no-e2e
 
-      # The four browser replays below run when what they read changed (the
+      - name: Check for oversized images (>2MB)
+        if: ${{ !cancelled() && (needs.changes.outputs.frontend == 'true' || github.event_name == 'workflow_dispatch') }}
+        run: |
+          found=0
+          while IFS= read -r -d '' file; do
+            size_bytes=$(stat -c%s "$file")
+            if [ "$size_bytes" -gt 2097152 ]; then
+              echo "::error::$file is $((size_bytes / 1048576)) MB (max 2 MB)"
+              found=1
+            fi
+          done < <(find web/public -type f \( -name "*.png" -o -name "*.jpg" -o -name "*.jpeg" -o -name "*.webp" -o -name "*.gif" \) -print0)
+          exit "$found"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        if: ${{ !cancelled() && (needs.changes.outputs.frontend == 'true' || github.event_name == 'workflow_dispatch') }}
+        with:
+          node-version: "20"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: ${{ !cancelled() && (needs.changes.outputs.frontend == 'true' || github.event_name == 'workflow_dispatch') }}
+        with:
+          bun-version: "1.2.20"
+      - name: Check bundle size
+        if: ${{ !cancelled() && (needs.changes.outputs.frontend == 'true' || github.event_name == 'workflow_dispatch') }}
+        run: |
+          bun install --frozen-lockfile
+          cd web && bun run build && node ./scripts/check-bundle-size.mjs
+      # A failed run cannot release; if a newer main commit waits behind it,
+      # let that one start now (scripts/ci/yield_failed_main_run.py).
+      - name: Yield a failed main run to the newer commit waiting behind it
+        if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/yield_failed_main_run.py
+
+  transcript-stability:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.session_replay == 'true' || needs.changes.outputs.ios == 'true' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ci-fast
+    name: "Transcript stability"
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 1
+
+      # These browser replays run when what they read changed (the
       # session_replay path filter: the web app, the replay scripts, their
       # fixtures and the files the tapes are generated from), not on every
       # scripts/ change.
@@ -692,16 +641,13 @@ jobs:
       # Replays content changes (history arriving, images, streaming, keyboard,
       # rotation) against the iOS transcript document in WebKit and fails when
       # the row being read moves (L1; contract in scripts/qa/ios-transcript-stability/scenarios.ts).
-      - name: Replay content changes against the iOS transcript document
-        if: ${{ !cancelled() && (needs.changes.outputs.session_replay == 'true' || needs.changes.outputs.ios == 'true' || github.event_name == 'workflow_dispatch') }}
+      # The web checks (layout, send handoff, scrolling back through history) share its guest and one web build.
+      - name: Replay content changes against the iOS transcript document and the web page
         timeout-minutes: 15
-        run: make test-ios-transcript-stability
-
-      # One web build and one guest. Both checks still run after a failed scenario.
-      - name: Replay web layout and send handoff
-        if: ${{ !cancelled() && (needs.changes.outputs.session_replay == 'true' || github.event_name == 'workflow_dispatch') }}
-        timeout-minutes: 15
-        run: make test-transcript-stability MODE=web-ci
+        env:
+          WEB: ${{ needs.changes.outputs.session_replay == 'true' || github.event_name == 'workflow_dispatch' }}
+        run: |
+          if [[ "$WEB" == true ]]; then make test-transcript-stability; else make test-ios-transcript-stability; fi
       # A failed run cannot release; if a newer main commit waits behind it,
       # let that one start now (scripts/ci/yield_failed_main_run.py).
       - name: Yield a failed main run to the newer commit waiting behind it
@@ -711,25 +657,24 @@ jobs:
         run: python3 scripts/ci/yield_failed_main_run.py
 
   session-replay:
-    # Whole turns replayed in a browser, one at a time: 41 runs took 473 s of the
-    # Small checks job and made it the last job of a push to finish. Each of two
-    # guests plays every other run. More browsers in one guest starve the frame capture.
+    # Whole turns replayed in a browser at the speed they happened: 41 runs take 473 s one after another. Each of
+    # three guests plays every third run, two at a time.
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.session_replay == 'true' || github.event_name == 'workflow_dispatch') }}
     runs-on: ci-fast
-    name: "Session replay ${{ matrix.shard }}/2"
+    name: "Session replay ${{ matrix.shard }}/3"
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1]
+        shard: [0, 1, 2]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 1
       - name: Replay whole turns
         timeout-minutes: 15
-        run: make test-session-replay SHARD=${{ matrix.shard }}/2
+        run: make test-session-replay SHARD=${{ matrix.shard }}/3
       # A failed run cannot release; if a newer main commit waits behind it,
       # let that one start now (scripts/ci/yield_failed_main_run.py).
       - name: Yield a failed main run to the newer commit waiting behind it
@@ -748,27 +693,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 1
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable branch head 2026-08-05
-      - name: Setup uv
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
-        with:
-          version: "0.13.13"  # explicit: no "latest" lookup on the network (see the Terminal Truth action)
-      - name: Run runtime-host Rust workspace tests
+      - name: Rust workspace tests and the server's in-process parity suite
         timeout-minutes: 15
-        run: cd runtime-host && cargo test --workspace --locked
-      - name: Build runtime-host binaries for integration tests
-        timeout-minutes: 15
-        run: cd runtime-host && cargo build --locked --bin longhouse-server --bin longhouse-catalogd --bin longhouse-searchd
-      - name: Run Rust runtime-host integration tests
-        timeout-minutes: 10
-        run: |
-          cd server
-          TESTING=1 \
-            LONGHOUSE_SERVER_BIN="$PWD/../runtime-host/target/debug/longhouse-server" \
-            LONGHOUSE_CATALOGD_BIN="$PWD/../runtime-host/target/debug/longhouse-catalogd" \
-            LONGHOUSE_SEARCHD_BIN="$PWD/../runtime-host/target/debug/longhouse-searchd" \
-            uv run --extra dev pytest tests_lite/test_rust_runtime_inprocess.py -q
+        run: make test-runtime-host
       - name: Yield a failed main run to the newer commit waiting behind it
         if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
@@ -779,7 +706,7 @@ jobs:
     # A red main run names its first failing commit and the sessions that shipped the suspects, in the run summary
     # (scripts/ci/attribute_main_failure.py). Queued main runs are dropped for newer pushes, so the failing run is
     # often not the run of the commit that broke it.
-    needs: [changes, validate, lifecycle, backend-shards, backend-tests, engine-tests, runtime-host-tests, frontend-tests, ui-sweep, ios-tests, e2e-core, web-quality, model-smoke, small-checks, session-replay]
+    needs: [changes, validate, backend-tests, engine-lint, engine-tests, engine-to-host, runtime-host-tests, frontend-tests, ui-sweep, ios-tests, e2e-core, model-smoke, small-checks, transcript-stability, session-replay]
     if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && (contains(needs.*.result, 'failure')) }}
     runs-on: ci-fast
     name: "Attribute main failure"

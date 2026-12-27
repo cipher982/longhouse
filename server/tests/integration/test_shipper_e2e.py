@@ -795,8 +795,8 @@ def server(tmp_path_factory):
     """Start the real Rust Runtime Host backed by a temp SQLite DB."""
     if not ENGINE_BIN.exists():
         if _engine_bin_override:
-            pytest.skip(f"LONGHOUSE_ENGINE_BIN engine binary not found at {ENGINE_BIN}.")
-        pytest.skip(
+            pytest.fail(f"LONGHOUSE_ENGINE_BIN engine binary not found at {ENGINE_BIN}.")
+        pytest.fail(
             f"Repo-local engine binary not found at {ENGINE_BIN}.\n"
             "Run: python3 scripts/build/cargo.py exec -- build "
             "--manifest-path engine/Cargo.toml --release"
@@ -1037,7 +1037,7 @@ def _choose_scope(longhouse_home: Path, *args: str, home: Path | None = None) ->
     """Run ``longhouse machine scope`` the way a person (or the installer) does."""
     facade = _facade_bin()
     if facade is None:
-        pytest.skip(f"native longhouse CLI not built beside {ENGINE_BIN}")
+        pytest.fail(f"native longhouse CLI not built beside {ENGINE_BIN}")
     result = subprocess.run(
         [str(facade), "machine", "scope", *args],
         env={

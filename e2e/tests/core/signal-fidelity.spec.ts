@@ -10,7 +10,7 @@ import {
   ensureEngineBinary,
   makeTempEngineDir,
   shipTranscriptFile,
-  withWorkerHeaderProxy,
+  withPriorEngineProxy,
   withUpgradeHost,
 } from "../engine-fixtures";
 
@@ -52,19 +52,15 @@ async function waitForWorkspaceSession(
   return latestBody;
 }
 
-// Share the Rust build across providers, including when Core runs fully parallel.
-test.describe.configure({ mode: "default" });
-
 test.describe("0-to-1 engine-to-pixel signal fidelity", () => {
   test("real engine ingest proves compaction seams, microcompact inclusion, and Opus 1.0M context window in Chromium", async ({
     page,
     request,
     backendUrl,
-    workerId,
   }) => {
     test.setTimeout(120_000);
     const engineBin = ensureEngineBinary();
-    const machineName = `e2e-signal-${workerId}-${randomUUID().slice(0, 6)}`;
+    const machineName = `e2e-signal-${randomUUID().slice(0, 6)}`;
     const token = await machineToken(request, machineName);
 
     const tempDir = makeTempEngineDir("longhouse-e2e-signal-");
@@ -306,25 +302,23 @@ test.describe("0-to-1 engine-to-pixel signal fidelity", () => {
       ];
       appendRecords(codexFile, codexLines);
 
-      await withWorkerHeaderProxy(backendUrl, workerId, async (proxyUrl) => {
-        await shipTranscriptFile({
-          engineBin,
-          filePath: claudeFile,
-          backendUrl: proxyUrl,
-          token,
-          provider: "claude",
-          machineName,
-          engineDbPath: path.join(tempDir, "engine-claude.db"),
-        });
-        await shipTranscriptFile({
-          engineBin,
-          filePath: codexFile,
-          backendUrl: proxyUrl,
-          token,
-          provider: "codex",
-          machineName,
-          engineDbPath: path.join(tempDir, "engine-codex.db"),
-        });
+      await shipTranscriptFile({
+        engineBin,
+        filePath: claudeFile,
+        backendUrl,
+        token,
+        provider: "claude",
+        machineName,
+        engineDbPath: path.join(tempDir, "engine-claude.db"),
+      });
+      await shipTranscriptFile({
+        engineBin,
+        filePath: codexFile,
+        backendUrl,
+        token,
+        provider: "codex",
+        machineName,
+        engineDbPath: path.join(tempDir, "engine-codex.db"),
       });
 
       // Assert served workspace contract directly from Rust engine -> Storage v2 -> API.
@@ -413,11 +407,10 @@ test.describe("0-to-1 engine-to-pixel signal fidelity", () => {
     page,
     request,
     backendUrl,
-    workerId,
   }) => {
     test.setTimeout(120_000);
     const engineBin = ensureEngineBinary();
-    const machineName = `e2e-claude-fidelity-${workerId}-${randomUUID().slice(0, 6)}`;
+    const machineName = `e2e-claude-fidelity-${randomUUID().slice(0, 6)}`;
     const token = await machineToken(request, machineName);
 
     const tempDir = makeTempEngineDir("longhouse-e2e-claude-fidelity-");
@@ -706,25 +699,23 @@ test.describe("0-to-1 engine-to-pixel signal fidelity", () => {
       appendRecords(parentFile, parentLines);
 
       const engineDbPath = path.join(tempDir, "engine-claude-fidelity.db");
-      await withWorkerHeaderProxy(backendUrl, workerId, async (proxyUrl) => {
-        await shipTranscriptFile({
-          engineBin,
-          filePath: parentFile,
-          backendUrl: proxyUrl,
-          token,
-          provider: "claude",
-          machineName,
-          engineDbPath,
-        });
-        await shipTranscriptFile({
-          engineBin,
-          filePath: subagentFile,
-          backendUrl: proxyUrl,
-          token,
-          provider: "claude",
-          machineName,
-          engineDbPath,
-        });
+      await shipTranscriptFile({
+        engineBin,
+        filePath: parentFile,
+        backendUrl,
+        token,
+        provider: "claude",
+        machineName,
+        engineDbPath,
+      });
+      await shipTranscriptFile({
+        engineBin,
+        filePath: subagentFile,
+        backendUrl,
+        token,
+        provider: "claude",
+        machineName,
+        engineDbPath,
       });
 
       const workspace = await waitForWorkspaceSession(request, claudeSessionId);
@@ -817,7 +808,7 @@ async function closeResources(...pending: Promise<void>[]) {
 
 for (const provider of ["claude", "codex"] as const) {
   test(`${provider} keeps every turn across a parser upgrade and cold reopen`, async ({
-    browser, playwright, workerId,
+    browser, playwright,
   }) => {
     test.setTimeout(180_000);
     const engineBin = ensureEngineBinary();
@@ -848,13 +839,13 @@ for (const provider of ["claude", "codex"] as const) {
         await test.step(phase, () => withUpgradeHost(tempDir, port, phase, async (url) => {
           if (phase === "prior") {
             token = await machineToken(request, machineName);
-            await withWorkerHeaderProxy(url, workerId, async (proxy) => {
+            await withPriorEngineProxy(url, prior, async (proxy) => {
               await append(proxy, chunks[0]);
               if (provider === "claude") {
                 // A witnessed raw envelope with zero displayable events.
                 expect((await append(proxy, chunks[1])).events_shipped).toBe(0);
               }
-            }, prior);
+            });
             if (provider === "claude") expect(prior.witnessedEmpty).toBe(true);
           } else if (phase === "paused") {
             // Append on the new parser before its shadow has copied any history.

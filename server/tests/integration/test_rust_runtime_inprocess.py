@@ -32,7 +32,7 @@ import httpx
 import pytest
 import websockets
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = Path(__file__).resolve().parents[3]
 _LHR2_MAGIC = b"LHR2"
 _LHR2_HEADER_BYTES = len(_LHR2_MAGIC) + 4
 _OBJECT_SET_DOMAIN = b"longhouse-search-object-set-v1\x00"
@@ -113,7 +113,7 @@ async def _lhr2_call(sock_path: Path, method: str, params: dict[str, Any] | None
 def _init_catalog_db(db_path: Path) -> None:
     server_bin = _server_bin()
     if not server_bin.is_file():
-        pytest.skip(f"longhouse-server binary missing at {server_bin}")
+        pytest.fail(f"longhouse-server binary missing at {server_bin}")
     res = subprocess.run(
         [str(server_bin), "migrate", "--database", str(db_path), "--json"],
         capture_output=True,
@@ -127,7 +127,7 @@ def _init_catalog_db(db_path: Path) -> None:
 def test_longhouse_runtime_single_binary_inprocess(tmp_path: Path):
     rust_bin = _runtime_bin()
     if not rust_bin.exists():
-        pytest.skip(f"longhouse-server binary missing at {rust_bin}")
+        pytest.fail(f"longhouse-server binary missing at {rust_bin}")
 
     live_db = tmp_path / "live.db"
     search_db = tmp_path / "search.db"
@@ -323,7 +323,7 @@ def test_longhouse_runtime_device_token_auth_inprocess(tmp_path: Path):
     """Verify X-Agents-Token device-token resolution (with 10s cache) in-process without --auth-disabled."""
     rust_bin = _runtime_bin()
     if not rust_bin.exists():
-        pytest.skip(f"longhouse-server binary missing at {rust_bin}")
+        pytest.fail(f"longhouse-server binary missing at {rust_bin}")
 
     live_db = tmp_path / "live_auth.db"
     search_db = tmp_path / "search_auth.db"
@@ -514,7 +514,7 @@ def test_longhouse_runtime_phase3c_read_routes(tmp_path: Path):
     """Verify read routes (/filters, /sessions/summary, /workspaces, /turn-index)."""
     rust_bin = _runtime_bin()
     if not rust_bin.exists():
-        pytest.skip(f"longhouse-server binary missing at {rust_bin}")
+        pytest.fail(f"longhouse-server binary missing at {rust_bin}")
 
     live_db = tmp_path / "live_3c.db"
     search_db = tmp_path / "search_3c.db"
@@ -678,9 +678,9 @@ def test_longhouse_runtime_phase3d_worklog_recall_presence_health_sse_control_ws
     rust_bin = _runtime_bin()
     searchd_bin = _searchd_bin()
     if not rust_bin.exists():
-        pytest.skip(f"longhouse-server binary missing at {rust_bin}")
+        pytest.fail(f"longhouse-server binary missing at {rust_bin}")
     if not searchd_bin.exists():
-        pytest.skip(f"longhouse-searchd binary missing at {searchd_bin}")
+        pytest.fail(f"longhouse-searchd binary missing at {searchd_bin}")
 
     live_db = tmp_path / "live_3d.db"
     search_db = tmp_path / "search_3d.db"
@@ -1087,7 +1087,7 @@ def test_rust_catalogd_sql_statements_compile_against_live_schema(tmp_path: Path
 async def test_rust_reader_fences_and_exits_3_even_with_parked_unread_socket():
     rust_bin = _catalogd_bin()
     if not rust_bin.exists():
-        pytest.skip(f"longhouse-catalogd binary missing at {rust_bin}")
+        pytest.fail(f"longhouse-catalogd binary missing at {rust_bin}")
 
     root = Path("/tmp") / f"lhrc-{uuid4().hex[:10]}"
     root.mkdir(mode=0o700)
@@ -1177,7 +1177,7 @@ def test_rust_server_boots_from_brand_new_empty_db_without_python_schema(tmp_pat
     """Pure-Rust `longhouse-server serve --database <new>` initializes the v5 catalog schema natively."""
     server_bin = _server_bin()
     if not server_bin.exists():
-        pytest.skip(f"longhouse-server binary missing at {server_bin}")
+        pytest.fail(f"longhouse-server binary missing at {server_bin}")
 
     live_db = tmp_path / "fresh-rust-only.db"
     assert not live_db.exists()
@@ -1241,7 +1241,7 @@ def test_new_session_defaults_come_from_the_sessions_people_started(tmp_path: Pa
     """The launch presets web and iOS render, from real launches: the usual machine, the agent and model last started."""
     server_bin = _server_bin()
     if not server_bin.exists():
-        pytest.skip(f"longhouse-server binary missing at {server_bin}")
+        pytest.fail(f"longhouse-server binary missing at {server_bin}")
     live_db = tmp_path / "defaults.db"
     _init_catalog_db(live_db)
     machines = ("build-box", "workbench")
@@ -1365,7 +1365,7 @@ def test_app_installs_are_the_builds_the_phones_reported(tmp_path: Path):
     """`make ios-status` calls a build Running only from this route, so it must repeat the phone and nothing else."""
     server_bin = _server_bin()
     if not server_bin.exists():
-        pytest.skip(f"longhouse-server binary missing at {server_bin}")
+        pytest.fail(f"longhouse-server binary missing at {server_bin}")
     live_db = tmp_path / "installs.db"
     _init_catalog_db(live_db)
     port = _free_port()

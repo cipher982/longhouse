@@ -27,3 +27,9 @@ incremental = false
 
 [profile.ci-test.package."*"]
 opt-level = 3
+
+# `make test-runtime-host`: debug assertions and overflow checks stay on; debuginfo only cost compile and link time.
+[profile.ci-debug]
+inherits = "dev"
+debug = 0
+incremental = false

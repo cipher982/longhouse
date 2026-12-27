@@ -112,7 +112,7 @@ def backend(tmp: Path, tests: list[str]) -> None:
 
     native = select(Path.cwd(), [
         "server/zerg/qa/runtime_host.py", "server/zerg/provider_contract/catalogd_process.py",
-        "server/tests_lite/test_rust_runtime_inprocess.py",
+        "server/tests/integration/test_rust_runtime_inprocess.py",
     ])
     files = [f.removeprefix("server/") for f in tests]
     deferred = [f for f in files if native.full or f in native.tests]

@@ -204,11 +204,6 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     headers.set("Content-Type", "application/json");
   }
 
-  const testWorkerHeader = typeof window !== "undefined" ? window.__TEST_WORKER_ID__ : undefined;
-  if (testWorkerHeader !== undefined) {
-    headers.set("X-Test-Worker", String(testWorkerHeader));
-  }
-
   const requestAt = performance.now();
   const response = await fetchRidingOutRestart(url, {
     ...init,

@@ -37,7 +37,8 @@ fi
 # Codex's per-session Unix socket must fit the platform SUN_LEN limit. Keep the
 # smoke root short so the test exercises lifecycle behavior rather than the
 # host's unusually long default macOS TMPDIR prefix.
-TEST_ROOT="$(mktemp -d /tmp/lh.XXXXXX)"
+mkdir -p /tmp/lh
+TEST_ROOT="$(mktemp -d /tmp/lh/XXXXXX)"
 HOME_DIR="$TEST_ROOT/home"
 BIN_DIR="$TEST_ROOT/bin"
 SERVER_LOG="$TEST_ROOT/server.log"
@@ -234,12 +235,14 @@ else
   # image (docker/test.dockerfile) ships its dependencies precompiled, so this
   # compiles only the longhouse-engine crate. This proves lifecycle plumbing
   # against a real Runtime Host, not optimized codegen; ci-test leaves the engine
-  # crate unoptimized. CARGO_PROFILE still overrides it for a local rerun.
+  # crate unoptimized. CARGO_PROFILE still overrides it for a local rerun. The
+  # feature set is every ci-test engine's (ENGINE_TEST_FEATURES in the Makefile),
+  # so a lane that already built the engine is not made to build it again.
   LIFECYCLE_CARGO_PROFILE="${CARGO_PROFILE:-ci-test}"
   python3 "$ROOT_DIR/scripts/build/generate_build_identity.py" >/dev/null
   python3 "$ROOT_DIR/scripts/build/cargo.py" exec -- build \
     --manifest-path "$ROOT_DIR/engine/Cargo.toml" --profile "$LIFECYCLE_CARGO_PROFILE" \
-    --bin longhouse --bin longhouse-engine >/dev/null
+    --features qa-fault-injection --bin longhouse --bin longhouse-engine >/dev/null
   cp "$(python3 "$ROOT_DIR/scripts/build/cargo.py" artifact --profile "$LIFECYCLE_CARGO_PROFILE" --bin longhouse)" \
     "$BIN_DIR/longhouse"
   cp "$(python3 "$ROOT_DIR/scripts/build/cargo.py" artifact --profile "$LIFECYCLE_CARGO_PROFILE" --bin longhouse-engine)" \
@@ -352,11 +355,14 @@ BROWSER_TOKEN="$(curl -fsS -X POST "$BASE_URL/api/auth/password" \
   -H 'content-type: application/json' \
   -d "$(LIFECYCLE_PASSWORD="$LIFECYCLE_PASSWORD" python3 -c 'import json, os; print(json.dumps({"password": os.environ["LIFECYCLE_PASSWORD"]}))')" \
   | python3 -c 'import sys, json; print(json.load(sys.stdin)["token"])')"
-DEVICE_TOKEN="$(curl -fsS -X POST "$BASE_URL/api/devices/tokens" \
-  -H 'content-type: application/json' \
-  -H "Authorization: Bearer $BROWSER_TOKEN" \
-  -d '{"name":"lifecycle-smoke","device_id":"11111111-1111-4111-8111-111111111111"}' \
-  | python3 -c 'import sys, json; print(json.load(sys.stdin)["token"])')"
+mint_device_token() {
+  curl -fsS -X POST "$BASE_URL/api/devices/tokens" \
+    -H 'content-type: application/json' \
+    -H "Authorization: Bearer $BROWSER_TOKEN" \
+    -d "{\"name\":\"lifecycle-smoke\",\"device_id\":\"$DEVICE_ID\"}" \
+    | python3 -c 'import sys, json; print(json.load(sys.stdin)["token"])'
+}
+DEVICE_TOKEN="$(mint_device_token)"
 [[ "$DEVICE_TOKEN" == zdt_* ]] || fail "expected a real device token, got ${DEVICE_TOKEN:0:8}"
 
 launch_payload() {
@@ -1245,21 +1251,12 @@ echo "ok: OpenCode server startup failure aborts its exact registered launch"
 # limit for the rest of the server's 60 s window. An older released Machine
 # Agent sleeps a throttled observation out inside its outbox pass, and
 # a session's terminal written meanwhile waited behind it past the 20 s checks
-# below (Release run 47880390448). The control cycle starts once the lane is
-# open again. A refused request does not count against the window, so asking
-# costs nothing; the probe repeats an observation the flood already applied.
-wait_for_observation_lane_open() {
-  local deadline=$((SECONDS + 90)) code body
-  body="$(python3 -c 'import json,sys; print(json.dumps({"events":[{"runtime_key":"cursor:"+sys.argv[1],"session_id":sys.argv[1],"provider":"cursor","source":"cursor_helm","kind":"phase_signal","phase":"thinking","payload":{},"dedupe_key":"lifecycle-admission-0"}]}))' "$cursor_session_id")"
-  while ((SECONDS < deadline)); do
-    code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 -X POST "$BASE_URL/api/agents/runtime/events/batch" \
-      -H "X-Agents-Token: $DEVICE_TOKEN" -H 'content-type: application/json' -d "$body" || true)"
-    [[ "$code" == "429" ]] || return 0
-    sleep 1
-  done
-  fail "the observation lane stayed rate limited after the flood"
-}
-wait_for_observation_lane_open
+# below (Release run 47880390448). The lane belongs to the token, so the machine
+# pairs again and the control cycle starts on an open one.
+DEVICE_TOKEN="$(mint_device_token)"
+LONGHOUSE_DEVICE_TOKEN="$DEVICE_TOKEN" "$BIN_DIR/longhouse" auth --url "$BASE_URL" >/dev/null
+[[ "$(cat "$HOME_DIR/.longhouse/machine/device-token")" == "$DEVICE_TOKEN" ]] \
+  || fail "pairing again did not replace the stored device token"
 
 "$BIN_DIR/longhouse" codex --no-attach --cwd "$HOME_DIR" --codex-bin "$BIN_DIR/codex" \
   >"$TEST_ROOT/codex-control-launch.out" 2>&1 \

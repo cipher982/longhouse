@@ -26,11 +26,10 @@ async function enrollMachine(
 
 async function connectCatalogMachine(
   backendUrl: string,
-  workerId: string,
   deviceId: string,
   token: string,
 ): Promise<{ commands: MachineCommand[]; close: () => Promise<void> }> {
-  const url = `${backendUrl.replace(/^http/, "ws")}/api/agents/control/ws?worker=${encodeURIComponent(workerId)}`;
+  const url = `${backendUrl.replace(/^http/, "ws")}/api/agents/control/ws`;
   const socket = new WebSocket(url, { headers: { "X-Agents-Token": token } });
   const commands: MachineCommand[] = [];
 
@@ -197,19 +196,17 @@ test.describe("Model, route, and reasoning controls", () => {
     page,
     request,
     backendUrl,
-    workerId,
   }) => {
     const deviceId = `models-${randomUUID().slice(0, 8)}`;
     const token = await enrollMachine(request, deviceId);
     const machine = await connectCatalogMachine(
       backendUrl,
-      workerId,
       deviceId,
       token,
     );
     // Each app tab holds three SSE streams (sessions, machines, workspace).
     // Two pages in one browser saturate HTTP/1.1's six-connection-per-origin
-    // pool against the Vite preview proxy, so the second tab gets its own
+    // pool, so the second tab gets its own
     // connection pool. SSE fan-out still crosses both browser clients.
     const tab2Context = await browser.newContext();
     const tab2 = await tab2Context.newPage();

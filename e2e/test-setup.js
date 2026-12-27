@@ -1,14 +1,23 @@
 /**
- * Global Playwright setup. The launcher/configuration owns the run identity;
- * setup only verifies and creates directories inside that identity.
+ * Global Playwright setup: the production web build every worker's Runtime Host
+ * serves (tests/runtime-host.ts). It lives in the run root, never web/dist.
  */
 
-import fs from "fs";
-import { ensureTestRuntime } from "./test-runtime.js";
+import { execFileSync } from "child_process";
+import path from "path";
+import { fileURLToPath } from "url";
+import { ensureTestRuntime, safeChildEnvironment } from "./test-runtime.js";
 
 export default async function globalSetup() {
   const runtime = ensureTestRuntime();
-  fs.mkdirSync(runtime.dbDir, { recursive: true });
-  fs.mkdirSync(runtime.artifactDir, { recursive: true });
   console.log(`E2E setup: isolated run root ${runtime.root}`);
+  execFileSync(
+    "bunx",
+    ["vite", "build", "--logLevel", "warn", "--outDir", path.join(runtime.root, "web-dist"), "--emptyOutDir"],
+    {
+      cwd: fileURLToPath(new URL("../web", import.meta.url)),
+      env: safeChildEnvironment({ VITE_AUTH_ENABLED: "false" }),
+      stdio: "inherit",
+    },
+  );
 }

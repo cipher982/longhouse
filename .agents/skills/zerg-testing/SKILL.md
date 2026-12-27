@@ -13,6 +13,8 @@ change. Full suites run in CI.
 | Backend | `make test TEST=tests_lite/<file>.py` |
 | Web | `make test-frontend ARGS="src/path.test.ts"` |
 | Rust engine | `make test-engine TEST="mod::tests::name"` |
+| Runtime Host | `make test-runtime-host` |
+| Engine against a real Runtime Host | `make test-e2e-engine` |
 | Launch-surface E2E | `make test-e2e`; one spec: `make test-e2e-single TEST=<spec>` |
 | iOS | `make test-ios` |
 | Web and iOS scroll stability | `make test-transcript-stability` |
@@ -54,7 +56,8 @@ before pushing a provider change. Cell syntax: header of `scripts/ops/prove.py`.
 - Read `artifacts/test-isolation/<run-id>/files/` (`errors.txt`, `summary.json`,
   `test-results/`) first.
 - Fix the cause: a `data-testid` for selector drift, a network response for readiness,
-  isolated state per worker. Never a sleep; retries stay at 0.
+  no state shared between tests. Each worker has its own Runtime Host and database
+  (`e2e/tests/fixtures.ts`), so clearing data is safe. Never a sleep; retries stay at 0.
 - A CI failure that passes on rerun with no diff is quarantined the same day, with an issue.
 - Never run `bunx playwright install`: it has hung for days. Use
   `make ensure-playwright-browser`. Scripts import the browser from

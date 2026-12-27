@@ -42,6 +42,7 @@ COPY --from=rust /usr/local/cargo /usr/local/cargo
 COPY --from=rust /usr/local/rustup /usr/local/rustup
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo
 ENV PATH=/usr/local/cargo/bin:$PATH
+RUN rustup component add rustfmt clippy
 COPY engine/Cargo.toml engine/Cargo.lock engine/
 COPY engine/crates/longhouse-core/Cargo.toml engine/crates/longhouse-core/
 COPY .cargo/config.toml .cargo/
@@ -55,9 +56,9 @@ RUN mkdir -p engine/src engine/crates/longhouse-core/src \
 # directory scripts/build/cargo.py resolves for /work inside the guest.
 # Every CI engine build (Engine tests, the lifecycle proof) uses
 # CARGO_PROFILE=ci-test, so a guest compiles just the longhouse-engine crate
-# instead of ~240 dependencies. Both dependency sets are built: `build --bins`
-# and nextest's `test --no-run --bins --tests`, since dev-dependencies can
-# unify features differently.
+# instead of ~240 dependencies. Each dependency set is built: `build --bins`,
+# nextest's `test --no-run --bins --tests`, since dev-dependencies can
+# unify features differently, and clippy's check-only metadata.
 # The stub crate has no build.rs and empty bins; its own outputs and
 # fingerprints are deleted so the real source (whose tarred mtimes may predate
 # this layer) can never look fresh. Dependency fingerprints stay valid in the
@@ -76,6 +77,8 @@ RUN set -eu; \
       --locked --offline --profile ci-test --bins; \
     CARGO_TARGET_DIR="$target" cargo test --manifest-path engine/Cargo.toml \
       --locked --offline --profile ci-test --workspace --lib --bins --tests --no-run; \
+    CARGO_TARGET_DIR="$target" cargo clippy --manifest-path engine/Cargo.toml \
+      --locked --offline --profile ci-test --workspace --all-targets; \
     rm -rf engine/src engine/crates/longhouse-core/src \
       "$target"/ci-test/longhouse* \
       "$target"/ci-test/deps/longhouse* \
@@ -85,7 +88,9 @@ RUN set -eu; \
     du -sh "$target"
 # Pre-fetch and prebuild runtime-host (longhouse-catalogd, longhouse-searchd,
 # longhouse-server) dependencies into /work/.build/runtime-host-target so
-# offline test containers compile the real Rust daemons in seconds.
+# offline test containers compile the real Rust daemons in seconds. The second
+# build is the one `make test-runtime-host` uses: the workspace's own tests, with
+# debug assertions and overflow checks.
 COPY runtime-host/Cargo.toml runtime-host/Cargo.lock runtime-host/
 COPY runtime-host/.cargo/config.toml runtime-host/.cargo/
 COPY runtime-host/crates/longhouse-catalog-core/Cargo.toml runtime-host/crates/longhouse-catalog-core/
@@ -119,7 +124,8 @@ RUN set -eu; \
     cargo fetch --manifest-path runtime-host/crates/longhouse-pack/encoder156/Cargo.toml --locked && \
     (cd runtime-host && cargo fetch --locked && \
       CARGO_TARGET_DIR="$rh_target" cargo build --locked --offline --profile ci-test \
-        --bin longhouse-catalogd --bin longhouse-searchd --bin longhouse-server); \
+        --bin longhouse-catalogd --bin longhouse-searchd --bin longhouse-server && \
+      CARGO_TARGET_DIR="$rh_target" cargo test --locked --offline --profile ci-debug --workspace --no-run); \
     rm -rf \
       runtime-host/crates/longhouse-catalog-core/src \
       runtime-host/crates/longhouse-catalogd/src \
@@ -131,9 +137,12 @@ RUN set -eu; \
       "$rh_target"/ci-test/longhouse* \
       "$rh_target"/ci-test/deps/longhouse* \
       "$rh_target"/ci-test/deps/liblonghouse* \
-      "$rh_target"/ci-test/.fingerprint/longhouse-*; \
+      "$rh_target"/ci-test/.fingerprint/longhouse-* \
+      "$rh_target"/ci-debug/longhouse* \
+      "$rh_target"/ci-debug/deps/longhouse* \
+      "$rh_target"/ci-debug/deps/liblonghouse* \
+      "$rh_target"/ci-debug/.fingerprint/longhouse-*; \
     du -sh "$rh_target"
-RUN rustup component add rustfmt clippy
 # cargo-nextest runs each engine test in its own process (`make test-engine`).
 # Pinned release binary, verified against the GitHub release asset digest.
 ARG NEXTEST_VERSION=0.9.146

@@ -13,10 +13,19 @@ engine:
   # them.
   - 'Makefile'
   # The engine include_str!s engine/src/managed_provider_contracts.generated.json
-  # (covered above), not the server manifest, whose source digests churn.
+  # (covered above), not the server manifest, whose source digests churn. These it does compile in.
+  - 'schemas/**'
+  - 'config/native_device_entrypoints.json'
+  - 'config/longhouse-antigravity-hook.sh'
+  - 'docker/test.dockerfile'
 
+# The Runtime Host and the files compiled into it. Until 2026-12-27 a change under runtime-host/ alone (76 commits in
+# ten days) ran neither the managed launch lifecycle, the shipper E2E nor the onboarding smoke, which all test it.
 runtime_host:
   - 'runtime-host/**'
+  - 'config/**'
+  - 'schemas/**'
+  - 'docker/test.dockerfile'
 
 schemas:
   - 'schemas/**'
@@ -106,7 +115,7 @@ runtime_image:
 
 # Terminal Truth's path list is not here: it is its own workflow's push filter (.github/workflows/terminal-truth.yml).
 
-# What the browser replays in the "Session replay" and "Small checks" jobs read: the web app, the replay scripts and their fixtures, the
+# What the browser replays in the "Session replay" and "Transcript stability" jobs read: the web app, the replay scripts and their fixtures, the
 # tool labels and served-state keys the session-replay tapes are generated from, and the isolated guest they run in.
 # Until 2026-12-03 they ran on every scripts/ change.
 # The iOS transcript replay also runs on the ios filter (the document it loads and the palette it reads live there).

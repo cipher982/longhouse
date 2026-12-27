@@ -127,12 +127,13 @@ const normalizerBin = process.env.LONGHOUSE_HOST_RENDER === "0" ? null : resolve
 const dbPath = path.join(runtime.dbDir, "e2e.db");
 const searchDbPath = path.join(runtime.dbDir, "search.db");
 const databaseUrl = `sqlite:///${dbPath}`;
-// Preserve the suite's sibling db/ and data/ layout when a fixture restarts
-// its own host under a separate root.
-const dataDir = path.join(path.dirname(runtime.dbDir), "data");
+// Everything a host writes sits beside its db/, so hosts under separate roots
+// share nothing.
+const hostRoot = path.dirname(runtime.dbDir);
+const dataDir = path.join(hostRoot, "data");
 const objectsRoot = path.join(dataDir, "objects-v2");
-const workspacePath = path.join(runtime.root, "workspaces");
-const claudeConfigDir = path.join(runtime.root, "claude");
+const workspacePath = path.join(hostRoot, "workspaces");
+const claudeConfigDir = path.join(hostRoot, "claude");
 fs.mkdirSync(dataDir, { recursive: true });
 fs.mkdirSync(objectsRoot, { recursive: true });
 fs.mkdirSync(workspacePath, { recursive: true });
@@ -154,7 +155,6 @@ const childEnv = safeChildEnvironment({
   MODELS_CONFIG_PATH: path.join(repoRoot, "config", "models.json"),
   LONGHOUSE_EMBEDDING_PROJECTOR_DISABLED: "1",
   ENVIRONMENT: "test:e2e",
-  TEST_WORKER_ID: "0",
   NODE_ENV: "test",
   TESTING: "1",
   AUTH_DISABLED: "1",
@@ -190,7 +190,7 @@ console.log(
   `[spawn-backend] Starting Rust E2E backend (${serverBin}) on port ${BACKEND_PORT} with SQLite: ${dbPath}`,
 );
 
-const backendLog = fs.openSync(path.join(runtime.artifactDir, "backend.log"), "a", 0o600);
+const backendLog = fs.openSync(path.join(runtime.artifactDir, `backend-${path.basename(hostRoot)}.log`), "a", 0o600);
 
 const backend = spawn(
   serverBin,
@@ -276,16 +276,12 @@ process.on("exit", () => {
   if (!backendClosed) terminateBackend("SIGKILL");
 });
 
-if (process.argv.includes("--worker-owned")) {
-  // The worker's IPC channel closes even on a timeout or SIGKILL. Report the
-  // backend group to the worker too, in case this wrapper itself stalls.
-  const ownerGone = () => shutdown("SIGTERM", 0);
-  process.once("disconnect", ownerGone);
-  if (process.connected && backend.pid) {
-    process.send(backend.pid, (error) => { if (error) ownerGone(); });
-  } else {
-    ownerGone();
-  }
+// The worker's IPC channel closes even on a timeout or SIGKILL. Report the
+// backend group to the worker too, in case this wrapper itself stalls.
+const ownerGone = () => shutdown("SIGTERM", 0);
+process.once("disconnect", ownerGone);
+if (process.connected && backend.pid) {
+  process.send(backend.pid, (error) => { if (error) ownerGone(); });
+} else {
+  ownerGone();
 }
-
-process.stdin.resume();
