@@ -154,9 +154,13 @@ function runCapture(job: Job, viewport: ViewportKey, outDir: string, frontendUrl
       detached: true,
     });
     children.add(child);
-    child.stdout?.pipe(log);
-    child.stderr?.pipe(log);
+    // Two pipes into one file: neither may end it, or a late line from the other
+    // is a write after end, which crashes the whole sweep.
+    child.stdout?.pipe(log, { end: false });
+    child.stderr?.pipe(log, { end: false });
     child.on("close", (code) => {
+      // Both pipes have drained by now.
+      log.end();
       children.delete(child);
       reapGroup(child.pid!);
       const seconds = (Date.now() - started) / 1000;
