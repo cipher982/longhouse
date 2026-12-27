@@ -13,10 +13,20 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 
+#[cfg(unix)]
+use crate::managed_bridge_scan::pid_alive;
+
 pub const LOCK_FILE_NAME: &str = "machine-agent.lock";
+
+/// An agent killed while it was starting a child leaves its lock with that child until the child execs, so the next
+/// agent waits this long for a dead holder's lock instead of refusing to start in its name.
+#[cfg(unix)]
+const DEAD_HOLDER_GRACE: Duration = Duration::from_secs(2);
 
 /// Held for the life of the daemon; dropping it lets another agent start.
 #[derive(Debug)]
@@ -57,13 +67,20 @@ pub fn acquire(agent_dir: &Path) -> Result<(MachineAgentLock, Acquired)> {
         .truncate(false)
         .open(&path)
         .with_context(|| format!("opening {}", path.display()))?;
+    let deadline = Instant::now() + DEAD_HOLDER_GRACE;
     // SAFETY: `file` is an open descriptor owned by this function.
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+    while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         let error = std::io::Error::last_os_error();
         if error.raw_os_error() != Some(libc::EWOULDBLOCK) {
             return Err(error).with_context(|| format!("locking {}", path.display()));
         }
-        let holder = match recorded_pid(&mut file) {
+        let holder = recorded_pid(&mut file);
+        let died = holder.is_some_and(|pid| !pid_alive(pid as i32));
+        if died && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        let holder = match holder {
             Some(pid) => format!("pid {pid}"),
             None => "a process that is still starting".to_string(),
         };
@@ -151,6 +168,29 @@ mod tests {
             std::fs::read_to_string(lock.path()).unwrap().trim(),
             std::process::id().to_string()
         );
+    }
+
+    #[test]
+    fn a_dead_agents_lock_still_held_by_the_child_it_was_starting_is_waited_for() {
+        use std::os::fd::AsRawFd;
+
+        let home = tempfile::tempdir().unwrap();
+        let agent_dir = home.path().join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        let path = agent_dir.join(LOCK_FILE_NAME);
+        std::fs::write(&path, "999999\n").unwrap();
+        let inherited = File::open(&path).unwrap();
+        // SAFETY: an open descriptor owned by this test.
+        let locked = unsafe { libc::flock(inherited.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        assert_eq!(locked, 0);
+        let execs = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(inherited);
+        });
+
+        let (_lock, acquired) = acquire(&agent_dir).unwrap();
+        assert_eq!(acquired, Acquired::TookOverFrom(999_999));
+        execs.join().unwrap();
     }
 
     #[test]
