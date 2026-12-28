@@ -16,7 +16,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{bail, Context, Result};
@@ -24,6 +24,8 @@ use base64::{engine::general_purpose, Engine as _};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+
+use crate::input_attachments::StageCleanup;
 
 /// Directory name ignored by discovery, live watching, and rollout lookup under provider roots.
 pub const FORK_STAGE_DIR_NAME: &str = ".longhouse-fork-stage";
@@ -41,13 +43,12 @@ const ANTIGRAVITY_CONVERSATIONS_DIR_ENV: &str = "LONGHOUSE_ANTIGRAVITY_CONVERSAT
 const FALLBACK_TRANSPARENT_PNG_B64: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
-const CLAUDE_FORK_STAGE_SUBDIR: &str = "fork-stage";
+const FORK_STAGE_SUBDIR: &str = "fork-stage";
 const MEDIA_REF_PREFIX: &str = "longhouse_media_ref:sha256=";
 const MAX_RAW_PAGES: usize = 2000;
 const RAW_EXPORT_MAX_OBJECTS_PER_PAGE: &str = "32";
 const MAX_STAGED_BYTES: usize = 128 * 1024 * 1024;
 const MAX_MEDIA_CACHE_ENTRIES: usize = 32;
-const CODEX_LOCK_POLL_INTERVAL_MS: u64 = 50;
 /// Minimum age before the boot reaper deletes orphaned staging files/dirs so
 /// concurrent engines or surviving Claude children are never clobbered.
 const ORPHAN_REAP_MIN_AGE: Duration = Duration::from_secs(60 * 60);
@@ -55,46 +56,8 @@ const ORPHAN_LOCK_REAP_MIN_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Debug)]
 pub struct StagedParentTranscript {
-    /// Staged `.jsonl` path passed to the provider CLI (or discovered by Codex).
     pub path: PathBuf,
-    /// Temporary parent directory to remove after the run finishes (Claude only).
-    /// Codex stages inside `$CODEX_HOME/sessions/.longhouse-fork-stage/` under a
-    /// per-parent `flock` and unlinks `path` + releases the lock immediately
-    /// after `thread/fork` returns.
-    pub cleanup_dir: Option<PathBuf>,
-    cleanup_on_drop: AtomicBool,
-    /// Per-parent exclusive lock held only across Codex stage + `thread/fork` + unlink.
-    codex_lock: Mutex<Option<File>>,
-}
-
-impl StagedParentTranscript {
-    /// Delete the staged file or directory immediately, release any Codex fork
-    /// lock, and mark cleanup done so `Drop` is a no-op.
-    pub fn cleanup_now(&self) {
-        if self.cleanup_on_drop.swap(false, Ordering::AcqRel) {
-            if let Some(dir) = self.cleanup_dir.as_deref() {
-                let _ = std::fs::remove_dir_all(dir);
-            } else {
-                let _ = std::fs::remove_file(&self.path);
-            }
-        }
-        // Always release the Codex per-parent flock right away even if an Arc
-        // clone stays inside the invocation config for the rest of turn 1.
-        if let Ok(mut guard) = self.codex_lock.lock() {
-            *guard = None;
-        }
-    }
-
-    /// Transfer cleanup ownership to `schedule_console_cleanup` (Claude only).
-    pub fn disarm_drop(&self) {
-        self.cleanup_on_drop.store(false, Ordering::Release);
-    }
-}
-
-impl Drop for StagedParentTranscript {
-    fn drop(&mut self) {
-        self.cleanup_now();
-    }
+    pub(crate) cleanup: StageCleanup,
 }
 
 #[derive(Debug, Deserialize)]
@@ -150,41 +113,9 @@ pub(crate) fn codex_home_dir() -> Result<PathBuf> {
     Ok(PathBuf::from(home).join(".codex"))
 }
 
-/// Non-blocking `flock(LOCK_EX | LOCK_NB)` polling loop so acquiring the
-/// per-parent Codex staging lock never parks a Tokio worker thread and always
-/// respects outer `tokio::time::timeout` deadlines.
-async fn acquire_codex_parent_fork_lock_async(
-    stage_dir: &Path,
-    parent_thread_id: &str,
-) -> Result<File> {
-    let lock_path = stage_dir.join(format!(".{parent_thread_id}.lock"));
-    let file = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&lock_path)
-        .with_context(|| format!("opening Codex fork stage lock {}", lock_path.display()))?;
-    loop {
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if rc == 0 {
-            return Ok(file);
-        }
-        let err = std::io::Error::last_os_error();
-        if err.kind() == std::io::ErrorKind::WouldBlock {
-            tokio::time::sleep(Duration::from_millis(CODEX_LOCK_POLL_INTERVAL_MS)).await;
-            continue;
-        }
-        return Err(err)
-            .with_context(|| format!("locking Codex fork stage {}", lock_path.display()));
-    }
-}
-
-async fn staging_target_for_provider(
+fn staging_target_for_provider(
     provider: &str,
     parent_session_id: &str,
-    parent_thread_id: &str,
     staging_scope_id: &str,
 ) -> Result<StagedParentTranscript> {
     let parsed_session_id = Uuid::parse_str(parent_session_id.trim())
@@ -192,31 +123,14 @@ async fn staging_target_for_provider(
     let parsed_scope_id = Uuid::parse_str(staging_scope_id.trim())
         .with_context(|| format!("invalid staging_scope_id UUID: {staging_scope_id}"))?;
     match provider {
-        "claude" | "pi" | "omp" | "opencode" | "cursor" | "antigravity" | "codex-copy" => {
+        "claude" | "pi" | "omp" | "opencode" | "cursor" | "antigravity" | "codex" => {
             let dir = crate::codex_attachments::tmp_root()
-                .join(CLAUDE_FORK_STAGE_SUBDIR)
+                .join(FORK_STAGE_SUBDIR)
                 .join(parsed_scope_id.to_string());
             crate::codex_attachments::create_dir_owner_only(&dir)?;
             Ok(StagedParentTranscript {
                 path: dir.join(format!("{parsed_session_id}.jsonl")),
-                cleanup_dir: Some(dir),
-                cleanup_on_drop: AtomicBool::new(true),
-                codex_lock: Mutex::new(None),
-            })
-        }
-        "codex" => {
-            let parsed_tid = Uuid::parse_str(parent_thread_id.trim()).with_context(|| {
-                format!("invalid parent provider thread UUID for Codex fork: {parent_thread_id}")
-            })?;
-            let dir = codex_home_dir()?.join("sessions").join(FORK_STAGE_DIR_NAME);
-            crate::codex_attachments::create_dir_owner_only(&dir)?;
-            let tid_str = parsed_tid.to_string();
-            let lock_file = acquire_codex_parent_fork_lock_async(&dir, &tid_str).await?;
-            Ok(StagedParentTranscript {
-                path: dir.join(format!("rollout-1970-01-01T00-00-00-{tid_str}.jsonl")),
-                cleanup_dir: None,
-                cleanup_on_drop: AtomicBool::new(true),
-                codex_lock: Mutex::new(Some(lock_file)),
+                cleanup: StageCleanup::new(dir),
             })
         }
         other => bail!("provider={other} does not support cross-device raw transcript staging"),
@@ -254,8 +168,8 @@ fn try_lock_nonblocking(lock_path: &Path) -> Option<File> {
 /// Reap aged fork-staging leftovers on daemon boot without clobbering active
 /// concurrent engines or surviving Claude children.
 pub fn cleanup_orphan_fork_staging() {
-    let claude_root = crate::codex_attachments::tmp_root().join(CLAUDE_FORK_STAGE_SUBDIR);
-    if let Ok(entries) = std::fs::read_dir(&claude_root) {
+    let stage_root = crate::codex_attachments::tmp_root().join(FORK_STAGE_SUBDIR);
+    if let Ok(entries) = std::fs::read_dir(&stage_root) {
         for entry in entries.flatten() {
             let path = entry.path();
             if !entry_is_older_than(&path, ORPHAN_REAP_MIN_AGE) {
@@ -673,42 +587,25 @@ fn validate_object_stream(
 
 /// Download a parent session's raw transcript from storage-v2 and stage it on disk.
 /// Uses `staging_scope_id` (a fresh per-attempt UUID) so duplicate deliveries never
-/// clobber a live launch's staged Claude transcript.
+/// clobber a live launch's staged transcript.
 pub async fn stage_parent_transcript(
     http: &reqwest::Client,
     api_url: &str,
     api_token: &str,
     provider: &str,
     parent_session_id: &str,
-    parent_thread_id: &str,
     staging_scope_id: &str,
-) -> Result<Arc<StagedParentTranscript>> {
-    let target = Arc::new(
-        staging_target_for_provider(
-            provider,
-            parent_session_id,
-            parent_thread_id,
-            staging_scope_id,
-        )
-        .await?,
-    );
-    if let Err(err) = write_staged_transcript(
+) -> Result<StagedParentTranscript> {
+    let target = staging_target_for_provider(provider, parent_session_id, staging_scope_id)?;
+    write_staged_transcript(
         http,
         api_url,
         api_token,
-        if provider == "codex-copy" {
-            "codex"
-        } else {
-            provider
-        },
+        provider,
         parent_session_id,
         &target.path,
     )
-    .await
-    {
-        target.cleanup_now();
-        return Err(err);
-    }
+    .await?;
     if provider == "cursor" {
         capture_cursor_visibility(http, api_url, api_token, parent_session_id, &target.path)
             .await?;
@@ -925,14 +822,6 @@ impl StagedAntigravityFork {
 impl Drop for StagedAntigravityFork {
     fn drop(&mut self) {
         self.cleanup_now();
-    }
-}
-
-struct TempDirGuard(PathBuf);
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -1260,7 +1149,7 @@ pub async fn export_antigravity_native_state(
                 .join("antigravity-export")
                 .join(Uuid::new_v4().to_string());
             crate::codex_attachments::create_dir_owner_only(&tmp_root)?;
-            let _guard = TempDirGuard(tmp_root.clone());
+            let _guard = StageCleanup::new(tmp_root.clone());
 
             let snap_path = tmp_root.join("snapshot.db");
             let raw_bytes = vacuum_antigravity_db_into(&src_db, &snap_path)?;
@@ -1371,7 +1260,7 @@ pub async fn stage_antigravity_fork(
         .join("antigravity-stage")
         .join(Uuid::new_v4().to_string());
     crate::codex_attachments::create_dir_owner_only(&tmp_root)?;
-    let _tmp_guard = TempDirGuard(tmp_root.clone());
+    let _tmp_guard = StageCleanup::new(tmp_root.clone());
     let zst_path = tmp_root.join("state.db.zst");
 
     {
@@ -1493,6 +1382,7 @@ pub async fn stage_antigravity_fork(
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -1536,7 +1426,6 @@ mod tests {
             "claude",
             "../../etc/passwd",
             &Uuid::new_v4().to_string(),
-            &Uuid::new_v4().to_string(),
         )
         .await
         .unwrap_err();
@@ -1568,7 +1457,6 @@ mod tests {
             &format!("http://{addr}"),
             "tok",
             "claude",
-            &Uuid::new_v4().to_string(),
             &Uuid::new_v4().to_string(),
             &Uuid::new_v4().to_string(),
         )
@@ -1684,7 +1572,6 @@ mod tests {
             &format!("http://{addr}"),
             "dev-token",
             "claude",
-            &Uuid::new_v4().to_string(),
             &Uuid::new_v4().to_string(),
             &Uuid::new_v4().to_string(),
         )
@@ -1807,7 +1694,6 @@ mod tests {
             "claude",
             &claude_sid,
             &Uuid::new_v4().to_string(),
-            &Uuid::new_v4().to_string(),
         )
         .await
         .expect("Claude S6 staging should succeed");
@@ -1840,15 +1726,12 @@ mod tests {
         );
         drop(staged_claude_s6);
 
-        let temp_codex = tempfile::TempDir::new().unwrap();
-        std::env::set_var("CODEX_HOME", temp_codex.path());
         let staged_codex = stage_parent_transcript(
             &http,
             &format!("http://{addr2}"),
             "dev-token",
             "codex",
             &codex_sid,
-            &Uuid::new_v4().to_string(),
             &Uuid::new_v4().to_string(),
         )
         .await
@@ -1861,7 +1744,6 @@ mod tests {
             "Codex image_url must always receive full data:<mime>;base64 URL"
         );
         drop(staged_codex);
-        std::env::remove_var("CODEX_HOME");
     }
 
     #[tokio::test]
@@ -1900,42 +1782,27 @@ mod tests {
             "claude",
             &Uuid::new_v4().to_string(),
             &Uuid::new_v4().to_string(),
-            &Uuid::new_v4().to_string(),
         )
         .await
         .unwrap_err();
         assert!(err.to_string().contains("multiple sources or epochs"));
     }
 
-    #[tokio::test]
-    async fn codex_cleanup_now_releases_flock_even_while_arc_stays_alive() {
-        let temp = tempfile::TempDir::new().unwrap();
-        let tid = Uuid::new_v4().to_string();
-        let lock_file = acquire_codex_parent_fork_lock_async(temp.path(), &tid)
-            .await
-            .unwrap();
-        let staged_path = temp
-            .path()
-            .join(format!("rollout-1970-01-01T00-00-00-{tid}.jsonl"));
-        std::fs::write(&staged_path, b"{}\n").unwrap();
-
-        let staged = Arc::new(StagedParentTranscript {
-            path: staged_path.clone(),
-            cleanup_dir: None,
-            cleanup_on_drop: AtomicBool::new(true),
-            codex_lock: Mutex::new(Some(lock_file)),
-        });
-        let held_clone = Arc::clone(&staged);
-        let lock_path = temp.path().join(format!(".{tid}.lock"));
-
-        // While staged is active, non-blocking lock acquisition must fail.
-        assert!(try_lock_nonblocking(&lock_path).is_none());
-
-        // cleanup_now unlinks the rollout AND drops the flock even though held_clone stays alive.
-        staged.cleanup_now();
-        assert!(!staged_path.exists());
-        assert!(try_lock_nonblocking(&lock_path).is_some());
-        drop(held_clone);
+    #[test]
+    fn dropping_a_duplicate_codex_attempt_preserves_the_active_transcript() {
+        let parent = Uuid::new_v4().to_string();
+        let stage = || {
+            let staged =
+                staging_target_for_provider("codex", &parent, &Uuid::new_v4().to_string()).unwrap();
+            std::fs::write(&staged.path, b"{}").unwrap();
+            staged
+        };
+        let active = stage();
+        let duplicate = stage();
+        let duplicate_path = duplicate.path.clone();
+        drop(duplicate);
+        assert!(!duplicate_path.exists());
+        assert!(active.path.is_file());
     }
 
     #[tokio::test]

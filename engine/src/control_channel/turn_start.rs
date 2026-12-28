@@ -259,156 +259,73 @@ pub(super) async fn execute_turn_start(
     let (staging_dir, staged) =
         stage_console_attachments(config, session_id, &cwd, &staging_scope_id, &attachments)
             .await?;
-    let (staged_fork, staged_antigravity_fork) =
-        if let Some(parent_session_id) = fork_from_session_id.as_deref() {
-            if matches!(
+    let attachment_cleanup = staging_dir.map(crate::input_attachments::StageCleanup::new);
+    let (staged_fork, staged_antigravity_fork) = if let Some(parent_session_id) =
+        fork_from_session_id.as_deref().filter(|_| {
+            matches!(
                 provider.as_str(),
-                "claude" | "codex" | "pi" | "omp" | "opencode" | "cursor"
-            ) {
-                let api_token = config.api_token.as_deref().ok_or_else(|| {
-                    if let Some(dir) = staging_dir.as_ref() {
-                        crate::input_attachments::cleanup_dir(dir);
-                    }
-                    CommandError {
-                        code: "fork_stage_failed".to_string(),
-                        message: "cannot fetch parent transcript without the Machine Agent token"
-                            .to_string(),
-                    }
-                })?;
-                let http = attachment_http_client().inspect_err(|_| {
-                    if let Some(dir) = staging_dir.as_ref() {
-                        crate::input_attachments::cleanup_dir(dir);
-                    }
-                })?;
-                let parent_thread_id = fork_provider_thread_id.as_deref().unwrap_or("");
-                match tokio::time::timeout(
-                    Duration::from_secs(crate::fork_staging::FORK_STAGE_DEADLINE_SECS),
-                    crate::fork_staging::stage_parent_transcript(
+                "claude" | "codex" | "pi" | "omp" | "opencode" | "cursor" | "antigravity"
+            )
+        }) {
+        let failed = |message| CommandError {
+            code: "fork_stage_failed".into(),
+            message,
+        };
+        let native = provider == "antigravity";
+        let api_token = config.api_token.as_deref().ok_or_else(|| {
+            let what = if native {
+                "Antigravity native state"
+            } else {
+                "parent transcript"
+            };
+            failed(format!(
+                "cannot fetch {what} without the Machine Agent token"
+            ))
+        })?;
+        let http = if native {
+            crate::fork_staging::native_state_http_client().map_err(|e| failed(e.to_string()))?
+        } else {
+            attachment_http_client()?
+        };
+        let deadline = crate::fork_staging::FORK_STAGE_DEADLINE_SECS;
+        tokio::time::timeout(Duration::from_secs(deadline), async {
+            let conversation = if native {
+                Some(
+                    crate::fork_staging::stage_antigravity_fork(
                         &http,
                         &config.api_url,
                         api_token,
-                        if provider == "codex" {
-                            "codex-copy"
-                        } else {
-                            &provider
-                        },
                         parent_session_id,
-                        parent_thread_id,
-                        &staging_scope_id,
-                    ),
+                        fork_provider_thread_id.as_deref().unwrap_or(""),
+                    )
+                    .await?,
                 )
-                .await
-                {
-                    Ok(Ok(staged_parent)) => (Some(staged_parent), None),
-                    Ok(Err(error)) => {
-                        if let Some(dir) = staging_dir.as_ref() {
-                            crate::input_attachments::cleanup_dir(dir);
-                        }
-                        return Err(CommandError {
-                            code: "fork_stage_failed".to_string(),
-                            message: error.to_string(),
-                        });
-                    }
-                    Err(_) => {
-                        if let Some(dir) = staging_dir.as_ref() {
-                            crate::input_attachments::cleanup_dir(dir);
-                        }
-                        return Err(CommandError {
-                            code: "fork_stage_failed".to_string(),
-                            message: format!(
-                                "parent transcript staging exceeded {}s",
-                                crate::fork_staging::FORK_STAGE_DEADLINE_SECS
-                            ),
-                        });
-                    }
-                }
-            } else if provider == "antigravity" {
-                let api_token = config.api_token.as_deref().ok_or_else(|| {
-                    if let Some(dir) = staging_dir.as_ref() {
-                        crate::input_attachments::cleanup_dir(dir);
-                    }
-                    CommandError {
-                        code: "fork_stage_failed".to_string(),
-                        message:
-                            "cannot fetch Antigravity native state without the Machine Agent token"
-                                .to_string(),
-                    }
-                })?;
-                let http = crate::fork_staging::native_state_http_client().map_err(|error| {
-                    if let Some(dir) = staging_dir.as_ref() {
-                        crate::input_attachments::cleanup_dir(dir);
-                    }
-                    CommandError {
-                        code: "fork_stage_failed".to_string(),
-                        message: error.to_string(),
-                    }
-                })?;
-                let parent_thread_id = fork_provider_thread_id.as_deref().unwrap_or("");
-                match tokio::time::timeout(
-                    Duration::from_secs(crate::fork_staging::FORK_STAGE_DEADLINE_SECS),
-                    async {
-                        let agy = crate::fork_staging::stage_antigravity_fork(
-                            &http,
-                            &config.api_url,
-                            api_token,
-                            parent_session_id,
-                            parent_thread_id,
-                        )
-                        .await?;
-                        let history = crate::fork_staging::stage_parent_transcript(
-                            &http,
-                            &config.api_url,
-                            api_token,
-                            "antigravity",
-                            parent_session_id,
-                            parent_thread_id,
-                            &staging_scope_id,
-                        )
-                        .await?;
-                        Ok::<_, anyhow::Error>((history, agy))
-                    },
-                )
-                .await
-                {
-                    Ok(Ok((history, staged_agy))) => (Some(history), Some(staged_agy)),
-                    Ok(Err(error)) => {
-                        if let Some(dir) = staging_dir.as_ref() {
-                            crate::input_attachments::cleanup_dir(dir);
-                        }
-                        return Err(CommandError {
-                            code: "fork_stage_failed".to_string(),
-                            message: error.to_string(),
-                        });
-                    }
-                    Err(_) => {
-                        if let Some(dir) = staging_dir.as_ref() {
-                            crate::input_attachments::cleanup_dir(dir);
-                        }
-                        return Err(CommandError {
-                            code: "fork_stage_failed".to_string(),
-                            message: format!(
-                                "Antigravity native fork staging exceeded {}s",
-                                crate::fork_staging::FORK_STAGE_DEADLINE_SECS
-                            ),
-                        });
-                    }
-                }
             } else {
-                (None, None)
-            }
-        } else {
-            (None, None)
-        };
-    let cleanup_staging = || {
-        if let Some(dir) = staging_dir.as_ref() {
-            crate::input_attachments::cleanup_dir(dir);
-        }
-        if let Some(fork_stage) = staged_fork.as_ref() {
-            fork_stage.cleanup_now();
-        }
-        if let Some(agy_stage) = staged_antigravity_fork.as_ref() {
-            agy_stage.cleanup_now();
-        }
+                None
+            };
+            let history = crate::fork_staging::stage_parent_transcript(
+                &http,
+                &config.api_url,
+                api_token,
+                &provider,
+                parent_session_id,
+                &staging_scope_id,
+            )
+            .await?;
+            Ok::<_, anyhow::Error>((Some(history), conversation))
+        })
+        .await
+        .map_err(|_| {
+            let what = if native {
+                "Antigravity native fork"
+            } else {
+                "parent transcript"
+            };
+            failed(format!("{what} staging exceeded {deadline}s"))
+        })?
+        .map_err(|e| failed(e.to_string()))?
+    } else {
+        (None, None)
     };
     let claim_started = std::time::Instant::now();
     match registry
@@ -423,7 +340,6 @@ pub(super) async fn execute_turn_start(
         .map_err(CommandError::command_failed)?
     {
         ClaimOutcome::Existing(claim) if claim.state == "terminal" => {
-            cleanup_staging();
             let result = claim.result.ok_or_else(|| CommandError {
                 code: "turn_claim_invalid".to_string(),
                 message: format!("terminal run {run_id} has no stored result"),
@@ -437,11 +353,9 @@ pub(super) async fn execute_turn_start(
             let inventory = crate::process_identity::try_collect_process_facts_by_pid();
             match crate::console_adapter::claim_liveness(&claim, inventory.as_ref()) {
                 crate::console_adapter::ClaimLiveness::Live => {
-                    cleanup_staging();
                     return live_spawned_replay_result(claim, &run_id);
                 }
                 crate::console_adapter::ClaimLiveness::Unknown => {
-                    cleanup_staging();
                     return Err(CommandError {
                         code: "turn_start_outcome_unknown".to_string(),
                         message: format!(
@@ -450,7 +364,6 @@ pub(super) async fn execute_turn_start(
                     });
                 }
                 crate::console_adapter::ClaimLiveness::Gone => {
-                    cleanup_staging();
                     let message = format!(
                         "run {run_id} was spawned but its exact process is gone without a terminal claim"
                     );
@@ -481,7 +394,6 @@ pub(super) async fn execute_turn_start(
             }
         }
         ClaimOutcome::Existing(claim) if claim.state == "failed" => {
-            cleanup_staging();
             // Only classify as retryable `provider_launch_failed` when the
             // durable pre-transmission fence is still `Unsent`; once
             // `WriteIntended` was persisted, any unclassified failure is
@@ -499,7 +411,6 @@ pub(super) async fn execute_turn_start(
             });
         }
         ClaimOutcome::Existing(_) => {
-            cleanup_staging();
             return Err(CommandError {
                 code: "turn_start_ambiguous".to_string(),
                 message: format!("run {run_id} was claimed but its spawn outcome is not proven"),
@@ -605,7 +516,6 @@ pub(super) async fn execute_turn_start(
                     (Some(id), None)
                 }
                 Err(error) => {
-                    cleanup_staging();
                     let message = format!("Cannot restore {provider} history: {error:#}");
                     let _ = registry.mark_failed(&run_id, &message);
                     return Err(CommandError {
@@ -958,7 +868,6 @@ pub(super) async fn execute_turn_start(
                 launch_surface,
                 resume_thread_id: resume_provider_thread_id,
                 fork_thread_id: fork_provider_thread_id,
-                fork_staged_rollout: None,
                 machine_name: config.machine_name.clone(),
                 local_db_path,
                 transcript_wake_socket: None,
@@ -985,23 +894,12 @@ pub(super) async fn execute_turn_start(
 
     match launch_result {
         Ok(mut result) => {
-            if let Some(dir) = staging_dir.clone() {
-                crate::input_attachments::schedule_console_cleanup(dir, run_id.clone());
+            if let Some(cleanup) = attachment_cleanup {
+                cleanup.until_run_exit(run_id.clone());
             }
-            if let Some(staged_parent) = staged_fork.as_ref() {
-                if let Some(dir) = staged_parent
-                    .cleanup_dir
-                    .clone()
-                    .filter(|_| provider == "claude")
-                {
-                    // Transfer cleanup ownership from Drop to the run-exit monitor.
-                    staged_parent.disarm_drop();
-                    crate::input_attachments::schedule_console_cleanup(dir, run_id.clone());
-                }
-            }
-            if let Some(staged_agy) = staged_antigravity_fork.as_ref() {
-                // Transfer ownership of the newly forked conversation DB to agy.
-                staged_agy.disarm_drop();
+            // Claude reads the parent file during the run. Other adapters already restored it.
+            if let Some(parent) = staged_fork.filter(|_| provider == "claude") {
+                parent.cleanup.until_run_exit(run_id.clone());
             }
             // If the durable fence already reached `Accepted` during launch
             // (e.g. a Codex user turn steered into a wake or a sync-write
@@ -1021,7 +919,6 @@ pub(super) async fn execute_turn_start(
             Ok(result)
         }
         Err(err) => {
-            cleanup_staging();
             let message = format!("{err:#}");
             // Inspect the pre-transmission fence before marking failed:
             // `Unsent` preserves specific pre-write launch errors (auth, bad

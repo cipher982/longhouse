@@ -1003,10 +1003,6 @@ pub struct CodexExecRunConfig {
     /// them is how the first branching design ended up appending two
     /// conversations to a single rollout.
     pub fork_thread_id: Option<String>,
-    /// Temporary staged parent rollout handle under `$CODEX_HOME/sessions/.longhouse-fork-stage/`
-    /// for cross-device native fork. Holds the per-parent flock and unlinks immediately
-    /// once `thread/fork` finishes (or on drop if launch fails early).
-    pub fork_staged_rollout: Option<Arc<crate::fork_staging::StagedParentTranscript>>,
     pub machine_name: String,
     pub local_db_path: Option<PathBuf>,
     /// Where the completion wake goes. `None` is the socket the daemon
@@ -1068,7 +1064,6 @@ pub fn codex_exec_args(config: &CodexExecRunConfig) -> Vec<OsString> {
 fn warm_pool_compatible(config: &CodexExecRunConfig) -> bool {
     config.codex_bin == DEFAULT_CODEX_BIN
         && config.fork_thread_id.is_none()
-        && config.fork_staged_rollout.is_none()
         && normalized_optional(&config.approval_policy).as_deref()
             == Some(DEFAULT_CONSOLE_APPROVAL_POLICY)
         && normalized_optional(&config.sandbox).as_deref() == Some(DEFAULT_CONSOLE_SANDBOX)
@@ -1407,7 +1402,6 @@ async fn spawn_initialized_codex_worker(
         launch_surface: launch_surface.map(str::to_string),
         resume_thread_id: None,
         fork_thread_id: None,
-        fork_staged_rollout: None,
         machine_name: String::new(),
         local_db_path: None,
         transcript_wake_socket: None,
@@ -2469,7 +2463,6 @@ fn recovered_codex_config(
         launch_surface: None,
         resume_thread_id: Some(provider_thread_id.to_string()),
         fork_thread_id: None,
-        fork_staged_rollout: None,
         machine_name: machine_name.to_string(),
         local_db_path,
         transcript_wake_socket: None,
@@ -3140,9 +3133,6 @@ async fn start_app_server_thread(
         response_result.is_ok(),
         thread_open_started.elapsed().as_millis()
     );
-    if let Some(staged) = config.fork_staged_rollout.as_ref() {
-        staged.cleanup_now();
-    }
     let response = response_result?;
     let provider_thread_id = json_string(&response, &["thread", "id"])
         .context("Codex app-server thread response omitted thread.id")?;
@@ -6073,7 +6063,6 @@ mod tests {
             launch_surface: None,
             resume_thread_id: None,
             fork_thread_id: None,
-            fork_staged_rollout: None,
             machine_name: "cinder".to_string(),
             local_db_path: None,
             transcript_wake_socket: None,

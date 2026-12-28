@@ -80,25 +80,26 @@ impl StagedAttachment {
         })
     }
 }
-struct StageCleanup<'a> {
-    dir: &'a Path,
-    armed: bool,
-}
+/// A launch attempt owns its staging directory until the provider can read it.
+#[derive(Debug)]
+pub(crate) struct StageCleanup(Option<PathBuf>);
 
-impl<'a> StageCleanup<'a> {
-    fn new(dir: &'a Path) -> Self {
-        Self { dir, armed: true }
+impl StageCleanup {
+    pub(crate) fn new(dir: PathBuf) -> Self {
+        Self(Some(dir))
     }
 
-    fn disarm(&mut self) {
-        self.armed = false;
+    pub(crate) fn until_run_exit(mut self, run_id: String) {
+        if let Some(dir) = self.0.take() {
+            schedule_console_cleanup(dir, run_id);
+        }
     }
 }
 
-impl Drop for StageCleanup<'_> {
+impl Drop for StageCleanup {
     fn drop(&mut self) {
-        if self.armed {
-            cleanup_dir(self.dir);
+        if let Some(dir) = self.0.as_deref() {
+            cleanup_dir(dir);
         }
     }
 }
@@ -153,7 +154,7 @@ pub async fn stage(
     if refs.is_empty() {
         return Ok(Vec::new());
     }
-    let mut cleanup = StageCleanup::new(dir);
+    let mut cleanup = StageCleanup::new(dir.to_owned());
     if let Some(parent) = dir.parent() {
         reap_stale(parent);
     }
@@ -218,7 +219,7 @@ pub async fn stage(
         staged.len(),
         started.elapsed().as_millis()
     );
-    cleanup.disarm();
+    cleanup.0 = None;
     Ok(staged)
 }
 
