@@ -13,6 +13,7 @@ import { ApiError } from "@/shared/api/base";
 import { describe, expect, it, beforeEach, vi } from "vitest";
 import { SessionChat, type SessionChatTarget } from "../SessionChat";
 import { clearComposerDrafts } from "../composerDraft";
+import { persistInputOutbox, setInputWaitingForHostUpdate } from "../inputOutboxStorage";
 import type { QueuedInputSummary, SessionLockInfo } from "@/shared/api/index";
 import type { InputRow } from "@/shared/session/model/inputRows";
 import type { TimelineItem } from "@/shared/session/model";
@@ -1388,6 +1389,53 @@ describe("SessionChat", () => {
         { text: "wait for the update", state: "delivered" },
       ]),
     );
+  });
+
+  it("replays a reloaded image send once with the original ID and settings across host wakeups", async () => {
+    const clientRequestId = "resume-image";
+    const blob = new Blob([new Uint8Array([7, 8, 9])], { type: "image/png" });
+    await persistInputOutbox("sess-1", {
+      text: "review image",
+      intent: "auto",
+      clientRequestId,
+      model: "original-model",
+      effort: "high",
+      attachments: [{ blob, filename: "note.png" }],
+    });
+    setInputWaitingForHostUpdate("sess-1", clientRequestId, true);
+    hostLinkStore.observeLifecycle({ state: "updating", runtime_epoch: "old" });
+
+    const posts: FormData[] = [];
+    requestMock.mockImplementation((path: string, init?: RequestInit) => {
+      if (path.endsWith("/lock")) return Promise.resolve({ locked: false });
+      if (path.includes("/inputs?client_request_id=")) return Promise.resolve([]);
+      if (path.endsWith("/inputs-multipart") && init?.method === "POST") {
+        posts.push(init.body as FormData);
+        return Promise.resolve({ outcome: "sent", client_request_id: clientRequestId, queued: [] });
+      }
+      return Promise.reject(new Error(`Unexpected request: ${path}`));
+    });
+    const view = renderSessionChat({
+      chatMode: "managed_local",
+      session: makeSession({ provider: "codex", selected_model: "new-model", selected_effort: "low" }),
+    });
+    await screen.findByTestId("session-chat-update-queued");
+    expect(posts).toHaveLength(0);
+
+    act(() => {
+      hostLinkStore.observeLifecycle({ state: "serving", runtime_epoch: "new" });
+      hostLinkStore.observeLifecycle({ state: "serving", runtime_epoch: "new" });
+    });
+    await waitFor(() => expect(view.outbox()).toMatchObject([{ state: "delivered" }]));
+    expect(posts).toHaveLength(1);
+    expect(Object.fromEntries(posts[0].entries())).toMatchObject({
+      client_request_id: clientRequestId,
+      text: "review image",
+      intent: "auto",
+      model: "original-model",
+      effort: "high",
+      attachments: { name: "note.png", type: "image/png", size: blob.size },
+    });
   });
 
   it("reserves resumed attachments until persistence completes alongside another send", async () => {

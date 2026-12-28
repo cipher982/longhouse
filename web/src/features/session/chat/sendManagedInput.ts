@@ -9,7 +9,6 @@ import {
   type SessionInputResponse,
   type SessionLockInfo,
 } from "@/shared/api/index";
-import { HOST_LINK_COPY } from "@/shared/hostLink/copy";
 import { hostLinkStore } from "@/shared/hostLink/store";
 import { rememberSendPreviews } from "./sendPreviews";
 import type { OutboxActionHandlers } from "./buildOutboxEntries";
@@ -47,7 +46,6 @@ interface SendManagedLocalInputContext {
   queryClient: QueryClient;
   postsInFlightRef: RefObject<Set<string>>;
   autoRetryTimersRef: RefObject<Map<string, ReturnType<typeof setTimeout>>>;
-  hostResumeRetryWaitersRef: RefObject<Map<string, (() => void) | null>>;
   outboxActionsRef: RefObject<OutboxActionHandlers>;
   setPendingManagedLocalInputs: Dispatch<SetStateAction<PendingManagedLocalInput[]>>;
   setIsSubmitting: Dispatch<SetStateAction<boolean>>;
@@ -57,15 +55,6 @@ interface SendManagedLocalInputContext {
     serverLiveInputId?: string | null,
   ) => void;
   refreshAfterSend: () => void;
-  queueSendUntilHostServes: (
-    message: string,
-    intent: SessionInputIntent,
-    attachments: { blob: Blob; filename: string }[],
-    options: ManagedSendOptions,
-    clientRequestId: string,
-    model?: string | null,
-    effort?: string | null,
-  ) => ManagedSendResult;
 }
 
 export async function sendManagedLocalInput(
@@ -85,14 +74,12 @@ export async function sendManagedLocalInput(
     queryClient,
     postsInFlightRef,
     autoRetryTimersRef,
-    hostResumeRetryWaitersRef,
     outboxActionsRef,
     setPendingManagedLocalInputs,
     setIsSubmitting,
     setError,
     markInputDelivered,
     refreshAfterSend,
-    queueSendUntilHostServes,
   } = ctx;
 
   const clientRequestId =
@@ -100,35 +87,21 @@ export async function sendManagedLocalInput(
   // A same-ID resend replays the original request's exact payload (and must
   // match the server's idempotency digest), and control actions like End goal
   // must not consume an unsent picker pick.
-  const ignoreLivePicker = Boolean(
-    options.existingClientRequestId || options.ignoreComposerConfig,
-  );
-  const hasExplicitModelOption = Object.prototype.hasOwnProperty.call(
-    options,
-    "model",
-  );
-  const model = hasExplicitModelOption
-    ? options.model
-    : ignoreLivePicker
-      ? undefined
-      : selectedModel.trim() || null;
-  const includeModel =
-    hasExplicitModelOption || (!ignoreLivePicker && selectedModelExplicit);
-  const hasExplicitEffortOption = Object.prototype.hasOwnProperty.call(
-    options,
-    "effort",
-  );
-  const effort = hasExplicitEffortOption
-    ? options.effort
-    : ignoreLivePicker
-      ? undefined
-      : selectedEffort?.trim().toLowerCase() || null;
-  const includeEffort =
-    hasExplicitEffortOption || (!ignoreLivePicker && selectedEffortExplicit);
+  const isNewSend = !options.existingClientRequestId;
+  const usePicker = isNewSend && !options.ignoreComposerConfig;
+  const model = usePicker && selectedModelExplicit && !Object.hasOwn(options, "model")
+    ? selectedModel.trim() || null
+    : options.model;
+  const effort = usePicker && selectedEffortExplicit && !Object.hasOwn(options, "effort")
+    ? selectedEffort?.trim().toLowerCase() || null
+    : options.effort;
+  const overrides = {
+    ...(model !== undefined ? { model } : {}),
+    ...(effort !== undefined ? { effort } : {}),
+  };
   // A new send's row appears in the same frame the composer clears; the
   // storage write follows. If the write fails, the row goes and the
   // caller puts the draft back.
-  const isNewSend = !options.existingClientRequestId;
   const sentAt = new Date().toISOString();
   // The row draws the images from these bytes in the frame it appears.
   rememberSendPreviews(
@@ -142,10 +115,9 @@ export async function sendManagedLocalInput(
     serverLiveInputId: null,
     intent,
     ...(options.midTurn ? { midTurn: true } : {}),
-    ...(includeModel ? { model } : {}),
-    ...(includeEffort ? { effort } : {}),
+    ...overrides,
     attachments,
-    phase: "submitting" as const,
+    phase: "submitting",
     detail: options.autoRetryAttempt ? RECONNECTING_DETAIL : null,
   };
   // From here until its POST answers, the send's own answer is coming:
@@ -155,28 +127,7 @@ export async function sendManagedLocalInput(
     setPendingManagedLocalInputs((current) => [...current, pendingFields]);
   }
   try {
-    await persistInputOutbox(sessionId, {
-      text: message,
-      intent,
-      clientRequestId,
-      ...(includeModel ? { model } : {}),
-      ...(includeEffort ? { effort } : {}),
-      attachments,
-    });
-    if (hostResumeRetryWaitersRef.current.get(clientRequestId) === null) {
-      setPendingManagedLocalInputs((current) =>
-        current.map((pending) => {
-          if (
-            pending.clientRequestId === clientRequestId &&
-            pending.detail === HOST_LINK_COPY.sendQueued
-          ) {
-            return { ...pending, detail: undefined };
-          }
-          return pending;
-        }),
-      );
-      hostResumeRetryWaitersRef.current.delete(clientRequestId);
-    }
+    await persistInputOutbox(sessionId, pendingFields);
   } catch (storageError) {
     const errorMessage =
       storageError instanceof Error
@@ -187,13 +138,11 @@ export async function sendManagedLocalInput(
       setPendingManagedLocalInputs((current) =>
         current.filter((pending) => pending.clientRequestId !== clientRequestId),
       );
-    }
-    if (hostResumeRetryWaitersRef.current.get(clientRequestId) === null) {
-      hostResumeRetryWaitersRef.current.delete(clientRequestId);
+    } else {
       setInputWaitingForHostUpdate(sessionId, clientRequestId, false);
       setPendingManagedLocalInputs((current) =>
         current.map((pending) =>
-          pending.clientRequestId === clientRequestId
+          pending.clientRequestId === clientRequestId && pending.phase === "waiting_for_host"
             ? { ...pending, phase: "unknown", detail: errorMessage }
             : pending,
         ),
@@ -224,7 +173,6 @@ export async function sendManagedLocalInput(
       ),
     );
   }
-  const nextPending: PendingManagedLocalInput = pendingFields;
   setPendingManagedLocalInputs((current) => {
     const existing = current.some(
       (pending) => pending.clientRequestId === clientRequestId,
@@ -232,12 +180,32 @@ export async function sendManagedLocalInput(
     return existing
       ? current.map((pending) =>
           pending.clientRequestId === clientRequestId
-            ? { ...nextPending, sentAt: pending.sentAt }
+            ? { ...pendingFields, sentAt: pending.sentAt }
             : pending,
         )
-      : [...current, nextPending];
+      : [...current, pendingFields];
   });
   setIsSubmitting(true);
+
+  const updatePending = (changes: Partial<PendingManagedLocalInput>) => {
+    setPendingManagedLocalInputs((current) =>
+      current.map((pending) =>
+        pending.clientRequestId === clientRequestId
+          ? {
+              ...pending,
+              ...changes,
+              // Later replies can omit the live input ID already on the row.
+              serverLiveInputId: changes.serverLiveInputId ?? pending.serverLiveInputId,
+            }
+          : pending,
+      ),
+    );
+  };
+
+  const setUnconfirmed = (): ManagedSendResult => {
+    updatePending({ phase: "unknown" });
+    return { kind: "unknown", clientRequestId, error: UNCONFIRMED_DELIVERY_ERROR };
+  };
 
   const setPendingReceipt = (receipt: QueuedInputSummary): ManagedSendResult => {
     const verdict = pendingFromReceipt(receipt);
@@ -250,20 +218,12 @@ export async function sendManagedLocalInput(
     // is Not confirmed, with Retry, until its exact poll says more.
     const phase = verdict.phase ?? "unknown";
     const detail = verdict.phase === null ? receiptFailureText(receipt) : verdict.detail;
-    setPendingManagedLocalInputs((current) =>
-      current.map((pending) =>
-        pending.clientRequestId === clientRequestId
-          ? {
-              ...pending,
-              ...verdict,
-              phase,
-              serverLiveInputId:
-                receipt.live_input_id ?? pending.serverLiveInputId,
-              ...(verdict.phase === null || verdict.detail !== undefined ? { detail } : {}),
-            }
-          : pending,
-      ),
-    );
+    updatePending({
+      ...verdict,
+      phase,
+      serverLiveInputId: receipt.live_input_id,
+      ...(verdict.phase === null || verdict.detail !== undefined ? { detail } : {}),
+    });
     if (phase === "failed") setError(detail ?? "Input delivery failed.");
     if (receiptDelivery(receipt) === "unconfirmed") {
       return { kind: "unknown", clientRequestId, error: UNCONFIRMED_DELIVERY_ERROR };
@@ -276,72 +236,35 @@ export async function sendManagedLocalInput(
     deliveryStatus?: string | null,
     serverLiveInputId?: string | null,
   ): ManagedSendResult => {
-    setPendingManagedLocalInputs((current) =>
-      current.map((pending) =>
-        pending.clientRequestId === clientRequestId
-          ? {
-              ...pending,
-              phase: "failed",
-              serverLiveInputId:
-                serverLiveInputId ?? pending.serverLiveInputId,
-              deliveryStatus: deliveryStatus ?? null,
-              detail: errorMessage,
-            }
-          : pending,
-      ),
-    );
+    updatePending({
+      phase: "failed",
+      serverLiveInputId,
+      deliveryStatus: deliveryStatus ?? null,
+      detail: errorMessage,
+    });
     setError(errorMessage);
     return { kind: "rejected", clientRequestId, error: errorMessage };
   };
 
+  const queueUntilHostServes = (): ManagedSendResult => {
+    setInputWaitingForHostUpdate(sessionId, clientRequestId, true);
+    updatePending({ phase: "waiting_for_host", detail: null });
+    setError(null);
+    return { kind: "accepted", clientRequestId };
+  };
+
   try {
-    if (
-      hostLinkStore.getSnapshot().state === "updating" ||
-      hostLinkStore.getSnapshot().state === "slow_update"
-    ) {
-      return queueSendUntilHostServes(
-        message,
-        intent,
-        attachments,
-        options,
-        clientRequestId,
-        includeModel ? model : undefined,
-        includeEffort ? effort : undefined,
-      );
+    const hostState = hostLinkStore.getSnapshot().state;
+    if (hostState === "updating" || hostState === "slow_update") {
+      return queueUntilHostServes();
     }
     const signal = sendRequestSignal();
+    const payload = { text: message, intent, client_request_id: clientRequestId, ...overrides };
     const result: SessionInputResponse = attachments.length
-      ? await postSessionInputMultipart(
-          sessionId,
-          {
-            text: message,
-            attachments,
-            intent,
-            client_request_id: clientRequestId,
-            ...(includeModel ? { model } : {}),
-            ...(includeEffort ? { effort } : {}),
-          },
-          { signal },
-        )
-      : await postSessionInput(
-          sessionId,
-          {
-            text: message,
-            intent,
-            client_request_id: clientRequestId,
-            ...(includeModel ? { model } : {}),
-            ...(includeEffort ? { effort } : {}),
-          },
-          { signal },
-        );
+      ? await postSessionInputMultipart(sessionId, { ...payload, attachments }, { signal })
+      : await postSessionInput(sessionId, payload, { signal });
     if (result.command) {
-      setPendingManagedLocalInputs((current) =>
-        current.map((pending) =>
-          pending.clientRequestId === clientRequestId
-            ? { ...pending, commandReply: result.command }
-            : pending,
-        ),
-      );
+      updatePending({ commandReply: result.command });
     }
     const receipt =
       result.receipt ??
@@ -351,14 +274,7 @@ export async function sendManagedLocalInput(
       queryClient.setQueryData(["session-input", sessionId, clientRequestId], receipt);
     }
     if (result.client_request_id && result.client_request_id !== clientRequestId) {
-      setPendingManagedLocalInputs((current) =>
-        current.map((pending) =>
-          pending.clientRequestId === clientRequestId
-            ? { ...pending, phase: "unknown" }
-            : pending,
-        ),
-      );
-      return { kind: "unknown", clientRequestId, error: UNCONFIRMED_DELIVERY_ERROR };
+      return setUnconfirmed();
     }
     const disposition =
       result.disposition ??
@@ -369,14 +285,7 @@ export async function sendManagedLocalInput(
       );
     }
     if (disposition === "unknown") {
-      setPendingManagedLocalInputs((current) =>
-        current.map((pending) =>
-          pending.clientRequestId === clientRequestId
-            ? { ...pending, phase: "unknown" }
-            : pending,
-        ),
-      );
-      return { kind: "unknown", clientRequestId, error: UNCONFIRMED_DELIVERY_ERROR };
+      return setUnconfirmed();
     }
 
     if (receipt) {
@@ -392,40 +301,14 @@ export async function sendManagedLocalInput(
       if (accepted.kind === "accepted") refreshAfterSend();
       return accepted;
     }
-    const responseTurnPhase =
-      result.turn?.is_fresh === true
-        ? activeConsoleTurnPhase(result.turn.state)
-        : null;
-    if (responseTurnPhase) {
-      setPendingManagedLocalInputs((current) =>
-        current.map((pending) =>
-          pending.clientRequestId === clientRequestId
-            ? {
-                ...pending,
-                phase: responseTurnPhase,
-                serverLiveInputId:
-                  result.live_input_id ?? pending.serverLiveInputId,
-              }
-            : pending,
-        ),
-      );
-      refreshAfterSend();
-      return { kind: "accepted", clientRequestId };
-    }
-    if (activeConsoleTurnPhase(result.turn?.state) && result.turn?.is_fresh !== true) {
-      setPendingManagedLocalInputs((current) =>
-        current.map((pending) =>
-          pending.clientRequestId === clientRequestId
-            ? {
-                ...pending,
-                phase: "unknown",
-                serverLiveInputId:
-                  result.live_input_id ?? pending.serverLiveInputId,
-                detail: STALE_CONSOLE_TURN_DETAIL,
-              }
-            : pending,
-        ),
-      );
+    const turnPhase = activeConsoleTurnPhase(result.turn?.state);
+    if (turnPhase) {
+      const fresh = result.turn?.is_fresh === true;
+      updatePending({
+        phase: fresh ? turnPhase : "unknown",
+        serverLiveInputId: result.live_input_id,
+        ...(!fresh ? { detail: STALE_CONSOLE_TURN_DETAIL } : {}),
+      });
       refreshAfterSend();
       return { kind: "accepted", clientRequestId };
     }
@@ -448,26 +331,13 @@ export async function sendManagedLocalInput(
     if (disposition === "accepted" && result.outcome === "unknown") {
       // The server holds the operation but cannot say it was delivered.
       // Its exact receipt keeps being polled and settles the row.
-      setPendingManagedLocalInputs((current) =>
-        current.map((pending) =>
-          pending.clientRequestId === clientRequestId
-            ? { ...pending, phase: "unknown" }
-            : pending,
-        ),
-      );
+      updatePending({ phase: "unknown" });
       void queryClient.invalidateQueries({
         queryKey: ["session-input", sessionId, clientRequestId],
       });
       return { kind: "accepted", clientRequestId };
     }
-    setPendingManagedLocalInputs((current) =>
-      current.map((pending) =>
-        pending.clientRequestId === clientRequestId
-          ? { ...pending, phase: "unknown" }
-          : pending,
-      ),
-    );
-    return { kind: "unknown", clientRequestId, error: UNCONFIRMED_DELIVERY_ERROR };
+    return setUnconfirmed();
   } catch (error) {
     const apiError =
       error && typeof error === "object"
@@ -478,33 +348,14 @@ export async function sendManagedLocalInput(
         ? (apiError.body as { code?: unknown })
         : null;
     if (apiError?.status === 503 && apiBody?.code === "runtime_restarting") {
-      return queueSendUntilHostServes(
-        message,
-        intent,
-        attachments,
-        options,
-        clientRequestId,
-        includeModel ? model : undefined,
-        includeEffort ? effort : undefined,
-      );
+      return queueUntilHostServes();
     }
     const structured = structuredInputErrorDetail(error);
     if (
       structured?.client_request_id &&
       structured.client_request_id !== clientRequestId
     ) {
-      setPendingManagedLocalInputs((current) =>
-        current.map((pending) =>
-          pending.clientRequestId === clientRequestId
-            ? { ...pending, phase: "unknown" }
-            : pending,
-        ),
-      );
-      return {
-        kind: "unknown",
-        clientRequestId,
-        error: UNCONFIRMED_DELIVERY_ERROR,
-      };
+      return setUnconfirmed();
     }
     if (
       structured?.error_code === "idempotency_conflict" ||
@@ -537,18 +388,10 @@ export async function sendManagedLocalInput(
           ? activeConsoleTurnPhase(structured.turn.state)
           : null;
       if (errorTurnPhase) {
-        setPendingManagedLocalInputs((current) =>
-          current.map((pending) =>
-            pending.clientRequestId === clientRequestId
-              ? {
-                  ...pending,
-                  phase: errorTurnPhase,
-                  serverLiveInputId:
-                    structured.live_input_id ?? pending.serverLiveInputId,
-                }
-              : pending,
-          ),
-        );
+        updatePending({
+          phase: errorTurnPhase,
+          serverLiveInputId: structured.live_input_id,
+        });
         return { kind: "accepted", clientRequestId };
       }
       const errorTurnState = structured.turn?.state.toLowerCase();
@@ -568,22 +411,13 @@ export async function sendManagedLocalInput(
         (structured.delivery_status === "failed" ||
           errorTurnState === "failed");
       if (terminalFailure) {
-        setPendingManagedLocalInputs((current) =>
-          current.map((pending) =>
-            pending.clientRequestId === clientRequestId
-              ? {
-                  ...pending,
-                  phase: "failed",
-                  serverLiveInputId:
-                    structured.live_input_id ?? pending.serverLiveInputId,
-                  deliveryStatus:
-                    structured.delivery_status ?? errorTurnState,
-                  retryable: structured.retryable === true,
-                  detail: messageFromServer,
-                }
-              : pending,
-          ),
-        );
+        updatePending({
+          phase: "failed",
+          serverLiveInputId: structured.live_input_id,
+          deliveryStatus: structured.delivery_status ?? errorTurnState,
+          retryable: structured.retryable === true,
+          detail: messageFromServer,
+        });
         setError(messageFromServer);
         return { kind: "accepted", clientRequestId };
       }
@@ -591,43 +425,19 @@ export async function sendManagedLocalInput(
     const attempt = options.autoRetryAttempt ?? 0;
     const retryDelay = autoRetryDelayMs(attempt, !(error instanceof TypeError));
     if (isTransientSendFailure(error, structured) && retryDelay !== null) {
-      setPendingManagedLocalInputs((current) =>
-        current.map((pending) =>
-          pending.clientRequestId === clientRequestId
-            ? { ...pending, phase: "submitting", detail: RECONNECTING_DETAIL }
-            : pending,
-        ),
-      );
+      updatePending({ phase: "submitting", detail: RECONNECTING_DETAIL });
       const timer = setTimeout(() => {
         autoRetryTimersRef.current.delete(clientRequestId);
-        void outboxActionsRef.current.retry(message, intent, attachments, {
-          existingClientRequestId: clientRequestId,
-          ...(includeModel ? { model } : {}),
-          ...(includeEffort ? { effort } : {}),
-          autoRetryAttempt: attempt + 1,
-        });
+        void outboxActionsRef.current.retry(pendingFields, attempt + 1);
       }, retryDelay);
       autoRetryTimersRef.current.set(clientRequestId, timer);
       return { kind: "accepted", clientRequestId };
     }
-    setPendingManagedLocalInputs((current) =>
-      current.map((pending) =>
-        pending.clientRequestId === clientRequestId
-          ? { ...pending, phase: "unknown", detail: messageFromServer }
-          : pending,
-      ),
-    );
+    updatePending({ phase: "unknown", detail: messageFromServer });
     return { kind: "unknown", clientRequestId, error: UNCONFIRMED_DELIVERY_ERROR };
   } finally {
     postsInFlightRef.current.delete(clientRequestId);
-    const endedAt = Date.now();
-    setPendingManagedLocalInputs((current) =>
-      current.map((pending) =>
-        pending.clientRequestId === clientRequestId
-          ? { ...pending, attemptEndedAt: endedAt }
-          : pending,
-      ),
-    );
+    updatePending({ attemptEndedAt: Date.now() });
     setIsSubmitting(false);
   }
 }

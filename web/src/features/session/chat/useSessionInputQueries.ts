@@ -6,7 +6,6 @@ import {
   type QueuedInputSummary,
   type SessionLockInfo,
 } from "@/shared/api/index";
-import { HOST_LINK_COPY } from "@/shared/hostLink/copy";
 import type { TimelineItem } from "@/shared/session/model";
 import type { InputRow } from "@/shared/session/model/inputRows";
 import { rememberSendPreviews } from "./sendPreviews";
@@ -43,7 +42,6 @@ interface UseSessionInputQueriesOptions {
   setPendingManagedLocalInputs: Dispatch<SetStateAction<PendingManagedLocalInput[]>>;
   postsInFlightRef: RefObject<Set<string>>;
   autoRetryTimersRef: RefObject<Map<string, ReturnType<typeof setTimeout>>>;
-  hostResumeRetryWaitersRef: RefObject<Map<string, (() => void) | null>>;
   setError: Dispatch<SetStateAction<string | null>>;
 }
 
@@ -59,7 +57,6 @@ export function useSessionInputQueries({
   setPendingManagedLocalInputs,
   postsInFlightRef,
   autoRetryTimersRef,
-  hostResumeRetryWaitersRef,
   setError,
 }: UseSessionInputQueriesOptions) {
   const pendingOutboxSessionRef = useRef<string | null>(null);
@@ -107,17 +104,13 @@ export function useSessionInputQueries({
               phase: metadata.deliveryConfirmed
                 ? "delivered"
                 : waitingForHostUpdate
-                  ? "submitting"
+                  ? "waiting_for_host"
                   : "unknown",
               attachmentsLost,
               // Nothing of this page's is in flight after a reload, so a read
               // that finds no record means Longhouse never got it.
               attemptEndedAt: Date.now(),
-              detail: attachmentsLost
-                ? ATTACHMENTS_LOST_DETAIL
-                : waitingForHostUpdate
-                  ? HOST_LINK_COPY.sendQueued
-                  : undefined,
+              detail: attachmentsLost ? ATTACHMENTS_LOST_DETAIL : undefined,
             };
           },
         );
@@ -316,8 +309,7 @@ export function useSessionInputQueries({
             missingAt != null &&
             missingAt > pending.attemptEndedAt &&
             !postsInFlightRef.current.has(pending.clientRequestId) &&
-            !autoRetryTimersRef.current.has(pending.clientRequestId) &&
-            !hostResumeRetryWaitersRef.current.has(pending.clientRequestId);
+            !autoRetryTimersRef.current.has(pending.clientRequestId);
           return unanswered
             ? {
                 ...pending,
@@ -355,7 +347,7 @@ export function useSessionInputQueries({
         const stillSending =
           postsInFlightRef.current.has(pending.clientRequestId) ||
           autoRetryTimersRef.current.has(pending.clientRequestId) ||
-          hostResumeRetryWaitersRef.current.has(pending.clientRequestId);
+          pending.phase === "waiting_for_host";
         return { ...pending, ...ids, phase: stillSending ? pending.phase : "unknown" };
       },
     );
@@ -375,7 +367,6 @@ export function useSessionInputQueries({
   }, [
     autoRetryTimersRef,
     exactMissingAtKey,
-    hostResumeRetryWaitersRef,
     pendingManagedLocalInputs,
     postsInFlightRef,
     receiptFor,

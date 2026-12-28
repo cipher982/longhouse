@@ -1,6 +1,5 @@
 import type { RefObject } from "react";
-import type { QueuedInputSummary, ReceiptDelivery, SessionInputIntent } from "@/shared/api/index";
-import { HOST_LINK_COPY } from "@/shared/hostLink/copy";
+import type { QueuedInputSummary, ReceiptDelivery } from "@/shared/api/index";
 import { copyToClipboard } from "@/shared/lib/clipboard";
 import {
   isFollowUpIntent,
@@ -21,18 +20,12 @@ import {
   receiptFailureText,
   STALE_CONSOLE_TURN_DETAIL,
   summarizeInputAttachments,
-  type ManagedSendOptions,
   type ManagedSendResult,
   type PendingManagedLocalInput,
 } from "./inputOutboxStorage";
 
 export interface OutboxActionHandlers {
-  retry: (
-    message: string,
-    intent?: SessionInputIntent,
-    attachments?: { blob: Blob; filename: string }[],
-    options?: ManagedSendOptions,
-  ) => Promise<ManagedSendResult>;
+  retry: (pending: PendingManagedLocalInput, autoRetryAttempt?: number) => Promise<ManagedSendResult>;
   cancel: (input: QueuedInputSummary) => Promise<void>;
   edit: (pending: PendingManagedLocalInput) => void;
   discard: (clientRequestId: string) => void;
@@ -366,17 +359,7 @@ export function buildOutboxEntries({
                 {
                   label: "Retry",
                   disabled: isSubmitting,
-                  onClick: () =>
-                    void outboxActionsRef.current.retry(
-                      pending.text,
-                      pending.intent,
-                      pending.attachments,
-                      {
-                        existingClientRequestId: pending.clientRequestId,
-                        ...(pending.model !== undefined ? { model: pending.model } : {}),
-                        ...(pending.effort !== undefined ? { effort: pending.effort } : {}),
-                      },
-                    ),
+                  onClick: () => void outboxActionsRef.current.retry(pending),
                 },
               ]
             : pending.deliveryStatus === "failed" &&
@@ -432,10 +415,7 @@ export function buildOutboxEntries({
       push({
         ...base,
         state: "sending",
-        detail:
-          pending.detail === HOST_LINK_COPY.sendQueued
-            ? null
-            : pending.detail ?? null,
+        detail: pending.detail ?? null,
       }, inFlight);
     }
   }

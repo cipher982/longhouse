@@ -18,7 +18,6 @@ import {
   type SessionLockInfo,
 } from "@/shared/api/index";
 import { syncTranscript } from "@/shared/transcript/sync";
-import { HOST_LINK_COPY } from "@/shared/hostLink/copy";
 import { hostLinkStore } from "@/shared/hostLink/store";
 import type { TimelineItem } from "@/shared/session/model";
 import type { OutboxEntry } from "../OutboxRow";
@@ -117,17 +116,6 @@ export function useManagedLocalOutbox({
     };
   }, []);
 
-  const hostResumeRetryWaitersRef = useRef(
-    new Map<string, (() => void) | null>(),
-  );
-  useEffect(() => {
-    const waiters = hostResumeRetryWaitersRef.current;
-    return () => {
-      for (const cancel of waiters.values()) cancel?.();
-      waiters.clear();
-    };
-  }, [session.id]);
-
   // A send whose POST is still out: its own answer will say what happened,
   // so its receipt is not polled meanwhile.
   const postsInFlightRef = useRef(new Set<string>());
@@ -144,7 +132,6 @@ export function useManagedLocalOutbox({
     setPendingManagedLocalInputs,
     postsInFlightRef,
     autoRetryTimersRef,
-    hostResumeRetryWaitersRef,
     setError,
   });
 
@@ -221,47 +208,6 @@ export function useManagedLocalOutbox({
   });
   const retryingIdsRef = useRef(new Set<string>());
 
-  const queueSendUntilHostServes = useCallback(
-    (
-      message: string,
-      intent: SessionInputIntent,
-      attachments: { blob: Blob; filename: string }[],
-      _options: ManagedSendOptions,
-      clientRequestId: string,
-      model?: string | null,
-      effort?: string | null,
-    ): ManagedSendResult => {
-      setInputWaitingForHostUpdate(session.id, clientRequestId, true);
-      setPendingManagedLocalInputs((current) =>
-        current.map((pending) =>
-          pending.clientRequestId === clientRequestId
-            ? {
-                ...pending,
-                phase: "submitting",
-                detail: HOST_LINK_COPY.sendQueued,
-              }
-            : pending,
-        ),
-      );
-      setError(null);
-
-      if (!hostResumeRetryWaitersRef.current.has(clientRequestId)) {
-        const cancel = hostLinkStore.waitForServing(() => {
-          hostResumeRetryWaitersRef.current.set(clientRequestId, null);
-          void outboxActionsRef.current.retry(message, intent, attachments, {
-            existingClientRequestId: clientRequestId,
-            ...(model !== undefined ? { model } : {}),
-            ...(effort !== undefined ? { effort } : {}),
-          });
-        });
-        hostResumeRetryWaitersRef.current.set(clientRequestId, cancel);
-      }
-
-      return { kind: "accepted", clientRequestId };
-    },
-    [session.id, setError],
-  );
-
   const handleManagedLocalSend = useCallback(
     (
       message: string,
@@ -280,14 +226,12 @@ export function useManagedLocalOutbox({
           queryClient,
           postsInFlightRef,
           autoRetryTimersRef,
-          hostResumeRetryWaitersRef,
           outboxActionsRef,
           setPendingManagedLocalInputs,
           setIsSubmitting,
           setError,
           markInputDelivered,
           refreshAfterSend,
-          queueSendUntilHostServes,
         },
         message,
         intent,
@@ -298,7 +242,6 @@ export function useManagedLocalOutbox({
       isHelmSession,
       markInputDelivered,
       queryClient,
-      queueSendUntilHostServes,
       refreshAfterSend,
       selectedEffort,
       selectedEffortExplicit,
@@ -478,8 +421,6 @@ export function useManagedLocalOutbox({
 
   const handleDiscardPending = useCallback(
     (clientRequestId: string) => {
-      hostResumeRetryWaitersRef.current.get(clientRequestId)?.();
-      hostResumeRetryWaitersRef.current.delete(clientRequestId);
       const resend = autoRetryTimersRef.current.get(clientRequestId);
       if (resend !== undefined) clearTimeout(resend);
       autoRetryTimersRef.current.delete(clientRequestId);
@@ -505,8 +446,6 @@ export function useManagedLocalOutbox({
 
   const handleEditPending = useCallback(
     (pending: PendingManagedLocalInput) => {
-      hostResumeRetryWaitersRef.current.get(pending.clientRequestId)?.();
-      hostResumeRetryWaitersRef.current.delete(pending.clientRequestId);
       setInputWaitingForHostUpdate(session.id, pending.clientRequestId, false);
       setEditingPendingId(pending.clientRequestId);
       setDraft(pending.text);
@@ -533,7 +472,14 @@ export function useManagedLocalOutbox({
   // Actions go through a ref so the reported entries only change when what
   // the user sees changes, not whenever a handler closure is rebuilt.
   outboxActionsRef.current = {
-    retry: handleManagedLocalSend,
+    retry: (pending, autoRetryAttempt) =>
+      handleManagedLocalSend(pending.text, pending.intent, pending.attachments, {
+        existingClientRequestId: pending.clientRequestId,
+        midTurn: pending.midTurn,
+        model: pending.model,
+        effort: pending.effort,
+        autoRetryAttempt,
+      }),
     cancel: handleCancelQueuedInput,
     edit: handleEditPending,
     discard: handleDiscardPending,
@@ -541,31 +487,23 @@ export function useManagedLocalOutbox({
     retryFailedPending: handleRetryFailedPending,
   };
 
+  // A reload restores the same waiting phase as a live send. One wake
+  // resumes both, using the original payload and the latest send handler.
+  const waitingForHost = useMemo(
+    () => pendingManagedLocalInputs.filter((pending) => pending.phase === "waiting_for_host"),
+    [pendingManagedLocalInputs],
+  );
   useEffect(() => {
-    for (const pending of pendingManagedLocalInputs) {
-      if (
-        pending.phase !== "submitting" ||
-        pending.detail !== HOST_LINK_COPY.sendQueued ||
-        hostResumeRetryWaitersRef.current.has(pending.clientRequestId)
-      ) {
-        continue;
+    if (!waitingForHost.length) return;
+    return hostLinkStore.waitForServing(() => {
+      for (const pending of waitingForHost) {
+        // An attachment write can still be running when another row changes.
+        if (!postsInFlightRef.current.has(pending.clientRequestId)) {
+          void outboxActionsRef.current.retry(pending);
+        }
       }
-      const cancel = hostLinkStore.waitForServing(() => {
-        hostResumeRetryWaitersRef.current.set(pending.clientRequestId, null);
-        void outboxActionsRef.current.retry(
-          pending.text,
-          pending.intent,
-          pending.attachments,
-          {
-            existingClientRequestId: pending.clientRequestId,
-            ...(pending.model !== undefined ? { model: pending.model } : {}),
-            ...(pending.effort !== undefined ? { effort: pending.effort } : {}),
-          },
-        );
-      });
-      hostResumeRetryWaitersRef.current.set(pending.clientRequestId, cancel);
-    }
-  }, [pendingManagedLocalInputs]);
+    });
+  }, [waitingForHost]);
 
   const outboxEntries = useMemo<OutboxEntry[]>(
     () =>
@@ -606,18 +544,12 @@ export function useManagedLocalOutbox({
   }, [onOutboxChange, outboxEntries]);
   useEffect(() => () => onOutboxChange([]), [onOutboxChange]);
 
-  const hostUpdateQueued = pendingManagedLocalInputs.some(
-    (pending) =>
-      pending.phase === "submitting" &&
-      pending.detail === HOST_LINK_COPY.sendQueued,
-  );
-
   return {
     providerStarting,
     isSendLocked,
     followUpsFull,
     isInterrupting,
-    hostUpdateQueued,
+    hostUpdateQueued: waitingForHost.length > 0,
     handleManagedLocalSend,
     handleInterrupt,
   };

@@ -26,9 +26,10 @@ export interface PendingManagedLocalInput {
   /** The stored images were lost from this browser, so a same-ID retry would
    * resend text without them. Recovery comes only from the server receipt. */
   attachmentsLost?: boolean;
-  /** Server ownership phase; Console turns remain here until terminal. */
+  /** Local send or server ownership phase. Console turns remain here until terminal. */
   phase:
     | "submitting"
+    | "waiting_for_host"
     | "queued"
     | "starting"
     | "active"

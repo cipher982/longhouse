@@ -1132,26 +1132,20 @@ test.describe("Session Detail Page", () => {
     await expect(page).toHaveURL("/timeline");
   });
 
-  test("Managed-local session detail keeps the composer locked from dispatch through ack", async ({
-    page,
-    request,
-  }) => {
-    const sessionId = await ingestSession(request, {
-      provider: "codex",
-      project: `managed-local-detail-${randomUUID().slice(0, 8)}`,
-    });
+  test.describe("Managed-local session detail", () => {
+    let sessionId: string;
+    let lockRequests: number;
+    let locked: boolean;
 
-    let chatRequests = 0;
-    let workspaceRequests = 0;
-    let lockRequests = 0;
-    let lockState = {
-      locked: false,
-      holder: null as string | null,
-      time_remaining_seconds: null as number | null,
-      fork_available: false,
-    };
+    test.beforeEach(async ({ page, request }) => {
+      sessionId = await ingestSession(request, {
+        provider: "codex",
+        project: `managed-local-detail-${randomUUID().slice(0, 8)}`,
+      });
 
-    try {
+      lockRequests = 0;
+      locked = false;
+      let workspaceRequests = 0;
       await page.route(
         new RegExp(
           String.raw`/api/timeline/sessions/${sessionId}/workspace(?:\?.*)?$`,
@@ -1163,10 +1157,10 @@ test.describe("Session Detail Page", () => {
           const managedSessionFields = {
             execution_home: "managed_local",
             managed_transport: "codex_app_server",
-            device_id: "Cinder",
+            device_id: "test-machine",
             managed_session_name: "lh-codex-managed-local-e2e",
             continuation_kind: "local",
-            origin_label: "Cinder",
+            origin_label: "test-machine",
           };
           const managedCapabilities = {
             live_control_available: true,
@@ -1235,46 +1229,14 @@ test.describe("Session Detail Page", () => {
       await page.route(`**/api/sessions/${sessionId}/lock`, async (route) => {
         lockRequests += 1;
         await route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify(lockState),
+          json: {
+            locked,
+            holder: locked ? "req-e2e" : null,
+            time_remaining_seconds: locked ? 295 : null,
+            fork_available: locked,
+          },
         });
       });
-
-      await page.route(
-        new RegExp(String.raw`/api/sessions/${sessionId}/input(?:\?.*)?$`),
-        async (route) => {
-          chatRequests += 1;
-          expect(route.request().method()).toBe("POST");
-          const requestBody = route.request().postDataJSON();
-          expect(requestBody).toMatchObject({
-            text: "Continue locally",
-            intent: "auto",
-          });
-          await new Promise((resolve) => setTimeout(resolve, 1500));
-          lockState = {
-            locked: true,
-            holder: "req-e2e",
-            time_remaining_seconds: 295,
-            fork_available: true,
-          };
-          // The client treats a send whose receipt does not echo its
-          // idempotency key as unconfirmed, so the stub echoes it like the
-          // Runtime Host does.
-          await route.fulfill({
-            status: 200,
-            contentType: "application/json",
-            body: JSON.stringify({
-              outcome: "sent",
-              input_id: 1,
-              client_request_id: requestBody.client_request_id,
-              intent: "auto",
-              client_request_id: requestBody.client_request_id,
-              queued: [],
-            }),
-          });
-        },
-      );
 
       // A pending send's receipt is read by request id until the projection
       // carries its input row; stub that read so it raises no network error.
@@ -1300,24 +1262,89 @@ test.describe("Session Detail Page", () => {
       await expect(
         page.getByTestId("session-continuation-panel"),
       ).toBeVisible();
+    });
+
+    test.afterEach(async ({ page }) => {
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+    });
+
+    test("blocks duplicate sends through ack and lets the user draft while locked", async ({ page }) => {
+      let chatRequests = 0;
+      const ack = Promise.withResolvers<void>();
+      await page.route(`**/api/sessions/${sessionId}/input`, async (route) => {
+        chatRequests += 1;
+        expect(route.request().method()).toBe("POST");
+        const body = route.request().postDataJSON();
+        expect(body).toMatchObject({ text: "Continue locally", intent: "auto" });
+        await ack.promise;
+        locked = true;
+        await route.fulfill({
+          json: { outcome: "sent", input_id: 1, client_request_id: body.client_request_id, intent: "auto", queued: [] },
+        });
+      });
 
       const composer = page.locator(".session-chat-composer textarea");
       await expect(composer).toBeEnabled();
       await composer.fill("Continue locally");
       await page.getByRole("button", { name: "Send" }).click();
+      try {
+        await expect.poll(() => chatRequests).toBe(1);
+        await expect(composer).toBeDisabled();
+      } finally {
+        ack.resolve();
+      }
+      await expect.poll(() => lockRequests).toBeGreaterThan(1);
+      await expect(composer).toBeEnabled();
+      await expect(page.getByRole("button", { name: /waiting/i })).toBeDisabled();
+      await composer.fill("Next instruction");
+      await composer.press("Enter");
+      await expect(composer).toHaveValue("Next instruction");
+      expect(chatRequests).toBe(1);
+    });
 
-      // Composer should be disabled while the send is in flight
-      await expect(composer).toBeDisabled({ timeout: 3000 });
+    test("replays one queued send with the same request ID after restart and reload", async ({ page }) => {
+      const posts: { client_request_id: string; text: string; intent: string }[] = [];
+      await page.route("**/api/health", (route) =>
+        route.fulfill({ json: { runtime: { epoch: "old", admission: "draining" } } }),
+      );
+      await page.route(`**/api/sessions/${sessionId}/input`, async (route) => {
+        const body = route.request().postDataJSON();
+        posts.push(body);
+        if (posts.length === 1) {
+          await route.fulfill({
+            status: 503,
+            json: {
+              code: "runtime_restarting",
+              retryable: true,
+              admission: "draining",
+              runtime_epoch: "old",
+              claim: { type: "host.lifecycle", state: "updating", runtime_epoch: "old" },
+            },
+          });
+          return;
+        }
+        await route.fulfill({
+          json: { outcome: "sent", input_id: 1, client_request_id: body.client_request_id, intent: body.intent, queued: [] },
+        });
+      });
 
-      // After the send completes, the lock poll kicks in and keeps the composer locked
-      await expect.poll(() => chatRequests, { timeout: 10000 }).toBe(1);
-      await expect(composer).toBeDisabled();
+      const text = "Continue after restart";
+      await page.locator(".session-chat-composer textarea").fill(text);
+      await page.getByRole("button", { name: "Send" }).click();
+      const queued = page.getByTestId("session-chat-update-queued");
+      await expect(queued).toBeVisible();
+      expect(posts).toEqual([{ text, intent: "auto", client_request_id: expect.any(String) }]);
+
+      await page.unroute("**/api/health");
+      await page.reload({ waitUntil: "domcontentloaded" });
+      const key = `longhouse:session-input:${sessionId}:${posts[0].client_request_id}`;
       await expect
-        .poll(() => lockRequests, { timeout: 10000 })
-        .toBeGreaterThan(1);
-    } finally {
-      await page.unrouteAll({ behavior: "ignoreErrors" });
-    }
+        .poll(() => page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? "{}").deliveryConfirmed, key))
+        .toBe(true);
+      await expect(queued).toBeHidden();
+      await expect(page.getByText(text, { exact: true })).toBeVisible();
+      expect(posts).toEqual([posts[0], posts[0]]);
+    });
   });
 
   test("scrolls from left and right gutters on timeline detail", async ({

@@ -60,7 +60,6 @@ function options(
     setPendingManagedLocalInputs: vi.fn(),
     postsInFlightRef: { current: new Set<string>() },
     autoRetryTimersRef: { current: new Map() },
-    hostResumeRetryWaitersRef: { current: new Map() },
     setError: vi.fn(),
     ...overrides,
   };
