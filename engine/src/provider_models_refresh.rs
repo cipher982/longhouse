@@ -541,7 +541,7 @@ pub async fn refresh_single_provider(
     };
 
     let newly_discovered =
-        update_cached_provider_catalog(&roots.cache_path, provider, cli_version, models, now)
+        update_cached_provider_catalog(&roots.cache_path, provider, cli_version, models, None, now)
             .map_err(|err| format!("writing model cache failed: {err}"))?;
     crate::sign_in::readiness_refresh_now().notify_one();
     Ok(newly_discovered)

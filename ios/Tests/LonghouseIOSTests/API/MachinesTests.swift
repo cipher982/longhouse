@@ -384,8 +384,8 @@ struct MachinesTests {
               "provider": "antigravity",
               "multi_provider": false,
               "default": {
-                "model": null,
-                "label": "Gemini 4 Neon",
+                "model": "gemini-4-neon-high",
+                "label": "Gemini Neon",
                 "effort": "high"
               },
               "default_efforts": ["low", "medium", "high", "xhigh"],
@@ -471,9 +471,9 @@ struct MachinesTests {
         #expect(agyChip.isVariantEffort == true)
         #expect(agyChip.isUnlisted == false)
 
-        // Default-by-label (Antigravity default.model == nil) still resolves efforts and swaps wire model on effort switch.
+        // The default finds its row by id, whatever either is called, and swaps wire model on effort switch.
         let agyDefaultChip = ModelChipDisplay.resolve(model: nil, effort: nil, choices: agy, noModelTitle: "Default")
-        #expect(agyDefaultChip.title == "Gemini 4 Neon")
+        #expect(agyDefaultChip.title == "Gemini Neon")
         #expect(agyDefaultChip.effort == "high")
         #expect(agyDefaultChip.pinnedEffort == nil)
         #expect(agyDefaultChip.efforts == ["low", "medium", "high", "xhigh"])

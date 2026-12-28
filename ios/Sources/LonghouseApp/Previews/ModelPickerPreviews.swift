@@ -140,7 +140,7 @@ private func multiProviderChoices() -> MachineModelsResponse {
 
 private func variantEffortChoices() -> MachineModelsResponse {
     MachineModelsResponse(
-        configuredDefault: MachineModelDefault(model: nil, label: "Gemini 4 Neon", effort: "high"),
+        configuredDefault: MachineModelDefault(model: "gemini-4-neon-high", label: "Gemini 4 Neon", effort: "high"),
         defaultEfforts: ["low", "medium", "high", "xhigh"],
         defaultEffort: "high",
         models: [

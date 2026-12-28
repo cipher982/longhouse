@@ -111,6 +111,16 @@ pub struct CachedProviderCatalog {
     pub first_seen: HashMap<String, String>,
     #[serde(default)]
     pub models: Vec<ModelChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_default: Option<ReportedDefault>,
+}
+
+/// The model id a CLI said it starts on, and the setting it said so under. The
+/// id holds only while the setting is unchanged: a new setting is a new default.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReportedDefault {
+    pub setting: Option<String>,
+    pub model: String,
 }
 
 impl ProviderModels {
@@ -351,6 +361,7 @@ pub fn update_cached_provider_catalog(
     provider: &str,
     cli_version: Option<String>,
     models: Option<Vec<ModelChoice>>,
+    reported_default: Option<ReportedDefault>,
     now: DateTime<Utc>,
 ) -> anyhow::Result<Vec<String>> {
     let _guard = CACHE_WRITE_LOCK
@@ -364,6 +375,9 @@ pub fn update_cached_provider_catalog(
 
     if let Some(version) = nonblank(cli_version.as_deref()) {
         entry.cli_version = Some(version);
+    }
+    if reported_default.is_some() {
+        entry.reported_default = reported_default;
     }
 
     if let Some(mut incoming) = models {
@@ -426,9 +440,9 @@ pub fn update_cached_provider_catalog(
     Ok(newly_discovered)
 }
 
-/// Passively capture Antigravity's live model catalog returned inside every
-/// `agy acp` `session/new` (or `session/resume`) response. Costs zero extra
-/// subprocesses or network calls.
+/// Passively capture Antigravity's live model catalog and default model id,
+/// returned inside every `agy acp` `session/new` (or `session/resume`) response.
+/// Costs zero extra subprocesses or network calls.
 #[allow(dead_code)]
 pub fn record_antigravity_acp_models(session_result: &Value) {
     let models = parse_antigravity_acp_models(session_result);
@@ -441,11 +455,22 @@ pub fn record_antigravity_acp_models(session_result: &Value) {
         "antigravity",
         None,
         Some(models),
+        parse_antigravity_acp_default(session_result, antigravity_model_setting(&roots)),
         Utc::now(),
     );
     if changed.is_ok() {
         crate::sign_in::readiness_refresh_now().notify_one();
     }
+}
+
+/// `currentModelId` is the configured default on resume too: agy 1.6.4 answers
+/// with it even for a conversation that last ran on another model.
+fn parse_antigravity_acp_default(
+    session_result: &Value,
+    setting: Option<String>,
+) -> Option<ReportedDefault> {
+    let model = string_at(session_result, &["models", "currentModelId"])?;
+    Some(ReportedDefault { setting, model })
 }
 
 /// Extract sendable Antigravity models from an ACP `session/new` or `session/resume` payload.
@@ -940,28 +965,40 @@ fn parse_parenthesized_effort(label: &str) -> Option<String> {
     }
 }
 
-/// agy stores its default as a display name ("Gemini 4 Neon (High)"), not the
-/// ACP model id, so it is a label only. Live sendable models come from
-/// `agy models` and passive `agy acp` `session/new` capture in the disk cache.
+/// agy stores its default as a display name ("Gemini 4 Neon (High)").
+fn antigravity_model_setting(roots: &Roots) -> Option<String> {
+    read_json(&roots.antigravity.join("settings.json"))
+        .and_then(|settings| string_at(&settings, &["model"]))
+}
+
+/// The default's id comes from agy itself (`ReportedDefault`), because agy
+/// renames models without rewriting the saved setting. Until agy has reported
+/// one for this setting, only a listed model of exactly that name will do.
+/// Live sendable models come from `agy models` and the same ACP capture.
 fn read_antigravity(roots: &Roots) -> ProviderModels {
-    let label = read_json(&roots.antigravity.join("settings.json"))
-        .and_then(|settings| string_at(&settings, &["model"]));
-    let mut out = ProviderModels {
-        default: label.map(|label| {
-            let effort = parse_parenthesized_effort(&label);
-            DefaultModel {
-                model: None,
-                label: Some(label),
-                upstream_provider: None,
-                effort,
-            }
-        }),
-        cli_version: None,
-        fetched_at: None,
-        models: Vec::new(),
-    };
+    let setting = antigravity_model_setting(roots);
+    let mut out = ProviderModels::default();
+    let mut reported = None;
     if let Some(cached) = cached_entry(roots, "antigravity") {
         overlay_cached_models(&mut out, &cached);
+        reported = cached.reported_default;
+    }
+    let model = reported
+        .filter(|reported| reported.setting == setting)
+        .map(|reported| reported.model)
+        .or_else(|| {
+            out.models
+                .iter()
+                .find(|row| row.label.is_some() && row.label == setting)
+                .map(|row| row.model.clone())
+        });
+    if let Some(label) = label_for(&out.models, model.as_deref()).or(setting) {
+        out.default = Some(DefaultModel {
+            model,
+            effort: parse_parenthesized_effort(&label),
+            label: Some(label),
+            upstream_provider: None,
+        });
     }
     out
 }
@@ -1721,6 +1758,7 @@ mod tests {
             "antigravity",
             Some("1.6.0".into()),
             Some(initial.clone()),
+            None,
             t0,
         )
         .unwrap();
@@ -1746,6 +1784,7 @@ mod tests {
             "antigravity",
             Some("1.6.1".into()),
             Some(next),
+            None,
             t1,
         )
         .unwrap();
@@ -1958,6 +1997,52 @@ mod tests {
         assert_eq!(parsed[1].model, "gemini-helium-high");
         assert_eq!(parsed[1].label.as_deref(), Some("Gemini Helium (High)"));
         assert_eq!(parsed[1].tier.as_deref(), Some("primary"));
+    }
+
+    #[test]
+    fn antigravity_default_keeps_its_id_when_agy_renames_the_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = roots(dir.path());
+        let settings = r.antigravity.join("settings.json");
+        let default = |r: &Roots| read_antigravity(r).default.unwrap();
+        let record = |name: &str| {
+            let session = json!({"models": {
+                "currentModelId": "gemini-4-neon-high",
+                "availableModels": [
+                    {"modelId": "gemini-4-neon-high", "name": name},
+                    {"modelId": "gemini-helium-low", "name": "Gemini Helium (Low)"}
+                ]
+            }});
+            update_cached_provider_catalog(
+                &r.cache_path,
+                "antigravity",
+                None,
+                Some(parse_antigravity_acp_models(&session)),
+                parse_antigravity_acp_default(&session, antigravity_model_setting(&r)),
+                Utc::now(),
+            )
+            .unwrap();
+        };
+
+        write(settings.clone(), r#"{"model": "Gemini 4 Neon (High)"}"#);
+        record("Gemini Neon (High)");
+        let renamed = default(&r);
+        assert_eq!(renamed.model.as_deref(), Some("gemini-4-neon-high"));
+        assert_eq!(renamed.label.as_deref(), Some("Gemini Neon (High)"));
+        assert_eq!(renamed.effort.as_deref(), Some("high"));
+
+        // A catalog refresh (`agy models`) names no default and must not drop it.
+        update_cached_provider_catalog(&r.cache_path, "antigravity", None, None, None, Utc::now())
+            .unwrap();
+        assert_eq!(default(&r).model.as_deref(), Some("gemini-4-neon-high"));
+
+        // A new setting retires the reported id at once.
+        write(settings.clone(), r#"{"model": "Gemini Helium (Low)"}"#);
+        assert_eq!(default(&r).model.as_deref(), Some("gemini-helium-low"));
+        write(settings, r#"{"model": "Gemini Unlisted (High)"}"#);
+        let unlisted = default(&r);
+        assert_eq!(unlisted.model, None);
+        assert_eq!(unlisted.label.as_deref(), Some("Gemini Unlisted (High)"));
     }
 
     #[test]

@@ -31,7 +31,6 @@ import { getProviderLabel } from "@/shared/lib/providers";
 import {
   findMatchingModelRow,
   isUnlistedModel,
-  normalizeModelText,
   pinIdForRow,
   rowMatchesPin,
   searchModels,
@@ -266,18 +265,10 @@ export default function ModelPicker({
   ];
 
   const selectedRow = useMemo(() => findMatchingModelRow(models, selectedModel), [models, selectedModel]);
-  const defaultMatchingRow = useMemo(() => {
-    if (!configuredDefault) return undefined;
-    if (configuredDefault.model) {
-      const byModel = findMatchingModelRow(models, configuredDefault.model);
-      if (byModel) return byModel;
-    }
-    const target = normalizeModelText(configuredDefault.label);
-    if (!target) return undefined;
-    return models.find(
-      (row) => normalizeModelText(row.label) === target || normalizeModelText(row.model) === target,
-    );
-  }, [models, configuredDefault]);
+  const defaultMatchingRow = useMemo(
+    () => findMatchingModelRow(models, configuredDefault?.model ?? ""),
+    [models, configuredDefault],
+  );
 
   const currentOption = searching
     ? null

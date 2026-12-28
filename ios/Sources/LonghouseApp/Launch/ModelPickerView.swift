@@ -12,15 +12,7 @@ enum ModelEffortStyle {
     }
 
     static func defaultMatchingRow(in choices: MachineModelsResponse) -> MachineModel? {
-        guard let cfg = choices.configuredDefault else { return nil }
-        if let model = cfg.model, let row = choices.matchingRow(for: model) {
-            return row
-        }
-        let target = ModelPickerQuery.normalize(cfg.label)
-        guard !target.isEmpty else { return nil }
-        return choices.models.first {
-            ModelPickerQuery.normalize($0.label) == target || ModelPickerQuery.normalize($0.model) == target
-        }
+        choices.matchingRow(for: choices.configuredDefault?.model)
     }
 
     /// Resolve effective effort options for `selectedModel`, falling back to

@@ -307,7 +307,7 @@ describe("ModelPicker", () => {
         {
           provider: "antigravity",
           multi_provider: false,
-          default: { model: null, label: "Gemini 4 Neon", effort: "high" },
+          default: { model: "gemini-4-neon-high", label: "Gemini 4 Neon", effort: "high" },
           default_efforts: [],
           default_effort: null,
           models: [
@@ -339,14 +339,14 @@ describe("ModelPicker", () => {
     expect(screen.queryByTestId("test-effort-picker")?.tagName).toBe("DIV");
   });
 
-  it("renders singleton variant effort and matches label-only Antigravity default", async () => {
+  it("renders singleton variant effort and finds the default by id when its name differs from the row", async () => {
     fetchMachineModelsMock.mockResolvedValue({
       device_id: "workbench",
       providers: [
         {
           provider: "antigravity",
           multi_provider: false,
-          default: { model: null, label: "Gemini 4 Neon", effort: "high" },
+          default: { model: "gemini-4-neon-high", label: "Gemini Neon", effort: "high" },
           default_efforts: [],
           default_effort: null,
           models: [
@@ -395,7 +395,7 @@ describe("ModelPicker", () => {
     await waitFor(() => expect(picker.querySelector("summary")).toHaveTextContent("gemini-4-hydrogen"));
     expect(picker.querySelector("summary")).toHaveTextContent("xhigh");
 
-    // Switching to Default on label-only Antigravity default still exposes neon's efforts and swaps wire id cleanly.
+    // Switching to Default still exposes neon's efforts and swaps wire id cleanly.
     rerender(
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
         <ModelPicker
@@ -412,7 +412,7 @@ describe("ModelPicker", () => {
       </QueryClientProvider>,
     );
     const defaultPicker = screen.getByTestId("test-model-picker") as HTMLDetailsElement;
-    await waitFor(() => expect(defaultPicker.querySelector("summary")).toHaveTextContent("Gemini 4 Neon"));
+    await waitFor(() => expect(defaultPicker.querySelector("summary")).toHaveTextContent("Gemini Neon"));
     expect(defaultPicker.querySelector("summary")).toHaveTextContent("high");
     await user.click(defaultPicker.querySelector("summary")!);
     const reasoning = await screen.findByTestId("test-effort-picker");
@@ -527,7 +527,7 @@ describe("ModelPicker", () => {
           cli_version: "1.6.1",
           supports_refresh: true,
           supports_probe: true,
-          default: { model: null, label: "Gemini 4 Neon", effort: "high" },
+          default: { model: "gemini-4-neon-high", label: "Gemini 4 Neon", effort: "high" },
           pinned_models: [],
           models: [
             {
@@ -563,7 +563,7 @@ describe("ModelPicker", () => {
           cli_version: "1.6.1",
           supports_refresh: true,
           supports_probe: true,
-          default: { model: null, label: "Gemini 4 Neon", effort: "high" },
+          default: { model: "gemini-4-neon-high", label: "Gemini 4 Neon", effort: "high" },
           pinned_models: [],
           models: [
             {
