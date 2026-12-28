@@ -42,7 +42,8 @@ function Harness({ items }: { items: TimelineItem[] }) {
 /** Gives the list scroll geometry jsdom does not have. */
 function geometry(list: HTMLElement) {
   let top = 1_500;
-  Object.defineProperty(list, "scrollHeight", { configurable: true, get: () => 2_000 });
+  let height = 2_000;
+  Object.defineProperty(list, "scrollHeight", { configurable: true, get: () => height });
   Object.defineProperty(list, "clientHeight", { configurable: true, get: () => 500 });
   Object.defineProperty(list, "scrollTop", {
     configurable: true,
@@ -52,6 +53,14 @@ function geometry(list: HTMLElement) {
     },
   });
   return {
+    top: () => top,
+    /** Moves the page before its scroll event has run. */
+    move(value: number) {
+      top = value;
+    },
+    grow(px: number) {
+      height += px;
+    },
     scrollTo(value: number) {
       top = value;
       act(() => {
@@ -84,5 +93,33 @@ describe("useTimelineScroll reading anchor", () => {
     const reads = vi.spyOn(list, "getBoundingClientRect");
     view.rerender(<Harness items={items(6)} />);
     expect(reads).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a scroll up alone when a resize callback runs before its scroll event", () => {
+    const callbacks: (() => void)[] = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) {
+        callbacks.push(callback);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    try {
+      const view = render(<Harness items={items(5)} />);
+      const scroll = geometry(view.getByTestId("list"));
+      const resized = () => act(() => callbacks.forEach((callback) => callback()));
+      scroll.scrollTo(1_500);
+      // Content that grew keeps a pinned page at its end.
+      scroll.grow(100);
+      resized();
+      expect(scroll.top()).toBe(2_100);
+      scroll.scrollTo(1_600);
+      scroll.move(1_360);
+      resized();
+      expect(scroll.top()).toBe(1_360);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

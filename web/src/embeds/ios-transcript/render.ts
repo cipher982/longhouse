@@ -21,6 +21,7 @@ import type { AgentSessionProjectionItem } from "../../shared/api/agents";
 import { parseUTC } from "../../shared/lib/dateUtils";
 import type { LiveStepState } from "../../shared/session/model/liveStep";
 import { presentTranscriptWithTimes } from "../../shared/session/model/presentTranscript";
+import { heldSpace, tailLayout, type TailLayout } from "../../shared/transcript/heldSpace";
 import {
   isSessionRunningState,
   newestTime,
@@ -269,6 +270,24 @@ function attachExpandHandlers(scope: ParentNode = document): void {
   }
 }
 
+const liveLineIn = (root: HTMLElement) => root.querySelector<HTMLElement>(":scope > .live");
+
+function drawnTail(root: HTMLElement): TailLayout {
+  const line = liveLineIn(root);
+  return tailLayout(root, line, parseFloat(line?.style.marginTop ?? "") || 0);
+}
+
+/// Keeps what an update would push down where it was, as the web page does
+/// (heldSpace.ts). Only an open session has the line, and only its rows move.
+function holdTail(root: HTMLElement, before: TailLayout, replaced: ReadonlyMap<Element, Element>): void {
+  const line = liveLineIn(root);
+  if (!line) return;
+  // The line's node may be a kept one that still carries the space held before.
+  const tops = new Map([...before.tops].map(([row, top]) => [replaced.get(row) ?? row, top]));
+  const held = heldSpace({ ...before, tops }, tailLayout(root, line, 0), { pinned: isStickingToBottom() });
+  line.style.marginTop = held > 0 ? `${held}px` : "";
+}
+
 export interface ReadingPlace {
   key: string;
   top: number;
@@ -474,7 +493,9 @@ export function renderTranscript(
   const root = document.getElementById("root")!;
   // The reader's place, taken before anything changes.
   if (!isStickingToBottom()) captureAnchor();
+  const tail = drawnTail(root);
   const result = reconcile(root, currentItems, payload.errorMessage, attachExpandHandlers);
+  holdTail(root, tail, result.replaced);
   syncRunningTimerInterval(root);
   retargetAnchor(result.replaced);
   settle("render");

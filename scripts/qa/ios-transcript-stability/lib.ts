@@ -95,8 +95,9 @@ export class Harness {
     stick: boolean,
     returnContext: Record<string, unknown> | null = null,
     work: Record<string, unknown> | null = null,
+    overlay: unknown[] = [],
   ): Promise<{ stick_to_bottom: boolean; reading_memory: Record<string, unknown> | null; row_count: number; latest_item_id: string | null }> {
-    const b64 = Buffer.from(JSON.stringify({ projection: { items, work } })).toString("base64");
+    const b64 = Buffer.from(JSON.stringify({ projection: { items, work, overlay } })).toString("base64");
     this.seq += 1;
     return this.page.evaluate(
       ([b, s, q, rc]) => (window as any).renderTranscript(b, s, q, "snapshot", null, rc),

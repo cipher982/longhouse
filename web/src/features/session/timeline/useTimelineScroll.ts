@@ -14,6 +14,7 @@ import {
   type ReadingMemory,
   type ReadingRow,
 } from "@/shared/session/model";
+import { heldSpace, tailLayout, type TailLayout } from "@/shared/transcript/heldSpace";
 import { useScrollToLoad } from "../useScrollToLoad";
 import type { OutboxEntry } from "../OutboxRow";
 import { type EventFilter, timelineItemRowId, timelineRowTop } from "./timelineHelpers";
@@ -468,98 +469,50 @@ export function useTimelineScroll({
     [pinToBottom, recordScrollGeometry],
   );
 
-  // The work window leaves when a reply follows its work or a failure takes
-  // its place, and both are usually shorter. A reader pinned to the bottom
-  // would see the scroller clamp to the shorter transcript and every line on
-  // screen drop by the difference, so the space it took stays above the live
-  // line (under the rows, where no line closes them) until rows after its work
-  // fill it: the line itself holds still. Only rows below what is already drawn
-  // fill it: a saved row can reach the page after a reply that started
-  // streaming and goes in above it, and taking that row out of the held space
-  // would push the reply down. History loading above never uses it
-  // up. This runs before the prepend compensation below reads any layout, so
-  // that reads the held height and nothing is clamped first.
-  const windowHoldRef = useRef<{ shown: boolean; height: number; space: number; work: HTMLElement | null; heldAfter: HTMLElement | null; pad: number; below: number; tail: HTMLElement | null; tailAt: number }>({
-    shown: false,
-    height: 0,
-    space: 0,
-    work: null,
-    heldAfter: null,
-    pad: 0,
-    below: 0,
-    tail: null,
-    tailAt: 0,
-  });
+  // Nothing drawn moves down while the reader is pinned (heldSpace.ts). This
+  // runs before the prepend compensation below reads any layout, so that reads
+  // the held height and nothing is clamped first.
+  const tailRef = useRef<{ layout: TailLayout; flat: boolean; box: { space: number; settled: TailLayout } | null } | null>(null);
   const flatRowsRef = useRef(false);
   flatRowsRef.current = !foldsWork;
 
   useLayoutEffect(() => {
     const rows = rowsElement;
     if (!rows) return;
-    const memo = windowHoldRef.current;
-    const box = rows.querySelector<HTMLElement>('[data-testid="session-work-window"]');
+    const before = tailRef.current;
+    const pinned = wasAtBottomRef.current;
     // A filter or search reads rows flat: nothing to hold for.
     const flat = flatRowsRef.current;
+    const box = flat ? null : rows.querySelector<HTMLElement>('[data-testid="session-work-window"]');
     const line = rows.querySelector<HTMLElement>(':scope > [data-testid="session-live-line"]');
-    const heldNow = () => parseFloat((line ? line.style.marginTop : rows.style.paddingBottom) || "0");
-    const setPad = (px: number) => {
-      const value = px > 0 ? `${px}px` : "";
-      if (line) line.style.marginTop = value;
-      rows.style.paddingBottom = line ? "" : value;
-    };
-    // Without the held space, which stands above the line.
-    const contentBottom = () => {
-      const last = rows.lastElementChild as HTMLElement | null;
-      return last ? last.offsetTop + last.offsetHeight - (parseFloat(line?.style.marginTop ?? "") || 0) : 0;
-    };
-    // The row itself, not its id: the id follows its first item, which
-    // changes when finished calls regroup.
-    // The space is held after the work whose box left, even once later work has
-    // a box of its own: that work is what fills it.
-    const workBottom = () => {
-      const work = memo.heldAfter;
-      return work?.isConnected && rows.contains(work) ? work.offsetTop + work.offsetHeight : null;
-    };
-    // The last row drawn, and how far under the held work it stands.
-    const markTail = (bottom: number) => {
-      memo.tail = (line ? line.previousElementSibling : rows.lastElementChild) as HTMLElement | null;
-      memo.tailAt = memo.tail ? memo.tail.offsetTop - bottom : 0;
-    };
-    if (memo.shown && !box && !flat && wasAtBottomRef.current && memo.height > 0) {
-      setPad(0);
-      memo.pad = 0;
-      memo.heldAfter = memo.work;
-      // Only the box's own space: whatever else shrank in the same commit
-      // (a plan, a live preview) is not the box's to hold.
-      const pad = Math.min(memo.space, memo.height - rows.offsetHeight);
-      const bottom = workBottom();
-      if (pad > 0 && bottom !== null) {
-        setPad(pad);
-        memo.pad = pad;
-        memo.below = contentBottom() - bottom;
-        markTail(bottom);
-        // Reading layout above may have clamped the scroller to the shorter
-        // rows; the last recorded position is from before this commit.
-        const scroller = scrollContainerRef.current;
-        if (scroller && scroller.scrollTop < lastScrollTopRef.current) scroller.scrollTop = lastScrollTopRef.current;
-      }
-    } else if (memo.pad > 0) {
-      const bottom = workBottom();
-      // What went in above the last row moved it down: that is not filling.
-      if (bottom !== null && memo.tail?.isConnected) memo.below += Math.max(0, memo.tail.offsetTop - bottom - memo.tailAt);
-      const pad = flat || bottom === null ? 0 : memo.pad - (contentBottom() - bottom - memo.below);
-      setPad(Math.max(0, pad));
-      if (pad <= 0) memo.pad = 0;
-      if (bottom !== null) markTail(bottom);
+    const layout = tailLayout(rows, line, 0);
+    if (before && !before.flat && !flat) {
+      // The work window leaves when a reply follows its work or a failure takes its place, and both are usually shorter.
+      const left = box ? null : before.box;
+      layout.held = heldSpace(left?.settled ?? before.layout, layout, { pinned, freed: left?.space });
     }
-    memo.shown = box !== null;
+    const margin = layout.held > 0 ? `${layout.held}px` : "";
+    if (line) line.style.marginTop = margin;
+    rows.style.paddingBottom = line ? "" : margin;
+    if (pinned && layout.held > (before?.layout.held ?? 0)) {
+      // The rows got shorter, and reading layout above may have clamped the
+      // scroller to them; the last recorded position is from before this
+      // commit. On any other commit a lower position is the reader's own scroll.
+      const scroller = scrollContainerRef.current;
+      if (scroller && scroller.scrollTop < lastScrollTopRef.current) scroller.scrollTop = lastScrollTopRef.current;
+    }
+    tailRef.current = { layout, flat, box: null };
     if (box) {
-      // The box grows by a CSS transition: count it at the height it is going to.
+      // The box grows by a CSS transition: when it leaves, count it at the height it was going to.
       const style = getComputedStyle(box);
       const target = parseFloat(box.style.height) || box.offsetHeight;
-      memo.space = target + parseFloat(style.marginTop) + parseFloat(style.marginBottom) + heldNow();
-      memo.height = rows.offsetHeight - box.offsetHeight + target;
-      memo.work = box.closest<HTMLElement>('[data-row-kind="work"]');
+      const growth = target - box.offsetHeight;
+      const settled: TailLayout = { ...layout, tops: new Map(layout.tops), bottom: layout.bottom + growth };
+      for (const [row, top] of layout.tops) {
+        if (row.contains(box)) break;
+        settled.tops.set(row, top + growth);
+      }
+      tailRef.current.box = { space: target + parseFloat(style.marginTop) + parseFloat(style.marginBottom), settled };
     }
   });
 
@@ -681,6 +634,13 @@ export function useTimelineScroll({
         recordScrollGeometry(container);
         return;
       }
+      // The reader scrolled up and the event has not run yet: with nothing
+      // resized, only they can have moved the page. Pinning undid their scroll.
+      if (
+        container.scrollTop < lastScrollTopRef.current - 1 &&
+        container.scrollHeight === lastScrollHeightRef.current &&
+        container.clientHeight === lastClientHeightRef.current
+      ) return;
       const distance = container.scrollHeight - container.scrollTop - container.clientHeight;
       if (distance > 0) {
         pinToBottom(container);

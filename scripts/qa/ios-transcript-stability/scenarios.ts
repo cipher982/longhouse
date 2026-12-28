@@ -1040,6 +1040,68 @@ export const scenarios: Scenario[] = [
     },
   },
   {
+    name: "sent_message_moves_above_reply",
+    about: "A message sent while the agent works waits under a reply that streams; its saved row goes in above the reply, which holds still and then grows into the space the message left.",
+    async run(h) {
+      const now = Date.now();
+      const at = (agoS: number) => new Date(now - agoS * 1000).toISOString();
+      let id = 0;
+      const ev = (role: string, agoS: number, content_text: string, extra: Record<string, unknown> = {}) => ({
+        kind: "event",
+        session_id: "s-steer",
+        timestamp: at(agoS),
+        event: { id: ++id, role, timestamp: at(agoS), in_active_context: true, content_text, tool_input_json: null, tool_output_text: null, tool_call_id: null, ...extra },
+      });
+      const history = Array.from({ length: 10 }, (_, i) => [
+        ev("user", 4_000 - i * 10, `Earlier prompt ${i}`),
+        ev("assistant", 3_995 - i * 10, `Earlier reply ${i}. Enough text to fill the screen above the line.`),
+      ]).flat();
+      const ask = ev("user", 600, "Read the config, then the tests.");
+      const text = "Also check that the fixtures are current, and say which of them were regenerated after the last schema change.";
+      const crid = "steer-1";
+      const input = { kind: "input", session_id: "s-steer", timestamp: at(20), placement: "tail", input: { client_request_id: crid, text, intent: "steer", status: "delivered", created_at: at(20) } };
+      const overlay = [{ row: { id: "submitted:1", kind: "submitted", role: "user", body: text, status: "working waitingForAgent" }, inputId: crid, createdAtMs: now - 20_000, phase: "working" }];
+      const saved = ev("user", 10, text, { input_origin: { authored_via: "longhouse", origin: "user", client_request_id: crid, session_input_id: null } });
+      const words = "TOK_LIVE The fixtures are current: each one was regenerated after the last schema change. ";
+      const reply = (times: number) => ({ ...ev("assistant", 5, words.repeat(times), { event_origin: "live_provisional" }), timestamp: at(5) });
+      const work = { working: true, waiting: false, turnStartedAt: ask.timestamp };
+      const before = [...history, ask];
+      const steps: Array<[Record<string, unknown>[], unknown[]]> = [
+        [[...before, input], overlay],
+        [[...before, reply(1), input], overlay],
+        [[...before, saved, reply(1)], []],
+        [[...before, saved, reply(2)], []],
+        [[...before, saved, reply(8)], []],
+      ];
+      const tops: number[] = [];
+      let gap = 0;
+      let blank = 0;
+      for (const [items, sends] of steps) {
+        await h.renderProjection(items, true, null, work, sends);
+        await h.settle(3);
+        const seen = await h.page.evaluate(() => {
+          const root = document.getElementById("root")!;
+          const row = [...root.children].find((el) => el.textContent!.includes("TOK_LIVE"));
+          return {
+            top: row?.getBoundingClientRect().top ?? null,
+            gap: Math.max(0, document.documentElement.scrollHeight - window.innerHeight - window.scrollY),
+            blank: parseFloat(document.querySelector<HTMLElement>('[data-testid="session-live-line"]')!.style.marginTop) || 0,
+          };
+        });
+        if (seen.top !== null) tops.push(seen.top);
+        gap = Math.max(gap, seen.gap);
+        blank = seen.blank;
+      }
+      const pushed = tops.slice(1).reduce((worst, top, i) => Math.max(worst, top - tops[i]), 0);
+      return [
+        le("renders without the reply", 4 - tops.length, 0, "steps"),
+        le("reply pushed down", pushed, 1, "pt"),
+        le("gap from bottom", gap, 2, "pt"),
+        le("space left once the reply grew", blank, 0, "pt"),
+      ];
+    },
+  },
+  {
     name: "live_agents",
     about: "Subagents start, wait and finish under the live line; the transcript stays pinned.",
     async run(h) {

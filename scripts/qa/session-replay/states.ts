@@ -147,7 +147,7 @@ function ompTurn(b: Builder, spec: OmpTurnSpec, saved: Item[] = []) {
 
 const FINAL = "Done. Every file in the list is updated and the tests pass.\n\nTwo follow-ups are worth a look when you have time.";
 
-function steerMidReply(b: Builder) {
+function steerMidReply(b: Builder, steerSaved: "before its answer" | "while its answer streams" = "before its answer") {
   const sent = "REPLAY_SEND also check that the fixtures are current";
   const first = "I read the config first: it names three repos, and the scan reads them in the order listed there.";
   const second = "Now the tests. The scan covers every repo the config names, and each fixture matches the repo it stands for.";
@@ -168,7 +168,12 @@ function steerMidReply(b: Builder) {
   b.push({ kind: "send", text: sent }, 900);
   b.push({ kind: "preview", preview: { kind: "reply", text: second, timestamp: ts(b.clock), event_id: 3 } }, 300);
   b.push({ kind: "ingest", items: [row("assistant", b.clock, { content_text: second })] }, 300);
-  b.push({ kind: "ingest", items: [row("user", b.clock, { content_text: sent, input_origin: { authored_via: "longhouse", origin: "user", client_request_id: "@send", session_input_id: null } })] }, 300);
+  const steer: Step = { kind: "ingest", items: [row("user", b.clock, { content_text: sent, input_origin: { authored_via: "longhouse", origin: "user", client_request_id: "@send", session_input_id: null } })] };
+  if (steerSaved === "before its answer") b.push(steer, 300);
+  else {
+    b.push({ kind: "preview", preview: { kind: "reply", text: answer.slice(0, 45), timestamp: ts(b.clock + 10) } }, 300);
+    b.push(steer, 300);
+  }
   b.say(answer).end();
 }
 
@@ -281,8 +286,9 @@ export function stateTapes(): Tape[] {
       b.push({ kind: "ingest", items: [row("assistant", b.clock, { content_text: "Yes, both the assignee and the reporter should be you." })] }, 300).end();
     }, { provider: "omp", sends: "REPLAY_SEND", steers: true }),
     tape("steer_mid_reply", "Claude Helm: two replies stream around a quick call, each numbered from 1 by the stream, and the first is saved only after the second started; the owner steers while the second streams, the reply is saved, then the steer, as a provider delivers a steer after the message it interrupts.", steerMidReply, { sends: "REPLAY_SEND" }),
-    // A read slower than the gap between the saved steer and its answer: the answer must still be drawn under it.
+    // A read slower than the gap between the saved steer and its answer: the answer is drawn first and must hold still.
     tape("steer_mid_reply_slow_reads", "steer_mid_reply from a host that takes 400 ms to answer a read, so the answer starts streaming before the page holds the saved steer.", steerMidReply, { sends: "REPLAY_SEND", fetchMs: 400 }),
+    tape("steer_mid_reply_saved_late", "steer_mid_reply where the host saves the steer while its answer already streams: the steer goes in above the answer, which holds still.", (b) => steerMidReply(b, "while its answer streams"), { sends: "REPLAY_SEND" }),
     tape("reply_saved_differently", "Antigravity: the saved reply is stamped when its step started, before the stream's first frame, and breaks a line the live text ran together (Codex joins a message's parts that way); it must replace the live reply, not sit beside it.", (b) => {
       const live = "The overnight deploy went cleanly and the tenant came back in four seconds.Nothing else changed.";
       const saved = "The overnight deploy went cleanly and the tenant came back in four seconds.\n\nNothing else changed.";
