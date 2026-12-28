@@ -218,6 +218,12 @@ test.describe("Session hot plane", () => {
       toolCallId: "toolu_ask_user",
     });
 
+    // Check the initial response before the live stream can correct it.
+    const detail = await request.get(`/api/timeline/sessions/${sessionId}`);
+    expect(detail.ok()).toBe(true);
+    expect((await detail.json()).runtime_display.pause_request).toMatchObject({
+      questions: [{ options: [{ label: "Use dnd-kit" }, { label: "Keep inset line" }] }],
+    });
     await installWorkspaceFrameProbe(page, sessionId);
     await page.goto(`/timeline/${sessionId}`, {
       waitUntil: "domcontentloaded",
@@ -226,6 +232,9 @@ test.describe("Session hot plane", () => {
 
     const strip = page.getByTestId("session-control-strip");
     await expect(strip).toContainText("Needs your answer", { timeout: 10_000 });
+    const panel = page.getByTestId("session-pause-panel");
+    await expect(panel.getByText("Use dnd-kit", { exact: true })).toBeVisible();
+    await expect(panel.getByText("Keep inset line", { exact: true })).toBeVisible();
 
     await ingestSessionEvents(request, {
       sessionId,
@@ -258,7 +267,7 @@ test.describe("Session hot plane", () => {
         );
         expect(response.ok(), await response.text()).toBe(true);
         const session = await response.json();
-        return session.session_state?.interaction ?? null;
+        return session.session_state.pending_interaction;
       })
       .toBeNull();
 
@@ -268,7 +277,8 @@ test.describe("Session hot plane", () => {
         .filter({ hasText: "Use dnd-kit" })
         .last(),
     ).toBeVisible({ timeout: 5_000 });
-    await expect(strip).not.toContainText("Needs answer", { timeout: 5_000 });
+    await expect(panel).toBeHidden();
+    await expect(strip).not.toContainText("Needs your answer", { timeout: 5_000 });
     await expect(strip).not.toContainText("original terminal", {
       timeout: 5_000,
     });
