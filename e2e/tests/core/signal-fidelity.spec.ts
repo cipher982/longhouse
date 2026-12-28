@@ -10,7 +10,7 @@ import {
   ensureEngineBinary,
   makeTempEngineDir,
   shipTranscriptFile,
-  withPriorEngineProxy,
+  withEnvelopeProxy,
   withUpgradeHost,
 } from "../engine-fixtures";
 
@@ -807,7 +807,7 @@ async function closeResources(...pending: Promise<void>[]) {
 }
 
 for (const provider of ["claude", "codex"] as const) {
-  test(`${provider} keeps every turn across a parser upgrade and cold reopen`, async ({
+  test(`${provider} keeps every turn across a parser upgrade, lost acknowledgment and cold retry`, async ({
     browser, playwright,
   }) => {
     test.setTimeout(180_000);
@@ -831,25 +831,26 @@ for (const provider of ["claude", "codex"] as const) {
       const chunks = continuity[provider];
       let rebuiltGeneration: string | undefined;
       let token: string;
-      const append = (backendUrl: string, records: object[]) => {
-        appendRecords(filePath, records);
+      const retry = { accepted: [] as Buffer[] };
+      const ship = (backendUrl: string, records?: object[]) => {
+        if (records) appendRecords(filePath, records);
         return shipTranscriptFile({ engineBin, filePath, backendUrl, token, provider, machineName, engineDbPath });
       };
       for (const phase of ["prior", "paused", "rebuilt", "reopened"] as const) {
         await test.step(phase, () => withUpgradeHost(tempDir, port, phase, async (url) => {
           if (phase === "prior") {
             token = await machineToken(request, machineName);
-            await withPriorEngineProxy(url, prior, async (proxy) => {
-              await append(proxy, chunks[0]);
+            await withEnvelopeProxy(url, prior, async (proxy) => {
+              await ship(proxy, chunks[0]);
               if (provider === "claude") {
                 // A witnessed raw envelope with zero displayable events.
-                expect((await append(proxy, chunks[1])).events_shipped).toBe(0);
+                expect((await ship(proxy, chunks[1])).events_shipped).toBe(0);
               }
             });
             if (provider === "claude") expect(prior.witnessedEmpty).toBe(true);
           } else if (phase === "paused") {
             // Append on the new parser before its shadow has copied any history.
-            await append(url, chunks.at(-2)!);
+            await ship(url, chunks.at(-2)!);
           } else if (phase === "rebuilt") {
             await expect.poll(async () => {
               const { projection } = await waitForWorkspaceSession(request, sessionId);
@@ -869,10 +870,19 @@ for (const provider of ["claude", "codex"] as const) {
             if (phase === "rebuilt") {
               expect(generation).not.toBe(prior.generation);
               rebuiltGeneration = generation;
-              await append(url, chunks.at(-1)!);
+              await withEnvelopeProxy(url, retry, async (proxy) => {
+                await expect(ship(proxy, chunks.at(-1)!)).rejects.toThrow("longhouse-engine ship failed");
+              });
+              expect(retry.accepted).toHaveLength(1);
+              expect(retry.accepted[0].length).toBeGreaterThan(0);
               expect(await assertConversation(request, page, ios, sessionId, 6)).toBe(rebuiltGeneration);
             } else if (phase === "reopened") {
               expect(generation).toBe(rebuiltGeneration);
+              // The last turn survived before retry. Now deliver its identical bytes again.
+              await withEnvelopeProxy(url, retry, ship);
+              expect(retry.accepted).toHaveLength(2);
+              expect(retry.accepted[1]).toEqual(retry.accepted[0]);
+              expect(await assertConversation(request, page, ios, sessionId, 6)).toBe(rebuiltGeneration);
             } else {
               expect(generation).toBe(prior.generation);
             }

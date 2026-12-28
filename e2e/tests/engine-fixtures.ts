@@ -144,13 +144,10 @@ export function makeTempEngineDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-/**
- * Forward the engine's requests through a loopback proxy that rewrites them into what an engine from
- * before the parser upgrade sent.
- */
-export async function withPriorEngineProxy<T>(
+// Emulate a prior parser, or lose the first successful acknowledgment after commit.
+export async function withEnvelopeProxy<T>(
   backendUrl: string,
-  prior: { generation: string; witnessedEmpty: boolean },
+  fault: { generation: string; witnessedEmpty: boolean } | { accepted: Buffer[] },
   fn: (proxyUrl: string) => Promise<T> | T,
 ): Promise<T> {
   const upstream = new URL(backendUrl);
@@ -164,8 +161,10 @@ export async function withPriorEngineProxy<T>(
       if (!res.headersSent) res.writeHead(502, { "content-type": "text/plain" });
       res.end(String(error));
     };
-    const priorEnvelope = req.url?.includes("/storage/v2/envelopes");
-    if (priorEnvelope) delete headers["content-length"];
+    const isEnvelope = req.url?.includes("/storage/v2/envelopes");
+    const prior = "generation" in fault ? fault : undefined;
+    const chunks: Buffer[] = [];
+    if (isEnvelope && prior) delete headers["content-length"];
     const proxyReq = http.request(
       {
         hostname: upstream.hostname,
@@ -175,7 +174,15 @@ export async function withPriorEngineProxy<T>(
         headers,
       },
       (proxyRes) => {
-        if (req.url?.includes("/storage/v2/capabilities")) {
+        if (isEnvelope && "accepted" in fault && proxyRes.statusCode === 200) {
+          fault.accepted.push(Buffer.concat(chunks));
+          if (fault.accepted.length === 1) {
+            proxyRes.resume();
+            res.destroy();
+            return;
+          }
+        }
+        if (prior && req.url?.includes("/storage/v2/capabilities")) {
           // Negotiate plain JSON for the pre-upgrade engine fixture.
           let body = "";
           proxyRes.on("data", (chunk) => { body += chunk; });
@@ -195,7 +202,7 @@ export async function withPriorEngineProxy<T>(
       },
     );
     proxyReq.on("error", fail);
-    if (priorEnvelope) {
+    if (isEnvelope && prior) {
       // Only change the generation identity. The captured bytes, witness,
       // and rendered rows must all come from the real engine.
       let body = "";
@@ -215,6 +222,7 @@ export async function withPriorEngineProxy<T>(
         }
       });
     } else {
+      if (isEnvelope) req.on("data", (chunk) => chunks.push(chunk));
       req.pipe(proxyReq);
     }
   });
