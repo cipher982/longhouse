@@ -23,7 +23,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 
 use crate::store::{CatalogReadStore, StoreError};
-use crate::store_console_turns::resolve_effective_thread_config;
+use crate::store_console_turns::{last_ran_config, resolve_effective_thread_config};
 use crate::store_directed_prefs::{owner_is_active, resolve_session_owners};
 use crate::store_reads_extra::MACHINE_ENROLLMENT_LIMIT;
 
@@ -980,25 +980,17 @@ pub(crate) fn assemble_session_facts(
     }
 
     // 7. Primary thread per session
-    let mut primary_by_sid = current::primary_threads(conn, &ids_json)?;
+    let primary_by_sid = current::primary_threads(conn, &ids_json)?;
 
-    // 8. Next turn config, latest run and connections for each chosen thread
+    // 8. Latest run and connections for each chosen thread
     let mut latest_run_by_tid = HashMap::new();
     let mut thread_ids = Vec::with_capacity(primary_by_sid.len());
     if !primary_by_sid.is_empty() {
         let mut runs = conn.prepare_cached(LATEST_RUN)?;
-        for thread in primary_by_sid.values_mut() {
+        for thread in primary_by_sid.values() {
             let Some(tid) = thread["id"].as_str().map(str::to_owned) else {
                 continue;
             };
-            let (model, effort) = resolve_effective_thread_config(
-                conn,
-                &tid,
-                thread["provider_config_json"].as_str(),
-                thread["config_updated_at"].as_str(),
-            )?;
-            thread["next_model"] = json!(model);
-            thread["next_effort"] = json!(effort);
             if let Some(run) = runs.query_row([&tid], |r| latest_run(r, &tid)).optional()? {
                 latest_run_by_tid.insert(tid.clone(), run);
             }
@@ -1401,6 +1393,23 @@ pub(crate) fn assemble_session_facts(
             .cloned()
             .unwrap_or(Value::Null);
         let mut catalog = cat;
+        // An observed session has no thread until its first Console turn.
+        let (next_model, next_effort) = match (tid, primary_thread) {
+            (Some(tid), Some(thread)) => resolve_effective_thread_config(
+                conn,
+                tid,
+                thread["provider_config_json"].as_str(),
+                thread["config_updated_at"].as_str(),
+            )?,
+            _ => {
+                let provider = catalog.get("provider").and_then(Value::as_str);
+                last_ran_config(conn, sid, provider.unwrap_or(""), None)?
+            }
+        };
+        item.insert(
+            "next_turn".into(),
+            json!({"model": next_model, "effort": next_effort}),
+        );
         if let Some(thread) = primary_thread {
             if matches!(
                 thread["branch_kind"].as_str(),
@@ -2355,6 +2364,9 @@ mod tests {
                    WHERE session_id = 'live';
                INSERT INTO live_heartbeat_stamps (device_id, received_at)
                VALUES ('mac','2026-01-01 00:00:00'), ('mac','2026-01-01 00:10:00');
+               INSERT INTO session_provider_facts (session_id, kind, at, source_epoch, source_position,
+                   payload_json, commit_seq, created_at)
+               VALUES ('live', 'step.usage', '2026-01-01', 'e', 1, '{"model":"ran-here"}', 124, '2026-01-01');
                INSERT INTO session_tombstones (session_id, deletion_revision, deleted_at, commit_seq)
                VALUES ('gone', 1, '2026-01-02', 124);"#,
         ).unwrap();
@@ -2385,6 +2397,8 @@ mod tests {
             .unwrap();
             assert!(plain.heads.is_empty());
             assert_eq!(plain.facts[0]["catalog"]["preference_version"], "initial");
+            assert!(plain.facts[0]["primary_thread"].is_null());
+            assert_eq!(plain.facts[0]["next_turn"]["model"], "ran-here");
             assert_eq!(plain.facts, with_heads.facts);
             assert!(plain.facts[0]["machine_heartbeat"]["reconnected_at"].is_string());
             assert_eq!(plain.facts.len(), 2);

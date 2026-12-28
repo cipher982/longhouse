@@ -520,9 +520,9 @@ fn session_response_reads_first_user_message_preview_and_search_match() {
                 "first_user_message_preview": "Find krypton-needle in this session",
                 "user_messages": 1,
             },
-            "primary_thread": {
-                "next_model": "gemini-4-hydrogen-xhigh",
-                "next_effort": "high"
+            "next_turn": {
+                "model": "gemini-4-hydrogen-xhigh",
+                "effort": "high"
             }
         }),
         session_state: ss,
@@ -888,7 +888,7 @@ fn machine_change_sits_before_the_first_destination_input_only() {
         "continuation_lineage": {"origin_label":"desktop","parent_origin_label":"laptop"}
     });
     let row = |id: &str| json!({"timestamp":"2026-01-01T12:00:00Z","kind":"event","event":{"input_origin":{"client_request_id":id}}});
-    let mut items = vec![row("old"),row("move"),row("later")];
+    let mut items = vec![row("old"), row("move"), row("later")];
     super::detail::insert_machine_change(&mut items, &facts);
     assert_eq!(items[1]["kind"], "seam");
     assert_eq!(items[1]["origin_label"], "desktop");

@@ -1526,8 +1526,8 @@ fn build_session_json(view: SessionView<'_>, details: SessionDetails<'_>) -> Val
         })
     });
 
-    let selected_model = str_field(&facts["primary_thread"], "next_model");
-    let selected_effort = str_field(&facts["primary_thread"], "next_effort");
+    let selected_model = str_field(&facts["next_turn"], "model");
+    let selected_effort = str_field(&facts["next_turn"], "effort");
     // A provider-reported mode supersedes the launch record on both routes.
     let permission_mode = hud
         .permission_mode

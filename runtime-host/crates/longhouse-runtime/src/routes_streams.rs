@@ -3912,7 +3912,7 @@ mod tests {
                     },
                     "card": {"project": "demo", "device_id": "test"},
                     "console_prompt_preview": "Check the build",
-                    "primary_thread": {"next_model": "test-model", "next_effort": "high"},
+                    "next_turn": {"model": "test-model", "effort": "high"},
                     "provider_facts": [{
                         "kind": "session.permission_mode", "at": "2026-12-14T19:59:10Z",
                         "source_position": 1, "payload": {"permission_mode": "plan"}
@@ -3969,7 +3969,7 @@ mod tests {
 
         let facts = &mut snap.raw_snapshot["legacy_facts"];
         facts["catalog"]["started_at"] = Value::Null;
-        facts["primary_thread"] = json!({"next_model": "other-model", "next_effort": "low"});
+        facts["next_turn"] = json!({"model": "other-model", "effort": "low"});
         let (fallback_sig, fallback) = project_owned_session_state_delta_with_sig(&snap);
         assert_eq!(fallback["session"]["selected_model"], "other-model");
         assert_eq!(fallback["session"]["selected_effort"], "low");

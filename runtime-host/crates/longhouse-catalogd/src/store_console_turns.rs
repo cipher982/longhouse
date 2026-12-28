@@ -51,32 +51,40 @@ pub(crate) const LATEST_CHOSEN_TURN: &str = "SELECT model, effort, created_at \
     WHERE thread_id = ?1 AND COALESCE(origin, 'user') <> 'wake' \
     ORDER BY created_at DESC, id DESC LIMIT 1";
 
-/// The model and effort of the newest response the provider recorded.
+/// When a terminal last took the thread over. Any run a Console turn did not
+/// start is one, as in `thread_has_active_helm_ownership`.
+const LATEST_TERMINAL_RUN: &str = "SELECT started_at FROM live_session_runs \
+    WHERE thread_id = ?1 AND COALESCE(launch_origin, '') NOT IN ('', 'console_turn') \
+    ORDER BY started_at DESC LIMIT 1";
+
+/// The model and effort of the newest response the provider recorded, if it
+/// came at or after `since`.
 /// Placeholder rows (`<synthetic>`) can follow it, never many in a row.
-fn last_ran_config(
+pub(crate) fn last_ran_config(
     conn: &Connection,
-    thread_id: &str,
+    session_id: &str,
+    provider: &str,
+    since: Option<DateTime<Utc>>,
 ) -> Result<(Option<String>, Option<String>), StoreError> {
     let mut stmt = conn.prepare_cached(
-        "SELECT t.provider, f.payload_json \
-         FROM live_session_threads t \
-         JOIN session_provider_facts f \
-              INDEXED BY ix_session_provider_facts_session_kind_latest \
-              ON f.session_id = t.session_id AND f.kind = 'step.usage' \
-         WHERE t.id = ?1 \
-         ORDER BY f.at DESC, f.source_position DESC, f.id DESC LIMIT 4",
+        "SELECT payload_json, at FROM session_provider_facts \
+         INDEXED BY ix_session_provider_facts_session_kind_latest \
+         WHERE session_id = ?1 AND kind = 'step.usage' \
+         ORDER BY at DESC, source_position DESC, id DESC LIMIT 4",
     )?;
-    let mut rows = stmt.query([thread_id])?;
+    let mut rows = stmt.query([session_id])?;
     while let Some(row) = rows.next()? {
-        let provider: String = row.get(0)?;
-        let Ok(usage) = serde_json::from_str::<Value>(&row.get::<_, String>(1)?) else {
+        if since.is_some() && parse_sqlite_utc(&row.get::<_, String>(1)?) < since {
+            break;
+        }
+        let Ok(usage) = serde_json::from_str::<Value>(&row.get::<_, String>(0)?) else {
             continue;
         };
         let Some(name) = usage["model"].as_str().filter(|m| !m.starts_with('<')) else {
             continue;
         };
-        let model = sendable_model(&provider, name, usage["native_provider"].as_str());
-        let effort = resolve_console_effort(&provider, usage["effort"].as_str()).unwrap_or(None);
+        let model = sendable_model(provider, name, usage["native_provider"].as_str());
+        let effort = resolve_console_effort(provider, usage["effort"].as_str()).unwrap_or(None);
         return Ok((model, effort));
     }
     Ok((None, None))
@@ -91,8 +99,8 @@ fn last_ran_config(
 /// wins (even when it clears a field back to `None`); otherwise the latest
 /// turn's own config wins with thread config as fallback.
 ///
-/// Until anyone chooses here, a session that ran in its own terminal keeps the
-/// model and effort it last ran on.
+/// A terminal that ran after the last choice here, or before any, decides
+/// instead: the session keeps the model and effort it last ran on.
 pub(crate) fn resolve_effective_thread_config(
     conn: &Connection,
     thread_id: &str,
@@ -131,12 +139,23 @@ pub(crate) fn resolve_effective_thread_config(
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty());
 
-    if config_updated_at.is_none()
-        && latest_turn_created_at.is_none()
-        && pconf_model.is_none()
-        && pconf_effort.is_none()
-    {
-        return last_ran_config(conn, thread_id);
+    let chosen_at = config_updated_at.max(latest_turn_created_at);
+    let never_chosen = chosen_at.is_none() && pconf_model.is_none() && pconf_effort.is_none();
+    let terminal_at = conn
+        .prepare_cached(LATEST_TERMINAL_RUN)?
+        .query_row([thread_id], |r| r.get::<_, Option<String>>(0))
+        .optional()?
+        .flatten()
+        .and_then(|at| parse_sqlite_utc(&at))
+        .filter(|at| chosen_at.is_some_and(|chosen| *at > chosen));
+    if never_chosen || terminal_at.is_some() {
+        let (session_id, provider): (String, String) = conn
+            .prepare_cached("SELECT session_id, provider FROM live_session_threads WHERE id = ?1")?
+            .query_row([thread_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let ran = last_ran_config(conn, &session_id, &provider, terminal_at)?;
+        if never_chosen || ran.0.is_some() {
+            return Ok(ran);
+        }
     }
 
     let thread_model = if config_is_authoritative {
@@ -2314,6 +2333,7 @@ mod tests {
                  (id TEXT, thread_id TEXT, origin TEXT, model TEXT, effort TEXT, created_at TEXT);
              CREATE TABLE session_provider_facts (id INTEGER PRIMARY KEY, session_id TEXT,
                  kind TEXT, at TEXT, source_position INTEGER, payload_json TEXT);
+             CREATE TABLE live_session_runs (thread_id TEXT, launch_origin TEXT, started_at TEXT);
              CREATE INDEX ix_session_provider_facts_session_kind_latest
                  ON session_provider_facts (session_id, kind, at, source_position);",
         )
@@ -2391,6 +2411,25 @@ mod tests {
             [&claude],
         )
         .unwrap();
-        assert_eq!(next(&claude, None, None), (some("claude-haiku-5-5"), None));
+        let chosen = (some("claude-haiku-5-5"), None);
+        assert_eq!(next(&claude, None, None), chosen);
+
+        // Taken back to a terminal: what runs there wins once it has answered.
+        conn.execute(
+            "INSERT INTO live_session_runs VALUES (?1, 'longhouse_spawned', '2026-12-28 14:00:00')",
+            [&claude],
+        )
+        .unwrap();
+        assert_eq!(next(&claude, None, None), chosen);
+        conn.execute(
+            "INSERT INTO session_provider_facts (session_id, kind, at, source_position, payload_json)
+             VALUES (?1, 'step.usage', '2026-12-28 14:01:00', 9, ?2)",
+            params![
+                claude,
+                r#"{"model":"claude-sonnet-5-6","native_provider":"anthropic"}"#
+            ],
+        )
+        .unwrap();
+        assert_eq!(next(&claude, None, None), (some("claude-sonnet-5-6"), None));
     }
 }
