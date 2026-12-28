@@ -183,6 +183,7 @@ pub fn cleanup_orphan_fork_staging() {
         }
     }
 
+    // Older engines staged Codex rollouts and per-parent locks inside CODEX_HOME.
     if let Ok(codex_home) = codex_home_dir() {
         let codex_stage = codex_home.join("sessions").join(FORK_STAGE_DIR_NAME);
         if let Ok(entries) = std::fs::read_dir(&codex_stage) {

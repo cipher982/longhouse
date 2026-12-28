@@ -341,6 +341,24 @@ pub fn text_or_attachments(payload: &Value, key: &str, refs: &[AttachmentRef]) -
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_provider_can_read_staged_files_after_the_engine_stops() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("launch");
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("pixel.png");
+        fs::write(&file, b"pixel").unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        {
+            let _entered = runtime.enter();
+            StageCleanup::new(dir).until_run_exit(uuid::Uuid::new_v4().to_string());
+        }
+        drop(runtime);
+        assert_eq!(fs::read(file).unwrap(), b"pixel");
+    }
+
     fn staged(path: &str, mime: &str) -> StagedAttachment {
         StagedAttachment {
             path: PathBuf::from(path),

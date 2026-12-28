@@ -544,6 +544,15 @@ pub(super) async fn execute_turn_start(
         }
         _ => Ok(()),
     };
+    // A provider can outlive the launch future after spawn. Transfer cleanup
+    // before awaiting it, so an engine restart cannot pull files out from under it.
+    if let Some(cleanup) = attachment_cleanup {
+        cleanup.until_run_exit(run_id.clone());
+    }
+    let fork_source_file = staged_fork.filter(|_| provider == "claude").map(|parent| {
+        parent.cleanup.until_run_exit(run_id.clone());
+        parent.path
+    });
     let launch_result = if let Err(error) = writer_check {
         Err(error)
     } else if provider == "claude" {
@@ -558,7 +567,7 @@ pub(super) async fn execute_turn_start(
             prompt: message,
             image_paths: image_paths.clone(),
             resume_provider_thread_id,
-            fork_source_file: staged_fork.as_ref().map(|item| item.path.clone()),
+            fork_source_file,
             model: payload_optional_string(payload, "model"),
             effort: payload_optional_string(payload, "effort"),
             origin: payload_optional_string(payload, "origin")
@@ -894,13 +903,6 @@ pub(super) async fn execute_turn_start(
 
     match launch_result {
         Ok(mut result) => {
-            if let Some(cleanup) = attachment_cleanup {
-                cleanup.until_run_exit(run_id.clone());
-            }
-            // Claude reads the parent file during the run. Other adapters already restored it.
-            if let Some(parent) = staged_fork.filter(|_| provider == "claude") {
-                parent.cleanup.until_run_exit(run_id.clone());
-            }
             // If the durable fence already reached `Accepted` during launch
             // (e.g. a Codex user turn steered into a wake or a sync-write
             // adapter), reflect that truth on the immediate reply.
