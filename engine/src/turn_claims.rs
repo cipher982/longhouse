@@ -202,18 +202,6 @@ pub fn flush_projection_checkpoints() {
     }
 }
 
-/// How a claim replacement is made durable.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ClaimDurability {
-    /// fsync the new file and the directory: the replacement itself must
-    /// survive a power loss (state transitions, process identity, results).
-    Durable,
-    /// fsync only the new file, so a crash can never leave a torn claim; the
-    /// rename may be lost, which leaves the previous, older checkpoint. Used
-    /// for projection checkpoints, which a restart replays past anyway.
-    ResumeHint,
-}
-
 const CLAIM_SCHEMA_VERSION: u32 = 7;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -320,10 +308,10 @@ pub struct TurnClaim {
     pub owned_processes: Vec<OwnedProcessIdentity>,
     pub result: Option<Value>,
     pub error: Option<String>,
-    /// Exact terminal runtime event retained until durable outbox handoff.
+    /// The first terminal event is immutable, even if a later monitor disagrees.
     #[serde(default)]
     pub terminal_event: Option<Value>,
-    /// True only after this exact event has been durably handed to the outbox.
+    /// Older claims and deliberately interrupted deliveries can still need replay.
     #[serde(default)]
     pub terminal_event_handed_off: bool,
     /// Closing a parked invocation is independent of its completed response.
@@ -334,6 +322,19 @@ pub struct TurnClaim {
 }
 
 impl TurnClaim {
+    fn finish(&mut self, terminal_state: &str, error: Option<String>) {
+        self.state = "terminal".to_string();
+        self.error = error;
+        if let Some(result) = self.result.as_mut().and_then(Value::as_object_mut) {
+            result.insert(
+                "terminal_state".to_string(),
+                Value::String(terminal_state.to_string()),
+            );
+        } else {
+            self.result = Some(serde_json::json!({"terminal_state": terminal_state}));
+        }
+    }
+
     pub fn has_pending_runtime_handoff(&self) -> bool {
         (self.terminal_event.is_some() && !self.terminal_event_handed_off)
             || (self.invocation_close_event.is_some() && !self.invocation_close_event_handed_off)
@@ -473,7 +474,7 @@ impl TurnClaimRegistry {
             invocation_close_event: None,
             invocation_close_event_handed_off: false,
         };
-        self.write(&claim)?;
+        crate::execution_journal::save(&self.root, claim)?;
         Ok(ClaimOutcome::Acquired)
     }
 
@@ -500,9 +501,7 @@ impl TurnClaimRegistry {
             .context("OMP pending turn claim result is not an object")?
             .insert("session_dir".into(), serde_json::json!(session_dir));
         claim.result = Some(result);
-        claim.updated_at = Utc::now().to_rfc3339();
-        self.write(&claim)?;
-        Ok(claim)
+        self.write(claim)
     }
 
     pub fn mark_spawned(
@@ -536,9 +535,7 @@ impl TurnClaimRegistry {
         claim.adapter = Some(adapter.to_string());
         claim.result = Some(result);
         claim.error = None;
-        claim.updated_at = Utc::now().to_rfc3339();
-        self.write(&claim)?;
-        Ok(claim)
+        self.write(claim)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -576,9 +573,7 @@ impl TurnClaimRegistry {
         claim.stderr_path = Some(stderr_path.to_string());
         claim.result = Some(result);
         claim.error = None;
-        claim.updated_at = Utc::now().to_rfc3339();
-        self.write(&claim)?;
-        Ok(claim)
+        self.write(claim)
     }
     pub fn record_invocation_turn(
         &self,
@@ -593,9 +588,7 @@ impl TurnClaimRegistry {
         claim.origin = Some(origin.to_string());
         claim.adopted_parked_invocation = adopted_parked_invocation;
         claim.invocation_state = Some("responding".to_string());
-        claim.updated_at = Utc::now().to_rfc3339();
-        self.write(&claim)?;
-        Ok(claim)
+        self.write(claim)
     }
 
     /// Durably record `PromptFence::WriteIntended` immediately BEFORE the first
@@ -613,9 +606,7 @@ impl TurnClaimRegistry {
             return Ok(claim);
         }
         claim.prompt_fence = PromptFence::WriteIntended;
-        claim.updated_at = Utc::now().to_rfc3339();
-        self.write(&claim)?;
-        Ok(claim)
+        self.write(claim)
     }
 
     /// Durably record that the provider acknowledged or accepted the prompt.
@@ -627,9 +618,7 @@ impl TurnClaimRegistry {
             return Ok(claim);
         }
         claim.prompt_fence = PromptFence::Accepted;
-        claim.updated_at = Utc::now().to_rfc3339();
-        self.write(&claim)?;
-        Ok(claim)
+        self.write(claim)
     }
 
     /// Roll back `WriteIntended` to `Unsent` ONLY when an OS `spawn()` itself
@@ -642,8 +631,7 @@ impl TurnClaimRegistry {
             && claim.prompt_fence == PromptFence::WriteIntended
         {
             claim.prompt_fence = PromptFence::Unsent;
-            claim.updated_at = Utc::now().to_rfc3339();
-            self.write(&claim)?;
+            return self.write(claim);
         }
         Ok(claim)
     }
@@ -658,8 +646,7 @@ impl TurnClaimRegistry {
             && claim.prompt_fence == PromptFence::WriteIntended
         {
             claim.prompt_fence = PromptFence::Unsent;
-            claim.updated_at = Utc::now().to_rfc3339();
-            self.write(&claim)?;
+            return self.write(claim);
         }
         Ok(claim)
     }
@@ -682,9 +669,7 @@ impl TurnClaimRegistry {
         if let Some(req_id) = turn_start_request_id {
             claim.turn_start_request_id = Some(req_id);
         }
-        claim.updated_at = Utc::now().to_rfc3339();
-        self.write(&claim)?;
-        Ok(claim)
+        self.write(claim)
     }
 
     pub fn record_invocation_state(
@@ -702,9 +687,7 @@ impl TurnClaimRegistry {
         if pending_count == 0 {
             claim.pending_items.clear();
         }
-        claim.updated_at = Utc::now().to_rfc3339();
-        self.write(&claim)?;
-        Ok(claim)
+        self.write(claim)
     }
 
     pub fn record_invocation_pending_items(
@@ -720,9 +703,7 @@ impl TurnClaimRegistry {
         }
         claim.pending_count = pending_items.len();
         claim.pending_items = pending_items;
-        claim.updated_at = Utc::now().to_rfc3339();
-        self.write(&claim)?;
-        Ok(claim)
+        self.write(claim)
     }
 
     /// Explicit recovery rollback after owned-process shutdown was not verified.
@@ -741,9 +722,7 @@ impl TurnClaimRegistry {
         }
         claim.invocation_state = Some("parked".to_string());
         claim.pending_count = pending_count;
-        claim.updated_at = Utc::now().to_rfc3339();
-        self.write(&claim)?;
-        Ok(claim)
+        self.write(claim)
     }
 
     pub fn mark_cancel_requested(&self, run_id: &str) -> Result<TurnClaim> {
@@ -752,9 +731,7 @@ impl TurnClaimRegistry {
             anyhow::bail!("turn claim {run_id} is not an active invocation");
         }
         claim.cancel_requested_at = Some(Utc::now().to_rfc3339());
-        claim.updated_at = Utc::now().to_rfc3339();
-        self.write(&claim)?;
-        Ok(claim)
+        self.write(claim)
     }
 
     /// Record how far a run's stdout has been projected.
@@ -772,7 +749,7 @@ impl TurnClaimRegistry {
         seq: u64,
     ) -> Result<()> {
         validate_id(run_id, "run_id")?;
-        let path = self.claim_path(run_id);
+        let path = self.checkpoint_key(run_id);
         {
             let coalescer = &*PROJECTION_CHECKPOINTS;
             let mut marks = coalescer
@@ -815,7 +792,7 @@ impl TurnClaimRegistry {
             claim.projected_stdout_offset = stdout_offset;
             claim.projected_seq = seq;
             claim.updated_at = Utc::now().to_rfc3339();
-            self.write_with(&claim, ClaimDurability::ResumeHint)?;
+            claim = crate::execution_journal::save(&self.root, claim)?;
         }
         self.note_checkpoint_persisted(&claim);
         Ok(())
@@ -824,7 +801,7 @@ impl TurnClaimRegistry {
     /// Remember the checkpoint `claim` carries as written now, dropping a
     /// held-back one it already covers.
     fn note_checkpoint_persisted(&self, claim: &TurnClaim) {
-        let path = self.claim_path(&claim.run_id);
+        let path = self.checkpoint_key(&claim.run_id);
         let persisted = (claim.projected_stdout_offset, claim.projected_seq);
         let now = Instant::now();
         let mut marks = PROJECTION_CHECKPOINTS
@@ -856,7 +833,7 @@ impl TurnClaimRegistry {
     /// A held-back checkpoint for `claim`'s run that is ahead of what the
     /// claim carries.
     fn held_back_checkpoint(&self, claim: &TurnClaim) -> Option<(u64, u64)> {
-        let path = self.claim_path(&claim.run_id);
+        let path = self.checkpoint_key(&claim.run_id);
         let marks = PROJECTION_CHECKPOINTS
             .marks
             .lock()
@@ -906,9 +883,7 @@ impl TurnClaimRegistry {
             return Ok(claim);
         }
         claim.owned_processes = merged;
-        claim.updated_at = Utc::now().to_rfc3339();
-        self.write(&claim)?;
-        Ok(claim)
+        self.write(claim)
     }
 
     pub fn list_nonterminal(&self) -> Result<Vec<TurnClaim>> {
@@ -968,9 +943,7 @@ impl TurnClaimRegistry {
             }
             result.insert("session_file".into(), serde_json::json!(source_path));
         }
-        claim.updated_at = Utc::now().to_rfc3339();
-        self.write(&claim)?;
-        Ok(claim)
+        self.write(claim)
     }
 
     pub fn mark_provider_binding(
@@ -983,34 +956,8 @@ impl TurnClaimRegistry {
         claim.provider_thread_id = Some(provider_thread_id.to_string());
         claim.provider_identity_confirmed = true;
         claim.source_path = source_path.map(str::to_string);
-        claim.updated_at = Utc::now().to_rfc3339();
-        self.write(&claim)?;
-        Ok(claim)
+        self.write(claim)
     }
-    #[allow(dead_code)]
-    pub fn record_provider_turn_id(
-        &self,
-        run_id: &str,
-        provider_turn_id: &str,
-    ) -> Result<TurnClaim> {
-        let (_lock, mut claim) = self.read_for_update(run_id)?;
-        if let Some(result) = claim.result.as_mut().and_then(Value::as_object_mut) {
-            result.insert(
-                "provider_turn_id".to_string(),
-                Value::String(provider_turn_id.to_string()),
-            );
-        } else if claim.result.is_none() {
-            claim.result = Some(serde_json::json!({
-                "provider_turn_id": provider_turn_id,
-            }));
-        } else {
-            anyhow::bail!("turn claim {run_id} result is not an object");
-        }
-        claim.updated_at = Utc::now().to_rfc3339();
-        self.write(&claim)?;
-        Ok(claim)
-    }
-
     pub fn mark_failed(&self, run_id: &str, error: &str) -> Result<TurnClaim> {
         let (_lock, mut claim) = self.read_for_update(run_id)?;
         if claim.state == "terminal" || claim.terminal_event.is_some() {
@@ -1018,9 +965,7 @@ impl TurnClaimRegistry {
         }
         claim.state = "failed".to_string();
         claim.error = Some(error.to_string());
-        claim.updated_at = Utc::now().to_rfc3339();
-        self.write(&claim)?;
-        Ok(claim)
+        self.write(claim)
     }
 
     pub fn mark_terminal(
@@ -1033,26 +978,12 @@ impl TurnClaimRegistry {
         if claim.state == "terminal" || claim.state == "failed" {
             return Ok(claim);
         }
-        claim.state = "terminal".to_string();
-        claim.error = error;
-        claim.updated_at = Utc::now().to_rfc3339();
-        if let Some(result) = claim.result.as_mut().and_then(Value::as_object_mut) {
-            result.insert(
-                "terminal_state".to_string(),
-                Value::String(terminal_state.to_string()),
-            );
-        } else {
-            claim.result = Some(serde_json::json!({"terminal_state": terminal_state}));
-        }
-        self.write(&claim)?;
-        Ok(claim)
+        claim.finish(terminal_state, error);
+        self.write(claim)
     }
 
-    /// Atomically record this run's terminal fact and its exact runtime event.
-    /// A previously retained event is immutable; retries always hand off that
-    /// original payload, including its original timestamp and dedupe key.
-    /// Returns the exact pending event to enqueue, or `None` after its handoff.
-    /// A thin terminal fact cannot veto the first exact event.
+    /// Commit the first exact result and its event together. Only a new
+    /// event needs to wake the foreground sender.
     pub fn mark_terminal_with_event(
         &self,
         run_id: &str,
@@ -1061,158 +992,92 @@ impl TurnClaimRegistry {
         event: Value,
     ) -> Result<Option<Value>> {
         anyhow::ensure!(
-            event.get("kind").and_then(Value::as_str) == Some("terminal_signal"),
+            event["kind"] == "terminal_signal",
             "retained event for run {run_id} is not a terminal signal"
         );
         anyhow::ensure!(
-            event.get("run_id").and_then(Value::as_str) == Some(run_id),
+            event["run_id"] == run_id,
             "terminal event run_id does not match claim {run_id}"
         );
         anyhow::ensure!(
-            event
-                .pointer("/payload/terminal_state")
-                .and_then(Value::as_str)
-                == Some(terminal_state),
+            event["payload"]["terminal_state"] == terminal_state,
             "terminal event state does not match claim {run_id}"
         );
 
         let (_lock, mut claim) = self.read_for_update(run_id)?;
         if let Some(retained) = claim.terminal_event.as_ref() {
-            if retained
-                .pointer("/payload/terminal_state")
-                .and_then(Value::as_str)
-                != Some(terminal_state)
-            {
+            if retained["payload"]["terminal_state"] != terminal_state {
                 return Err(TerminalEventConflict {
                     run_id: run_id.to_string(),
                 }
                 .into());
             }
-            return Ok(if claim.terminal_event_handed_off {
-                None
-            } else {
-                claim.terminal_event
-            });
-        }
-        claim.state = "terminal".to_string();
-        claim.error = error;
-        claim.updated_at = Utc::now().to_rfc3339();
-        if let Some(result) = claim.result.as_mut().and_then(Value::as_object_mut) {
-            result.insert(
-                "terminal_state".to_string(),
-                Value::String(terminal_state.to_string()),
-            );
+            if claim.terminal_event_handed_off {
+                return Ok(None);
+            }
         } else {
-            claim.result = Some(serde_json::json!({"terminal_state": terminal_state}));
-        }
-        if let Some(invocation) = event
-            .pointer("/payload/invocation")
-            .filter(|_| claim.invocation_state.as_deref() != Some("closed"))
-        {
-            if let Some(state) = invocation.get("state").and_then(Value::as_str) {
-                claim.invocation_state = Some(state.to_string());
-            }
-            if let Some(pending_count) = invocation
-                .get("pending_count")
-                .and_then(Value::as_u64)
-                .and_then(|count| usize::try_from(count).ok())
+            claim.finish(terminal_state, error);
+            if let Some(invocation) = event
+                .pointer("/payload/invocation")
+                .filter(|_| claim.invocation_state.as_deref() != Some("closed"))
             {
-                claim.pending_count = pending_count;
+                if let Some(state) = invocation.get("state").and_then(Value::as_str) {
+                    claim.invocation_state = Some(state.to_string());
+                }
+                if let Some(pending_count) = invocation
+                    .get("pending_count")
+                    .and_then(Value::as_u64)
+                    .and_then(|count| usize::try_from(count).ok())
+                {
+                    claim.pending_count = pending_count;
+                }
             }
+            claim.terminal_event = Some(event);
         }
-        claim.terminal_event = Some(event);
-        self.write(&claim)?;
+        let claim = self.write(claim)?;
+        anyhow::ensure!(
+            claim.terminal_event_handed_off,
+            "terminal retained for replay"
+        );
         Ok(claim.terminal_event)
     }
 
-    /// Exact event still needing a durable outbox handoff, if any.
-    pub fn pending_terminal_event(&self, run_id: &str) -> Result<Option<Value>> {
-        let claim = self.read(run_id)?;
-        Ok(if claim.terminal_event_handed_off {
-            None
-        } else {
-            claim.terminal_event
-        })
-    }
-
-    /// Acknowledge only the exact retained event after its durable handoff.
-    /// False means the event no longer matches this run and must not retire it.
-    pub fn mark_terminal_event_handed_off(&self, run_id: &str, event: &Value) -> Result<bool> {
-        let (_lock, mut claim) = self.read_for_update(run_id)?;
-        if claim.terminal_event.as_ref() != Some(event)
-            || (claim.state != "terminal" && claim.state != "failed")
-        {
-            return Ok(false);
+    /// A legacy file or a fault-injected claim can predate its journal entry.
+    /// Re-read under the run lock to avoid overwriting newer provider state.
+    pub fn replay_pending_events(&self, run_id: &str) -> Result<()> {
+        let (_lock, claim) = self.read_for_update(run_id)?;
+        if claim.has_pending_runtime_handoff() {
+            crate::execution_journal::save(&self.root, claim)?;
         }
-        if claim.terminal_event_handed_off {
-            return Ok(true);
-        }
-        claim.terminal_event_handed_off = true;
-        claim.updated_at = Utc::now().to_rfc3339();
-        self.write(&claim)?;
-        Ok(true)
+        Ok(())
     }
 
-    /// Whether this claim's exact terminal event has been handed to the durable
-    /// outbox and is therefore safe for its status owner to retire.
-    pub fn terminal_event_handed_off(&self, run_id: &str) -> Result<bool> {
-        let claim = self.read(run_id)?;
-        Ok(claim.terminal_event.is_some()
-            && claim.terminal_event_handed_off
-            && (claim.state == "terminal" || claim.state == "failed"))
-    }
-
-    /// Retain the exact closing record before attempting its outbox handoff.
-    /// The response event and outcome are never replaced by this transition.
-    pub fn retain_invocation_close_event(
-        &self,
-        run_id: &str,
-        event: Value,
-    ) -> Result<Option<Value>> {
+    pub fn retain_invocation_close_event(&self, run_id: &str, event: Value) -> Result<()> {
         anyhow::ensure!(
-            event.get("kind").and_then(Value::as_str) == Some("invocation_closed")
-                && event.get("run_id").and_then(Value::as_str) == Some(run_id),
+            event["kind"] == "invocation_closed" && event["run_id"] == run_id,
             "invalid invocation closing event for run {run_id}"
         );
         let (_lock, mut claim) = self.read_for_update(run_id)?;
         if claim.invocation_close_event_handed_off {
-            return Ok(None);
+            return Ok(());
         }
-        if claim.invocation_close_event.is_some() {
-            return Ok(claim.invocation_close_event);
+        if claim.invocation_close_event.is_none() {
+            anyhow::ensure!(
+                claim
+                    .terminal_event
+                    .as_ref()
+                    .and_then(|terminal| terminal.get("dedupe_key"))
+                    != event.get("dedupe_key"),
+                "invocation close must have a distinct event identity"
+            );
+            claim.invocation_close_event = Some(event);
         }
+        let claim = self.write(claim)?;
         anyhow::ensure!(
-            claim
-                .terminal_event
-                .as_ref()
-                .and_then(|terminal| terminal.get("dedupe_key"))
-                != event.get("dedupe_key"),
-            "invocation close must have a distinct event identity"
+            claim.invocation_close_event_handed_off,
+            "invocation close retained for replay"
         );
-        claim.invocation_close_event = Some(event);
-        claim.updated_at = Utc::now().to_rfc3339();
-        self.write(&claim)?;
-        Ok(claim.invocation_close_event)
-    }
-
-    /// Commit closed only after the exact closing event is in the durable outbox.
-    pub fn mark_invocation_close_event_handed_off(
-        &self,
-        run_id: &str,
-        event: &Value,
-    ) -> Result<bool> {
-        let (_lock, mut claim) = self.read_for_update(run_id)?;
-        if claim.invocation_close_event.as_ref() != Some(event) {
-            return Ok(false);
-        }
-        if claim.invocation_close_event_handed_off {
-            return Ok(true);
-        }
-        claim.invocation_close_event_handed_off = true;
-        claim.invocation_state = Some("closed".to_string());
-        claim.updated_at = Utc::now().to_rfc3339();
-        self.write(&claim)?;
-        Ok(true)
+        Ok(())
     }
 
     /// Retention must fail closed if the journal cannot be read.
@@ -1250,22 +1115,19 @@ impl TurnClaimRegistry {
         Ok(file)
     }
 
-    fn write(&self, claim: &TurnClaim) -> Result<()> {
-        // Any claim write carries a held-back projection checkpoint with it,
-        // so a state transition never publishes an older resume point.
-        if let Some((offset, seq)) = self.held_back_checkpoint(claim) {
-            let mut claim = claim.clone();
+    fn write(&self, mut claim: TurnClaim) -> Result<TurnClaim> {
+        claim.updated_at = Utc::now().to_rfc3339();
+        // State transitions must carry any newer coalesced resume point.
+        let pending = self.held_back_checkpoint(&claim);
+        if let Some((offset, seq)) = pending {
             claim.projected_stdout_offset = offset;
             claim.projected_seq = seq;
-            self.write_with(&claim, ClaimDurability::Durable)?;
-            self.note_checkpoint_persisted(&claim);
-            return Ok(());
         }
-        self.write_with(claim, ClaimDurability::Durable)
-    }
-
-    fn write_with(&self, claim: &TurnClaim, _durability: ClaimDurability) -> Result<()> {
-        crate::execution_journal::save(&self.root, claim)
+        let saved = crate::execution_journal::save(&self.root, claim)?;
+        if pending.is_some() {
+            self.note_checkpoint_persisted(&saved);
+        }
+        Ok(saved)
     }
 
     fn ensure_root(&self) -> Result<()> {
@@ -1278,8 +1140,8 @@ impl TurnClaimRegistry {
         Ok(())
     }
 
-    fn claim_path(&self, run_id: &str) -> PathBuf {
-        self.root.join(format!("{run_id}.json"))
+    fn checkpoint_key(&self, run_id: &str) -> PathBuf {
+        self.root.join(run_id)
     }
 }
 
@@ -1307,13 +1169,6 @@ pub fn default_registry() -> Result<TurnClaimRegistry> {
 pub fn process_start_time_for_pid(pid: Option<u32>) -> Option<String> {
     let pid = pid?;
     crate::process_identity::try_collect_process_fact(pid).map(|fact| fact.lstart)
-}
-
-#[allow(dead_code)]
-pub fn mark_terminal(run_id: &str, terminal_state: &str, error: Option<String>) {
-    if let Ok(registry) = default_registry() {
-        let _ = registry.mark_terminal(run_id, terminal_state, error);
-    }
 }
 
 #[cfg(test)]
@@ -1719,9 +1574,10 @@ mod tests {
                 .unwrap(),
             Some(event.clone())
         );
-        assert!(registry
-            .mark_terminal_event_handed_off(&run_id, &event)
-            .unwrap());
+        assert_eq!(
+            crate::execution_journal::all(temp.path()),
+            vec![event.clone()]
+        );
         let repeated = registry
             .mark_terminal(&run_id, "run_failed", Some("late callback".to_string()))
             .unwrap();
@@ -1761,7 +1617,7 @@ mod tests {
         assert!(updated.terminal_event_handed_off);
         assert_eq!(updated.invocation_state.as_deref(), Some("closed"));
         assert_eq!(updated.pending_count, 2);
-        assert!(registry.terminal_event_handed_off(&run_id).unwrap());
+        assert_eq!(crate::execution_journal::all(temp.path()), vec![event]);
     }
 
     #[test]
@@ -1774,7 +1630,7 @@ mod tests {
             .unwrap();
         let mut initial = registry.read(&run_id).unwrap();
         initial.result = Some(serde_json::json!({"launch_marker": "kept"}));
-        registry.write(&initial).unwrap();
+        registry.write(initial).unwrap();
 
         let pending_dir = temp.path().join("omp-sessions/longhouse-scope");
         let pending = registry

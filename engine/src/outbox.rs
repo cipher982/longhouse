@@ -294,52 +294,6 @@ pub fn enqueue_runtime_event_for_handoff(dir: &Path, event: &Value) -> anyhow::R
     Ok(true)
 }
 
-/// Retry one exact terminal event retained in its claim and acknowledge it only
-/// after its durable outbox handoff succeeds. A true result permits retirement.
-pub fn retry_retained_terminal_event(
-    registry: &crate::turn_claims::TurnClaimRegistry,
-    outbox_dir: &Path,
-    run_id: &str,
-) -> anyhow::Result<bool> {
-    let Some(event) = registry.pending_terminal_event(run_id)? else {
-        return registry.terminal_event_handed_off(run_id);
-    };
-    if !enqueue_runtime_event_for_handoff(outbox_dir, &event)? {
-        return Ok(false);
-    }
-    registry.mark_terminal_event_handed_off(run_id, &event)
-}
-
-pub fn retry_retained_invocation_close_event(
-    registry: &crate::turn_claims::TurnClaimRegistry,
-    outbox_dir: &Path,
-    run_id: &str,
-) -> anyhow::Result<bool> {
-    let claim = registry.read(run_id)?;
-    if claim.terminal_event.is_some()
-        && !claim.terminal_event_handed_off
-        && !retry_retained_terminal_event(registry, outbox_dir, run_id)?
-    {
-        return Ok(false);
-    }
-    if claim.invocation_close_event_handed_off {
-        return Ok(true);
-    }
-    let Some(event) = claim.invocation_close_event else {
-        return Ok(false);
-    };
-    // A closed invocation owns no pending work. The empty delegation snapshot
-    // is derived from the retained close event and handed off with it, so a
-    // replay restores both; its dedupe key makes a repeat harmless.
-    if !enqueue_runtime_event_for_handoff(outbox_dir, &delegation_cleared_by(&event))? {
-        return Ok(false);
-    }
-    if !enqueue_runtime_event_for_handoff(outbox_dir, &event)? {
-        return Ok(false);
-    }
-    registry.mark_invocation_close_event_handed_off(run_id, &event)
-}
-
 /// The empty delegation snapshot that follows an `invocation_closed` event,
 /// observed one nanosecond after it so it orders after any earlier snapshot.
 pub(crate) fn delegation_cleared_by(close: &Value) -> Value {
@@ -388,28 +342,6 @@ pub(crate) fn delegation_cleared_by(close: &Value) -> Value {
         }),
     );
     Value::Object(event)
-}
-
-/// Commit a terminal fact/event into its claim, then hand the retained exact
-/// event to the runtime outbox. The bool is safe-to-retire, not merely enqueue
-/// success; failed writes leave the event pending in the claim for recovery.
-pub fn retain_and_enqueue_terminal_event(
-    registry: &crate::turn_claims::TurnClaimRegistry,
-    outbox_dir: &Path,
-    run_id: &str,
-    terminal_state: &str,
-    error: Option<String>,
-    event: Value,
-) -> anyhow::Result<(Option<Value>, bool)> {
-    let retained = registry.mark_terminal_with_event(run_id, terminal_state, error, event)?;
-    let safe_to_retire = match retry_retained_terminal_event(registry, outbox_dir, run_id) {
-        Ok(safe_to_retire) => safe_to_retire,
-        Err(error) => {
-            tracing::warn!(%error, run_id, "Failed to hand off retained terminal event");
-            false
-        }
-    };
-    Ok((retained, safe_to_retire))
 }
 
 /// Drain all ready presence events from the outbox directory.
@@ -3776,17 +3708,10 @@ mod tests {
             }
         });
 
-        let (retained, safe_to_retire) = retain_and_enqueue_terminal_event(
-            &registry,
-            &outbox,
-            &run_id,
-            "run_completed",
-            None,
-            event.clone(),
-        )
-        .unwrap();
+        let retained = registry
+            .mark_terminal_with_event(&run_id, "run_completed", None, event.clone())
+            .unwrap();
         assert_eq!(retained, Some(event.clone()));
-        assert!(safe_to_retire);
         let reopened = crate::turn_claims::TurnClaimRegistry::new(claims_dir.clone());
         let recovered = reopened.read(&run_id).unwrap();
         assert_eq!(recovered.state, "terminal");

@@ -53,7 +53,7 @@ use tokio::process::Child;
 
 use crate::console_adapter::{claim_process_liveness, stderr_tail, ClaimLiveness};
 use crate::console_lifecycle::{
-    ConsoleInvocation, IdleSignal, InvocationCloseReason, InvocationState, TurnBinding, TurnOrigin,
+    ConsoleInvocation, IdleSignal, InvocationState, TurnBinding, TurnOrigin,
 };
 use crate::console_sink::{ConsoleProvider, ConsoleRun};
 use crate::managed_identity::ManagedIdentity;
@@ -537,7 +537,6 @@ pub async fn recover_pi_print_turns(
     local_db_path: Option<PathBuf>,
 ) -> Result<usize> {
     let registry = crate::turn_claims::default_registry()?;
-    let outbox_dir = crate::config::get_agent_runtime_events_outbox_dir()?;
     // List claims BEFORE collecting the process inventory so a process spawned
     // concurrently cannot appear missing from the inventory.
     let claims = registry.list_all()?;
@@ -664,18 +663,12 @@ pub async fn recover_pi_print_turns(
                 ) {
                     continue;
                 }
-                let stopped = crate::console_lifecycle::stopped_items_for_claim(&claim);
-                crate::console_lifecycle::publish_invocation_closed(
+                crate::console_lifecycle::publish_recovered_close(
                     &registry,
-                    Ok(&outbox_dir),
                     &claim,
                     machine_name,
                     PI_RUNTIME_SOURCE,
-                    InvocationCloseReason::MachineAgentRestart,
-                    crate::console_lifecycle::recovered_invocation_cleanup(&claim),
-                    &stopped,
                 )?;
-                registry.record_invocation_state(&claim.run_id, "closed", claim.pending_count)?;
             }
             ClaimLiveness::Gone => {}
             ClaimLiveness::Unknown => tracing::warn!(

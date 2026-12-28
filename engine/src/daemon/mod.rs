@@ -2836,16 +2836,16 @@ mod tests {
                     let registry = crate::turn_claims::default_registry().expect("registry");
                     let session_id = uuid::Uuid::new_v4().to_string();
                     let run_id = uuid::Uuid::new_v4().to_string();
-                    registry
-                        .claim(
-                            &run_id,
-                            &session_id,
-                            &uuid::Uuid::new_v4().to_string(),
-                            None,
-                            None,
-                            "codex",
-                        )
-                        .expect("claim");
+                    let old = crate::turn_claims::TurnClaimRegistry::new(temp.path().join("old"));
+                    old.claim(
+                        &run_id,
+                        &session_id,
+                        &uuid::Uuid::new_v4().to_string(),
+                        None,
+                        None,
+                        "codex",
+                    )
+                    .expect("claim");
                     let status_dir = crate::status_slot::status_slot_dir(
                         &crate::config::get_agent_dir().expect("agent directory"),
                     );
@@ -2877,41 +2877,20 @@ mod tests {
                         "payload": {"terminal_state": "run_completed"},
                     });
                     // Simulate an imported pre-journal claim interrupted before file handoff.
-                    let mut legacy = registry.read(&run_id).unwrap();
+                    let mut legacy = old.read(&run_id).unwrap();
                     legacy.state = "terminal".into();
                     legacy.result = Some(serde_json::json!({"terminal_state":"run_completed"}));
                     legacy.terminal_event = Some(event.clone());
                     let root = crate::config::get_agent_dir().unwrap().join("turn-claims");
-                    let db = rusqlite::Connection::open(root.join("execution.sqlite3")).unwrap();
-                    db.execute(
-                        "UPDATE runs SET body=?1 WHERE run=?2",
-                        rusqlite::params![serde_json::to_vec(&legacy).unwrap(), run_id],
+                    std::fs::create_dir_all(&root).unwrap();
+                    std::fs::write(
+                        root.join(format!("{run_id}.json")),
+                        serde_json::to_vec(&legacy).unwrap(),
                     )
                     .unwrap();
-                    db.execute("UPDATE meta SET revision=revision+1", [])
-                        .unwrap();
                     let outbox_dir =
                         crate::config::get_agent_runtime_events_outbox_dir().expect("outbox");
                     std::fs::write(&outbox_dir, b"not a directory").expect("block outbox");
-                    assert!(
-                        crate::outbox::retry_retained_terminal_event(
-                            &registry,
-                            &outbox_dir,
-                            &run_id,
-                        )
-                        .is_err(),
-                        "the first terminal handoff attempt must fail"
-                    );
-                    assert!(!registry
-                        .terminal_event_handed_off(&run_id)
-                        .expect("read failed handoff"));
-                    assert_eq!(
-                        registry
-                            .pending_terminal_event(&run_id)
-                            .expect("pending event"),
-                        Some(event.clone())
-                    );
-                    std::fs::remove_file(&outbox_dir).expect("unblock outbox");
                     let pending_claim = registry.read(&run_id).expect("read pending claim");
                     let pending =
                         super::status_owner_evidence_from_claims(&[pending_claim], None, None);
@@ -2935,12 +2914,7 @@ mod tests {
                         &super::ManagedObservationSnapshot::default(),
                     ));
                     let result = scans.join_next().await.expect("scan task").expect("scan");
-                    assert!(
-                        registry
-                            .terminal_event_handed_off(&run_id)
-                            .expect("read handoff state"),
-                        "the daemon scan durably replays the retained event"
-                    );
+                    assert!(registry.read(&run_id).unwrap().terminal_event_handed_off);
                     let still_pending = super::reconcile_status_slots(
                         &status_dir,
                         crate::status_slot::read_all(&status_dir),
@@ -2969,27 +2943,8 @@ mod tests {
                         "status is retired only after its exact terminal event is handed off"
                     );
 
-                    let outbox_dir = crate::config::get_agent_runtime_events_outbox_dir()
-                        .expect("runtime-event outbox");
-                    let found = std::fs::read_dir(&outbox_dir)
-                        .expect("outbox entries")
-                        .filter_map(std::result::Result::ok)
-                        .filter(|entry| {
-                            entry.path().extension().and_then(|value| value.to_str())
-                                == Some("json")
-                        })
-                        .any(|entry| {
-                            std::fs::read(entry.path())
-                                .ok()
-                                .and_then(|bytes| {
-                                    serde_json::from_slice::<serde_json::Value>(&bytes).ok()
-                                })
-                                .is_some_and(|queued| queued == event)
-                        });
-                    assert!(
-                        found,
-                        "the exact retained terminal event reaches the outbox"
-                    );
+                    assert_eq!(crate::execution_journal::all(&root), vec![event.clone()]);
+                    assert!(outbox_dir.is_file(), "the file inbox stayed blocked");
                     // Closing a parked process is recoverable even after its
                     // response status has already been retired.
                     registry

@@ -195,11 +195,16 @@ fn insert(db: &Connection, event: &Value, created: i64) -> Result<()> {
     // after a crash. Distinct observations can share a provider dedupe key.
     use sha2::{Digest, Sha256};
     let key = format!("{:x}", Sha256::digest(&body));
-    db.execute("INSERT INTO events(session,identity,body,created) VALUES(?,?,?,?) ON CONFLICT(identity) DO NOTHING",params![session,key,body,created])?;
+    db.execute(
+        "INSERT INTO events(session,identity,body,created) VALUES(?,?,?,?)
+         ON CONFLICT(identity) DO NOTHING",
+        params![session, key, body, created],
+    )?;
     Ok(())
 }
 
-pub fn save(root: &Path, claim: &TurnClaim) -> Result<()> {
+/// Return the updated claim only after every event and the claim have committed.
+pub fn save(root: &Path, mut claim: TurnClaim) -> Result<TurnClaim> {
     access(root, |s| {
         let tx =
             s.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -216,29 +221,28 @@ pub fn save(root: &Path, claim: &TurnClaim) -> Result<()> {
             ],
             |r| r.get(0),
         )?;
-        let mut saved = claim.clone();
         let now = Utc::now().timestamp_millis();
-        if let Some(event) = &saved.terminal_event {
-            if !saved.terminal_event_handed_off
+        if let Some(event) = &claim.terminal_event {
+            if !claim.terminal_event_handed_off
                 && !crate::fault_injection::should_drop_runtime_event(event)
             {
                 insert(&tx, event, now)?;
-                saved.terminal_event_handed_off = true;
+                claim.terminal_event_handed_off = true;
             }
         }
-        if let Some(event) = &saved.invocation_close_event {
-            if !saved.invocation_close_event_handed_off
+        if let Some(event) = &claim.invocation_close_event {
+            if !claim.invocation_close_event_handed_off
                 && !crate::fault_injection::should_drop_runtime_event(event)
             {
                 insert(&tx, &crate::outbox::delegation_cleared_by(event), now)?;
                 insert(&tx, event, now)?;
-                saved.invocation_close_event_handed_off = true;
-                saved.invocation_state = Some("closed".into());
+                claim.invocation_close_event_handed_off = true;
+                claim.invocation_state = Some("closed".into());
             }
         }
         tx.execute(
             "INSERT INTO runs VALUES(?,?) ON CONFLICT(run) DO UPDATE SET body=excluded.body",
-            params![saved.run_id, serde_json::to_vec(&saved)?],
+            params![claim.run_id, serde_json::to_vec(&claim)?],
         )?;
         tx.execute("UPDATE meta SET revision=revision+1", [])?;
         tx.commit()?;
@@ -250,7 +254,7 @@ pub fn save(root: &Path, claim: &TurnClaim) -> Result<()> {
                 hint.to_string(),
             );
         }
-        Ok(())
+        Ok(claim)
     })
 }
 
@@ -462,6 +466,50 @@ pub fn captured(inbox: &Path) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_failed_close_rolls_back_the_cleared_delegation_and_can_be_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let registry = crate::turn_claims::TurnClaimRegistry::new(root.to_owned());
+        let run = Uuid::new_v4().to_string();
+        registry
+            .claim(&run, &run, &run, None, None, "test")
+            .unwrap();
+        registry.record_invocation_state(&run, "parked", 2).unwrap();
+        let close = json!({
+            "run_id": run, "session_id": run, "kind": "invocation_closed",
+            "dedupe_key": format!("close:{run}"), "occurred_at": Utc::now().to_rfc3339()
+        });
+        let db = Connection::open(root.join(DB)).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER fail_close BEFORE INSERT ON events
+            WHEN json_extract(CAST(NEW.body AS TEXT), '$.kind') = 'invocation_closed'
+            BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+        )
+        .unwrap();
+        let error = registry
+            .retain_invocation_close_event(&run, close.clone())
+            .unwrap_err();
+        assert!(error.to_string().contains("injected failure"));
+        assert!(all(root).is_empty());
+        let claim = registry.read(&run).unwrap();
+        assert_eq!(claim.invocation_state.as_deref(), Some("parked"));
+        assert!(claim.invocation_close_event.is_none());
+
+        db.execute_batch("DROP TRIGGER fail_close").unwrap();
+        registry
+            .retain_invocation_close_event(&run, close.clone())
+            .unwrap();
+        assert_eq!(
+            all(root),
+            vec![crate::outbox::delegation_cleared_by(&close), close]
+        );
+        assert_eq!(
+            registry.read(&run).unwrap().invocation_state.as_deref(),
+            Some("closed")
+        );
+    }
+
     #[test]
     fn corrupt_legacy_claim_fences_only_its_own_run() {
         let dir = tempfile::tempdir().unwrap();

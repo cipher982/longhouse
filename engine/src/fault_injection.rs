@@ -82,17 +82,6 @@ pub fn should_drop_runtime_event(event: &Value) -> bool {
     true
 }
 
-/// Drop any armed events from a batch, returning what survives.
-pub fn filter_runtime_events(events: Vec<Value>) -> Vec<Value> {
-    if armed_target().is_none() {
-        return events;
-    }
-    events
-        .into_iter()
-        .filter(|event| !should_drop_runtime_event(event))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,7 +92,6 @@ mod tests {
         // No control file in a normal test environment.
         let event = json!({"session_id": "s1", "kind": "terminal_signal"});
         assert!(!should_drop_runtime_event(&event));
-        assert_eq!(filter_runtime_events(vec![event]).len(), 1);
     }
 
     #[test]

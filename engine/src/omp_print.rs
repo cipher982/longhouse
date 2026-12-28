@@ -42,8 +42,8 @@ use uuid::Uuid;
 
 use crate::console_adapter::{stderr_tail, ClaimLiveness};
 use crate::console_lifecycle::{
-    ConsoleInvocation, IdleOutcome, IdleSignal, InvocationCloseReason, InvocationState,
-    PendingItem, TurnBinding, TurnOrigin, WakeRequest,
+    ConsoleInvocation, IdleOutcome, IdleSignal, InvocationState, PendingItem, TurnBinding,
+    TurnOrigin, WakeRequest,
 };
 use crate::console_rpc::{AppliedSetting, AppliedSettings, RpcControlError};
 use crate::console_sink::{ConsoleProvider, ConsoleRun};
@@ -2242,44 +2242,8 @@ pub async fn close_parked_omp_invocation(
         claim,
         machine_name,
         OMP_RUNTIME_SOURCE,
-        crate::config::get_agent_runtime_events_outbox_dir(),
     )
     .await
-}
-
-/// Publish a recovered parked invocation's closure. True when the claim may be
-/// marked closed: nothing was pending, or the close event is retained for
-/// replay.
-fn publish_recovered_omp_close(
-    registry: &crate::turn_claims::TurnClaimRegistry,
-    outbox_dir: &Path,
-    claim: &crate::turn_claims::TurnClaim,
-    machine_name: &str,
-) -> bool {
-    if claim.pending_count == 0 {
-        return true;
-    }
-    let stopped = crate::console_lifecycle::stopped_items_for_claim(claim);
-    match crate::console_lifecycle::publish_invocation_closed(
-        registry,
-        Ok(outbox_dir),
-        claim,
-        machine_name,
-        OMP_RUNTIME_SOURCE,
-        InvocationCloseReason::MachineAgentRestart,
-        crate::console_lifecycle::recovered_invocation_cleanup(claim),
-        &stopped,
-    ) {
-        Ok(_) => true,
-        Err(error) => {
-            tracing::warn!(
-                %error,
-                run_id = %claim.run_id,
-                "Failed to publish recovered OMP Console close"
-            );
-            false
-        }
-    }
 }
 
 pub async fn recover_omp_print_turns(
@@ -2287,7 +2251,6 @@ pub async fn recover_omp_print_turns(
     local_db_path: Option<PathBuf>,
 ) -> Result<usize> {
     let registry = crate::turn_claims::default_registry()?;
-    let outbox_dir = crate::config::get_agent_runtime_events_outbox_dir()?;
     // List claims BEFORE taking the process inventory so a process spawned
     // concurrently after `list_all()` cannot appear missing and look dead.
     let claims = registry.list_all()?;
@@ -2403,10 +2366,16 @@ pub async fn recover_omp_print_turns(
                         continue;
                     };
                     settle_recovered_dead_claim(&claim, &stderr_path, &sink).await;
-                } else if claim.pending_count > 0
-                    && !publish_recovered_omp_close(&registry, &outbox_dir, &claim, machine_name)
-                {
-                    continue;
+                } else if claim.pending_count > 0 {
+                    if let Err(error) = crate::console_lifecycle::publish_recovered_close(
+                        &registry,
+                        &claim,
+                        machine_name,
+                        OMP_RUNTIME_SOURCE,
+                    ) {
+                        tracing::warn!(%error, run_id = %claim.run_id, "Failed to publish recovered OMP Console close");
+                        continue;
+                    }
                 }
                 if let Err(error) =
                     registry.record_invocation_state(&claim.run_id, "closed", claim.pending_count)
@@ -9137,7 +9106,7 @@ for line in sys.stdin:
                     .unwrap();
             assert!(recorded.boot_id.is_some());
             recorded.boot_id = Some("another-boot".into());
-            crate::execution_journal::save(&root, &recorded).unwrap();
+            crate::execution_journal::save(&root, recorded).unwrap();
         })
         .await
         .expect("a claim no process can have survived blocked the resume");

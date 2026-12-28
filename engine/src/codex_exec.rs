@@ -22,8 +22,8 @@ use serde_json::{json, Value};
 
 use crate::codex_app_server_rpc::{self as jsonrpc, RequestIds};
 use crate::console_lifecycle::{
-    ConsoleInput, ConsoleInvocation, IdleOutcome, IdleSignal, InvocationCloseReason,
-    InvocationState, PendingItem, TurnBinding, TurnOrigin, WakeRequest,
+    ConsoleInput, ConsoleInvocation, IdleOutcome, IdleSignal, InvocationState, PendingItem,
+    TurnBinding, TurnOrigin, WakeRequest,
 };
 use crate::managed_identity::ManagedIdentity;
 use crate::managed_identity_contract::ManagedProvider;
@@ -1038,8 +1038,8 @@ struct CodexExecRuntimeSink {
     machine_name: String,
     local_db_path: Option<PathBuf>,
     transcript_wake_socket: Option<PathBuf>,
-    event_tx: mpsc::Sender<Vec<Value>>,
-    critical_event_tx: mpsc::Sender<Vec<Value>>,
+    event_tx: mpsc::Sender<Value>,
+    critical_event_tx: mpsc::Sender<Value>,
     queued_events: Arc<AtomicUsize>,
 }
 
@@ -1733,7 +1733,6 @@ pub async fn close_parked_codex_invocation(
         claim,
         machine_name,
         CODEX_EXEC_RUNTIME_SOURCE,
-        crate::config::get_agent_runtime_events_outbox_dir(),
     )
     .await?;
     if let Some(outcome) = &outcome {
@@ -2357,7 +2356,6 @@ async fn recover_codex_exec_turns_with_credentials(
     api_token: String,
 ) -> Result<usize> {
     let registry = crate::turn_claims::default_registry()?;
-    let outbox_dir = crate::config::get_agent_runtime_events_outbox_dir()?;
     // List claims BEFORE collecting the process inventory so a worker spawned
     // concurrently cannot appear missing from the inventory.
     let live_candidates = codex_recovery_claims(&registry)?;
@@ -2367,7 +2365,6 @@ async fn recover_codex_exec_turns_with_credentials(
     };
     let adopted = recover_live_codex_exec_claims_with_list(
         &registry,
-        &outbox_dir,
         live_candidates,
         machine_name,
         &process_facts,
@@ -2389,7 +2386,6 @@ async fn recover_codex_exec_turns_with_credentials(
     let reconciled = reconcile_codex_exec_claims_with_list(
         &registry,
         reconcile_claims,
-        &outbox_dir,
         machine_name,
         crate::process_identity::try_collect_process_facts_by_pid(),
     )?;
@@ -2480,10 +2476,9 @@ fn recovered_codex_config(
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 async fn recover_live_codex_exec_claims(
     registry: &crate::turn_claims::TurnClaimRegistry,
-    outbox_dir: &Path,
     machine_name: &str,
     process_facts: &std::collections::HashMap<u32, crate::process_identity::ProcessFact>,
     local_db_path: Option<PathBuf>,
@@ -2493,7 +2488,6 @@ async fn recover_live_codex_exec_claims(
     let candidates = codex_recovery_claims(registry)?;
     recover_live_codex_exec_claims_with_list(
         registry,
-        outbox_dir,
         candidates,
         machine_name,
         process_facts,
@@ -2504,10 +2498,8 @@ async fn recover_live_codex_exec_claims(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn recover_live_codex_exec_claims_with_list(
     registry: &crate::turn_claims::TurnClaimRegistry,
-    outbox_dir: &Path,
     candidates: Vec<crate::turn_claims::TurnClaim>,
     machine_name: &str,
     process_facts: &std::collections::HashMap<u32, crate::process_identity::ProcessFact>,
@@ -2635,8 +2627,7 @@ async fn recover_live_codex_exec_claims_with_list(
                     "Machine Agent restarted and could not resume the Codex turn; check the session before retrying"
                 }
             };
-            if settle_codex_restart_claim(registry, outbox_dir, machine_name, &claim, detail, true)
-            {
+            if settle_codex_restart_claim(registry, machine_name, &claim, detail, true) {
                 adopted += 1;
             }
             continue;
@@ -2791,48 +2782,36 @@ fn codex_restart_terminal_for_fence(
 
 fn settle_codex_restart_claim(
     registry: &crate::turn_claims::TurnClaimRegistry,
-    outbox_dir: &Path,
     machine_name: &str,
     claim: &crate::turn_claims::TurnClaim,
     detail: &str,
     unadoptable_live: bool,
 ) -> bool {
     let result = (|| -> Result<bool> {
-        let claim = registry.read(&claim.run_id)?;
+        let mut claim = registry.read(&claim.run_id)?;
         if claim.invocation_state.as_deref() == Some("closed") {
             return Ok(false);
         }
         if matches!(claim.state.as_str(), "terminal" | "failed") {
-            // Response completion and invocation closure are independent facts.
-            // The response stays immutable. Retain the separate closing record so
-            // the daemon can retry it even if this startup recovery runs only once.
-            let mut stopped = crate::console_lifecycle::stopped_items_for_claim(&claim);
-            if stopped.is_empty() {
-                let invocation_id = claim.launch_id.as_deref().unwrap_or(&claim.run_id);
-                stopped.push(PendingItem {
-                    id: invocation_id.to_string(),
-                    kind: "invocation".to_string(),
-                    status: "stopped".to_string(),
-                    description: Some("Codex app-server invocation".to_string()),
+            // A parked Codex app-server can outlive its last background task.
+            if claim.pending_items.is_empty() && claim.pending_count == 0 {
+                claim.pending_items.push(PendingItem {
+                    id: claim
+                        .launch_id
+                        .clone()
+                        .unwrap_or_else(|| claim.run_id.clone()),
+                    kind: "invocation".into(),
+                    description: Some("Codex app-server invocation".into()),
                     ..Default::default()
                 });
             }
-            match crate::console_lifecycle::publish_invocation_closed(
+            crate::console_lifecycle::publish_recovered_close(
                 registry,
-                Ok(outbox_dir),
                 &claim,
                 machine_name,
                 CODEX_EXEC_RUNTIME_SOURCE,
-                InvocationCloseReason::MachineAgentRestart,
-                crate::console_lifecycle::recovered_invocation_cleanup(&claim),
-                &stopped,
-            ) {
-                Ok(handed_off) => return Ok(handed_off),
-                Err(error) => {
-                    tracing::warn!(%error, run_id = %claim.run_id, "Codex invocation close remains retryable");
-                    return Ok(false);
-                }
-            }
+            )?;
+            return Ok(true);
         }
         let (terminal_state, terminal_reason) =
             codex_restart_terminal_for_fence(&claim, unadoptable_live);
@@ -2843,24 +2822,13 @@ fn settle_codex_restart_claim(
             terminal_reason,
             detail,
         );
-        match crate::outbox::retain_and_enqueue_terminal_event(
-            registry,
-            outbox_dir,
+        registry.mark_terminal_with_event(
             &claim.run_id,
             terminal_state,
             Some(detail.to_string()),
             event,
-        ) {
-            Ok((_, safe_to_retire)) => Ok(safe_to_retire),
-            Err(error) => {
-                tracing::warn!(
-                    %error,
-                    run_id = %claim.run_id,
-                    "Failed to retain recovered Codex Console terminal event"
-                );
-                Ok(false)
-            }
-        }
+        )?;
+        Ok(true)
     })();
     match result {
         Ok(settled) => settled,
@@ -2871,21 +2839,19 @@ fn settle_codex_restart_claim(
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 fn reconcile_codex_exec_claims(
     registry: &crate::turn_claims::TurnClaimRegistry,
-    outbox_dir: &Path,
     machine_name: &str,
     process_facts: Option<std::collections::HashMap<u32, crate::process_identity::ProcessFact>>,
 ) -> Result<usize> {
     let claims = codex_recovery_claims(registry)?;
-    reconcile_codex_exec_claims_with_list(registry, claims, outbox_dir, machine_name, process_facts)
+    reconcile_codex_exec_claims_with_list(registry, claims, machine_name, process_facts)
 }
 
 fn reconcile_codex_exec_claims_with_list(
     registry: &crate::turn_claims::TurnClaimRegistry,
     claims: Vec<crate::turn_claims::TurnClaim>,
-    outbox_dir: &Path,
     machine_name: &str,
     process_facts: Option<std::collections::HashMap<u32, crate::process_identity::ProcessFact>>,
 ) -> Result<usize> {
@@ -2924,14 +2890,7 @@ fn reconcile_codex_exec_claims_with_list(
                 }
                 let detail =
                     format!("Codex Console worker stopped during Machine Agent restart ({reason})");
-                if settle_codex_restart_claim(
-                    registry,
-                    outbox_dir,
-                    machine_name,
-                    &claim,
-                    &detail,
-                    false,
-                ) {
+                if settle_codex_restart_claim(registry, machine_name, &claim, &detail, false) {
                     recovered += 1;
                 }
             }
@@ -4907,6 +4866,40 @@ fn normalized_optional(value: &Option<String>) -> Option<String> {
 }
 
 impl CodexExecRuntimeSink {
+    fn event(
+        &self,
+        source: &str,
+        kind: &str,
+        occurred_at: String,
+        dedupe_key: String,
+        payload: Value,
+    ) -> Value {
+        json!({
+            "runtime_key": format!("codex:{}", self.session_id),
+            "session_id": self.session_id,
+            "run_id": self.run_id,
+            "thread_id": self.thread_id,
+            "provider": "codex",
+            "device_id": self.machine_name,
+            "source": source,
+            "kind": kind,
+            "occurred_at": occurred_at,
+            "dedupe_key": dedupe_key,
+            "payload": payload,
+        })
+    }
+
+    async fn post_progress(&self, source: &str, dedupe_key: String, payload: Value) {
+        self.post_event(self.event(
+            source,
+            "progress_signal",
+            Utc::now().to_rfc3339(),
+            dedupe_key,
+            payload,
+        ))
+        .await;
+    }
+
     async fn post_latency_stage(&self, stage: &str, metrics: Value) {
         eprintln!(
             "[codex-exec] latency stage={stage} session={} run={} turn={} metrics={metrics}",
@@ -4914,48 +4907,35 @@ impl CodexExecRuntimeSink {
             self.run_id,
             self.turn_id.as_deref().unwrap_or("unknown"),
         );
-        self.post_events(vec![json!({
-            "runtime_key": format!("codex:{}", self.session_id),
-            "session_id": self.session_id,
-            "run_id": self.run_id,
-            "thread_id": self.thread_id,
-            "provider": "codex",
-            "device_id": self.machine_name,
-            "source": CODEX_EXEC_RUNTIME_SOURCE,
-            "kind": "progress_signal",
-            "occurred_at": Utc::now().to_rfc3339(),
-            "dedupe_key": format!("console:latency:{}:{}", self.run_id, stage),
-            "payload": {
+        self.post_progress(
+            CODEX_EXEC_RUNTIME_SOURCE,
+            format!("console:latency:{}:{}", self.run_id, stage),
+            json!({
                 "progress_kind": "console_latency_stage",
                 "stage": stage,
                 "metrics": metrics,
                 "turn_id": self.turn_id,
                 "client_request_id": self.client_request_id,
-            }
-        })])
+            }),
+        )
         .await;
     }
 
     async fn post_prompt_delivered(&self) {
-        self.post_events(vec![json!({
-            "runtime_key": format!("codex:{}", self.session_id),
-            "session_id": self.session_id,
-            "run_id": self.run_id,
-            "thread_id": self.thread_id,
-            "provider": "codex",
-            "device_id": self.machine_name,
-            "source": CODEX_EXEC_RUNTIME_SOURCE,
-            "kind": "progress_signal",
-            "occurred_at": Utc::now().to_rfc3339(),
-            "dedupe_key": format!("codex-exec:{}:{}:prompt_delivered", self.session_id, self.run_id),
-            "payload": {
+        self.post_progress(
+            CODEX_EXEC_RUNTIME_SOURCE,
+            format!(
+                "codex-exec:{}:{}:prompt_delivered",
+                self.session_id, self.run_id
+            ),
+            json!({
                 "progress_kind": crate::omp_print::PROMPT_DELIVERED_PROGRESS,
                 "managed_transport": CODEX_EXEC_RUNTIME_SOURCE,
                 "execution_lifetime": "persistent",
                 "turn_id": self.turn_id,
                 "client_request_id": self.client_request_id,
-            }
-        })])
+            }),
+        )
         .await;
     }
 
@@ -4967,24 +4947,16 @@ impl CodexExecRuntimeSink {
         if let Some(started) = turn_started {
             command["turn_started"] = json!(started);
         }
-        self.post_events(vec![json!({
-            "runtime_key": format!("codex:{}", self.session_id),
-            "session_id": self.session_id,
-            "run_id": self.run_id,
-            "thread_id": self.thread_id,
-            "provider": "codex",
-            "device_id": self.machine_name,
-            "source": CODEX_EXEC_RUNTIME_SOURCE,
-            "kind": "progress_signal",
-            "occurred_at": Utc::now().to_rfc3339(),
-            "dedupe_key": format!("console:command-answer:{}", self.run_id),
-            "payload": {
+        self.post_progress(
+            CODEX_EXEC_RUNTIME_SOURCE,
+            format!("console:command-answer:{}", self.run_id),
+            json!({
                 "progress_kind": crate::omp_print::PROMPT_DELIVERED_PROGRESS,
                 "command": command,
                 "turn_id": self.turn_id,
                 "client_request_id": self.client_request_id,
-            }
-        })])
+            }),
+        )
         .await;
     }
 
@@ -5012,18 +4984,10 @@ impl CodexExecRuntimeSink {
     }
 
     async fn post_live_user_item(&self, text: &str) {
-        self.post_events(vec![json!({
-            "runtime_key": format!("codex:{}", self.session_id),
-            "session_id": self.session_id,
-            "run_id": self.run_id,
-            "thread_id": self.thread_id,
-            "provider": "codex",
-            "device_id": self.machine_name,
-            "source": "codex_console_live",
-            "kind": "progress_signal",
-            "occurred_at": Utc::now().to_rfc3339(),
-            "dedupe_key": format!("console:user:{}", self.run_id),
-            "payload": {
+        self.post_progress(
+            "codex_console_live",
+            format!("console:user:{}", self.run_id),
+            json!({
                 "progress_kind": "console_live_user_item",
                 "managed_transport": "codex_app_server",
                 "execution_lifetime": "persistent",
@@ -5036,8 +5000,8 @@ impl CodexExecRuntimeSink {
                     "turn_id": self.turn_id,
                     "run_id": self.run_id,
                 },
-            }
-        })])
+            }),
+        )
         .await;
     }
 
@@ -5046,41 +5010,36 @@ impl CodexExecRuntimeSink {
             .get("observed_at")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        self.post_events(vec![json!({
-            "runtime_key": format!("codex:{}", self.session_id),
-            "session_id": self.session_id,
-            "thread_id": self.thread_id,
-            "run_id": self.run_id,
-            "provider": "codex",
-            "device_id": self.machine_name,
-            "source": CODEX_EXEC_RUNTIME_SOURCE,
-            "kind": "delegation_signal",
-            "occurred_at": if observed_at.is_empty() { Utc::now().to_rfc3339() } else { observed_at.to_string() },
-            "dedupe_key": format!("codex-console:{invocation_id}:{}:delegation:{observed_at}", self.run_id),
-            "payload": {"delegation": snapshot}
-        })])
+        self.post_event(self.event(
+            CODEX_EXEC_RUNTIME_SOURCE,
+            "delegation_signal",
+            if observed_at.is_empty() {
+                Utc::now().to_rfc3339()
+            } else {
+                observed_at.to_string()
+            },
+            format!(
+                "codex-console:{invocation_id}:{}:delegation:{observed_at}",
+                self.run_id
+            ),
+            json!({"delegation": snapshot}),
+        ))
         .await;
     }
 
     async fn post_wake_signal(&self, wake: &WakeRequest) {
-        self.post_events(vec![json!({
-            "runtime_key": format!("codex:{}", self.session_id),
-            "session_id": self.session_id,
-            "thread_id": self.thread_id,
-            "run_id": self.run_id,
-            "provider": "codex",
-            "device_id": self.machine_name,
-            "source": CODEX_EXEC_RUNTIME_SOURCE,
-            "kind": "wake_signal",
-            "occurred_at": Utc::now().to_rfc3339(),
-            "dedupe_key": format!("wake:{}", wake.wake_id),
-            "payload": {
+        self.post_event(self.event(
+            CODEX_EXEC_RUNTIME_SOURCE,
+            "wake_signal",
+            Utc::now().to_rfc3339(),
+            format!("wake:{}", wake.wake_id),
+            json!({
                 "invocation_id": wake.invocation_id,
                 "wake_id": wake.wake_id,
                 "provider_thread_id": wake.provider_thread_id,
                 "trigger": wake.trigger,
-            }
-        })])
+            }),
+        ))
         .await;
     }
 
@@ -5090,12 +5049,25 @@ impl CodexExecRuntimeSink {
         event: &Value,
         projection: &mut AppServerProjection,
     ) {
-        self.post_progress(
-            seq,
-            json!({"progress_kind": "codex_app_server_jsonrpc", "seq": seq, "event": event}),
-            None,
-        )
-        .await;
+        let mut progress = self.event(
+            CODEX_EXEC_RUNTIME_SOURCE,
+            "progress_signal",
+            Utc::now().to_rfc3339(),
+            format!(
+                "codex-exec:{}:{}:stdout:{seq}",
+                self.session_id, self.run_id
+            ),
+            json!({
+                "progress_kind": "codex_app_server_jsonrpc",
+                "seq": seq,
+                "event": event,
+                "managed_transport": CODEX_EXEC_RUNTIME_SOURCE,
+                "execution_lifetime": "persistent"
+            }),
+        );
+        progress["phase"] = Value::Null;
+        progress["tool_name"] = Value::Null;
+        self.post_event(progress).await;
 
         for projected in projection.apply(event) {
             match projected {
@@ -5141,18 +5113,10 @@ impl CodexExecRuntimeSink {
         seq: u64,
         completed: bool,
     ) {
-        self.post_events(vec![json!({
-            "runtime_key": format!("codex:{}", self.session_id),
-            "session_id": self.session_id,
-            "run_id": self.run_id,
-            "thread_id": self.thread_id,
-            "provider": "codex",
-            "device_id": self.machine_name,
-            "source": "codex_console_live",
-            "kind": "progress_signal",
-            "occurred_at": Utc::now().to_rfc3339(),
-            "dedupe_key": format!("console:tool:{}:{}:{}", self.run_id, item_id, seq),
-            "payload": {
+        self.post_progress(
+            "codex_console_live",
+            format!("console:tool:{}:{}:{}", self.run_id, item_id, seq),
+            json!({
                 "progress_kind": "console_live_tool_item",
                 "managed_transport": "codex_app_server",
                 "execution_lifetime": "persistent",
@@ -5165,9 +5129,8 @@ impl CodexExecRuntimeSink {
                 "status": status,
                 "seq": seq,
                 "completed": completed,
-            }
-        })])
-        .await;
+            }),
+        ).await;
     }
 
     async fn post_live_transcript(
@@ -5179,18 +5142,10 @@ impl CodexExecRuntimeSink {
         live_text: &str,
         item_completed: bool,
     ) {
-        self.post_events(vec![json!({
-            "runtime_key": format!("codex:{}", self.session_id),
-            "session_id": self.session_id,
-            "run_id": self.run_id,
-            "thread_id": self.thread_id,
-            "provider": "codex",
-            "device_id": self.machine_name,
-            "source": "codex_bridge_live",
-            "kind": "progress_signal",
-            "occurred_at": Utc::now().to_rfc3339(),
-            "dedupe_key": format!("console:live:{}:{}:{}", self.run_id, item_id, item_seq),
-            "payload": {
+        self.post_progress(
+            "codex_bridge_live",
+            format!("console:live:{}:{}:{}", self.run_id, item_id, item_seq),
+            json!({
                 "progress_kind": "bridge_live_transcript_delta",
                 "managed_transport": "codex_app_server",
                 "execution_lifetime": "persistent",
@@ -5203,32 +5158,29 @@ impl CodexExecRuntimeSink {
                 "live_text": live_text,
                 "item_completed": item_completed,
                 "turn_completed": false,
-            }
-        })])
+            }),
+        )
         .await;
     }
 
     async fn post_provider_binding(&self, provider_thread_id: &str, source_path: Option<&str>) {
         self.persist_local_provider_binding(provider_thread_id, source_path);
-        self.post_events(vec![json!({
-            "runtime_key": format!("codex:{}", self.session_id),
-            "session_id": self.session_id,
-            "run_id": self.run_id,
-            "thread_id": self.thread_id,
-            "provider": "codex",
-            "device_id": self.machine_name,
-            "source": CODEX_EXEC_RUNTIME_SOURCE,
-            "kind": "binding_signal",
-            "occurred_at": Utc::now().to_rfc3339(),
-            "dedupe_key": format!("codex-app-server:{}:{}:binding", self.session_id, self.run_id),
-            "payload": {
+        self.post_event(self.event(
+            CODEX_EXEC_RUNTIME_SOURCE,
+            "binding_signal",
+            Utc::now().to_rfc3339(),
+            format!(
+                "codex-app-server:{}:{}:binding",
+                self.session_id, self.run_id
+            ),
+            json!({
                 "provider_session_id": provider_thread_id,
                 "provider_thread_id": provider_thread_id,
                 "source_path": source_path,
                 "turn_id": self.turn_id,
                 "client_request_id": self.client_request_id,
-            }
-        })])
+            }),
+        ))
         .await;
     }
 
@@ -5314,59 +5266,6 @@ impl CodexExecRuntimeSink {
     ) {
     }
 
-    async fn post_progress(
-        &self,
-        seq: u64,
-        mut payload: Value,
-        provider_thread_id: Option<String>,
-    ) {
-        if let Some(obj) = payload.as_object_mut() {
-            obj.insert(
-                "managed_transport".to_string(),
-                Value::String(CODEX_EXEC_RUNTIME_SOURCE.to_string()),
-            );
-            obj.insert(
-                "execution_lifetime".to_string(),
-                Value::String("persistent".to_string()),
-            );
-        }
-        let mut events = vec![json!({
-            "runtime_key": format!("codex:{}", self.session_id),
-            "session_id": self.session_id,
-            "run_id": self.run_id,
-            "thread_id": self.thread_id,
-            "provider": "codex",
-            "device_id": self.machine_name,
-            "source": CODEX_EXEC_RUNTIME_SOURCE,
-            "kind": "progress_signal",
-            "phase": Value::Null,
-            "tool_name": Value::Null,
-            "occurred_at": Utc::now().to_rfc3339(),
-            "dedupe_key": format!("codex-exec:{}:{}:stdout:{seq}", self.session_id, self.run_id),
-            "payload": payload,
-        })];
-        if let Some(provider_thread_id) = provider_thread_id {
-            events.push(json!({
-                "runtime_key": format!("codex:{}", self.session_id),
-                "session_id": self.session_id,
-                "run_id": self.run_id,
-                "thread_id": self.thread_id,
-                "provider": "codex",
-                "device_id": self.machine_name,
-                "source": CODEX_EXEC_RUNTIME_SOURCE,
-                "kind": "binding_signal",
-                "occurred_at": Utc::now().to_rfc3339(),
-                "dedupe_key": format!("codex-exec:{}:{}:binding", self.session_id, self.run_id),
-                "payload": {
-                    "provider_session_id": provider_thread_id,
-                    "turn_id": self.turn_id,
-                    "client_request_id": self.client_request_id,
-                },
-            }));
-        }
-        self.post_events(events).await;
-    }
-
     async fn post_terminal(
         &self,
         terminal_state: &str,
@@ -5400,20 +5299,12 @@ impl CodexExecRuntimeSink {
     ) {
         let observed_at = Utc::now();
         self.persist_local_phase("finished", None, observed_at);
-        let mut terminal_event = json!({
-            "runtime_key": format!("codex:{}", self.session_id),
-            "session_id": self.session_id,
-            "run_id": self.run_id,
-            "thread_id": self.thread_id,
-            "provider": "codex",
-            "device_id": self.machine_name,
-            "source": CODEX_EXEC_RUNTIME_SOURCE,
-            "kind": "terminal_signal",
-            "phase": Value::Null,
-            "tool_name": Value::Null,
-            "occurred_at": observed_at.to_rfc3339(),
-            "dedupe_key": format!("codex-exec:{}:{}:terminal", self.session_id, self.run_id),
-            "payload": {
+        let mut terminal_event = self.event(
+            CODEX_EXEC_RUNTIME_SOURCE,
+            "terminal_signal",
+            observed_at.to_rfc3339(),
+            format!("codex-exec:{}:{}:terminal", self.session_id, self.run_id),
+            json!({
                 "managed_transport": CODEX_EXEC_RUNTIME_SOURCE,
                 "execution_lifetime": "persistent",
                 "terminal_state": terminal_state,
@@ -5428,8 +5319,10 @@ impl CodexExecRuntimeSink {
                     "state": invocation_state.as_str(),
                     "pending_count": pending_count,
                 }
-            }
-        });
+            }),
+        );
+        terminal_event["phase"] = Value::Null;
+        terminal_event["tool_name"] = Value::Null;
         if crate::turn_claims::default_registry()
             .and_then(|registry| registry.read(&self.run_id))
             .is_ok_and(|claim| claim.prompt_fence == crate::turn_claims::PromptFence::Accepted)
@@ -5447,7 +5340,8 @@ impl CodexExecRuntimeSink {
                 terminal_event["payload"]["transcript_event_id"] = json!(row);
             }
         }
-        let direct_event = crate::console_sink::deliver_terminal(
+        use crate::console_sink::TerminalDelivery;
+        match crate::console_sink::deliver_terminal(
             "codex",
             CODEX_EXEC_RUNTIME_SOURCE,
             &self.session_id,
@@ -5455,11 +5349,10 @@ impl CodexExecRuntimeSink {
             &self.outbox_dir,
             terminal_state,
             terminal_event,
-        );
-        // Keep the low-latency pump alongside the durable outbox handoff. It
-        // receives the claim's exact stored event, not a freshly rebuilt retry.
-        if let Some(event) = direct_event {
-            self.post_events(vec![event]).await;
+        ) {
+            Some(TerminalDelivery::Journaled(event)) => self.queue_event(event).await,
+            Some(TerminalDelivery::Fallback(event)) => self.post_event(event).await,
+            None => {}
         }
     }
 
@@ -5521,64 +5414,46 @@ impl CodexExecRuntimeSink {
         }
     }
 
-    async fn post_events(&self, events: Vec<Value>) {
-        // Acceptance testing drops a terminal here, on the real path, so the
-        // detection can be proven rather than assumed. Disarmed unless a control
-        // file names this exact session; see fault_injection.
-        let events = crate::fault_injection::filter_runtime_events(events);
-        if events.is_empty() {
+    async fn post_event(&self, event: Value) {
+        if crate::fault_injection::should_drop_runtime_event(&event) {
             return;
         }
-        let durable: Vec<_> = events
-            .iter()
-            .filter(|e| crate::execution_journal::durable(e))
-            .cloned()
-            .collect();
-        if !durable.is_empty() {
-            let root = crate::execution_journal::root(&self.outbox_dir);
-            if let Err(error) = crate::execution_journal::append(&root, &durable) {
-                tracing::error!(%error,"Cannot append Codex event, preserving in hook inbox");
-                for event in durable {
-                    if let Err(error) =
-                        crate::outbox::enqueue_runtime_event(&self.outbox_dir, &event)
-                    {
-                        tracing::error!(%error,"Codex emergency handoff failed");
-                    }
+        if crate::execution_journal::durable(&event) {
+            if let Err(error) = crate::execution_journal::publish(&self.outbox_dir, &event) {
+                tracing::error!(%error, "Codex emergency handoff failed");
+            }
+        }
+        self.queue_event(event).await;
+    }
+
+    async fn queue_event(&self, event: Value) {
+        self.queued_events.fetch_add(1, Ordering::Relaxed);
+        if event_is_critical(&event) {
+            if self.critical_event_tx.send(event).await.is_ok() {
+                return;
+            }
+        } else {
+            match self.event_tx.try_send(event) {
+                Ok(()) => return,
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    let remaining = self
+                        .queued_events
+                        .fetch_sub(1, Ordering::Relaxed)
+                        .saturating_sub(1);
+                    eprintln!(
+                        "[codex-exec] latency stage=runtime_queue_drop session={} run={} dropped_events=1 queued={remaining} reason=bounded_queue_full",
+                        self.session_id, self.run_id
+                    );
+                    return;
                 }
+                Err(mpsc::error::TrySendError::Closed(_)) => {}
             }
         }
-        let count = events.len();
-        self.queued_events.fetch_add(count, Ordering::Relaxed);
-        if events_are_critical(&events) {
-            if self.critical_event_tx.send(events).await.is_err() {
-                self.queued_events.fetch_sub(count, Ordering::Relaxed);
-                eprintln!(
-                    "[codex-exec] runtime critical event pump closed session={} run={} dropped_events={count}",
-                    self.session_id, self.run_id
-                );
-            }
-            return;
-        }
-        match self.event_tx.try_send(events) {
-            Ok(()) => {}
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                let remaining = self
-                    .queued_events
-                    .fetch_sub(count, Ordering::Relaxed)
-                    .saturating_sub(count);
-                eprintln!(
-                    "[codex-exec] latency stage=runtime_queue_drop session={} run={} dropped_events={count} queued={remaining} reason=bounded_queue_full",
-                    self.session_id, self.run_id
-                );
-            }
-            Err(mpsc::error::TrySendError::Closed(_)) => {
-                self.queued_events.fetch_sub(count, Ordering::Relaxed);
-                eprintln!(
-                    "[codex-exec] runtime event pump closed session={} run={} dropped_events={count}",
-                    self.session_id, self.run_id
-                );
-            }
-        }
+        self.queued_events.fetch_sub(1, Ordering::Relaxed);
+        eprintln!(
+            "[codex-exec] runtime event pump closed session={} run={} dropped_events=1",
+            self.session_id, self.run_id
+        );
     }
 }
 
@@ -5599,38 +5474,13 @@ const EVENT_PUMP_POST_ATTEMPTS: u32 = 3;
 const EVENT_PUMP_DRAIN_BUDGET: Duration =
     Duration::from_secs((EVENT_PUMP_POST_TIMEOUT.as_secs() + 1) * EVENT_PUMP_POST_ATTEMPTS as u64);
 
-/// Whether a batch must take the never-drop queue.
-///
-/// Durability is decided by reconstructability, not importance: the transcript
-/// is rebuildable from the provider's rollout, a turn ending is not. So state
-/// bearing events and completed tool items or messages stay never-drop; only
-/// previews and phase may coalesce or drop under backpressure (quality degrades,
-/// correctness does not). Completed items stay critical until the archive repair
-/// paths can rebuild them; removing this lane without that would make them
-/// droppable. Activity and phase are deliberately not durable: a self-expiring
-/// fact cannot also be guaranteed delivery, and a progress signal newer than a
-/// terminal could clear terminal state.
-///
-/// Termination is an actuator: a terminal settles the Console FIFO and
-/// dispatches the next turn, so terminate only on a durable terminal or exact
-/// machine evidence the process is gone, never on a lease expiry.
-fn events_are_critical(events: &[Value]) -> bool {
-    events.iter().any(|event| {
-        crate::execution_journal::durable(event)
-            || matches!(
-                json_string(event, &["payload", "progress_kind"]).as_deref(),
-                Some("console_live_tool_item")
-            ) && event
-                .get("payload")
-                .and_then(|payload| payload.get("completed"))
-                .and_then(Value::as_bool)
-                == Some(true)
-            || event
-                .get("payload")
-                .and_then(|payload| payload.get("item_completed"))
-                .and_then(Value::as_bool)
-                == Some(true)
-    })
+/// Completed messages and tools cannot always be rebuilt from the archive.
+/// They share the journal wakeup queue so only previews may drop under load.
+fn event_is_critical(event: &Value) -> bool {
+    let payload = &event["payload"];
+    crate::execution_journal::durable(event)
+        || payload["item_completed"] == true
+        || (payload["progress_kind"] == "console_live_tool_item" && payload["completed"] == true)
 }
 
 fn shared_runtime_event_http_client() -> &'static reqwest::Client {
@@ -5650,8 +5500,8 @@ async fn run_runtime_event_pump(
     api_token: String,
     session_id: String,
     run_id: String,
-    mut receiver: mpsc::Receiver<Vec<Value>>,
-    mut critical_receiver: mpsc::Receiver<Vec<Value>>,
+    mut receiver: mpsc::Receiver<Value>,
+    mut critical_receiver: mpsc::Receiver<Value>,
     queued_events: Arc<AtomicUsize>,
     outbox_dir: PathBuf,
     machine_name: String,
@@ -5688,17 +5538,17 @@ async fn run_runtime_event_pump(
             continue;
         };
         let queued_at = std::time::Instant::now();
-        let mut events = first;
+        let mut events = vec![first];
         if receiver.is_empty() && critical_receiver.is_empty() {
             tokio::time::sleep(EVENT_PUMP_COALESCE_WINDOW).await;
         }
         while events.len() < EVENT_PUMP_MAX_BATCH {
-            if let Ok(mut next) = critical_receiver.try_recv() {
-                events.append(&mut next);
-            } else if let Ok(mut next) = receiver.try_recv() {
-                events.append(&mut next);
-            } else {
-                break;
+            match critical_receiver
+                .try_recv()
+                .or_else(|_| receiver.try_recv())
+            {
+                Ok(next) => events.push(next),
+                Err(_) => break,
             }
         }
         let count = events.len();
@@ -6625,6 +6475,7 @@ for line in sys.stdin:
         let (tx, rx) = mpsc::channel(EVENT_PUMP_QUEUE_CAPACITY);
         let (critical_tx, critical_rx) = mpsc::channel(EVENT_PUMP_CRITICAL_CAPACITY);
         let queued = Arc::new(AtomicUsize::new(2));
+        let temp = tempfile::tempdir().unwrap();
         let pump = tokio::spawn(run_runtime_event_pump(
             api_url,
             "token".to_string(),
@@ -6633,13 +6484,13 @@ for line in sys.stdin:
             rx,
             critical_rx,
             queued.clone(),
-            tempfile::tempdir().unwrap().keep(),
+            temp.path().to_path_buf(),
             "test".into(),
         ));
 
-        tx.try_send(vec![json!({"kind":"phase_signal","seq": 1})])
+        tx.try_send(json!({"kind":"phase_signal","seq": 1}))
             .unwrap();
-        tx.try_send(vec![json!({"kind":"phase_signal","seq": 2})])
+        tx.try_send(json!({"kind":"phase_signal","seq": 2}))
             .unwrap();
         drop(tx);
         drop(critical_tx);
@@ -6661,8 +6512,8 @@ for line in sys.stdin:
         let mut sink = runtime_sink(None);
         sink.outbox_dir = temp.path().join("runtime-events-outbox");
         let event = json!({"kind":"wake_signal","session_id":"test","dedupe_key":"wake"});
-        sink.post_events(vec![event.clone(), json!({"kind":"phase_signal"})])
-            .await;
+        sink.post_event(event.clone()).await;
+        sink.post_event(json!({"kind":"phase_signal"})).await;
         let batch =
             crate::execution_journal::pending(&temp.path().join("turn-claims"), None).unwrap();
         assert_eq!(batch.count, 1);
@@ -6680,7 +6531,7 @@ for line in sys.stdin:
 
         tokio::time::timeout(
             Duration::from_millis(10),
-            sink.post_events(vec![json!({"kind": "progress_signal"})]),
+            sink.post_event(json!({"kind": "progress_signal"})),
         )
         .await
         .expect("provider reader must only enqueue, never perform HTTP");
@@ -6701,18 +6552,15 @@ for line in sys.stdin:
             ..runtime_sink(None)
         };
 
-        sink.post_events(vec![json!({"kind": "progress_signal"})])
-            .await;
-        sink.post_events(vec![json!({"kind": "progress_signal"})])
-            .await;
-        sink.post_events(vec![json!({"kind": "terminal_signal"})])
-            .await;
-        sink.post_events(vec![json!({"kind": "wake_signal"})]).await;
+        sink.post_event(json!({"kind": "progress_signal"})).await;
+        sink.post_event(json!({"kind": "progress_signal"})).await;
+        sink.post_event(json!({"kind": "terminal_signal"})).await;
+        sink.post_event(json!({"kind": "wake_signal"})).await;
 
         let terminal = critical_event_rx.recv().await.unwrap();
-        assert_eq!(terminal[0]["kind"], "terminal_signal");
+        assert_eq!(terminal["kind"], "terminal_signal");
         let wake = critical_event_rx.recv().await.unwrap();
-        assert_eq!(wake[0]["kind"], "wake_signal");
+        assert_eq!(wake["kind"], "wake_signal");
         // One queued preview plus both critical events remain in the sink.
         assert_eq!(sink.queued_events.load(Ordering::Relaxed), 3);
     }
@@ -6760,17 +6608,17 @@ for line in sys.stdin:
 
     #[test]
     fn in_progress_tool_updates_use_bounded_preview_lane() {
-        let in_progress = vec![json!({
+        let in_progress = json!({
             "kind": "progress_signal",
             "payload": {"progress_kind": "console_live_tool_item", "completed": false}
-        })];
-        let completed = vec![json!({
+        });
+        let completed = json!({
             "kind": "progress_signal",
             "payload": {"progress_kind": "console_live_tool_item", "completed": true}
-        })];
+        });
 
-        assert!(!events_are_critical(&in_progress));
-        assert!(events_are_critical(&completed));
+        assert!(!event_is_critical(&in_progress));
+        assert!(event_is_critical(&completed));
     }
 
     #[test]
@@ -8219,12 +8067,10 @@ for line in sys.stdin:
             .to_string();
         let run_id = uuid::Uuid::new_v4().to_string();
         seed_codex_claim(&registry, &run_id, Some(pid), Some(old_start));
-        let outbox = root.join("outbox");
         let process_facts = crate::process_identity::try_collect_process_facts_by_pid().unwrap();
         assert_eq!(
             recover_live_codex_exec_claims(
                 &registry,
-                &outbox,
                 "fake-box",
                 &process_facts,
                 None,
@@ -8513,14 +8359,13 @@ for line in sys.stdin:
     }
 
     #[test]
-    fn codex_exec_process_gone_claim_is_closed_at_registry_and_outbox() {
+    fn codex_exec_process_gone_claim_is_closed_in_the_journal() {
         // Spawns a subprocess or reads the process table: hold the shared
         // agent-state lock, so a concurrent test cannot empty PATH or move a
         // global tree under it.
         let _guard = crate::console_adapter::agent_state_guard();
         let temp = tempfile::tempdir().unwrap();
         let registry = crate::turn_claims::TurnClaimRegistry::new(temp.path().join("claims"));
-        let outbox = temp.path().join("outbox");
         let run_id = "22222222-2222-4222-8222-222222222222";
         registry
             .claim(
@@ -8547,7 +8392,6 @@ for line in sys.stdin:
         assert_eq!(
             reconcile_codex_exec_claims(
                 &registry,
-                &outbox,
                 "cinder",
                 crate::process_identity::try_collect_process_facts_by_pid(),
             )
@@ -8675,7 +8519,6 @@ for line in sys.stdin:
         ] {
             let temp = tempfile::tempdir().unwrap();
             let registry = crate::turn_claims::TurnClaimRegistry::new(temp.path().join("claims"));
-            let outbox = temp.path().join("outbox");
             let (mut child, start) = spawn_fake_codex_process(temp.path());
             let pid = child.id();
             let pgid = i32::try_from(pid).unwrap();
@@ -8732,7 +8575,6 @@ for line in sys.stdin:
             assert_eq!(
                 recover_live_codex_exec_claims(
                     &registry,
-                    &outbox,
                     "cinder",
                     &facts,
                     None,
@@ -8761,7 +8603,6 @@ for line in sys.stdin:
         let _guard = crate::console_adapter::agent_state_guard();
         let temp = tempfile::tempdir().unwrap();
         let registry = crate::turn_claims::TurnClaimRegistry::new(temp.path().join("claims"));
-        let outbox = temp.path().join("outbox");
         let (mut child, start) = spawn_fake_codex_process(temp.path());
         let pid = child.id();
         let pgid = i32::try_from(pid).unwrap();
@@ -8809,7 +8650,6 @@ for line in sys.stdin:
         assert_eq!(
             recover_live_codex_exec_claims(
                 &registry,
-                &outbox,
                 "cinder",
                 &facts,
                 None,
@@ -8834,7 +8674,6 @@ for line in sys.stdin:
         let _guard = crate::console_adapter::agent_state_guard();
         let temp = tempfile::tempdir().unwrap();
         let registry = crate::turn_claims::TurnClaimRegistry::new(temp.path().join("claims"));
-        let outbox = temp.path().join("outbox");
         let (mut child, start) = spawn_fake_codex_process(temp.path());
         seed_codex_claim(
             &registry,
@@ -8846,7 +8685,6 @@ for line in sys.stdin:
         assert_eq!(
             reconcile_codex_exec_claims(
                 &registry,
-                &outbox,
                 "cinder",
                 crate::process_identity::try_collect_process_facts_by_pid(),
             )
@@ -8860,7 +8698,7 @@ for line in sys.stdin:
                 .state,
             "spawned"
         );
-        assert!(crate::outbox::collect_runtime_event_outbox(&outbox).is_empty());
+        assert!(crate::execution_journal::all(&temp.path().join("claims")).is_empty());
         child.kill().unwrap();
         child.wait().unwrap();
     }
@@ -8884,19 +8722,17 @@ for line in sys.stdin:
         let temp = tempfile::tempdir().unwrap();
         let claims_dir = temp.path().join("claims");
         let registry = crate::turn_claims::TurnClaimRegistry::new(claims_dir.clone());
-        let outbox = temp.path().join("outbox");
         let (mut child, start) = spawn_fake_codex_process(temp.path());
         let run_id = "22222222-2222-4222-8222-222222222222";
         seed_codex_claim(&registry, run_id, Some(child.id()), Some(start));
 
         let mut claim = registry.read(run_id).unwrap();
         claim.boot_id = Some("different-boot".into());
-        crate::execution_journal::save(&claims_dir, &claim).unwrap();
+        crate::execution_journal::save(&claims_dir, claim).unwrap();
 
         assert_eq!(
             reconcile_codex_exec_claims(
                 &registry,
-                &outbox,
                 "cinder",
                 crate::process_identity::try_collect_process_facts_by_pid(),
             )
@@ -8920,7 +8756,6 @@ for line in sys.stdin:
         let _guard = crate::console_adapter::agent_state_guard();
         let temp = tempfile::tempdir().unwrap();
         let registry = crate::turn_claims::TurnClaimRegistry::new(temp.path().join("claims"));
-        let outbox = temp.path().join("outbox");
         let (child, _actual_start) = spawn_fake_codex_process(temp.path());
         // Killed on every exit, a failed assert included, so a failure is not also a leak.
         struct KillOnDrop(std::process::Child);
@@ -8948,7 +8783,7 @@ for line in sys.stdin:
         );
 
         assert_eq!(
-            reconcile_codex_exec_claims(&registry, &outbox, "cinder", Some(facts)).unwrap(),
+            reconcile_codex_exec_claims(&registry, "test-machine", Some(facts)).unwrap(),
             1
         );
         assert_eq!(
@@ -8973,7 +8808,6 @@ for line in sys.stdin:
         let _guard = crate::console_adapter::agent_state_guard();
         let temp = tempfile::tempdir().unwrap();
         let registry = crate::turn_claims::TurnClaimRegistry::new(temp.path().join("claims"));
-        let outbox = temp.path().join("outbox");
         let run_id = "88888888-8888-4888-8888-888888888888";
         registry
             .claim(
@@ -9001,7 +8835,7 @@ for line in sys.stdin:
         // fails to run or returns an incoherent scan -- not when the machine
         // genuinely has no such process.
         assert_eq!(
-            reconcile_codex_exec_claims(&registry, &outbox, "cinder", None).unwrap(),
+            reconcile_codex_exec_claims(&registry, "test-machine", None).unwrap(),
             0,
             "an unreadable inventory must recover nothing"
         );
@@ -9012,7 +8846,7 @@ for line in sys.stdin:
             "the claim must survive for a later scan"
         );
         assert!(
-            crate::outbox::collect_runtime_event_outbox(&outbox).is_empty(),
+            crate::execution_journal::all(&temp.path().join("claims")).is_empty(),
             "no terminal may be published from an unreadable inventory"
         );
     }
@@ -9025,7 +8859,6 @@ for line in sys.stdin:
         let _guard = crate::console_adapter::agent_state_guard();
         let temp = tempfile::tempdir().unwrap();
         let registry = crate::turn_claims::TurnClaimRegistry::new(temp.path().join("claims"));
-        let outbox = temp.path().join("outbox");
         let (mut child, _start) = spawn_fake_codex_process(temp.path());
         seed_codex_claim(
             &registry,
@@ -9037,7 +8870,6 @@ for line in sys.stdin:
         assert_eq!(
             reconcile_codex_exec_claims(
                 &registry,
-                &outbox,
                 "cinder",
                 crate::process_identity::try_collect_process_facts_by_pid(),
             )
@@ -9051,7 +8883,7 @@ for line in sys.stdin:
                 .state,
             "spawned"
         );
-        assert!(crate::outbox::collect_runtime_event_outbox(&outbox).is_empty());
+        assert!(crate::execution_journal::all(&temp.path().join("claims")).is_empty());
         child.kill().unwrap();
         child.wait().unwrap();
     }
@@ -9151,7 +8983,6 @@ for line in sys.stdin:
         let _guard = crate::console_adapter::agent_state_guard();
         let temp = tempfile::tempdir().unwrap();
         let registry = crate::turn_claims::TurnClaimRegistry::new(temp.path().join("claims"));
-        let outbox = temp.path().join("outbox");
         let run_id = uuid::Uuid::new_v4().to_string();
         seed_codex_claim(&registry, &run_id, Some(u32::MAX), Some("old-birth".into()));
         registry
@@ -9173,24 +9004,15 @@ for line in sys.stdin:
                 "invocation": {"id": "invocation", "state": "parked", "pending_count": 2}
             }
         });
-        assert!(
-            crate::outbox::retain_and_enqueue_terminal_event(
-                &registry,
-                &outbox,
-                &run_id,
-                "run_completed",
-                None,
-                original.clone(),
-            )
-            .unwrap()
-            .1
+        assert_eq!(
+            registry
+                .mark_terminal_with_event(&run_id, "run_completed", None, original.clone())
+                .unwrap(),
+            Some(original.clone())
         );
         let completed = registry.read(&run_id).unwrap();
-        let blocked = temp.path().join("blocked-outbox");
-        fs::write(&blocked, b"not a directory").unwrap();
         assert!(settle_codex_restart_claim(
             &registry,
-            &blocked,
             "cinder",
             &completed,
             "Machine Agent restarted",
@@ -9241,7 +9063,6 @@ for line in sys.stdin:
         fs::create_dir(&lock_path).unwrap();
         let settled = reconcile_codex_exec_claims(
             &registry,
-            &temp.path().join("outbox"),
             "cinder",
             Some(std::collections::HashMap::new()),
         )
@@ -10646,10 +10467,8 @@ elif method == "turn/steer":
         let signal = codex_idle_signal_for_run(&sink.run_id);
         assert_eq!(signal.terminal_state, "run_completed");
         let mut saw_delivered = false;
-        while let Ok(batch) = event_rx.try_recv() {
-            if batch.iter().any(|ev| {
-                ev["payload"]["progress_kind"] == json!(crate::omp_print::PROMPT_DELIVERED_PROGRESS)
-            }) {
+        while let Ok(event) = event_rx.try_recv() {
+            if event["payload"]["progress_kind"] == crate::omp_print::PROMPT_DELIVERED_PROGRESS {
                 saw_delivered = true;
             }
         }
@@ -10889,10 +10708,8 @@ if method == "initialize":
             crate::turn_claims::PromptFence::Accepted
         );
         let mut saw_delivered = false;
-        while let Ok(batch) = event_rx.try_recv() {
-            if batch.iter().any(|ev| {
-                ev["payload"]["progress_kind"] == json!(crate::omp_print::PROMPT_DELIVERED_PROGRESS)
-            }) {
+        while let Ok(event) = event_rx.try_recv() {
+            if event["payload"]["progress_kind"] == crate::omp_print::PROMPT_DELIVERED_PROGRESS {
                 saw_delivered = true;
             }
         }

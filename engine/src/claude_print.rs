@@ -20,8 +20,8 @@ use tokio::process::Child;
 
 use crate::console_adapter::{read_growth, stderr_tail, ClaimLiveness};
 use crate::console_lifecycle::{
-    ConsoleInput, ConsoleInvocation, IdleOutcome, IdleSignal, InvocationCloseReason,
-    InvocationState, PendingItem, TurnBinding, TurnOrigin,
+    ConsoleInput, ConsoleInvocation, IdleOutcome, IdleSignal, InvocationState, PendingItem,
+    TurnBinding, TurnOrigin,
 };
 use crate::console_rpc::{AppliedSetting, AppliedSettings, RpcControlError};
 use crate::console_sink::{ConsoleProvider, ConsoleRun};
@@ -1291,7 +1291,6 @@ pub async fn close_parked_claude_invocation(
         claim,
         machine_name,
         CLAUDE_RUNTIME_SOURCE,
-        crate::config::get_agent_runtime_events_outbox_dir(),
     )
     .await
 }
@@ -1301,7 +1300,6 @@ pub async fn recover_claude_print_turns(
     local_db_path: Option<PathBuf>,
 ) -> Result<usize> {
     let registry = crate::turn_claims::default_registry()?;
-    let outbox_dir = crate::config::get_agent_runtime_events_outbox_dir()?;
     // List claims BEFORE collecting the process inventory so a process spawned
     // concurrently cannot appear missing from the inventory.
     let claims = registry.list_all()?;
@@ -1344,7 +1342,6 @@ pub async fn recover_claude_print_turns(
                 }
                 settle_recovered_dead_claude_claim(
                     &registry,
-                    &outbox_dir,
                     &claim,
                     machine_name,
                     local_db_path.clone(),
@@ -1466,7 +1463,6 @@ fn claude_sink_for_claim(
 
 async fn settle_recovered_dead_claude_claim(
     registry: &crate::turn_claims::TurnClaimRegistry,
-    outbox_dir: &Path,
     claim: &crate::turn_claims::TurnClaim,
     machine_name: &str,
     local_db_path: Option<PathBuf>,
@@ -1484,17 +1480,12 @@ async fn settle_recovered_dead_claude_claim(
         )
         .await;
     } else if claim.pending_count > 0 {
-        let stopped = crate::console_lifecycle::stopped_items_for_claim(claim);
-        crate::console_lifecycle::publish_invocation_closed(
+        return crate::console_lifecycle::publish_recovered_close(
             registry,
-            Ok(outbox_dir),
             claim,
             machine_name,
             CLAUDE_RUNTIME_SOURCE,
-            InvocationCloseReason::MachineAgentRestart,
-            crate::console_lifecycle::recovered_invocation_cleanup(claim),
-            &stopped,
-        )?;
+        );
     }
     registry.record_invocation_state(&claim.run_id, "closed", claim.pending_count)?;
     Ok(())
@@ -1751,35 +1742,13 @@ async fn monitor_recovered_claude_claim(
                 && pending_count > 0
             {
                 if let Ok(registry) = crate::turn_claims::default_registry() {
-                    let stopped = crate::console_lifecycle::stopped_items_for_claim(&latest_claim);
-                    match crate::config::get_agent_runtime_events_outbox_dir() {
-                        Ok(outbox_dir) => {
-                            if let Err(error) = crate::console_lifecycle::publish_invocation_closed(
-                                &registry,
-                                Ok(outbox_dir.as_path()),
-                                &latest_claim,
-                                &sink.machine_name,
-                                CLAUDE_RUNTIME_SOURCE,
-                                InvocationCloseReason::MachineAgentRestart,
-                                crate::console_lifecycle::recovered_invocation_cleanup(
-                                    &latest_claim,
-                                ),
-                                &stopped,
-                            ) {
-                                tracing::warn!(
-                                    %error,
-                                    run_id = %latest_claim.run_id,
-                                    "Failed to publish recovered Claude close"
-                                );
-                            }
-                        }
-                        Err(error) => {
-                            tracing::warn!(
-                                %error,
-                                run_id = %latest_claim.run_id,
-                                "Cannot recover Claude close without the runtime event outbox"
-                            );
-                        }
+                    if let Err(error) = crate::console_lifecycle::publish_recovered_close(
+                        &registry,
+                        &latest_claim,
+                        &sink.machine_name,
+                        CLAUDE_RUNTIME_SOURCE,
+                    ) {
+                        tracing::warn!(%error, run_id = %latest_claim.run_id, "Failed to publish recovered Claude close");
                     }
                 }
             }
@@ -5805,14 +5774,13 @@ for _ in sys.stdin:
                 assert!(claim.terminal_event_handed_off);
                 let reopened =
                     crate::turn_claims::TurnClaimRegistry::new(agent_dir.join("turn-claims"));
-                assert_eq!(reopened.pending_terminal_event(&run_id).unwrap(), None);
+                assert!(!reopened
+                    .read(&run_id)
+                    .unwrap()
+                    .has_pending_runtime_handoff());
                 assert!(crate::outbox::collect_runtime_event_outbox(&outbox).is_empty());
 
                 std::fs::remove_file(&outbox).unwrap();
-                assert!(
-                    crate::outbox::retry_retained_terminal_event(&reopened, &outbox, &run_id)
-                        .unwrap()
-                );
                 let recovered = reopened.read(&run_id).unwrap();
                 assert_eq!(recovered.terminal_event, Some(retained_event.clone()));
                 assert!(recovered.terminal_event_handed_off);

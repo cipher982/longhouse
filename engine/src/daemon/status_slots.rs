@@ -1093,52 +1093,10 @@ pub(super) fn retry_pending_terminal_claim_handoffs() {
             return;
         }
     };
-    let outbox_dir = match crate::config::get_agent_runtime_events_outbox_dir() {
-        Ok(outbox_dir) => outbox_dir,
-        Err(error) => {
-            tracing::warn!(%error, "Could not resolve runtime-event outbox for terminal replay");
-            return;
+    for claim in claims.iter().filter(|c| c.has_pending_runtime_handoff()) {
+        if let Err(error) = registry.replay_pending_events(&claim.run_id) {
+            tracing::warn!(%error, run_id = %claim.run_id, "Failed to journal retained events");
         }
-    };
-    let mut handed_off = 0;
-    for claim in claims.iter().filter(|claim| {
-        matches!(claim.state.as_str(), "terminal" | "failed") && claim.has_pending_runtime_handoff()
-    }) {
-        let replay = (|| {
-            if claim.terminal_event.is_some()
-                && !crate::outbox::retry_retained_terminal_event(
-                    &registry,
-                    &outbox_dir,
-                    &claim.run_id,
-                )?
-            {
-                return Ok(false);
-            }
-            if claim.invocation_close_event.is_some() {
-                crate::outbox::retry_retained_invocation_close_event(
-                    &registry,
-                    &outbox_dir,
-                    &claim.run_id,
-                )
-            } else {
-                Ok(true)
-            }
-        })();
-        match replay {
-            Ok(true) => handed_off += 1,
-            Ok(false) => {}
-            Err(error) => tracing::warn!(
-                run_id = %claim.run_id,
-                %error,
-                "Retained terminal event remains pending after daemon scan"
-            ),
-        }
-    }
-    if handed_off > 0 {
-        tracing::info!(
-            handed_off,
-            "Replayed retained terminal events from turn claims"
-        );
     }
 }
 

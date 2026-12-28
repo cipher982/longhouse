@@ -49,19 +49,11 @@ pub fn busy_silence_limit() -> Duration {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum InvocationCloseReason {
+#[derive(serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum InvocationCloseReason {
     UserStop,
     MachineAgentRestart,
-}
-
-impl InvocationCloseReason {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::UserStop => "user_stop",
-            Self::MachineAgentRestart => "machine_agent_restart",
-        }
-    }
 }
 
 /// What a close proved about the invocation's processes.
@@ -93,7 +85,7 @@ impl InvocationCleanup {
 /// only when a recorded process group has no running member (unreaped zombies
 /// have stopped). With no recorded group, or one still running, nothing proves
 /// the processes are gone.
-pub fn recovered_invocation_cleanup(claim: &crate::turn_claims::TurnClaim) -> InvocationCleanup {
+fn recovered_invocation_cleanup(claim: &crate::turn_claims::TurnClaim) -> InvocationCleanup {
     match claim.process_group_id {
         Some(pgid) if pgid > 0 && !crate::process_group::group_has_running_member(pgid) => {
             InvocationCleanup::Complete
@@ -1681,7 +1673,6 @@ pub async fn close_parked_invocation(
     claim: &crate::turn_claims::TurnClaim,
     machine_name: &str,
     source: &str,
-    outbox_dir: Result<PathBuf>,
 ) -> Result<Option<InvocationCloseOutcome>> {
     let latest_turn = invocation.latest_turn();
     if claim.launch_id.as_deref() != Some(invocation.launch_id.as_str())
@@ -1731,26 +1722,15 @@ pub async fn close_parked_invocation(
                     format!("failed to persist stopped Console pending items: {error}"),
                 );
             }
-            let outbox_dir = outbox_dir.context("resolving Console close event outbox");
-            let published = publish_invocation_closed(
+            if let Err(error) = publish_invocation_closed(
                 &claims,
-                outbox_dir
-                    .as_deref()
-                    .map_err(|error| anyhow::anyhow!("{error:#}")),
                 claim,
                 machine_name,
                 source,
                 InvocationCloseReason::UserStop,
                 cleanup,
                 &stopped,
-            );
-            if let Ok(false) = published {
-                append_close_error(
-                    &mut error_note,
-                    "Console invocation close event is retained for replay".to_string(),
-                );
-            }
-            if let Err(error) = published {
+            ) {
                 tracing::warn!(
                     %error,
                     run_id = %claim.run_id,
@@ -1760,19 +1740,19 @@ pub async fn close_parked_invocation(
                     &mut error_note,
                     format!("failed to publish Console invocation close: {error}"),
                 );
-            }
-            if let Err(error) =
-                claims.record_invocation_state(&claim.run_id, "closed", stopped.len())
-            {
-                tracing::warn!(
-                    %error,
-                    run_id = %claim.run_id,
-                    "Failed to mark Console invocation claim closed"
-                );
-                append_close_error(
-                    &mut error_note,
-                    format!("failed to mark Console invocation claim closed: {error}"),
-                );
+                if let Err(error) =
+                    claims.record_invocation_state(&claim.run_id, "closed", stopped.len())
+                {
+                    tracing::warn!(
+                        %error,
+                        run_id = %claim.run_id,
+                        "Failed to mark Console invocation claim closed"
+                    );
+                    append_close_error(
+                        &mut error_note,
+                        format!("failed to mark Console invocation claim closed: {error}"),
+                    );
+                }
             }
         }
         Err(error) => {
@@ -1868,43 +1848,48 @@ fn append_close_error(error_note: &mut Option<String>, message: String) {
     }
 }
 
-pub fn stopped_items_for_claim(claim: &crate::turn_claims::TurnClaim) -> Vec<PendingItem> {
-    if !claim.pending_items.is_empty() {
-        return claim.pending_items.clone();
-    }
-    if claim.pending_count == 0 {
-        return Vec::new();
-    }
-    vec![PendingItem {
-        id: "unknown".to_string(),
-        kind: "background".to_string(),
-        status: "stopped".to_string(),
-        description: Some(format!(
-            "{} background task(s); task details were not recorded",
-            claim.pending_count
-        )),
-        ..Default::default()
-    }]
+pub fn publish_recovered_close(
+    registry: &crate::turn_claims::TurnClaimRegistry,
+    claim: &crate::turn_claims::TurnClaim,
+    machine_name: &str,
+    source: &str,
+) -> Result<()> {
+    let fallback;
+    let stopped = if claim.pending_items.is_empty() && claim.pending_count > 0 {
+        fallback = PendingItem {
+            id: "unknown".into(),
+            kind: "background".into(),
+            description: Some(format!(
+                "{} background task(s); task details were not recorded",
+                claim.pending_count
+            )),
+            ..Default::default()
+        };
+        std::slice::from_ref(&fallback)
+    } else {
+        &claim.pending_items
+    };
+    publish_invocation_closed(
+        registry,
+        claim,
+        machine_name,
+        source,
+        InvocationCloseReason::MachineAgentRestart,
+        recovered_invocation_cleanup(claim),
+        stopped,
+    )
 }
 
-/// Publish an invocation's closure through its claim.
-///
-/// The exact `invocation_closed` event is retained in the claim before any
-/// handoff, so the daemon replays it (with the empty delegation snapshot that
-/// clears the pending work) until it reaches the durable outbox; that handoff
-/// is what makes the claim's `closed` final. Returns whether it was handed off
-/// now. Without an outbox the event is still retained, and this reports why it
-/// could not be handed off.
-pub fn publish_invocation_closed(
+/// The close, cleared delegation and closed claim commit together.
+fn publish_invocation_closed(
     registry: &crate::turn_claims::TurnClaimRegistry,
-    outbox_dir: Result<&std::path::Path>,
     claim: &crate::turn_claims::TurnClaim,
     machine_name: &str,
     source: &str,
     reason: InvocationCloseReason,
     cleanup: InvocationCleanup,
     stopped: &[PendingItem],
-) -> Result<bool> {
+) -> Result<()> {
     anyhow::ensure!(
         !stopped.is_empty(),
         "an invocation close must name what it stopped"
@@ -1935,13 +1920,12 @@ pub fn publish_invocation_closed(
             "dedupe_key": format!("close:{invocation_id}"),
             "payload": {
                 "invocation_id": invocation_id,
-                "reason": reason.as_str(),
+                "reason": reason,
                 "cleanup": cleanup.as_str(),
                 "stopped": stopped,
             }
         }),
-    )?;
-    crate::outbox::retry_retained_invocation_close_event(registry, outbox_dir?, &claim.run_id)
+    )
 }
 
 type RetainedWakeRegistry = HashMap<String, RetainedWake>;
@@ -2830,7 +2814,7 @@ mod tests {
     }
 
     #[test]
-    fn a_close_is_retained_for_replay_even_without_an_outbox() {
+    fn a_repeated_close_commits_one_close_and_one_cleared_delegation() {
         let dir = tempfile::tempdir().unwrap();
         let registry = crate::turn_claims::TurnClaimRegistry::new(dir.path().join("claims"));
         let run_id = uuid::Uuid::new_v4().to_string();
@@ -2848,36 +2832,31 @@ mod tests {
             ..Default::default()
         }];
 
-        let error = publish_invocation_closed(
-            &registry,
-            Err(anyhow::anyhow!("no runtime outbox")),
-            &claim,
-            "box",
-            "claude_console",
-            InvocationCloseReason::UserStop,
-            InvocationCleanup::Unverified,
-            &stopped,
-        )
-        .unwrap_err();
-        assert!(error.to_string().contains("no runtime outbox"));
+        for _ in 0..2 {
+            publish_invocation_closed(
+                &registry,
+                &claim,
+                "box",
+                "claude_console",
+                InvocationCloseReason::UserStop,
+                InvocationCleanup::Unverified,
+                &stopped,
+            )
+            .unwrap();
+        }
         let retained = registry.read(&run_id).unwrap();
         let close = retained.invocation_close_event.expect("close retained");
         assert_eq!(close["payload"]["stopped"][0]["id"], "task-1");
         assert_eq!(close["payload"]["cleanup"], "unverified");
         assert!(retained.invocation_close_event_handed_off);
 
-        // The daemon's replay hands off the close with its cleared delegation.
-        let outbox = dir.path().join("outbox");
-        assert!(
-            crate::outbox::retry_retained_invocation_close_event(&registry, &outbox, &run_id)
-                .unwrap()
-        );
         let events = crate::execution_journal::all(&dir.path().join("claims"));
+        assert_eq!(events.len(), 2);
         assert!(events.iter().any(|event| event == &close));
         let cleared = events
             .iter()
             .find(|event| event["kind"] == "delegation_signal")
-            .expect("cleared delegation replays with the close");
+            .expect("cleared delegation commits with the close");
         assert_eq!(cleared["payload"]["delegation"]["count"], 0);
         assert_eq!(cleared["run_id"], run_id);
         assert_eq!(cleared["dedupe_key"], format!("close:{run_id}:delegation"));

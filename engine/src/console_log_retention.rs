@@ -228,7 +228,7 @@ mod tests {
         let mut claim = claims.read(run_id).unwrap();
         claim.state = state.into();
         claim.invocation_state = invocation_state.map(str::to_owned);
-        crate::execution_journal::save(root, &claim).unwrap();
+        crate::execution_journal::save(root, claim).unwrap();
     }
 
     fn quadratic_stream(lines: usize) -> Vec<u8> {
