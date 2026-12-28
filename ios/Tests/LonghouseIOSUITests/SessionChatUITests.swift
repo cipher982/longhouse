@@ -841,6 +841,8 @@ final class SessionChatComposerUITests: SessionChatUITestCase {
         XCTAssertTrue(confirm.waitToExist(timeout: Self.patient(5)))
         confirm.tap()
         XCTAssertTrue(app.buttons["Reset"].waitToExist(timeout: Self.patient(5)))
+        // The laptop lists the same model, so the session keeps it there.
+        XCTAssertTrue(waitForLabel(target, containing: "Model Opus 5.6", timeout: Self.patient(5)), target.label)
         attachScreenshot(app, named: "toolbar-relocated")
     }
 

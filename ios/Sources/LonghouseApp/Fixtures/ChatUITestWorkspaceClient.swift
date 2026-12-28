@@ -33,14 +33,17 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
     /// A Console session with a model, a second machine and another agent to choose. The
     /// suffix picks its state: working, `-idle`, `-question` or `-background`.
     static let consoleToolbarName = "console-toolbar"
-    static let consoleToolbarModels = MachineModelCatalog(deviceId: "studio", providers: [
-        MachineProviderModels(provider: "claude", configuredDefault: nil, models: [
-            MachineModel(
-                model: "claude-opus-5-6", label: "Opus 5.6", source: .machine, deviceId: "studio",
-                efforts: ["low", "medium", "high"], defaultEffort: "medium"
-            ),
-        ]),
-    ])
+    /// Both machines list the session's model.
+    static let consoleToolbarModels = ["studio", "laptop"].map { deviceId in
+        MachineModelCatalog(deviceId: deviceId, providers: [
+            MachineProviderModels(provider: "claude", configuredDefault: nil, models: [
+                MachineModel(
+                    model: "claude-opus-5-6", label: "Opus 5.6", source: .machine, deviceId: deviceId,
+                    efforts: ["low", "medium", "high"], defaultEffort: "medium"
+                ),
+            ]),
+        ])
+    }
     private var nextEventID = 1
     private var events: [SessionEvent]
     private var realtimeContinuation: AsyncStream<SessionWorkspaceStream.Event>.Continuation?

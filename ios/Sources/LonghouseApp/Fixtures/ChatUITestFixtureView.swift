@@ -194,10 +194,9 @@ struct ChatUITestFixtureView: View {
         }
         .onAppear {
             guard fixtureName.hasPrefix(ChatUITestWorkspaceClient.consoleToolbarName) else { return }
-            MachineModelCatalogStore.shared.seed(
-                ChatUITestWorkspaceClient.consoleToolbarModels,
-                serverURL: appState.serverURL
-            )
+            for catalog in ChatUITestWorkspaceClient.consoleToolbarModels {
+                MachineModelCatalogStore.shared.seed(catalog, serverURL: appState.serverURL)
+            }
         }
         .task(id: fixtureName) {
             if fixtureName == "benchmark-core" {

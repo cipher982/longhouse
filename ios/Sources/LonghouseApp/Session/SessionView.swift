@@ -27,6 +27,8 @@ struct SessionView: View {
     @State private var composerModelSessionId: String?
     @State private var composerModelWasChosen = false
     @State private var composerModelChoiceVersion = 0
+    /// The model to keep on a picked continuation target, until the user picks one there.
+    @State private var modelToCarry: String?
     @State private var composerEffort: String?
     @State private var composerEffortWasChosen = false
     @State private var composerEffortChoiceVersion = 0
@@ -164,6 +166,7 @@ struct SessionView: View {
             isShowingMachineSheet = false
             machineSheetChoice = nil
             composerModel = nil
+            modelToCarry = nil
             composerModelSessionId = nil
             composerModelWasChosen = false
             composerEffort = nil
@@ -531,6 +534,7 @@ struct SessionView: View {
     // messages arriving before Send.
     private func chooseComposerModel(_ model: String?, effort: String? = nil) {
         composerModel = model
+        modelToCarry = nil
         composerModelSessionId = sessionId
         composerModelWasChosen = true
         composerModelChoiceVersion += 1
@@ -551,6 +555,14 @@ struct SessionView: View {
     private func refreshComposerModels() async {
         guard let deviceId = composerModelDeviceId else { return }
         await modelCatalogs.refresh(serverURL: appState.serverURL, deviceId: deviceId)
+        if deviceId == composerModelDeviceId { carryModelToContinuationTarget() }
+    }
+
+    /// Keep the model when the target machine lists it, else show that machine's
+    /// default. Runs again once the target's catalog has loaded.
+    private func carryModelToContinuationTarget() {
+        guard let modelToCarry, viewModel.selectedContinuationTarget != nil else { return }
+        composerModel = composerModelChoices.matchingRow(for: modelToCarry) == nil ? nil : modelToCarry
     }
 
 
@@ -609,18 +621,19 @@ struct SessionView: View {
     }
 
     private func chooseContinuationTarget(_ target: SessionContinuationTarget) {
+        let shownModel = composerModel ?? modelToCarry
         viewModel.selectContinuationTarget(target)
         composerModelChoiceVersion += 1
         composerEffortChoiceVersion += 1
         if target.isOrigin {
+            modelToCarry = nil
             composerModelWasChosen = false
             composerEffortWasChosen = false
             synchronizeComposerModelFromSessionIfUnchosen()
         } else {
-            composerModel = nil
+            modelToCarry = shownModel
             composerModelWasChosen = true
-            composerEffort = nil
-            composerEffortWasChosen = false
+            carryModelToContinuationTarget()
         }
     }
 
@@ -1184,6 +1197,7 @@ struct SessionView: View {
             },
             onResetContinuationTarget: {
                 viewModel.resetContinuationTarget()
+                modelToCarry = nil
                 composerModelChoiceVersion += 1
                 composerEffortChoiceVersion += 1
                 composerModelWasChosen = false
