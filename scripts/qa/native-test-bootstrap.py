@@ -361,7 +361,11 @@ def main() -> int:
         os.chdir(ROOT)
     elif not hosted:
         hold_bench_lock()
-    scratch = Path(tempfile.mkdtemp(prefix="longhouse-native-", dir=runner_temp))
+    # Simlab's agent opens Unix sockets under this root. macOS limits the address to 104 bytes.
+    if args.target == "simlab-run":
+        scratch = Path(tempfile.mkdtemp(prefix="lhs-", dir="/tmp"))
+    else:
+        scratch = Path(tempfile.mkdtemp(prefix="longhouse-native-", dir=runner_temp))
     home = scratch / "home"
     environment = {
         "PATH": os.environ["PATH"],
@@ -409,6 +413,8 @@ def main() -> int:
         "BUN_INSTALL_CACHE_DIR": str(scratch / "bun-cache"),
         **options,
     }
+    if args.target == "simlab-run":
+        environment["SIM_DERIVED_DATA"] = environment["IOS_DERIVED_DATA_PATH"]
     if args.target == "test-install":
         # Never honor a caller's host path; installer evidence belongs to this run.
         environment["LONGHOUSE_NATIVE_SMOKE_ARTIFACT_DIR"] = str(
@@ -472,10 +478,8 @@ def main() -> int:
                 env=environment,
                 check=True,
             )
-        if args.target == "test-e2e-onboarding":
-            # qa-oss.sh builds the runtime-host daemons (make ensure-runtime-host-test-bins) with
-            # cargo offline; a fresh hosted VM has an empty registry, which only wisp's warm
-            # cache hid.
+        if args.target in {"simlab-run", "test-e2e-onboarding"}:
+            # Both lanes build the runtime daemons with cargo offline.
             subprocess.run(
                 ["cargo", "fetch", "--manifest-path", "runtime-host/crates/longhouse-pack/encoder156/Cargo.toml", "--locked"],
                 cwd=ROOT,
@@ -488,7 +492,6 @@ def main() -> int:
                 env=environment,
                 check=True,
             )
-        if args.target in {"simlab-run", "test-e2e-onboarding"}:
             subprocess.run(
                 ["uv", "sync", "--project", "server", "--frozen", "--extra", "dev"],
                 cwd=ROOT,
@@ -567,6 +570,9 @@ def main() -> int:
             except subprocess.TimeoutExpired:
                 os.killpg(child.pid, signal.SIGKILL)
                 child.wait()
+            if args.target == "simlab-run":
+                # A cancelled make can leave services running in their own process groups.
+                subprocess.run([sys.executable, "scripts/qa/simlab.py", "down"], cwd=ROOT, env=environment, check=False)
         # A hosted VM is discarded after the job, which ends every descendant and simulator even
         # on SIGKILL. Wisp is not, so shut down and delete the simulators this run made, which live
         # in the runner user's device set, keeping only the template the next job clones and, after a

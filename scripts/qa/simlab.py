@@ -50,7 +50,7 @@ from subprocess import Popen
 ROOT = Path(__file__).resolve().parents[2]
 RUN_DIR = ROOT / "artifacts" / "simlab" / "current"
 STATE_FILE = RUN_DIR / "simlab.json"
-SCRATCH_ROOT = Path("/tmp/longhouse-simlab")
+SCRATCH_ROOT = Path(os.environ.get("LONGHOUSE_TEST_ROOT", "/tmp/longhouse-simlab"))
 # Shadow imports have no launch-registration API. Use the existing hidden
 # provider-evidence namespace; never turn them into Console sessions for QA.
 PROJECT_CWD = "/tmp/longhouse-simlab/evidence/raw/project"
@@ -296,7 +296,7 @@ def built_binary(name: str) -> Path:
     return max(candidates, key=lambda path: path.stat().st_mtime)
 
 
-def build_binaries() -> None:
+def build_binaries() -> str:
     log("building longhouse and longhouse-engine (ci profile)")
     subprocess.run([sys.executable, str(ROOT / "scripts/build/generate_build_identity.py")], check=True, capture_output=True)
     subprocess.run(
@@ -304,6 +304,25 @@ def build_binaries() -> None:
          "--profile", "ci", "--bin", "longhouse", "--bin", "longhouse-engine"],
         check=True,
     )
+    # A clean Mac has no installed host. Build the server and both daemons from this checkout.
+    target = ROOT / "runtime-host/target"
+    subprocess.run(
+        ["make", "build-runtime-host"], cwd=ROOT, check=True,
+        env={**os.environ, "CARGO_TARGET_DIR": str(target), "CARGO_PROFILE_DEV_DEBUG": "0"},
+    )
+    return str(target / "debug/longhouse-server")
+
+
+def existing_server() -> str:
+    target = ROOT / "runtime-host/target"
+    if override := os.environ.get("LONGHOUSE_SERVER_BIN"):
+        return override
+    candidates = [
+        target / "ci-test/longhouse-server", Path("/work/.build/runtime-host-target/ci-test/longhouse-server"),
+        target / "release/longhouse-server", target / "debug/longhouse-server",
+    ]
+    available = [p for p in candidates if p.is_file() and os.access(p, os.X_OK)]
+    return str(max(available, key=lambda p: p.stat().st_mtime)) if available else "longhouse-server"
 
 
 def seed_corpus(source: Path, home: Path) -> int:
@@ -401,22 +420,11 @@ def cmd_up(args: argparse.Namespace) -> None:
     try:
         if args.build:
             started = time.monotonic()
-            build_binaries()
+            server_bin = build_binaries()
             record_timing(state, "build", started)
+        else:
+            server_bin = existing_server()
         fernet = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
-        server_bin = os.environ.get("LONGHOUSE_SERVER_BIN")
-        if not server_bin:
-            for candidate in (
-                ROOT / "runtime-host/target/ci-test/longhouse-server",
-                Path("/work/.build/runtime-host-target/ci-test/longhouse-server"),
-                ROOT / "runtime-host/target/release/longhouse-server",
-                ROOT / "runtime-host/target/debug/longhouse-server",
-            ):
-                if candidate.is_file() and os.access(candidate, os.X_OK):
-                    server_bin = str(candidate)
-                    break
-            else:
-                server_bin = shutil.which("longhouse-server") or "longhouse-server"
         server = start(
             "server_pid",
             [server_bin, "serve", "--host", "127.0.0.1", "--port", str(port), "--database", str(scratch / "longhouse.db")],

@@ -222,6 +222,15 @@ class FailureArtifactTests(unittest.TestCase):
                 child.kill()
             child.wait()
 
+    def test_build_uses_checkout_runtime_even_with_a_stale_server_on_the_host(self):
+        with patch.object(simlab, "ROOT", self.root), patch.object(simlab.subprocess, "run") as run, \
+             patch.dict(simlab.os.environ, LONGHOUSE_SERVER_BIN="/stale/longhouse-server"):
+            self.assertEqual(simlab.existing_server(), "/stale/longhouse-server")
+            target = self.root / "runtime-host/target"
+            self.assertEqual(simlab.build_binaries(), str(target / "debug/longhouse-server"))
+            self.assertEqual(run.call_args.args[0], ["make", "build-runtime-host"])
+            self.assertEqual(run.call_args.kwargs["env"]["CARGO_TARGET_DIR"], str(target))
+
     def test_startup_failure_reaps_spawned_service_and_writes_summary(self):
         # Use an actual disposable process so cleanup is observed, not a mock
         # echo of killpg. No Runtime Host, engine, relay, or simulator starts.
