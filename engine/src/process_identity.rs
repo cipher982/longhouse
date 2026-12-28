@@ -1447,6 +1447,13 @@ mod tests {
                 && actual.command == expected.command
         }
 
+        // A process caught mid-exec or mid-exit has no readable argv, and
+        // `ps` prints `[comm]`. That can happen to both samples around one
+        // live read, so two equal placeholders are not a stable command.
+        fn has_argv(fact: &ProcessFact) -> bool {
+            !(fact.command.starts_with('[') && fact.command.ends_with(']'))
+        }
+
         fn compare_identity(actual: &ProcessFact, expected: &ProcessFact) {
             assert_eq!(actual.pid, expected.pid);
             assert_eq!(actual.tty, expected.tty);
@@ -1536,6 +1543,7 @@ mod tests {
                 if before.lstart == after.lstart
                     && before.tty == after.tty
                     && before.command == after.command
+                    && has_argv(before)
                 {
                     panic!(
                         "procfs identity mismatch for stable PID {pid}: procfs={fact:?}, ps={before:?}"
@@ -1555,9 +1563,11 @@ mod tests {
             };
             if identity_matches(before, after) {
                 assert!(
-                    inventory
-                        .get(pid)
-                        .is_some_and(|fact| identity_matches(fact, before)),
+                    inventory.get(pid).is_some_and(|fact| if has_argv(before) {
+                        identity_matches(fact, before)
+                    } else {
+                        fact.lstart == before.lstart
+                    }),
                     "procfs omitted live current-user PID {pid}: ps={before:?}"
                 );
             }
