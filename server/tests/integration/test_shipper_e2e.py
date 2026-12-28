@@ -1688,6 +1688,72 @@ def test_connect_daemon_timers_reach_runtime_host_and_status_file(server, tmp_pa
         shutil.rmtree(daemon["longhouse_home"], ignore_errors=True)
 
 
+def test_a_journal_backlog_reaches_the_host_in_order_and_in_few_requests(server, tmp_path):
+    """A run's terminal waits behind every event before it, so a backlog must not
+    cost a round trip per event (3,400 events held a message for 20 minutes on
+    2026-12-28)."""
+    daemon = _start_connect_daemon(server, tmp_path, project_name="journal-project", machine_name="shipper-e2e")
+    proc, log_dir = daemon["proc"], daemon["log_dir"]
+    agent_dir = daemon["longhouse_home"] / "agent"
+    count = 600
+    try:
+        _wait_for_log_contains(log_dir, "Daemon ready")
+        event = {
+            "runtime_key": f"codex:{daemon['session_id']}",
+            "session_id": daemon["session_id"],
+            "run_id": str(uuid4()),
+            "provider": "codex",
+            "device_id": "shipper-e2e",
+            "source": "codex_app_server",
+            "occurred_at": datetime.now(timezone.utc).isoformat(),
+        }
+        bodies = [json.dumps({**event, "kind": "delegation_signal", "dedupe_key": f"d{n}", "payload": {"n": n}}) for n in range(count - 1)]
+        terminal = {"terminal_state": "run_completed", "execution_lifetime": "persistent"}
+        bodies.append(json.dumps({**event, "kind": "terminal_signal", "dedupe_key": "end", "payload": terminal}))
+        journal_path = agent_dir / "turn-claims" / "execution.sqlite3"
+        deadline = time.monotonic() + 30
+        while not journal_path.exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        now_ms = int(time.time() * 1000)
+        with sqlite3.connect(journal_path, timeout=10) as journal:
+            journal_id = journal.execute("SELECT id FROM meta").fetchone()[0]
+            journal.executemany(
+                "INSERT INTO events(session, identity, body, created) VALUES (?, ?, ?, ?)",
+                [(daemon["session_id"], str(n), body.encode(), now_ms) for n, body in enumerate(bodies)],
+            )
+
+        def states() -> dict[str, int]:
+            with sqlite3.connect(journal_path, timeout=10) as journal:
+                return dict(journal.execute("SELECT state, count(*) FROM events GROUP BY state").fetchall())
+
+        deadline = time.monotonic() + 45
+        while "pending" in states() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert states() == {"applied": count}
+
+        receipts = _live_rows(
+            server,
+            "SELECT seq, disposition FROM execution_receipts WHERE journal_id = ? ORDER BY CAST(commit_seq AS INTEGER)",
+            (journal_id,),
+        )
+        assert [row["disposition"] for row in receipts] == ["applied"] * count
+        seqs = [row["seq"] for row in receipts]
+        assert seqs == sorted(set(seqs)), "the host applied each event once, in the order it was recorded"
+        with sqlite3.connect(journal_path, timeout=10) as journal:
+            # One transaction records a request's receipts, so their times agree.
+            requests_sent = journal.execute("SELECT count(DISTINCT retry / 50) FROM events").fetchone()[0]
+        assert requests_sent < 30, f"{count} events took about {requests_sent} requests"
+    except Exception as exc:
+        daemon_output = _terminate_process(proc)
+        raise AssertionError(
+            f"journal backlog failed: {type(exc).__name__}: {exc}\n{daemon_output}\n{_read_engine_logs(log_dir)}{_server_output_detail(server)}"
+        ) from None
+    finally:
+        if proc.poll() is None:
+            _terminate_process(proc)
+        shutil.rmtree(daemon["longhouse_home"], ignore_errors=True)
+
+
 class TestClaudeShipping:
     def test_session_appears_in_db(self, server, tmp_path):
         summary = _ship(CLAUDE_FIXTURE, server, "claude", tmp_path / "engine.db")

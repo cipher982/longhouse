@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use crate::dispatch::{error_response, ok_response};
 use crate::dispatch_writer::{map_writer_err, WriterContext};
+use crate::store_runtime::JournalBatch;
 
 fn req_nonempty_str(obj: &Map<String, Value>, key: &str, max_len: usize) -> Result<String, String> {
     let raw = obj
@@ -115,6 +116,31 @@ fn parse_runtime_event(raw: &Value) -> Result<RuntimeEventInput, String> {
     })
 }
 
+/// `journal: {id, seq}` beside the events it numbers. `seq` is a list, or the
+/// bare number a one-event request sends.
+fn parse_journal(key: &Value, owner: Option<i64>, events: &[Value]) -> Option<JournalBatch> {
+    let id = Uuid::parse_str(key.get("id")?.as_str()?).ok()?;
+    let seqs: Vec<i64> = match key.get("seq")? {
+        Value::Array(items) => items.iter().map(Value::as_i64).collect::<Option<_>>()?,
+        one => vec![one.as_i64()?],
+    };
+    let device = |event: &Value| {
+        let device = event.get("device_id").and_then(Value::as_str);
+        device.is_some_and(|d| !d.trim().is_empty())
+    };
+    let numbered = seqs.len() == events.len()
+        && seqs.first().is_some_and(|first| *first > 0)
+        && seqs.windows(2).all(|pair| pair[0] < pair[1]);
+    (numbered && events.iter().all(device)).then_some(JournalBatch {
+        id,
+        owner: owner?,
+        rows: seqs
+            .into_iter()
+            .zip(events.iter().map(Value::to_string))
+            .collect(),
+    })
+}
+
 pub async fn try_dispatch_runtime_request(
     ctx: Arc<WriterContext>,
     request: &CatalogRpcRequest,
@@ -187,33 +213,20 @@ pub async fn try_dispatch_runtime_request(
             ));
         }
     };
-    let journal = if let Some(key) = obj.get("journal") {
-        let id_value = key
-            .get("id")
-            .and_then(Value::as_str)
-            .and_then(|s| Uuid::parse_str(s).ok());
-        let seq = key.get("seq").and_then(Value::as_i64).filter(|s| *s > 0);
-        match (id_value, seq, owner_id, raw_events.as_slice()) {
-            (Some(uuid), Some(seq), Some(owner), [raw])
-                if raw
-                    .get("device_id")
-                    .and_then(Value::as_str)
-                    .is_some_and(|d| !d.trim().is_empty()) =>
-            {
-                Some((uuid, seq, owner, raw.to_string()))
-            }
-            _ => {
+    let journal = match obj.get("journal") {
+        None => None,
+        Some(key) => match parse_journal(key, owner_id, raw_events) {
+            Some(journal) => Some(journal),
+            None => {
                 return Some(error_response(
                     id,
                     "invalid_request",
-                    "expected a journal id, sequence and one device event",
+                    "expected a journal id and one rising sequence per device event",
                     false,
                     None,
                 ))
             }
-        }
-    } else {
-        None
+        },
     };
     let mut events = Vec::with_capacity(raw_events.len());
     for raw in raw_events {
@@ -225,10 +238,8 @@ pub async fn try_dispatch_runtime_request(
     let res = ctx
         .writer
         .submit_runtime(deadline_mono_ns, move |conn| {
-            if let Some((uuid, seq, owner, raw)) = journal {
-                return crate::store_runtime::apply_journal_event(
-                    conn, &events[0], owner, uuid, seq, &raw,
-                );
+            if let Some(journal) = journal {
+                return crate::store_runtime::apply_journal_batch(conn, &events, &journal);
             }
             crate::writer_runtime::CatalogWriteStore::apply_session_runtime(conn, &events, owner_id)
         })

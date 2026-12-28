@@ -1321,7 +1321,7 @@ pub fn collect_for_replication(
     dir: &Path,
 ) -> (
     RuntimeEventCollection,
-    Vec<crate::execution_journal::Record>,
+    Vec<Vec<crate::execution_journal::Record>>,
 ) {
     let mut pass = collect_runtime_event_outbox_pass(dir);
     let root = crate::execution_journal::root(dir);
@@ -1350,15 +1350,19 @@ pub fn collect_for_replication(
             }
         }
     }
-    let records = match crate::execution_journal::pending(&root, None) {
-        Ok(batch) => {
-            pass.pending_count += batch.count;
+    let batches = match crate::execution_journal::pending(&root, None) {
+        Ok(pending) => {
+            pass.pending_count += pending.count;
             pass.observed_at = Some(Utc::now());
-            pass.deferred_count = batch.deferred;
-            pass.rejected_count = batch.rejected;
-            pass.inspected_count += batch.records.len();
-            pass.oldest_pending_at = pass.oldest_pending_at.into_iter().chain(batch.oldest).min();
-            batch.records
+            pass.deferred_count = pending.deferred;
+            pass.rejected_count = pending.rejected;
+            pass.inspected_count += pending.batches.iter().map(Vec::len).sum::<usize>();
+            pass.oldest_pending_at = pass
+                .oldest_pending_at
+                .into_iter()
+                .chain(pending.oldest)
+                .min();
+            pending.batches
         }
         Err(error) => {
             warn!(%error,"Cannot read execution journal");
@@ -1366,7 +1370,7 @@ pub fn collect_for_replication(
             Vec::new()
         }
     };
-    (pass, records)
+    (pass, batches)
 }
 
 pub fn collect_runtime_event_outbox_pass(dir: &Path) -> RuntimeEventCollection {
@@ -3823,12 +3827,12 @@ mod tests {
         ];
         journal::append(dir.path(), &events).unwrap();
         let batch = journal::pending(dir.path(), None).unwrap();
-        assert_eq!(journal::send(&client, batch.records).await, 1);
+        assert_eq!(journal::send(&client, batch.batches).await, 1);
         let batch = journal::pending(dir.path(), Some("a")).unwrap();
         assert_eq!(batch.rejected, 1);
         assert_eq!(batch.count, 2);
-        assert_eq!(batch.records[0].event, events[1]);
-        assert_eq!(journal::send(&client, batch.records).await, 0);
+        assert_eq!(batch.batches[0][0].event, events[1]);
+        assert_eq!(journal::send(&client, batch.batches).await, 0);
         assert_eq!(journal::pending(dir.path(), None).unwrap().count, 2);
         assert_eq!(journal::all(dir.path()), events);
         assert!(requests

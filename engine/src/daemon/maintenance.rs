@@ -113,6 +113,7 @@ impl DaemonState {
             self.daily_maintenance_tasks.spawn_blocking(move || {
                 crate::state::recover::run_daily_storage_maintenance(&db_path);
                 compact_finished_console_logs();
+                prune_execution_journal();
                 if let Some(status_dir) = status_dir {
                     let removed = crate::status_slot::prune_stale_lock_files(
                         &status_dir,
@@ -127,6 +128,18 @@ impl DaemonState {
                 }
             });
         }
+    }
+}
+
+fn prune_execution_journal() {
+    let Ok(agent_dir) = crate::config::get_agent_dir() else {
+        return;
+    };
+    let root = agent_dir.join("turn-claims");
+    match crate::execution_journal::prune_settled(&root, chrono::Utc::now()) {
+        Ok(0) => {}
+        Ok(removed) => tracing::info!(removed, "Daily prune: removed delivered journal events"),
+        Err(error) => tracing::warn!(%error, "Daily prune: execution journal error"),
     }
 }
 

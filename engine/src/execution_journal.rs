@@ -1,5 +1,6 @@
 //! Durable execution state. A writer holds no database lock across a provider
 //! operation or a network request. A missing receipt always leaves evidence.
+use crate::shipping::client::{JournalReply, JsonPostError};
 use crate::turn_claims::TurnClaim;
 use anyhow::Result;
 use chrono::Utc;
@@ -289,14 +290,41 @@ pub struct Record {
     pub seq: i64,
     pub event: Value,
 }
-pub struct Batch {
-    pub records: Vec<Record>,
+pub struct Pending {
+    /// Each is one request: events of one session, in order.
+    pub batches: Vec<Vec<Record>>,
     pub count: usize,
     pub rejected: usize,
     pub deferred: usize,
     pub oldest: Option<chrono::DateTime<Utc>>,
 }
-pub fn pending(root: &Path, session: Option<&str>) -> Result<Batch> {
+
+/// Events one request may carry. A session sends one request at a time, because
+/// its events may not overtake each other, so it drains one batch per round
+/// trip: a batch of one took 11 minutes for 3,400 events (2026-12-28).
+const BATCH_EVENTS: usize = 256;
+/// Bytes one request may carry before encoding, unless it carries one event.
+/// Within `SEND_TIMEOUT` this needs a 0.2 MB/s uplink plain, less encoded.
+const BATCH_BYTES: usize = 1024 * 1024;
+/// Sessions one pass reads. Later ones go in the next pass.
+const PASS_SESSIONS: usize = 64;
+/// Longer than one request may take, so a crash releases the lease soon after.
+/// A lease that does lapse early only sends twice, and the host's receipts make
+/// the second copy a duplicate.
+const LEASE_MS: i64 = 15_000;
+const SEND_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The first unsent event of each session. `ready` covers the whole search.
+const HEADS_SQL: &str = "SELECT seq,session,attempts FROM events WHERE seq IN
+    (SELECT min(seq) FROM events WHERE state='pending' AND (?1 IS NULL OR session=?1) GROUP BY session)
+    AND retry<=?2 ORDER BY seq LIMIT ?3";
+/// Parked events, which no longer hold their session. SQLite does not see that
+/// `state='deferred'` implies the `parked` index's own condition, so the query
+/// restates it: without that it read the whole journal on every pass.
+const PARKED_SQL: &str = "SELECT seq,body FROM events WHERE state IN ('deferred','rejected')
+    AND state='deferred' AND (?1 IS NULL OR session=?1) AND retry<=?2 ORDER BY retry LIMIT ?3";
+
+pub fn pending(root: &Path, session: Option<&str>) -> Result<Pending> {
     access(root, |s| {
         let (count, oldest): (usize, Option<i64>) = s.db.query_row(
             "SELECT count(*),min(created) FROM events WHERE state='pending'",
@@ -304,27 +332,56 @@ pub fn pending(root: &Path, session: Option<&str>) -> Result<Batch> {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let (deferred,rejected):(usize,usize)=s.db.query_row("SELECT count(*) FILTER (WHERE state='deferred'), count(*) FILTER (WHERE state='rejected') FROM events WHERE state IN ('deferred','rejected')",[],|r| Ok((r.get(0)?,r.get(1)?)))?;
-        let mut records = Vec::new();
+        let mut batches = Vec::new();
         if count > 0 || deferred > 0 {
             let id: String = s.db.query_row("SELECT id FROM meta", [], |r| r.get(0))?;
-            let mut stmt=s.db.prepare("SELECT seq,body FROM events WHERE seq IN
-                (SELECT min(seq) FROM events WHERE state='pending' AND (?1 IS NULL OR session=?1) GROUP BY session
-                 UNION ALL SELECT seq FROM events WHERE state='deferred' AND (?1 IS NULL OR session=?1))
-                AND retry<=?2 ORDER BY seq LIMIT 64")?;
-            for row in stmt.query_map(params![session, Utc::now().timestamp_millis()], |r| {
-                Ok((r.get(0)?, r.get::<_, Vec<u8>>(1)?))
-            })? {
-                let (seq, body) = row?;
-                records.push(Record {
+            let record = |seq: i64, body: &[u8]| -> Result<Record> {
+                Ok(Record {
                     root: root.into(),
                     id: id.clone(),
                     seq,
-                    event: serde_json::from_slice(&body)?,
-                });
+                    event: serde_json::from_slice(body)?,
+                })
+            };
+            let now = Utc::now().timestamp_millis();
+            let limit = PASS_SESSIONS as i64;
+            let heads: Vec<(i64, String, u32)> =
+                s.db.prepare_cached(HEADS_SQL)?
+                    .query_map(params![session, now, limit], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                    })?
+                    .collect::<rusqlite::Result<_>>()?;
+            let mut next = s.db.prepare_cached(
+                "SELECT seq,body FROM events WHERE state='pending' AND session=?1 AND seq>=?2
+                 ORDER BY seq LIMIT ?3",
+            )?;
+            for (head, session, attempts) in heads {
+                // Every event of a failed batch counts the attempt, and the
+                // next batch is a quarter as long. A batch the link or the host
+                // cannot finish in time gets small enough, and an event that
+                // fails its whole request is alone after four attempts (7.5 s).
+                let events = (BATCH_EVENTS >> (2 * attempts.min(8))).max(1);
+                let mut rows = next.query(params![session, head, events as i64])?;
+                let mut batch = Vec::new();
+                let mut bytes = 0;
+                while let Some(row) = rows.next()? {
+                    let body = row.get_ref(1)?.as_blob()?;
+                    bytes += body.len();
+                    if !batch.is_empty() && bytes > BATCH_BYTES {
+                        break;
+                    }
+                    batch.push(record(row.get(0)?, body)?);
+                }
+                batches.push(batch);
+            }
+            let mut parked = s.db.prepare_cached(PARKED_SQL)?;
+            let mut rows = parked.query(params![session, now, limit])?;
+            while let Some(row) = rows.next()? {
+                batches.push(vec![record(row.get(0)?, row.get_ref(1)?.as_blob()?)?]);
             }
         }
-        Ok(Batch {
-            records,
+        Ok(Pending {
+            batches,
             count,
             deferred,
             rejected,
@@ -332,78 +389,178 @@ pub fn pending(root: &Path, session: Option<&str>) -> Result<Batch> {
         })
     })
 }
-fn finish(row: &Record, state: &str, detail: &str) -> Result<()> {
-    access(&row.root, |s| {
-        s.db.execute("UPDATE events SET state=CASE WHEN ?1='pending' AND (state='deferred' OR (?2 LIKE '%:deferred' AND attempts>=5)) THEN 'deferred' ELSE ?1 END,detail=?2, attempts=attempts+1,
-            retry=?3+min(60000,500*(1<<min(attempts,7))) WHERE seq=?4 AND state IN ('pending','deferred') AND EXISTS(SELECT 1 FROM meta WHERE id=?5)",
-            params![state,detail,Utc::now().timestamp_millis(),row.seq,row.id])?;
+
+/// Record what became of some of a batch's events, all or none.
+fn finish<'a>(
+    batch: &[Record],
+    outcomes: impl IntoIterator<Item = (i64, &'a str, String)>,
+) -> Result<()> {
+    let Some(first) = batch.first() else {
+        return Ok(());
+    };
+    access(&first.root, |s| {
+        let tx =
+            s.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for (seq, state, detail) in outcomes {
+            tx.prepare_cached("UPDATE events SET state=CASE WHEN ?1='pending' AND (state='deferred' OR (?2 LIKE '%:deferred' AND attempts>=5)) THEN 'deferred' ELSE ?1 END,detail=?2, attempts=attempts+1,
+                retry=?3+min(60000,500*(1<<min(attempts,7))) WHERE seq=?4 AND state IN ('pending','deferred') AND EXISTS(SELECT 1 FROM meta WHERE id=?5)")?
+                .execute(params![state, detail, Utc::now().timestamp_millis(), seq, first.id])?;
+        }
+        tx.commit()?;
         Ok(())
     })
 }
+
 // Both the foreground wake and background recovery may observe the same
 // head. Lease only when about to send, and recover automatically after a crash.
+// The head stands for its batch: nothing behind it is offered while it waits.
 fn lease(row: &Record) -> Result<bool> {
     access(&row.root, |s| {
-        Ok(s.db.execute("UPDATE events SET retry=?1+15000 WHERE seq=?2 AND state IN ('pending','deferred') AND retry<=?1 AND EXISTS(SELECT 1 FROM meta WHERE id=?3)",params![Utc::now().timestamp_millis(),row.seq,row.id])?==1)
+        Ok(s.db.execute("UPDATE events SET retry=?1+?4 WHERE seq=?2 AND state IN ('pending','deferred') AND retry<=?1 AND EXISTS(SELECT 1 FROM meta WHERE id=?3)",params![Utc::now().timestamp_millis(),row.seq,row.id,LEASE_MS])?==1)
     })
 }
+
+/// Send one batch and record its receipts. Returns how many events settled.
 pub async fn replicate(
     client: &crate::shipping::client::ShipperClient,
-    row: Record,
-) -> Result<bool> {
-    let candidate = row.clone();
-    if !tokio::task::spawn_blocking(move || lease(&candidate)).await?? {
-        return Ok(false);
+    mut batch: Vec<Record>,
+) -> Result<usize> {
+    let Some(head) = batch.first().cloned() else {
+        return Ok(0);
+    };
+    let journal = head.id.clone();
+    if !tokio::task::spawn_blocking(move || lease(&head)).await?? {
+        return Ok(0);
     }
-    let mut event = row.event.clone();
-    if event.is_object()
-        && event["device_id"]
-            .as_str()
-            .is_none_or(|d| d.trim().is_empty())
-    {
-        event["device_id"] = json!(client.machine_name);
-    }
-    let body =
-        serde_json::to_vec(&json!({"journal":{"id":row.id,"seq":row.seq},"events":[event]}))?;
-    let prefix = format!("{}:{}:", row.id, row.seq);
-    let (state, detail) = match client.post_journal(body).await {
-        // During rolling upgrades old catalogs return a commit sequence but
-        // cannot confirm settlement. Preserve that distinction and all bytes.
-        Ok(header) if header.starts_with("legacy-commit:") => ("legacy".into(), header),
-        Ok(header) => {
-            let Some(status) = header.strip_prefix(&prefix) else {
-                tracing::warn!(seq = row.seq, "Missing or mismatched journal receipt");
-                tokio::task::spawn_blocking(move || {
-                    finish(&row, "pending", "missing or mismatched receipt")
-                })
-                .await??;
-                return Ok(false);
-            };
-            match status {
-                "applied" | "superseded" => (status.to_string(), header),
-                "rejected" | "conflict" => ("rejected".into(), header),
-                _ => ("pending".into(), header),
-            }
+    for row in &mut batch {
+        if row.event.is_object()
+            && row.event["device_id"]
+                .as_str()
+                .is_none_or(|d| d.trim().is_empty())
+        {
+            row.event["device_id"] = json!(client.machine_name);
         }
-        Err(error) => {
-            let foreign = crate::outbox::foreign_device_rejection(&error, client, &row.event);
-            let permanent =
-                foreign || matches!(error.permanent_status_code(), Some(400 | 413 | 422));
-            (
-                if permanent { "rejected" } else { "pending" }.into(),
-                error.to_string().chars().take(512).collect(),
-            )
+    }
+    let reply = loop {
+        // One event goes with a bare number, which every host reads.
+        let seq: Value = match batch.as_slice() {
+            [one] => json!(one.seq),
+            many => many.iter().map(|row| row.seq).collect(),
+        };
+        let events: Vec<&Value> = batch.iter().map(|row| &row.event).collect();
+        let body =
+            serde_json::to_vec(&json!({"journal":{"id":journal,"seq":seq},"events":events}))?;
+        let reply = client
+            .post_journal(body, batch.len() > 1, SEND_TIMEOUT)
+            .await;
+        // A refused batch says nothing about any one of its events. Send the
+        // first half, until the refusal names one event or a prefix goes.
+        match &reply {
+            Err(error) if batch.len() > 1 && refused(error, client, &batch) => {
+                tracing::warn!(events = batch.len(), %error, "Journal batch refused, sending half");
+                batch.truncate(batch.len() / 2);
+            }
+            _ => break reply,
         }
     };
-    if state == "rejected" {
-        tracing::error!(seq=row.seq,%detail,"Execution journal rejection retained");
+    let every = |state: &'static str, detail: String| -> Vec<(i64, &'static str, String)> {
+        batch
+            .iter()
+            .map(|row| (row.seq, state, detail.clone()))
+            .collect()
+    };
+    let outcomes = match reply {
+        // During rolling upgrades old catalogs return a commit sequence but
+        // cannot confirm settlement. Preserve that distinction and all bytes.
+        Ok(JournalReply::LegacyCommit(commit)) => {
+            every("legacy", format!("legacy-commit:{commit}"))
+        }
+        Ok(JournalReply::Receipts { id, receipts }) => {
+            // The host stops where the order would break. Events it did not
+            // reach have no receipt and simply wait their turn.
+            let mut outcomes: Vec<_> = batch
+                .iter()
+                .zip(receipts)
+                .take_while(|(row, (seq, _))| id == journal && row.seq == *seq)
+                .map(|(row, (seq, status))| {
+                    let state = match status.as_str() {
+                        "applied" => "applied",
+                        "superseded" => "superseded",
+                        "rejected" | "conflict" => "rejected",
+                        _ => "pending",
+                    };
+                    (row.seq, state, format!("{id}:{seq}:{status}"))
+                })
+                .collect();
+            if outcomes.is_empty() {
+                let detail = "missing or mismatched receipt";
+                outcomes.push((batch[0].seq, "pending", detail.into()));
+            }
+            outcomes
+        }
+        Err(error) => {
+            let state = if refused(&error, client, &batch) {
+                "rejected"
+            } else {
+                "pending"
+            };
+            every(state, error.to_string().chars().take(512).collect())
+        }
+    };
+    let mut settled = 0;
+    for (seq, state, detail) in &outcomes {
+        match *state {
+            "pending" => {
+                tracing::warn!(seq, events = batch.len(), %detail, "Journal delivery will retry");
+                break;
+            }
+            "rejected" => {
+                tracing::error!(seq, %detail, "Execution journal rejection retained");
+                settled += 1;
+            }
+            _ => settled += 1,
+        }
     }
-    if state == "pending" {
-        tracing::warn!(seq=row.seq,%detail,"Journal delivery will retry");
-    }
-    let settled = state != "pending";
-    tokio::task::spawn_blocking(move || finish(&row, &state, &detail)).await??;
+    tokio::task::spawn_blocking(move || finish(&batch, outcomes)).await??;
     Ok(settled)
+}
+
+/// Whether sending the same request again can only fail the same way.
+fn refused(
+    error: &JsonPostError,
+    client: &crate::shipping::client::ShipperClient,
+    batch: &[Record],
+) -> bool {
+    matches!(error.permanent_status_code(), Some(400 | 413 | 422))
+        || batch
+            .iter()
+            .any(|row| crate::outbox::foreign_device_rejection(error, client, &row.event))
+}
+
+/// How long a delivered event stays. It holds the identity that keeps a crash
+/// between journaling an event and unlinking its inbox file from journaling it
+/// again, which matters until the next start.
+const SETTLED_RETENTION: Duration = Duration::from_secs(7 * 24 * 3600);
+
+/// Delete events the host confirmed. Refused, parked and unconfirmed ones stay.
+pub fn prune_settled(root: &Path, now: chrono::DateTime<Utc>) -> Result<usize> {
+    // `retry` is the settlement time plus a backoff of at most a minute.
+    let before = now.timestamp_millis() - SETTLED_RETENTION.as_millis() as i64;
+    let mut removed = 0;
+    loop {
+        // In steps, so a finishing turn never waits for the whole sweep.
+        let step = access(root, |s| {
+            Ok(s.db.execute(
+                "DELETE FROM events WHERE seq IN (SELECT seq FROM events
+                 WHERE state IN ('applied','superseded') AND retry<?1 ORDER BY seq LIMIT 1000)",
+                [before],
+            )?)
+        })?;
+        removed += step;
+        if step == 0 {
+            return Ok(removed);
+        }
+    }
 }
 
 pub fn durable(event: &Value) -> bool {
@@ -419,23 +576,20 @@ pub fn durable(event: &Value) -> bool {
         _ => true,
     }
 }
-pub async fn send(client: &crate::shipping::client::ShipperClient, records: Vec<Record>) -> usize {
+pub async fn send(
+    client: &crate::shipping::client::ShipperClient,
+    batches: Vec<Vec<Record>>,
+) -> usize {
     use futures_util::{stream, StreamExt};
-    stream::iter(records.into_iter().map(|row| async move {
-        match replicate(client, row).await {
-            Ok(true) => 1usize,
-            Ok(false) => 0,
-            Err(error) => {
-                tracing::warn!(%error,"Journal receipt persistence failed");
-                0
-            }
-        }
+    stream::iter(batches.into_iter().map(|batch| async move {
+        replicate(client, batch).await.unwrap_or_else(|error| {
+            tracing::warn!(%error,"Journal receipt persistence failed");
+            0
+        })
     }))
     .buffer_unordered(8)
-    .collect::<Vec<_>>()
+    .fold(0, |total, settled| async move { total + settled })
     .await
-    .into_iter()
-    .sum()
 }
 
 #[cfg(test)]
@@ -467,6 +621,93 @@ pub fn captured(inbox: &Path) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn settle(rows: &[Record], state: &'static str, detail: &str) {
+        let outcomes = rows.iter().map(|row| (row.seq, state, detail.to_string()));
+        finish(rows, outcomes).unwrap();
+    }
+
+    /// `n` events of one session, `size` bytes each.
+    fn fill(root: &Path, session: &str, n: usize, size: usize) {
+        let text = "x".repeat(size);
+        let events: Vec<Value> = (0..n)
+            .map(|i| json!({"session_id":session,"kind":"wake_signal","n":i,"text":text}))
+            .collect();
+        append(root, &events).unwrap();
+    }
+
+    #[test]
+    fn finding_the_next_events_never_scans_the_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        append(dir.path(), &[]).unwrap();
+        access(dir.path(), |s| {
+            for sql in [HEADS_SQL, PARKED_SQL] {
+                let mut plan = s.db.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                let steps: Vec<String> = plan
+                    .query_map(params![None::<String>, 0, 64], |r| r.get(3))?
+                    .collect::<rusqlite::Result<_>>()?;
+                // Reading an index is fine: `ready` and `parked` hold only
+                // unsent events. The table holds every event ever sent.
+                assert!(steps.iter().all(|step| step != "SCAN events"), "{steps:?}");
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_batch_is_one_sessions_run_and_shrinks_when_it_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fill(root, "a", BATCH_EVENTS + 1, 1);
+        fill(root, "b", 3, BATCH_BYTES / 2);
+        let sizes = || -> Vec<usize> {
+            access(root, |s| {
+                s.db.execute("UPDATE events SET retry=0", [])?;
+                Ok(())
+            })
+            .unwrap();
+            let batches = pending(root, None).unwrap().batches;
+            batches.iter().map(Vec::len).collect()
+        };
+        assert_eq!(
+            sizes(),
+            [BATCH_EVENTS, 1],
+            "b's second event breaks the byte limit"
+        );
+        for expected in [64, 16, 4, 1, 1] {
+            let batch = pending(root, Some("a")).unwrap().batches.remove(0);
+            settle(&batch, "pending", "503");
+            assert_eq!(sizes()[0], expected);
+        }
+        // Once the head goes, the rest grows back instead of going one by one.
+        let head = pending(root, Some("a")).unwrap().batches.remove(0);
+        settle(&head, "applied", "ok");
+        let mut requests = 1;
+        while let Some(batch) = pending(root, Some("a")).unwrap().batches.pop() {
+            settle(&batch, "applied", "ok");
+            requests += 1;
+            sizes();
+        }
+        assert!(requests < 20, "{requests}");
+    }
+
+    #[test]
+    fn pruning_removes_only_old_confirmed_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for state in ["applied", "superseded", "rejected", "legacy", "pending"] {
+            fill(root, state, 1, 1);
+            let batch = pending(root, Some(state)).unwrap().batches.remove(0);
+            settle(&batch, state, "");
+        }
+        let now = Utc::now();
+        assert_eq!(prune_settled(root, now).unwrap(), 0);
+        let later = now + chrono::Duration::days(8);
+        assert_eq!(prune_settled(root, later).unwrap(), 2);
+        let left: Vec<Value> = all(root).iter().map(|e| e["session_id"].clone()).collect();
+        assert_eq!(left, ["rejected", "legacy", "pending"]);
+    }
     #[test]
     fn a_failed_close_rolls_back_the_cleared_delegation_and_can_be_retried() {
         let dir = tempfile::tempdir().unwrap();
@@ -555,20 +796,25 @@ mod tests {
             json!({"session_id":"a","kind":"wake_signal"}),
         ];
         append(root, &events).unwrap();
-        let head = pending(root, None).unwrap().records.remove(0);
+        let head = pending(root, None).unwrap().batches.remove(0);
+        let head = &head[..1];
         for _ in 0..6 {
-            finish(&head, "pending", "id:1:deferred").unwrap();
+            settle(head, "pending", "id:1:deferred");
         }
         let batch = pending(root, None).unwrap();
         assert_eq!(batch.deferred, 1);
-        assert_eq!(batch.records[0].event, events[1]);
+        assert_eq!(batch.batches[0][0].event, events[1]);
         access(root, |s| {
             s.db.execute("UPDATE events SET retry=0", [])?;
             Ok(())
         })
         .unwrap();
-        assert_eq!(pending(root, None).unwrap().records[0].seq, head.seq);
-        finish(&head, "applied", "id:1:applied").unwrap();
+        let batches = pending(root, None).unwrap().batches;
+        assert_eq!(
+            batches[1][0].seq, head[0].seq,
+            "parked, behind the live head"
+        );
+        settle(head, "applied", "id:1:applied");
         assert_eq!(pending(root, None).unwrap().deferred, 0);
     }
 
@@ -587,16 +833,19 @@ mod tests {
         append(root, &events).unwrap();
         let after = pending(root, None).unwrap();
         assert_eq!(after.count, 3);
-        assert_eq!(after.records.len(), 2);
-        let first = &after.records[0];
-        assert_eq!(first.id, before.records[0].id);
-        assert_eq!(first.seq, before.records[0].seq);
+        assert_eq!(
+            after.batches.iter().map(Vec::len).collect::<Vec<_>>(),
+            [2, 1]
+        );
+        let first = &after.batches[0][0];
+        assert_eq!(first.id, before.batches[0][0].id);
+        assert_eq!(first.seq, before.batches[0][0].seq);
         assert!(lease(first).unwrap());
         assert!(!lease(first).unwrap());
-        finish(first, "pending", "missing receipt").unwrap();
-        assert_eq!(pending(root, None).unwrap().records[0].event, events[2]);
-        finish(first, "rejected", "foreign device").unwrap();
-        assert_eq!(pending(root, None).unwrap().records[0].event, events[1]);
+        settle(&after.batches[0][..1], "pending", "missing receipt");
+        assert_eq!(pending(root, None).unwrap().batches[0][0].event, events[2]);
+        settle(&after.batches[0][..1], "rejected", "foreign device");
+        assert_eq!(pending(root, None).unwrap().batches[0][0].event, events[1]);
         assert_eq!(all(root), events);
     }
 }

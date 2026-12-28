@@ -404,18 +404,31 @@ pub async fn runtime_events_batch_handler(State(state): State<AppState>, req: Re
                 )
                     .into_response();
             };
-            let mut resp = (
-                StatusCode::OK,
-                Json(json!({
-                    "accepted": accepted,
-                    "duplicates": duplicates,
-                    "updated_runtime_keys": updated_keys,
-                    "ignored": ignored,
-                })),
-            )
-                .into_response();
-            if let Some(receipt) = val.get("journal_receipt").and_then(Value::as_str) {
-                if let Ok(header) = axum::http::HeaderValue::from_str(receipt) {
+            let mut body = json!({
+                "accepted": accepted,
+                "duplicates": duplicates,
+                "updated_runtime_keys": updated_keys,
+                "ignored": ignored,
+            });
+            let journal = val.get("journal");
+            if let Some(journal) = journal {
+                body["journal"] = journal.clone();
+            }
+            let mut resp = (StatusCode::OK, Json(body)).into_response();
+            // One event's receipt also goes in the header, the only place an
+            // engine from before journal batches looks for it.
+            if let Some((id, [receipt])) = journal.and_then(|journal| {
+                Some((
+                    journal["id"].as_str()?,
+                    journal["receipts"].as_array()?.as_slice(),
+                ))
+            }) {
+                let receipt = format!(
+                    "{id}:{}:{}",
+                    receipt[0],
+                    receipt[1].as_str().unwrap_or_default()
+                );
+                if let Ok(header) = axum::http::HeaderValue::from_str(&receipt) {
                     resp.headers_mut()
                         .insert("x-longhouse-journal-receipt", header);
                 }

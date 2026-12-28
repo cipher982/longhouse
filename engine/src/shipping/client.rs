@@ -49,6 +49,9 @@ use crate::storage_v2_wire::{
 /// zstd level for runtime-event batches. Level 3 encodes a 2 MiB batch in a
 /// few milliseconds, against round trips of 140 ms and more.
 const RUNTIME_BATCH_ZSTD_LEVEL: i32 = 3;
+/// A journal request this small fits a new connection's first flight (ten
+/// packets), so encoding it saves no time.
+const JOURNAL_PLAIN_BYTES: usize = 12 * 1024;
 /// How long a refused zstd runtime batch keeps this client sending plain.
 /// A host older than the encoding costs one refused, already-compressed
 /// request per window; a batch refused for its content rather than its
@@ -268,6 +271,20 @@ const MACHINE_FRESH_HORIZON_HEADER: &str = "X-Longhouse-Machine-Fresh-Horizon";
 struct JsonPostResponse {
     headers: HeaderMap,
     wire_bytes: usize,
+    /// The unread body.
+    response: reqwest::Response,
+}
+
+/// What the Runtime Host says it did with journaled events.
+#[derive(Debug)]
+pub(crate) enum JournalReply {
+    /// A receipt (sequence, status) for each event it reached, in order.
+    Receipts {
+        id: String,
+        receipts: Vec<(i64, String)>,
+    },
+    /// A host from before the journal: it committed, and confirms no event.
+    LegacyCommit(u64),
 }
 #[derive(Debug)]
 pub struct HeartbeatPostFailure {
@@ -877,6 +894,7 @@ impl ShipperClient {
             return Ok(JsonPostResponse {
                 headers,
                 wire_bytes,
+                response,
             });
         }
         let body = response.text().await.unwrap_or_default();
@@ -997,35 +1015,59 @@ impl ShipperClient {
         .map(|_| ())
     }
 
+    /// Send journaled events. A `batch` is encoded when that saves round trips;
+    /// one event goes plain, in the form every host reads.
     pub(crate) async fn post_journal(
         &self,
         body: Vec<u8>,
-    ) -> std::result::Result<String, JsonPostError> {
-        let response = self
+        batch: bool,
+        timeout: Duration,
+    ) -> std::result::Result<JournalReply, JsonPostError> {
+        let (body, encoding) =
+            if batch && body.len() > JOURNAL_PLAIN_BYTES && self.encodes_runtime_batches() {
+                let encoded = zstd::stream::encode_all(body.as_slice(), RUNTIME_BATCH_ZSTD_LEVEL)
+                    .map_err(|error| {
+                    JsonPostError::Transport(format!("zstd encoding failed: {error}"))
+                })?;
+                (encoded, "zstd")
+            } else {
+                (body, "identity")
+            };
+        let reply = self
             .post_json_response_for_lane(
                 "/api/agents/runtime/events/batch",
                 "runtime-lifecycle",
                 body,
-                "identity",
-                Some(Duration::from_secs(5)),
+                encoding,
+                Some(timeout),
             )
             .await?;
-        if !response.headers.contains_key("x-longhouse-journal-receipt") {
-            if let Some(commit) = response
-                .headers
-                .get("x-catalog-commit-seq")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse::<u64>().ok())
-            {
-                return Ok(format!("legacy-commit:{commit}"));
+        let header = |name: &str| reply.headers.get(name).and_then(|v| v.to_str().ok());
+        if let Some(receipt) = header("x-longhouse-journal-receipt") {
+            let mut parts = receipt.splitn(3, ':');
+            let one = (|| {
+                let id = parts.next()?.to_string();
+                let seq = parts.next()?.parse().ok()?;
+                Some((id, vec![(seq, parts.next()?.to_string())]))
+            })();
+            let (id, receipts) = one.unwrap_or_default();
+            return Ok(JournalReply::Receipts { id, receipts });
+        }
+        let commit = header("x-catalog-commit-seq").and_then(|v| v.parse::<u64>().ok());
+        let reply: serde_json::Value = reply.response.json().await.map_err(|error| {
+            JsonPostError::Transport(describe_transport_error(&error, Some(timeout)))
+        })?;
+        match (reply.get("journal"), commit) {
+            (None, Some(commit)) => Ok(JournalReply::LegacyCommit(commit)),
+            (journal, _) => {
+                let journal = journal.cloned().unwrap_or_default();
+                Ok(JournalReply::Receipts {
+                    id: journal["id"].as_str().unwrap_or_default().to_owned(),
+                    receipts: serde_json::from_value(journal["receipts"].clone())
+                        .unwrap_or_default(),
+                })
             }
         }
-        Ok(response
-            .headers
-            .get("x-longhouse-journal-receipt")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default()
-            .to_owned())
     }
 
     /// POST JSON and decode a JSON response with an optional request timeout.

@@ -212,7 +212,8 @@ impl DaemonState {
                         let client = self.client.clone();
                         let runtime_posts = result.posts;
                         let journal = result.journal;
-                        let post_count = runtime_posts.len() + journal.len();
+                        let journal_count = journal.iter().map(Vec::len).sum::<usize>();
+                        let post_count = runtime_posts.len() + journal_count;
                         // spawn, not spawn_local: see the presence path
                         // above. This is the live-transcript lane, so a
                         // starved wrapper here shows up as minutes-stale
@@ -221,7 +222,6 @@ impl DaemonState {
                             let join_started = Instant::now();
                             let post_task = tokio::spawn(async move {
                                 let task_started = Instant::now();
-                                let journal_count = journal.len();
                                 let ((a, b), c) = tokio::join!(
                                     outbox::post_pending_runtime_event_files(
                                         &client,

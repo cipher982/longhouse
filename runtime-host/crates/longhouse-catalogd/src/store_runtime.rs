@@ -43,8 +43,7 @@ use uuid::Uuid;
 use crate::store::StoreError;
 use crate::store_console_turns::{
     mark_console_prompt_delivered, record_console_command_answer, settle_console_turn,
-    starting_console_turn_dto,
-    thread_has_active_helm_ownership,
+    starting_console_turn_dto, thread_has_active_helm_ownership,
 };
 use crate::store_directed_prefs::{resolve_session_owner_id, session_explicitly_belongs_to_owner};
 use crate::store_input_admission::refuse_automated_input;
@@ -3478,16 +3477,83 @@ impl CatalogWriteStore {
     }
 }
 
+/// One session's journaled events, in the order the machine recorded them.
+pub(crate) struct JournalBatch {
+    pub id: Uuid,
+    pub owner: i64,
+    /// Sequence and raw JSON of each event.
+    pub rows: Vec<(i64, String)>,
+}
+
+/// Apply a batch in order inside the caller's transaction, with one receipt per
+/// event. It stops after an event whose turn is not here yet (`deferred`), and
+/// before one it may not write: the machine sends those again, and nothing may
+/// overtake them. Events without a receipt were not applied.
+pub(crate) fn apply_journal_batch(
+    conn: &Connection,
+    events: &[RuntimeEventInput],
+    batch: &JournalBatch,
+) -> Result<Value, StoreError> {
+    let mut receipts: Vec<Value> = Vec::with_capacity(events.len());
+    let mut counts = [0i64; 3];
+    let mut updated: Vec<Value> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut turns: Vec<Value> = Vec::new();
+    let mut previews: Vec<Value> = Vec::new();
+    let mut commit_seq: Option<i64> = None;
+    for (event, (seq, raw)) in events.iter().zip(&batch.rows) {
+        let (mut result, status) =
+            apply_journal_event(conn, event, batch.owner, batch.id, *seq, raw)?;
+        if result.get("forbidden").is_some() {
+            if receipts.is_empty() {
+                return Ok(result);
+            }
+            break;
+        }
+        for (total, key) in counts.iter_mut().zip(["accepted", "duplicates", "ignored"]) {
+            *total += result[key].as_i64().unwrap_or(0);
+        }
+        let mut take = |key: &str| match result[key].take() {
+            Value::Array(items) => items,
+            _ => Vec::new(),
+        };
+        updated.extend(
+            take("updated_runtime_keys")
+                .into_iter()
+                .filter(|key| key.as_str().is_some_and(|key| seen.insert(key.to_string()))),
+        );
+        turns.extend(take("console_next_turns"));
+        previews.extend(take("live_previews"));
+        let commit = result["commit_seq"].as_str().and_then(|c| c.parse().ok());
+        commit_seq = commit_seq.max(commit);
+        receipts.push(json!([seq, status]));
+        if status == "deferred" {
+            break;
+        }
+    }
+    let [accepted, duplicates, ignored] = counts;
+    Ok(json!({
+        "accepted": accepted,
+        "duplicates": duplicates,
+        "ignored": ignored,
+        "updated_runtime_keys": updated,
+        "console_next_turns": turns,
+        "live_previews": previews,
+        "commit_seq": commit_seq.map(|seq| seq.to_string()),
+        "journal": {"id": batch.id.to_string(), "receipts": receipts},
+    }))
+}
+
 // The writer transaction covers both the effects and their receipt. A lost
 // response must not replay a wake, a command answer or a terminal transition.
-pub(crate) fn apply_journal_event(
+fn apply_journal_event(
     conn: &Connection,
     event: &RuntimeEventInput,
     owner: i64,
     journal: Uuid,
     seq: i64,
     raw: &str,
-) -> Result<Value, StoreError> {
+) -> Result<(Value, String), StoreError> {
     let device = event.device_id.as_deref().unwrap_or_default();
     let id = journal.to_string();
     let hash = sha256_hex(raw);
@@ -3499,10 +3565,7 @@ pub(crate) fn apply_journal_event(
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
-    let empty = |status: &str| {
-        json!({"accepted":0,"duplicates":0,"ignored":1,"updated_runtime_keys":[],
-        "journal_receipt":format!("{id}:{seq}:{status}")})
-    };
+    let unapplied = json!({"accepted":0,"duplicates":0,"ignored":1,"updated_runtime_keys":[]});
     let turn_exists = || -> Result<bool, StoreError> {
         Ok(conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM live_console_turns WHERE run_id=?1 AND session_id=?2 AND thread_id=?3 AND provider=?4 AND device_id=?5)",
@@ -3512,29 +3575,32 @@ pub(crate) fn apply_journal_event(
     };
     if let Some((digest, status, commit, successor)) = previous {
         if hash != digest {
-            return Ok(empty("conflict"));
+            return Ok((unapplied, "conflict".into()));
         }
         // A terminal can precede its turn. Its runtime projection already
         // committed, so only complete the missing settlement on retry.
         if status == "deferred" && turn_exists()? {
             if let Some(sid) = event.session_id.as_deref() {
                 if session_belongs_to_other_owner(conn, sid, &owner.to_string())? {
-                    return Ok(json!({"forbidden":true}));
+                    return Ok((json!({"forbidden":true}), String::new()));
                 }
             }
             let now = Utc::now();
             let turns = settle_console_turns_from_runtime(conn, std::slice::from_ref(event), now)?;
             let commit = CatalogWriteStore::advance_commit_seq(conn, now)?.to_string();
-            let next = turns.first().filter(|t| t["owner_id"] == owner).and_then(|t| t["turn"]["turn_id"].as_str());
+            let next = turns
+                .first()
+                .filter(|t| t["owner_id"] == owner)
+                .and_then(|t| t["turn"]["turn_id"].as_str());
             conn.execute("UPDATE execution_receipts SET disposition='applied', commit_seq=?5, successor_id=?6
                 WHERE owner_id=?1 AND device_id=?2 AND journal_id=?3 AND seq=?4",
                 params![owner,device,id,seq,commit,next])?;
-            let mut result = empty("applied");
+            let mut result = unapplied;
             result["console_next_turns"] = json!(turns);
             result["commit_seq"] = json!(commit);
-            return Ok(result);
+            return Ok((result, "applied".into()));
         }
-        let mut result = empty(&status);
+        let mut result = unapplied;
         result["duplicates"] = json!(1);
         result["commit_seq"] = json!(commit);
         // Dispatch happens after commit. Only the currently starting successor
@@ -3546,13 +3612,19 @@ pub(crate) fn apply_journal_event(
                 }
             }
         }
-        return Ok(result);
+        return Ok((result, status));
     }
     if !is_known_runtime_event_kind(&event.kind) {
-        return Ok(empty("rejected"));
+        return Ok((unapplied, "rejected".into()));
     }
     let terminal = event.kind == "terminal_signal"
-        && matches!(event.payload.get("execution_lifetime").and_then(Value::as_str), Some("one_shot" | "persistent"))
+        && matches!(
+            event
+                .payload
+                .get("execution_lifetime")
+                .and_then(Value::as_str),
+            Some("one_shot" | "persistent")
+        )
         && event
             .payload
             .get("terminal_state")
@@ -3565,10 +3637,10 @@ pub(crate) fn apply_journal_event(
         && event.thread_id.is_some()
         && event.run_id.is_some()
         && !turn_exists()?;
-    let mut result =
+    let result =
         CatalogWriteStore::apply_session_runtime(conn, std::slice::from_ref(event), Some(owner))?;
     if result.get("forbidden").is_some() {
-        return Ok(result);
+        return Ok((result, String::new()));
     }
     let status = if deferred {
         "deferred"
@@ -3578,7 +3650,8 @@ pub(crate) fn apply_journal_event(
         && !matches!(
             event.kind.as_str(),
             "wake_signal" | "invocation_closed" | "delegation_signal" | "binding_signal"
-        ) {
+        )
+    {
         "superseded"
     } else {
         "applied"
@@ -3592,8 +3665,7 @@ pub(crate) fn apply_journal_event(
         .and_then(|t| t["turn"]["turn_id"].as_str());
     conn.execute("INSERT INTO execution_receipts(owner_id,device_id,journal_id,seq,event_hash,disposition,commit_seq,successor_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
       params![owner,device,id,seq,hash,status,commit,successor])?;
-    result["journal_receipt"] = json!(format!("{id}:{seq}:{status}"));
-    Ok(result)
+    Ok((result, status.into()))
 }
 
 #[cfg(test)]
@@ -3619,6 +3691,21 @@ mod tests {
         }
     }
 
+    fn apply_batch(
+        conn: &Connection,
+        events: &[RuntimeEventInput],
+        id: Uuid,
+        rows: &[(i64, &str)],
+    ) -> Result<Value, StoreError> {
+        let rows = rows.iter().map(|(seq, raw)| (*seq, raw.to_string()));
+        let batch = JournalBatch {
+            id,
+            owner: 1,
+            rows: rows.collect(),
+        };
+        apply_journal_batch(conn, events, &batch)
+    }
+
     #[test]
     fn missing_console_turn_applies_runtime_once_and_defers_settlement() {
         let conn = Connection::open_in_memory().unwrap();
@@ -3627,13 +3714,16 @@ mod tests {
         ev.thread_id = Some("thread".into());
         ev.session_id = Some("session".into());
         ev.kind = "terminal_signal".into();
-        ev.payload.insert("terminal_state".into(), json!("run_completed"));
-        ev.payload.insert("execution_lifetime".into(), json!("persistent"));
+        ev.payload
+            .insert("terminal_state".into(), json!("run_completed"));
+        ev.payload
+            .insert("execution_lifetime".into(), json!("persistent"));
         let id = Uuid::new_v4();
-        let response = apply_journal_event(&conn, &ev, 1, id, 1, "a").unwrap();
-        assert_eq!(response["journal_receipt"], format!("{id}:1:deferred"));
-        let retry = apply_journal_event(&conn, &ev, 1, id, 1, "a").unwrap();
-        assert_eq!(retry["journal_receipt"], response["journal_receipt"]);
+        let send = || apply_batch(&conn, std::slice::from_ref(&ev), id, &[(1, "a")]).unwrap();
+        let response = send();
+        assert_eq!(response["journal"]["receipts"], json!([[1, "deferred"]]));
+        let retry = send();
+        assert_eq!(retry["journal"], response["journal"]);
         assert!(response["commit_seq"].is_string());
         assert_eq!(response["commit_seq"], retry["commit_seq"]);
         assert_eq!(retry["duplicates"], 1);
@@ -3648,8 +3738,9 @@ mod tests {
         ev.thread_id = None;
         ev.kind = "progress_signal".into();
         let id = Uuid::new_v4();
-        let apply =
-            |db: &Connection, raw: &str| apply_journal_event(db, &ev, 1, id, 1, raw).unwrap();
+        let apply = |db: &Connection, raw: &str| {
+            apply_batch(db, std::slice::from_ref(&ev), id, &[(1, raw)]).unwrap()
+        };
         let tx = conn.transaction().unwrap();
         apply(&tx, "a");
         tx.rollback().unwrap();
@@ -3659,9 +3750,102 @@ mod tests {
         assert_eq!(duplicate["duplicates"], 1);
         assert_eq!(first["commit_seq"], duplicate["commit_seq"]);
         assert_eq!(
-            apply(&conn, "b")["journal_receipt"],
-            format!("{id}:1:conflict")
+            apply(&conn, "b")["journal"],
+            json!({"id": id.to_string(), "receipts": [[1, "conflict"]]})
         );
+    }
+
+    /// Nothing overtakes a terminal whose turn is not here yet, and what went
+    /// before it is not sent twice.
+    #[test]
+    fn a_journal_batch_stops_behind_a_deferred_terminal_and_resumes_there() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::initialize_catalog_schema_on_conn(&conn).unwrap();
+        let event = |kind: &str, key: &str| {
+            let mut ev = runtime_event("run-1", "2026-05-03T01:02:03Z", key);
+            ev.kind = kind.into();
+            ev
+        };
+        let mut terminal = event("terminal_signal", "end");
+        terminal
+            .payload
+            .insert("terminal_state".into(), json!("run_completed"));
+        terminal
+            .payload
+            .insert("execution_lifetime".into(), json!("persistent"));
+        let events = [
+            event("delegation_signal", "one"),
+            event("no_such_kind", "two"),
+            terminal,
+            event("delegation_signal", "four"),
+        ];
+        let rows = [(3, "one"), (5, "two"), (8, "end"), (9, "four")];
+        let id = Uuid::new_v4();
+        let sent = apply_batch(&conn, &events, id, &rows).unwrap();
+        let receipts = json!([[3, "applied"], [5, "rejected"], [8, "deferred"]]);
+        assert_eq!(sent["journal"]["receipts"], receipts);
+        let commit: i64 = sent["commit_seq"].as_str().unwrap().parse().unwrap();
+
+        let again = apply_batch(&conn, &events, id, &rows).unwrap();
+        assert_eq!(again["journal"], sent["journal"], "a lost response replays");
+        assert_eq!(again["duplicates"], 2);
+        assert_eq!(again["accepted"], 0);
+        assert_eq!(again["commit_seq"], json!(commit.to_string()));
+
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO live_console_turns (id, session_id, thread_id, run_id, receipt_id, provider, device_id, cwd, origin, state, created_at, updated_at)
+             VALUES ('turn-1', 'session-1', 'thread-1', 'run-1', 'receipt-1', 'codex', 'cinder', '/tmp', 'user', 'active', '2026-05-03', '2026-05-03');",
+        )
+        .unwrap();
+        let rest = apply_batch(&conn, &events[2..], id, &rows[2..]).unwrap();
+        let receipts = json!([[8, "applied"], [9, "applied"]]);
+        assert_eq!(rest["journal"]["receipts"], receipts);
+        let state: String = conn
+            .query_row("SELECT state FROM live_console_turns", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(state, "completed");
+    }
+
+    /// The catalog's writer serves one request at a time, so a full batch may
+    /// not hold it long.
+    #[test]
+    #[ignore = "measurement"]
+    fn measure_a_full_journal_batch() {
+        for n in [1usize, 64, 256, 1024] {
+            let dir = std::env::temp_dir().join(format!("journal-batch-{}", Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut conn = Connection::open(dir.join("live.db")).unwrap();
+            conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")
+                .unwrap();
+            crate::schema::initialize_catalog_schema_on_conn(&conn).unwrap();
+            let events: Vec<_> = (0..n)
+                .map(|i| {
+                    let mut ev = runtime_event("run-1", "2026-05-03T01:02:03Z", &i.to_string());
+                    ev.kind = "progress_signal".into();
+                    ev.payload
+                        .insert("progress_kind".into(), json!("console_live_tool_item"));
+                    ev.payload.insert("item_id".into(), json!("item"));
+                    ev.payload.insert("seq".into(), json!(i + 1));
+                    ev.payload.insert("command".into(), json!("git grep"));
+                    ev.payload.insert("output".into(), json!("x".repeat(4000)));
+                    ev
+                })
+                .collect();
+            let raws: Vec<String> = (0..n).map(|i| format!("{i}{}", "x".repeat(5500))).collect();
+            let rows: Vec<(i64, &str)> = (1..).zip(raws.iter().map(String::as_str)).collect();
+            let started = std::time::Instant::now();
+            let tx = conn.transaction().unwrap();
+            apply_batch(&tx, &events, Uuid::new_v4(), &rows).unwrap();
+            let applied = started.elapsed();
+            tx.commit().unwrap();
+            eprintln!(
+                "{n} events: apply {applied:?} with commit {:?}",
+                started.elapsed()
+            );
+            drop(conn);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]
@@ -3715,8 +3899,15 @@ mod tests {
             let keys = HashSet::from([event.runtime_key.clone()]);
             let facts = build_runtime_activity_facts(&conn, &[event], &keys).unwrap();
             commit += 1;
-            apply_state_from_facts(&conn, &facts, parse_sqlite_utc(at).unwrap(), commit, None, None)
-                .unwrap();
+            apply_state_from_facts(
+                &conn,
+                &facts,
+                parse_sqlite_utc(at).unwrap(),
+                commit,
+                None,
+                None,
+            )
+            .unwrap();
             let row = conn
                 .query_row(
                     "SELECT activity_run_id, activity_sources_json FROM live_session_state \
@@ -3734,8 +3925,12 @@ mod tests {
                     },
                 )
                 .unwrap();
-            longhouse_catalog_core::heads::heads_from_typed_state("session-1", Some(&row), &[], None)
-                [0]["value"]["live_work"]
+            longhouse_catalog_core::heads::heads_from_typed_state(
+                "session-1",
+                Some(&row),
+                &[],
+                None,
+            )[0]["value"]["live_work"]
                 .clone()
         };
         let work = json!({"open_calls": ["call-3"], "retry": null, "unread_inputs": 1, "steer_point": "reply_end", "can_deliver_now": true});

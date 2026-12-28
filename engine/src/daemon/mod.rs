@@ -683,7 +683,7 @@ impl StatusLedger {
 /// because a runtime backlog used to stop Claude presence and local-phase
 /// collection outright: one flooded producer starved every other provider.
 struct RuntimeCollectResult {
-    journal: Vec<crate::execution_journal::Record>,
+    journal: Vec<Vec<crate::execution_journal::Record>>,
     posts: Vec<outbox::PendingRuntimeEventPost>,
     measurement: heartbeat::RuntimeEventOutboxSnapshot,
     dir_stamp_before: Option<DirActivityStamp>,

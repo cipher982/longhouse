@@ -5505,7 +5505,7 @@ async fn run_runtime_event_pump(
     };
     let journal_client = crate::shipping::client::ShipperClient::with_compression(
         &config,
-        crate::pipeline::compressor::CompressionAlgo::Gzip,
+        crate::pipeline::compressor::CompressionAlgo::Zstd,
     );
     let http = shared_runtime_event_http_client();
     let url = format!(
@@ -5554,8 +5554,8 @@ async fn run_runtime_event_pump(
                     else {
                         break;
                     };
-                    if batch.records.is_empty()
-                        || crate::execution_journal::send(client, batch.records).await == 0
+                    if batch.batches.is_empty()
+                        || crate::execution_journal::send(client, batch.batches).await == 0
                     {
                         break;
                     }
@@ -6506,7 +6506,7 @@ for line in sys.stdin:
         let batch =
             crate::execution_journal::pending(&temp.path().join("turn-claims"), None).unwrap();
         assert_eq!(batch.count, 1);
-        assert_eq!(batch.records[0].event, event);
+        assert_eq!(batch.batches[0][0].event, event);
     }
 
     #[tokio::test]
@@ -8307,14 +8307,13 @@ for line in sys.stdin:
                         break bytes[body_start..body_start + content_length].to_vec();
                     }
                 };
-                let mut receipt = String::new();
+                let mut reply = json!({});
                 if let Ok(value) = serde_json::from_slice::<Value>(&body) {
                     if let Some(j) = value.get("journal") {
-                        receipt = format!(
-                            "x-longhouse-journal-receipt: {}:{}:applied\r\n",
-                            j["id"].as_str().unwrap(),
-                            j["seq"]
-                        );
+                        let one = [j["seq"].clone()];
+                        let seqs = j["seq"].as_array().map_or(&one[..], Vec::as_slice);
+                        let receipts: Vec<_> = seqs.iter().map(|s| json!([s, "applied"])).collect();
+                        reply["journal"] = json!({"id": j["id"], "receipts": receipts});
                     }
                     let events = value
                         .get("events")
@@ -8324,7 +8323,7 @@ for line in sys.stdin:
                     let _ = tx.send(events);
                 }
                 stream
-                    .write_all(format!("HTTP/1.1 200 OK\r\n{receipt}Content-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}").as_bytes())
+                    .write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.to_string().len()).as_bytes())
                     .await
                     .unwrap();
             }
