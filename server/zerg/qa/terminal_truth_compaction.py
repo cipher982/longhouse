@@ -32,11 +32,8 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 import secrets
-import shutil
 import sqlite3
-import tempfile
 import threading
 import time
 import urllib.request
@@ -55,18 +52,15 @@ from zerg.qa.terminal_truth_command import CONTROL_WAIT_S
 from zerg.qa.terminal_truth_command import _helm_argv
 from zerg.qa.terminal_truth_command import _launched_session
 from zerg.qa.terminal_truth_command import _send_action
+from zerg.qa.terminal_truth_command import finish_command
 from zerg.qa.terminal_truth_command import send_input
 from zerg.qa.terminal_truth_lanes import RuntimeApi
-from zerg.qa.terminal_truth_providers import FAKE_PROVIDERS
-from zerg.qa.terminal_truth_providers import PROVIDERS
 from zerg.qa.terminal_truth_providers import ProviderDriver
 from zerg.qa.terminal_truth_providers import _version
 from zerg.qa.terminal_truth_pty import COLUMNS
 from zerg.qa.terminal_truth_pty import ROWS
-from zerg.qa.terminal_truth_pty import _tail_text
 from zerg.qa.terminal_truth_pty import _wait_ready
-from zerg.qa.terminal_truth_scenarios import build_pass
-from zerg.qa.terminal_truth_scenarios import stop_pass
+from zerg.qa.terminal_truth_scenarios import run_input_suite
 from zerg.qa.terminal_truth_verdicts import CellSpec
 
 SCENARIOS = ("compaction",)
@@ -571,80 +565,8 @@ def run_compaction_cell_in(pas: Any, plan: CompactionPlan, *, ready_timeout: flo
             out["opencode_events_error"] = recorder.error
         if session is not None:
             session.close()
-    out["checks"] = [{"check": name, "ok": ok, "detail": detail} for name, ok, detail in checks]
-    out["sends"] = sends
-    failed = next(((name, detail) for name, ok, detail in checks if not ok), None)
-    out["outcome"] = "pass" if failed is None and "error" not in out and checks else "fail"
-    if out["outcome"] == "fail":
-        out["first_failed_stage"] = failed[0] if failed else "harness"
-        out["reason"] = "; ".join(x for x in (out.get("error"), f"{failed[0]}: {failed[1]}" if failed else None) if x)
-        if recording.exists():
-            out["last_screen"] = _tail_text(recording)
-    out["cell_wall_s"] = time.monotonic() - started
-    return out
+    return finish_command(out, checks, sends, recording, started)
 
 
-def run_compaction_suite(
-    specs: Sequence[CellSpec],
-    *,
-    engine: Path,
-    longhouse_cli: Path | None = None,
-    keep: bool = False,
-    ready_timeout: float = 120.0,
-    drivers: dict[str, ProviderDriver] | None = None,
-    host_environment: dict[str, str] | None = None,
-    engine_environment: dict[str, str] | None = None,
-    log: Callable[[str], None] = lambda _m: None,
-) -> list[dict[str, Any]]:
-    """Run each compaction cell in a pass of its own (one host, engine, HOME and scripted model per cell)."""
-
-    drivers = {**FAKE_PROVIDERS, **(drivers or PROVIDERS)}
-    found_cli = shutil.which("longhouse")
-    cli = longhouse_cli or (Path(found_cli) if found_cli else None)
-    results: list[dict[str, Any]] = []
-    for spec in specs:
-        plan = plan_compaction_cell(spec)
-        row = {"cell": spec.key, "provider": spec.provider, "mode": spec.mode, "scenario": spec.scenario}
-        if plan.not_measured:
-            results.append({**row, "outcome": "not_measured", "reason": plan.not_measured})
-            continue
-        dump_dir = Path(tempfile.mkdtemp(prefix="tt-requests-"))
-        previous = os.environ.get("TT_DUMP_REQUESTS_DIR")
-        os.environ["TT_DUMP_REQUESTS_DIR"] = str(dump_dir)
-        try:
-            try:
-                pas = build_pass(
-                    [spec],
-                    {spec.key: plan},  # type: ignore[dict-item]
-                    engine=engine,
-                    cli=cli,
-                    host_environment=host_environment,
-                    engine_environment=engine_environment,
-                    log=log,
-                )
-            except Exception as exc:  # noqa: BLE001
-                results.append({**row, "outcome": "fail", "reason": f"pass setup failed: {type(exc).__name__}: {exc}"})
-                continue
-            try:
-                log(f"running {spec.key} {spec.scenario}")
-                results.append(run_compaction_cell_in(pas, plan, ready_timeout=ready_timeout, drivers=drivers))
-            finally:
-                if keep:
-                    shutil.copytree(dump_dir, pas.root / "model-requests", dirs_exist_ok=True)
-                stop_pass(pas, keep)
-        finally:
-            if previous is None:
-                os.environ.pop("TT_DUMP_REQUESTS_DIR", None)
-            else:
-                os.environ["TT_DUMP_REQUESTS_DIR"] = previous
-            shutil.rmtree(dump_dir, ignore_errors=True)
-    return results
-
-
-def render_compaction(results: Sequence[dict[str, Any]]) -> str:
-    lines = []
-    for r in results:
-        lines.append(f"{r['cell']}:{r['scenario']}  {r['outcome'].upper()}  {r.get('reason') or ''}".rstrip())
-        for check in r.get("checks") or []:
-            lines.append(f"  {'ok  ' if check['ok'] else 'FAIL'} {check['check']}: {check['detail']}")
-    return "\n".join(lines)
+def run_compaction_suite(specs: Sequence[CellSpec], **options: Any) -> list[dict[str, Any]]:
+    return run_input_suite(specs, planner=plan_compaction_cell, runner=run_compaction_cell_in, capture_requests=True, **options)

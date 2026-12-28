@@ -171,6 +171,7 @@ class Pass:
     environment: dict[str, str]
     cli: Path | None
     engine: Path
+    services: contextlib.ExitStack
     timing: dict[str, float] = field(default_factory=dict)
     prepared: dict[str, float] = field(default_factory=dict)  # provider -> seconds to prepare its home
     binaries: dict[str, str] = field(default_factory=dict)
@@ -200,22 +201,24 @@ def build_pass(
     engine_environment: dict[str, str] | None = None,
     log: Callable[[str], None] = lambda _m: None,
     log_all_frames: bool = False,
+    capture_requests: bool = False,
 ) -> Pass:
     from zerg.qa import live_session_toolkit as toolkit
 
     started = time.monotonic()
     root = _new_scratch()
-    home = root / "h"
-    home.mkdir()
-    turns: list[dict[str, Any]] = []
-    for spec in specs:
-        turns += plans[spec.key].turns
-    model = ScriptedModel(root, turns, log_all_frames=log_all_frames)
-    host = pass_host(root, host_environment)
-    proxy: TeeProxy | None = None
-    shipper = None
-    try:
-        model.start()
+    with contextlib.ExitStack() as rollback:
+        rollback.callback(shutil.rmtree, root, ignore_errors=True)
+        services = contextlib.ExitStack()
+        rollback.callback(services.close)
+        home = root / "h"
+        home.mkdir()
+        turns = [turn for spec in specs for turn in plans[spec.key].turns]
+        model = ScriptedModel(root, turns, log_all_frames=log_all_frames)
+        services.callback(model.stop)
+        host = pass_host(root, host_environment)
+        services.callback(host.stop)
+        model.start(dump_dir=root / "model-requests" if capture_requests else None)
         providers = sorted({s.provider for s in specs})
         environment: dict[str, str] = {}
         per_provider: dict[str, dict[str, str]] = {}
@@ -270,28 +273,22 @@ def build_pass(
         host.start()
         host_s = time.monotonic() - t0
         proxy = TeeProxy(host.url)
+        services.callback(proxy.close)
         proxy.start()
         t0 = time.monotonic()
         args = argparse.Namespace(api_url=proxy.url, agents_token=host.token, engine=engine, repo_root=REPO_ROOT, longhouse_cli=cli)
         shipper = toolkit.start_transcript_shipper(
             "claude" if "claude" in providers else providers[0], args, home=home, environment=environment, evidence_root=root / "evidence"
         )
+        services.callback(shipper.stop)
         engine_s = time.monotonic() - t0
         timing = {"boot_host_s": host_s, "boot_engine_s": engine_s, "setup_s": time.monotonic() - started}
         # start_transcript_shipper adds LONGHOUSE_HOME to `environment` (the Helm launcher finds the engine through it)
         for provider in providers:
             per_provider[provider]["LONGHOUSE_HOME"] = environment["LONGHOUSE_HOME"]
-        return Pass(root, host, proxy, model, shipper, home, environment, cli, engine, timing, prepared, binaries, per_provider)
-    except BaseException:
-        if shipper is not None:
-            with contextlib.suppress(Exception):
-                shipper.stop()
-        if proxy is not None:
-            proxy.close()
-        host.stop()
-        model.stop()
-        shutil.rmtree(root, ignore_errors=True)
-        raise
+        pas = Pass(root, host, proxy, model, shipper, home, environment, cli, engine, services, timing, prepared, binaries, per_provider)
+        rollback.pop_all()
+        return pas
 
 
 def end_codex_sessions(pas: Pass, sessions: Sequence[str]) -> dict[str, Any]:
@@ -350,17 +347,68 @@ def stop_pass(pas: Pass, keep: bool) -> float:
     owners = Path(pas.environment["LONGHOUSE_HOME"]) / "managed-local/conversation-locks/owners"
     while time.monotonic() - t0 < 6 and any(owners.glob("*/*.json")):
         time.sleep(0.1)
-    with contextlib.suppress(Exception):
-        pas.shipper.stop()
-    pas.proxy.close()
-    pas.host.stop()
-    pas.model.stop()
-    leaked = leaked_processes(pas.root)
-    if leaked:
-        print(f"terminal truth: {len(leaked)} process(es) outlived the pass and were killed:\n  " + "\n  ".join(leaked), flush=True)
-    if not keep:
-        shutil.rmtree(pas.root, ignore_errors=True)
+    try:
+        pas.services.close()
+    finally:
+        leaked = leaked_processes(pas.root)
+        if leaked:
+            print(f"terminal truth: {len(leaked)} process(es) outlived the pass and were killed:\n  " + "\n  ".join(leaked), flush=True)
+        if not keep:
+            shutil.rmtree(pas.root, ignore_errors=True)
     return time.monotonic() - t0
+
+
+def run_input_suite(
+    specs: Sequence[CellSpec],
+    *,
+    planner: Callable[[CellSpec], Any],
+    runner: Callable[..., dict[str, Any]],
+    unmeasured: str = "not_measured",
+    capture_requests: bool = False,
+    engine: Path,
+    longhouse_cli: Path | None = None,
+    keep: bool = False,
+    ready_timeout: float = 120.0,
+    drivers: dict[str, ProviderDriver] | None = None,
+    host_environment: dict[str, str] | None = None,
+    engine_environment: dict[str, str] | None = None,
+    log: Callable[[str], None] = lambda _m: None,
+) -> list[dict[str, Any]]:
+    """Give each input scenario its own model, HOME, host and engine."""
+
+    drivers = {**FAKE_PROVIDERS, **(drivers or PROVIDERS)}
+    found_cli = shutil.which("longhouse")
+    cli = longhouse_cli or (Path(found_cli) if found_cli else None)
+    export = os.environ.get("TT_DUMP_REQUESTS_DIR") if capture_requests else None
+    results: list[dict[str, Any]] = []
+    for spec in specs:
+        plan = planner(spec)
+        row = {"cell": spec.key, "provider": spec.provider, "mode": spec.mode, "scenario": spec.scenario}
+        if plan.not_measured:
+            results.append({**row, "outcome": unmeasured, "reason": plan.not_measured})
+            continue
+        try:
+            pas = build_pass(
+                [spec],
+                {spec.key: plan},
+                engine=engine,
+                cli=cli,
+                host_environment=host_environment,
+                engine_environment=engine_environment,
+                log=log,
+                capture_requests=capture_requests,
+            )
+        except Exception as exc:  # noqa: BLE001
+            results.append({**row, "outcome": "fail", "reason": f"pass setup failed: {type(exc).__name__}: {exc}"})
+            continue
+        try:
+            log(f"running {spec.key} {spec.scenario}")
+            results.append(runner(pas, plan, ready_timeout=ready_timeout, drivers=drivers))
+            if export:
+                shutil.copytree(pas.root / "model-requests", Path(export) / spec.key.replace("/", "_"), dirs_exist_ok=True)
+        finally:
+            stop_pass(pas, keep)
+    return results
 
 
 def _prove_resume(api: RuntimeApi, plan: CellPlan, last_marker: str, diagnostics: dict[str, Any]) -> None:

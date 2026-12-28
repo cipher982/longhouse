@@ -46,9 +46,7 @@ import json
 import os
 import re
 import secrets
-import shutil
 import sqlite3
-import tempfile
 import time
 from collections.abc import Callable
 from collections.abc import Sequence
@@ -67,8 +65,6 @@ from zerg.qa.terminal_truth_command import _helm_argv
 from zerg.qa.terminal_truth_command import _launched_session
 from zerg.qa.terminal_truth_command import _send_action
 from zerg.qa.terminal_truth_lanes import RuntimeApi
-from zerg.qa.terminal_truth_providers import FAKE_PROVIDERS
-from zerg.qa.terminal_truth_providers import PROVIDERS
 from zerg.qa.terminal_truth_providers import ProviderDriver
 from zerg.qa.terminal_truth_providers import _version
 from zerg.qa.terminal_truth_pty import COLUMNS
@@ -76,9 +72,8 @@ from zerg.qa.terminal_truth_pty import ROWS
 from zerg.qa.terminal_truth_pty import _tail_text
 from zerg.qa.terminal_truth_pty import _wait_ready
 from zerg.qa.terminal_truth_scenarios import _create_console_session
-from zerg.qa.terminal_truth_scenarios import build_pass
 from zerg.qa.terminal_truth_scenarios import end_codex_sessions
-from zerg.qa.terminal_truth_scenarios import stop_pass
+from zerg.qa.terminal_truth_scenarios import run_input_suite
 from zerg.qa.terminal_truth_verdicts import CellSpec
 
 GOAL_SCENARIOS = ("goal_steer", "goal_restart")
@@ -329,11 +324,10 @@ def open_gate(pas: Any, name: str) -> bool:
     return False
 
 
-def _request_bodies() -> list[str]:
+def _request_bodies(dump: Path) -> list[str]:
     """Every model request of the cell so far, oldest first (the dump files are named by arrival time)."""
 
-    dump = os.environ.get("TT_DUMP_REQUESTS_DIR")
-    return [path.read_text() for path in sorted(Path(dump).glob("*.json"))] if dump else []
+    return [path.read_text() for path in sorted(dump.glob("*.json"))]
 
 
 def _is_auxiliary_request(body: str) -> bool:
@@ -354,7 +348,7 @@ def _is_auxiliary_request(body: str) -> bool:
     return False
 
 
-def steer_joined_first(plan: SteerPlan) -> bool:
+def steer_joined_first(plan: SteerPlan, dump: Path) -> bool:
     """A model request carries the first message and the steer together: the provider sent both in one request.
 
     Only asked while the model has answered no request for the first message alone (`first_answered`), so a request
@@ -366,13 +360,13 @@ def steer_joined_first(plan: SteerPlan) -> bool:
 
     first = json.dumps(plan.first)[1:-1]
     steer = json.dumps(plan.steer)[1:-1]
-    return any(steer in body for body in _request_bodies() if not _is_auxiliary_request(body) and first in body)
+    return any(steer in body for body in _request_bodies(dump) if not _is_auxiliary_request(body) and first in body)
 
 
-def notice_kept_from_model(plan: SteerPlan, notice: str) -> tuple[bool, str]:
+def notice_kept_from_model(plan: SteerPlan, notice: str, dump: Path) -> tuple[bool, str]:
     """No model request carries the terminal notice, judged over requests that prove the steer itself got through."""
 
-    bodies = _request_bodies()
+    bodies = _request_bodies(dump)
     marker = json.dumps(plan.steer)[1:-1]
     carried = sum(1 for body in bodies if marker in body)
     leaked = sum(1 for body in bodies if notice in body)
@@ -403,6 +397,7 @@ class _CellDone(Exception):
 
 
 def _follow_up(
+    dump: Path,
     api: RuntimeApi,
     plan: SteerPlan,
     sid: str,
@@ -437,7 +432,7 @@ def _follow_up(
     if plan.spec.mode == "helm":
         images = [
             part
-            for raw in _request_bodies()
+            for raw in _request_bodies(dump)
             if plan.follow in raw
             for message in json.loads(raw)["payload"]["input"]
             if message.get("role") == "user" and plan.follow in str(message.get("content"))
@@ -626,6 +621,7 @@ def finish_cell(out: dict[str, Any], checks: Sequence[tuple[str, str, bool, str]
 
 def run_steer_cell_in(pas: Any, plan: SteerPlan, *, ready_timeout: float, drivers: dict[str, ProviderDriver]) -> dict[str, Any]:
     spec = plan.spec
+    dump = pas.root / "model-requests"
     provider, mode = spec.provider, spec.mode
     binary = pas.binaries[provider]
     out: dict[str, Any] = {
@@ -655,7 +651,7 @@ def run_steer_cell_in(pas: Any, plan: SteerPlan, *, ready_timeout: float, driver
         sends.append(first)
         worker = _goal_worker(pas, plan, sid) if spec.scenario in GOAL_SCENARIOS else None
         if spec.scenario == "follow_up":
-            _follow_up(api, plan, sid, served, checks, sends, out)
+            _follow_up(dump, api, plan, sid, served, checks, sends, out)
             raise _CellDone
         if spec.scenario == "steer_early":
             # The model holds its first answer: the steer goes out the moment the host serves the turn as running.
@@ -678,7 +674,7 @@ def run_steer_cell_in(pas: Any, plan: SteerPlan, *, ready_timeout: float, driver
             nonlocal joined
             if served([plan.turn_id("first")]) >= 1:
                 return True
-            joined = spec.scenario == "steer_early" and served([plan.turn_id("steered")]) >= 1 and steer_joined_first(plan)
+            joined = spec.scenario == "steer_early" and served([plan.turn_id("steered")]) >= 1 and steer_joined_first(plan, dump)
             return joined
 
         tool_called = _wait(first_answered, REPLY_WAIT_S)
@@ -734,7 +730,9 @@ def run_steer_cell_in(pas: Any, plan: SteerPlan, *, ready_timeout: float, driver
         checks.append(("served", "the served transcript shows the steer once, then one reply to it", ok, judge_served(plan.nonce, rows)[1]))
         notice = STEER_NOTICE.get(provider)
         if notice is not None:
-            checks.append(("display_only", "the terminal copy of the steer never reaches the model", *notice_kept_from_model(plan, notice)))
+            checks.append(
+                ("display_only", "the terminal copy of the steer never reaches the model", *notice_kept_from_model(plan, notice, dump))
+            )
             if mode == "helm":
                 on_screen = _wait(lambda: notice_on_screen(recording, plan, notice), 5.0)
                 checks.append(
@@ -773,79 +771,6 @@ def run_steer_cell_in(pas: Any, plan: SteerPlan, *, ready_timeout: float, driver
 
 
 def run_steer_suite(specs: Sequence[CellSpec], **options: Any) -> list[dict[str, Any]]:
-    """Run each steer cell in a pass of its own (``run_input_suite`` names the options)."""
-
-    return run_input_suite(specs, planner=plan_steer_cell, runner=run_steer_cell_in, unmeasured="not_measurable", **options)
-
-
-def run_input_suite(
-    specs: Sequence[CellSpec],
-    *,
-    planner: Callable[[CellSpec], Any],
-    runner: Callable[..., dict[str, Any]],
-    unmeasured: str,  # the outcome of a cell its planner says cannot be measured
-    engine: Path,
-    longhouse_cli: Path | None = None,
-    keep: bool = False,
-    ready_timeout: float = 120.0,
-    drivers: dict[str, ProviderDriver] | None = None,
-    host_environment: dict[str, str] | None = None,
-    engine_environment: dict[str, str] | None = None,
-    log: Callable[[str], None] = lambda _m: None,
-) -> list[dict[str, Any]]:
-    """Run each cell in a pass of its own (one host, engine, HOME and scripted model per cell).
-
-    ``TT_DUMP_REQUESTS_DIR`` names a fresh directory while a cell runs, so a scenario can read every model request it caused.
-    """
-
-    drivers = {**FAKE_PROVIDERS, **(drivers or PROVIDERS)}
-    cli = longhouse_cli or (Path(shutil.which("longhouse")) if shutil.which("longhouse") else None)
-    results: list[dict[str, Any]] = []
-    for spec in specs:
-        plan = planner(spec)
-        row = {"cell": spec.key, "provider": spec.provider, "mode": spec.mode, "scenario": spec.scenario}
-        if plan.not_measured:
-            results.append({**row, "outcome": unmeasured, "reason": plan.not_measured})
-            continue
-        dump_dir = Path(tempfile.mkdtemp(prefix="tt-requests-"))
-        previous = os.environ.get("TT_DUMP_REQUESTS_DIR")
-        os.environ["TT_DUMP_REQUESTS_DIR"] = str(dump_dir)
-        try:
-            try:
-                pas = build_pass(
-                    [spec],
-                    {spec.key: plan},
-                    engine=engine,
-                    cli=cli,
-                    host_environment=host_environment,
-                    engine_environment=engine_environment,
-                    log=log,
-                )  # type: ignore[dict-item]
-            except Exception as exc:  # noqa: BLE001
-                results.append({**row, "outcome": "fail", "reason": f"pass setup failed: {type(exc).__name__}: {exc}"})
-                continue
-            try:
-                log(f"running {spec.key} {spec.scenario}")
-                results.append(runner(pas, plan, ready_timeout=ready_timeout, drivers=drivers))
-            finally:
-                if keep:
-                    shutil.copytree(dump_dir, pas.root / "model-requests", dirs_exist_ok=True)
-                if previous:  # a caller collecting every request body (make prove --dump-requests) gets this cell's too
-                    shutil.copytree(dump_dir, Path(previous) / spec.key.replace("/", "_"), dirs_exist_ok=True)
-                stop_pass(pas, keep)
-        finally:
-            if previous is None:
-                os.environ.pop("TT_DUMP_REQUESTS_DIR", None)
-            else:
-                os.environ["TT_DUMP_REQUESTS_DIR"] = previous
-            shutil.rmtree(dump_dir, ignore_errors=True)
-    return results
-
-
-def render_steer(results: Sequence[dict[str, Any]]) -> str:
-    lines = []
-    for r in results:
-        lines.append(f"{r['cell']}:{r['scenario']}  {r['outcome'].upper()}  {r.get('reason') or ''}".rstrip())
-        for check in r.get("checks") or []:
-            lines.append(f"  {'ok  ' if check['ok'] else 'FAIL'} {check['check']}: {check['detail']}")
-    return "\n".join(lines)
+    return run_input_suite(
+        specs, planner=plan_steer_cell, runner=run_steer_cell_in, unmeasured="not_measurable", capture_requests=True, **options
+    )

@@ -61,12 +61,9 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 import re
 import secrets
-import shutil
 import sqlite3
-import tempfile
 import time
 import urllib.request
 from collections.abc import Callable
@@ -86,8 +83,6 @@ from zerg.qa.terminal_truth_lanes import RuntimeApi
 from zerg.qa.terminal_truth_providers import ANTIGRAVITY_HELM_USER_ARGS
 from zerg.qa.terminal_truth_providers import CODEX_HELM_FLAGS
 from zerg.qa.terminal_truth_providers import CURSOR_HELM_USER_ARGS
-from zerg.qa.terminal_truth_providers import FAKE_PROVIDERS
-from zerg.qa.terminal_truth_providers import PROVIDERS
 from zerg.qa.terminal_truth_providers import ProviderDriver
 from zerg.qa.terminal_truth_providers import _version
 from zerg.qa.terminal_truth_providers import real_cursor_home
@@ -96,8 +91,7 @@ from zerg.qa.terminal_truth_pty import ROWS
 from zerg.qa.terminal_truth_pty import _tail_text
 from zerg.qa.terminal_truth_pty import _wait_ready
 from zerg.qa.terminal_truth_scenarios import _create_console_session
-from zerg.qa.terminal_truth_scenarios import build_pass
-from zerg.qa.terminal_truth_scenarios import stop_pass
+from zerg.qa.terminal_truth_scenarios import run_input_suite
 from zerg.qa.terminal_truth_verdicts import CellSpec
 
 SCENARIOS = ("slash_command", "repeat_message", "compacting_state")
@@ -1001,9 +995,7 @@ def _needs_effect(case: dict[str, Any]) -> bool:
     return case.get("command") == CUSTOM_COMMAND or "TTNAME" in str(case.get("args") or "")
 
 
-def run_command_cell_in(
-    pas: Any, plan: CommandPlan, dump_dir: Path, *, ready_timeout: float, drivers: dict[str, ProviderDriver]
-) -> dict[str, Any]:
+def run_command_cell_in(pas: Any, plan: CommandPlan, *, ready_timeout: float, drivers: dict[str, ProviderDriver]) -> dict[str, Any]:
     spec = plan.spec
     provider = spec.provider
     binary = pas.binaries[provider]
@@ -1044,7 +1036,7 @@ def run_command_cell_in(
     def user_texts() -> list[str]:
         if real_cursor:
             return [text for _, role, text in cursor_store_messages(pas.home) if role == "user"]
-        return _request_user_texts(dump_dir)
+        return _request_user_texts(pas.root / "model-requests")
 
     console = spec.mode == "console"
 
@@ -1151,7 +1143,7 @@ def run_command_cell_in(
                         if case.get("command") == CUSTOM_COMMAND:
                             effect = "custom command expanded for the model" if model_got("cmd", plan.custom_marker) else None
                         elif "TTNAME" in str(case.get("args") or ""):
-                            effect = name_recorded(pas.home, f"TTNAME{plan.nonce}", skip=(dump_dir, pas.root / "w"))
+                            effect = name_recorded(pas.home, f"TTNAME{plan.nonce}", skip=(pas.root / "model-requests", pas.root / "w"))
                         else:
                             effect = "delivered as a command"
                         if effect:
@@ -1184,6 +1176,12 @@ def run_command_cell_in(
     finally:
         if session is not None:
             session.close()
+    return finish_command(out, checks, sends, recording, started)
+
+
+def finish_command(
+    out: dict[str, Any], checks: Sequence[tuple[str, bool, str]], sends: list[dict[str, Any]], recording: Path, started: float
+) -> dict[str, Any]:
     out["checks"] = [{"check": name, "ok": ok, "detail": detail} for name, ok, detail in checks]
     out["sends"] = sends
     failed = next(((name, detail) for name, ok, detail in checks if not ok), None)
@@ -1197,66 +1195,5 @@ def run_command_cell_in(
     return out
 
 
-def run_command_suite(
-    specs: Sequence[CellSpec],
-    *,
-    engine: Path,
-    longhouse_cli: Path | None = None,
-    keep: bool = False,
-    ready_timeout: float = 120.0,
-    drivers: dict[str, ProviderDriver] | None = None,
-    host_environment: dict[str, str] | None = None,
-    engine_environment: dict[str, str] | None = None,
-    log: Callable[[str], None] = lambda _m: None,
-) -> list[dict[str, Any]]:
-    """Run each slash_command cell in a pass of its own (one host, engine, HOME and scripted model per cell)."""
-
-    drivers = {**FAKE_PROVIDERS, **(drivers or PROVIDERS)}
-    cli = longhouse_cli or (Path(shutil.which("longhouse")) if shutil.which("longhouse") else None)
-    results: list[dict[str, Any]] = []
-    for spec in specs:
-        plan = plan_command_cell(spec)
-        row = {"cell": spec.key, "provider": spec.provider, "mode": spec.mode, "scenario": spec.scenario}
-        if plan.not_measured:
-            results.append({**row, "outcome": "not_measured", "reason": plan.not_measured})
-            continue
-        dump_dir = Path(tempfile.mkdtemp(prefix="tt-requests-"))
-        previous = os.environ.get("TT_DUMP_REQUESTS_DIR")
-        os.environ["TT_DUMP_REQUESTS_DIR"] = str(dump_dir)
-        try:
-            try:
-                pas = build_pass(
-                    [spec],
-                    {spec.key: plan},
-                    engine=engine,
-                    cli=cli,
-                    host_environment=host_environment,
-                    engine_environment=engine_environment,
-                    log=log,
-                )  # type: ignore[dict-item]
-            except Exception as exc:  # noqa: BLE001
-                results.append({**row, "outcome": "fail", "reason": f"pass setup failed: {type(exc).__name__}: {exc}"})
-                continue
-            try:
-                log(f"running {spec.key} {spec.scenario}")
-                results.append(run_command_cell_in(pas, plan, dump_dir, ready_timeout=ready_timeout, drivers=drivers))
-            finally:
-                if keep:
-                    shutil.copytree(dump_dir, pas.root / "model-requests", dirs_exist_ok=True)
-                stop_pass(pas, keep)
-        finally:
-            if previous is None:
-                os.environ.pop("TT_DUMP_REQUESTS_DIR", None)
-            else:
-                os.environ["TT_DUMP_REQUESTS_DIR"] = previous
-            shutil.rmtree(dump_dir, ignore_errors=True)
-    return results
-
-
-def render_command(results: Sequence[dict[str, Any]]) -> str:
-    lines = []
-    for r in results:
-        lines.append(f"{r['cell']}:{r['scenario']}  {r['outcome'].upper()}  {r.get('reason') or ''}".rstrip())
-        for check in r.get("checks") or []:
-            lines.append(f"  {'ok  ' if check['ok'] else 'FAIL'} {check['check']}: {check['detail']}")
-    return "\n".join(lines)
+def run_command_suite(specs: Sequence[CellSpec], **options: Any) -> list[dict[str, Any]]:
+    return run_input_suite(specs, planner=plan_command_cell, runner=run_command_cell_in, capture_requests=True, **options)

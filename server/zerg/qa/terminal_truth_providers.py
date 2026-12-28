@@ -203,7 +203,8 @@ class ScriptedModel:
         self.endpoint = ""
         self._log = open(root / "model.log", "wb")  # noqa: SIM115 - held for the child's life, closed in stop()
 
-    def start(self) -> None:
+    def start(self, *, dump_dir: Path | None = None) -> None:
+        requests = dump_dir or os.environ.get("TT_DUMP_REQUESTS_DIR")
         port_file = self.root / "model.port"
         environment = clean_environ(PYTHONPATH=str(SERVER_ROOT))  # not the caller's shell: no hook URL or token
         # Only the model observer gets the expected text. The provider must
@@ -224,7 +225,7 @@ class ScriptedModel:
                 "--stream-log",
                 str(self.root / "model-stream.jsonl"),
                 *(["--stream-log-all"] if self.log_all_frames else []),
-                *(["--dump-requests", os.environ["TT_DUMP_REQUESTS_DIR"]] if os.environ.get("TT_DUMP_REQUESTS_DIR") else []),
+                *(["--dump-requests", str(requests)] if requests else []),
             ],
             cwd=SERVER_ROOT,
             env=environment,

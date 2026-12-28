@@ -43,13 +43,13 @@ from zerg.qa.terminal_truth_providers import ProviderDriver
 from zerg.qa.terminal_truth_providers import _version
 from zerg.qa.terminal_truth_pty import _wait_ready
 from zerg.qa.terminal_truth_scenarios import end_codex_sessions
+from zerg.qa.terminal_truth_scenarios import run_input_suite
 from zerg.qa.terminal_truth_steer import SERVED_WAIT_S
 from zerg.qa.terminal_truth_steer import SETTLE_S
 from zerg.qa.terminal_truth_steer import _wait
 from zerg.qa.terminal_truth_steer import finish_cell
 from zerg.qa.terminal_truth_steer import host_view
 from zerg.qa.terminal_truth_steer import judge_served
-from zerg.qa.terminal_truth_steer import run_input_suite
 from zerg.qa.terminal_truth_steer import send
 from zerg.qa.terminal_truth_steer import send_first
 from zerg.qa.terminal_truth_steer import served_rows
@@ -413,6 +413,4 @@ def run_stop_cell_in(pas: Any, plan: StopPlan, *, ready_timeout: float, drivers:
 
 
 def run_stop_suite(specs: Sequence[CellSpec], **options: Any) -> list[dict[str, Any]]:
-    """Run each stop cell in a pass of its own (``run_input_suite`` names the options)."""
-
-    return run_input_suite(specs, planner=plan_stop_cell, runner=run_stop_cell_in, unmeasured="not_measured", **options)
+    return run_input_suite(specs, planner=plan_stop_cell, runner=run_stop_cell_in, capture_requests=True, **options)

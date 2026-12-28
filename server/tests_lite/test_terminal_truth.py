@@ -112,7 +112,9 @@ def test_pass_stops_the_machine_agent_after_the_last_console_owner_releases(tmp_
     monkeypatch.setattr(scenarios, "time", SimpleNamespace(sleep=release, monotonic=lambda: 0))
     monkeypatch.setattr(scenarios, "leaked_processes", lambda _root: [])
     pas = Mock(root=tmp_path, environment={"LONGHOUSE_HOME": str(tmp_path)})
+    pas.services = scenarios.contextlib.ExitStack()
     pas.shipper.stop.side_effect = lambda: calls.append("stop")
+    pas.services.callback(pas.shipper.stop)
     scenarios.stop_pass(pas, keep=True)
     assert calls == ["release", "stop"]
 
@@ -755,3 +757,45 @@ def test_the_second_message_is_matched_wherever_the_provider_puts_the_tool_resul
         plan = tt.plan_cell(tt.CellSpec(provider, "helm", "two_message"), pace)
         second = plan.turns[0]
         assert second["match"] == plan.tool_token and second["match_scope"] == "any_input"
+
+
+def test_failed_pass_setup_removes_the_partial_home(tmp_path, monkeypatch):
+    from zerg.qa import terminal_truth_scenarios as scenarios
+
+    root = tmp_path / "pass"
+    root.mkdir()
+    monkeypatch.setattr(scenarios, "_new_scratch", lambda: root)
+    monkeypatch.setenv("TT_RUNTIME_HOST", "unconfigured")
+    monkeypatch.delenv("TT_RUNTIME_HOST_LOG", raising=False)
+    rows = tt.run_command_suite([tt.CellSpec("opencode", "helm", "slash_command")], engine=tmp_path)
+    assert rows[0]["outcome"] == "fail" and "TT_RUNTIME_HOST_LOG" in rows[0]["reason"]
+    assert not root.exists()
+
+
+def test_keep_stops_the_pass_even_if_request_copy_fails(tmp_path, monkeypatch):
+    import os
+    import shutil
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import pytest
+
+    from zerg.qa import terminal_truth_command as command
+    from zerg.qa import terminal_truth_scenarios as scenarios
+
+    pas = SimpleNamespace(root=tmp_path)
+    stopped = Mock()
+    export = tmp_path / "export"
+    monkeypatch.setenv("TT_DUMP_REQUESTS_DIR", str(export))
+    monkeypatch.setattr(scenarios, "build_pass", lambda *a, **kw: pas)
+    monkeypatch.setattr(scenarios, "stop_pass", stopped)
+
+    def check_cell(*args, **kwargs):
+        assert os.environ["TT_DUMP_REQUESTS_DIR"] == str(export)
+        return {"outcome": "pass"}
+
+    monkeypatch.setattr(command, "run_command_cell_in", check_cell)
+    monkeypatch.setattr(shutil, "copytree", Mock(side_effect=OSError("disk full")))
+    with pytest.raises(OSError, match="disk full"):
+        tt.run_command_suite([tt.CellSpec("opencode", "helm", "slash_command")], engine=tmp_path, keep=True)
+    stopped.assert_called_once_with(pas, True)

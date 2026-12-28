@@ -35,14 +35,14 @@ import json
 import os
 import shutil
 import sys
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from zerg.qa.scripted_model_server import parse_pacing
 from zerg.qa.terminal_truth_command import SCENARIOS as COMMAND_SCENARIOS
-from zerg.qa.terminal_truth_command import render_command
 from zerg.qa.terminal_truth_command import run_command_suite
 from zerg.qa.terminal_truth_compaction import SCENARIOS as COMPACTION_SCENARIOS
-from zerg.qa.terminal_truth_compaction import render_compaction
 from zerg.qa.terminal_truth_compaction import run_compaction_suite
 from zerg.qa.terminal_truth_kinds import SCENARIOS
 from zerg.qa.terminal_truth_kinds import kinds_expectation
@@ -62,7 +62,6 @@ from zerg.qa.terminal_truth_lanes import host_publishes  # noqa: F401 - re-expor
 from zerg.qa.terminal_truth_lanes import lane_stats  # noqa: F401 - re-exported: this module is the entry point and the public surface
 from zerg.qa.terminal_truth_lanes import pacing_error  # noqa: F401 - re-exported: this module is the entry point and the public surface
 from zerg.qa.terminal_truth_provider_error import SCENARIOS as ERROR_SCENARIOS
-from zerg.qa.terminal_truth_provider_error import render_error
 from zerg.qa.terminal_truth_provider_error import run_error_suite
 from zerg.qa.terminal_truth_providers import (  # noqa: F401 - re-exported: this module is the entry point and the public surface
     _AMBIENT_KEEP,
@@ -117,7 +116,6 @@ from zerg.qa.terminal_truth_pty import (  # noqa: F401 - re-exported: this modul
     terminal_first_seen,
 )
 from zerg.qa.terminal_truth_question import SCENARIOS as QUESTION_SCENARIOS
-from zerg.qa.terminal_truth_question import render_question
 from zerg.qa.terminal_truth_question import run_question_suite
 from zerg.qa.terminal_truth_scenarios import (  # noqa: F401 - re-exported: this module is the entry point and the public surface
     HOME_EXCLUSIVE,
@@ -139,7 +137,6 @@ from zerg.qa.terminal_truth_scenarios import run_cell_in  # noqa: F401 - re-expo
 from zerg.qa.terminal_truth_scenarios import run_suite  # noqa: F401 - re-exported: this module is the entry point and the public surface
 from zerg.qa.terminal_truth_scenarios import stop_pass  # noqa: F401 - re-exported: this module is the entry point and the public surface
 from zerg.qa.terminal_truth_steer import SCENARIOS as STEER_SCENARIOS
-from zerg.qa.terminal_truth_steer import render_steer
 from zerg.qa.terminal_truth_steer import run_steer_suite
 from zerg.qa.terminal_truth_stop import SCENARIOS as STOP_SCENARIOS
 from zerg.qa.terminal_truth_stop import run_stop_suite
@@ -194,6 +191,18 @@ from zerg.qa.terminal_truth_verdicts import (  # noqa: F401 - re-exported: this 
 from zerg.qa.terminal_truth_verdicts import stream_checks  # noqa: F401 - re-exported: this module is the entry point and the public surface
 from zerg.qa.terminal_truth_verdicts import summary_json  # noqa: F401 - re-exported: this module is the entry point and the public surface
 from zerg.qa.terminal_truth_verdicts import write_results  # noqa: F401 - re-exported: this module is the entry point and the public surface
+
+
+def render_input_results(results: Sequence[dict[str, Any]]) -> str:
+    lines = []
+    for r in results:
+        lines.append(f"{r['cell']}:{r['scenario']}  {r['outcome'].upper()}  {r.get('reason') or ''}".rstrip())
+        for check in r.get("checks") or []:
+            lines.append(f"  {'ok  ' if check['ok'] else 'FAIL'} {check['check']}: {check['detail']}")
+        for key in ("after_failure", "after_recovery"):
+            if key in r:
+                lines.append(f"  {key}: {json.dumps(r[key])[:1500]}")
+    return "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -360,8 +369,18 @@ def main(argv: list[str] | None = None) -> int:
     for item in args.ready_text:
         provider, _, text = item.partition("=")
         drivers[provider] = dataclasses.replace(drivers[provider], ready_text=text)
-    if args.scenario in ERROR_SCENARIOS:  # a provider-side failure shown as one: pass or fail per cell, no timing
-        error_results = run_error_suite(
+    suites = (
+        (ERROR_SCENARIOS, run_error_suite),
+        (STEER_SCENARIOS, run_steer_suite),
+        (STOP_SCENARIOS, run_stop_suite),
+        (COMMAND_SCENARIOS, run_command_suite),
+        (COMPACTION_SCENARIOS, run_compaction_suite),
+        (QUESTION_SCENARIOS, run_question_suite),
+    )
+    for scenarios, run_cells in suites:
+        if args.scenario not in scenarios:
+            continue
+        rows = run_cells(
             declared,
             engine=args.engine,
             longhouse_cli=args.longhouse_cli,
@@ -372,86 +391,10 @@ def main(argv: list[str] | None = None) -> int:
             engine_environment=engine_environment,
             log=lambda message: print(message, file=sys.stderr, flush=True),
         )
-        print(render_error(error_results))
+        print(render_input_results(rows))
         if args.out:
-            args.out.write_text(json.dumps(error_results, indent=2) + "\n")
-        code = 1 if any(r["outcome"] == "fail" for r in error_results) or all(r["outcome"] != "pass" for r in error_results) else 0
-        print(f"\nterminal truth {args.scenario}: {'PASS' if code == 0 else 'FAIL'} (exit {code})")
-        return code
-    if args.scenario in (*STEER_SCENARIOS, *STOP_SCENARIOS):  # a steer or a stop sent from Longhouse: pass or fail per cell, no timing
-        run_cells = run_stop_suite if args.scenario in STOP_SCENARIOS else run_steer_suite
-        steer_results = run_cells(
-            declared,
-            engine=args.engine,
-            longhouse_cli=args.longhouse_cli,
-            keep=args.keep,
-            ready_timeout=args.ready_timeout,
-            drivers=drivers,
-            host_environment=host_environment,
-            engine_environment=engine_environment,
-            log=lambda message: print(message, file=sys.stderr, flush=True),
-        )
-        print(render_steer(steer_results))
-        if args.out:
-            args.out.write_text(json.dumps(steer_results, indent=2) + "\n")
-        code = 1 if any(r["outcome"] == "fail" for r in steer_results) or all(r["outcome"] != "pass" for r in steer_results) else 0
-        print(f"\nterminal truth {args.scenario}: {'PASS' if code == 0 else 'FAIL'} (exit {code})")
-        return code
-    if args.scenario in COMMAND_SCENARIOS:  # slash commands sent from Longhouse: pass or fail per cell, no timing
-        command_results = run_command_suite(
-            declared,
-            engine=args.engine,
-            longhouse_cli=args.longhouse_cli,
-            keep=args.keep,
-            ready_timeout=args.ready_timeout,
-            drivers=drivers,
-            host_environment=host_environment,
-            engine_environment=engine_environment,
-            log=lambda message: print(message, file=sys.stderr, flush=True),
-        )
-        print(render_command(command_results))
-        if args.out:
-            args.out.write_text(json.dumps(command_results, indent=2) + "\n")
-        code = 1 if any(r["outcome"] == "fail" for r in command_results) or all(r["outcome"] != "pass" for r in command_results) else 0
-        print(f"\nterminal truth {args.scenario}: {'PASS' if code == 0 else 'FAIL'} (exit {code})")
-        return code
-    if args.scenario in COMPACTION_SCENARIOS:  # a real compaction on the served timeline: pass or fail per cell, no timing
-        compaction_results = run_compaction_suite(
-            declared,
-            engine=args.engine,
-            longhouse_cli=args.longhouse_cli,
-            keep=args.keep,
-            ready_timeout=args.ready_timeout,
-            drivers=drivers,
-            host_environment=host_environment,
-            engine_environment=engine_environment,
-            log=lambda message: print(message, file=sys.stderr, flush=True),
-        )
-        print(render_compaction(compaction_results))
-        if args.out:
-            args.out.write_text(json.dumps(compaction_results, indent=2) + "\n")
-        code = (
-            1 if any(r["outcome"] == "fail" for r in compaction_results) or all(r["outcome"] != "pass" for r in compaction_results) else 0
-        )
-        print(f"\nterminal truth {args.scenario}: {'PASS' if code == 0 else 'FAIL'} (exit {code})")
-        return code
-    if args.scenario in QUESTION_SCENARIOS:  # a question answered from Longhouse: pass or fail per cell, no timing
-        question_results = run_question_suite(
-            declared,
-            engine=args.engine,
-            longhouse_cli=args.longhouse_cli,
-            keep=args.keep,
-            ready_timeout=args.ready_timeout,
-            drivers=drivers,
-            host_environment=host_environment,
-            engine_environment=engine_environment,
-            log=lambda message: print(message, file=sys.stderr, flush=True),
-        )
-        print(render_question(question_results))
-        if args.out:
-            args.out.write_text(json.dumps(question_results, indent=2) + "\n")
-        # A run that measured nothing proved nothing: every declared cell not_measured is a failure too.
-        code = 1 if any(r["outcome"] == "fail" for r in question_results) or all(r["outcome"] != "pass" for r in question_results) else 0
+            args.out.write_text(json.dumps(rows, indent=2) + "\n")
+        code = 1 if any(r["outcome"] == "fail" for r in rows) or all(r["outcome"] != "pass" for r in rows) else 0
         print(f"\nterminal truth {args.scenario}: {'PASS' if code == 0 else 'FAIL'} (exit {code})")
         return code
     if args.scenario in SCENARIOS:  # the live-kinds scenarios: measurements with preflight checks, no budgets yet

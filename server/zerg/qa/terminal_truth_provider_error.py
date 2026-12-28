@@ -35,7 +35,6 @@ import contextlib
 import json
 import os
 import secrets
-import shutil
 import signal
 import sys
 import time
@@ -49,7 +48,6 @@ from zerg.qa.pty_session import ProviderPtySession
 from zerg.qa.scripted_model_server import PROVIDER_ERRORS
 from zerg.qa.terminal_truth_command import _helm_argv
 from zerg.qa.terminal_truth_lanes import RuntimeApi
-from zerg.qa.terminal_truth_providers import PROVIDERS
 from zerg.qa.terminal_truth_providers import ProviderDriver
 from zerg.qa.terminal_truth_providers import _version
 from zerg.qa.terminal_truth_pty import COLUMNS
@@ -57,8 +55,7 @@ from zerg.qa.terminal_truth_pty import ROWS
 from zerg.qa.terminal_truth_pty import _tail_text
 from zerg.qa.terminal_truth_pty import _wait_ready
 from zerg.qa.terminal_truth_scenarios import _create_console_session
-from zerg.qa.terminal_truth_scenarios import build_pass
-from zerg.qa.terminal_truth_scenarios import stop_pass
+from zerg.qa.terminal_truth_scenarios import run_input_suite
 from zerg.qa.terminal_truth_verdicts import CellSpec
 
 CRASH = "crash"
@@ -456,57 +453,5 @@ def run_error_cell_in(pas: Any, plan: ErrorPlan, *, ready_timeout: float, driver
     return out
 
 
-def run_error_suite(
-    specs: Sequence[CellSpec],
-    *,
-    engine: Path,
-    longhouse_cli: Path | None = None,
-    keep: bool = False,
-    ready_timeout: float = 120.0,
-    drivers: dict[str, ProviderDriver] | None = None,
-    host_environment: dict[str, str] | None = None,
-    engine_environment: dict[str, str] | None = None,
-    log: Callable[[str], None] = lambda _m: None,
-) -> list[dict[str, Any]]:
-    """Run each provider-error cell in a pass of its own (one host, engine, HOME and scripted model per cell)."""
-
-    drivers = drivers or PROVIDERS
-    cli = longhouse_cli or (Path(shutil.which("longhouse")) if shutil.which("longhouse") else None)
-    results: list[dict[str, Any]] = []
-    for spec in specs:
-        plan = plan_error_cell(spec)
-        row = {"cell": spec.key, "provider": spec.provider, "mode": spec.mode, "scenario": spec.scenario}
-        if plan.not_measured:
-            results.append({**row, "outcome": "not_measurable", "reason": plan.not_measured})
-            continue
-        try:
-            pas = build_pass(
-                [spec],
-                {spec.key: plan},  # type: ignore[dict-item]
-                engine=engine,
-                cli=cli,
-                host_environment=host_environment,
-                engine_environment=engine_environment,
-                log=log,
-            )
-        except Exception as exc:  # noqa: BLE001
-            results.append({**row, "outcome": "fail", "reason": f"pass setup failed: {type(exc).__name__}: {exc}"})
-            continue
-        try:
-            log(f"running {spec.key} {spec.scenario}")
-            results.append(run_error_cell_in(pas, plan, ready_timeout=ready_timeout, drivers=drivers))
-        finally:
-            stop_pass(pas, keep)
-    return results
-
-
-def render_error(results: Sequence[dict[str, Any]]) -> str:
-    lines = []
-    for r in results:
-        lines.append(f"{r['cell']}:{r['scenario']}  {r['outcome'].upper()}  {r.get('reason') or ''}".rstrip())
-        for check in r.get("checks") or []:
-            lines.append(f"  {'ok  ' if check['ok'] else 'FAIL'} {check['check']}: {check['detail']}")
-        for key in ("after_failure", "after_recovery"):
-            if key in r:
-                lines.append(f"  {key}: {json.dumps(r[key])[:1500]}")
-    return "\n".join(lines)
+def run_error_suite(specs: Sequence[CellSpec], **options: Any) -> list[dict[str, Any]]:
+    return run_input_suite(specs, planner=plan_error_cell, runner=run_error_cell_in, unmeasured="not_measurable", **options)

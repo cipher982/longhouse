@@ -19,7 +19,6 @@ import contextlib
 import json
 import secrets
 import time
-from collections.abc import Callable
 from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import field
@@ -29,15 +28,13 @@ from typing import Any
 from zerg.qa.pty_session import ProviderPtySession
 from zerg.qa.terminal_truth_lanes import TRANSCRIPT_ROOTS
 from zerg.qa.terminal_truth_lanes import RuntimeApi
-from zerg.qa.terminal_truth_providers import PROVIDERS
 from zerg.qa.terminal_truth_providers import ProviderDriver
 from zerg.qa.terminal_truth_providers import _version
 from zerg.qa.terminal_truth_pty import COLUMNS
 from zerg.qa.terminal_truth_pty import ROWS
 from zerg.qa.terminal_truth_pty import _tail_text
 from zerg.qa.terminal_truth_pty import _wait_ready
-from zerg.qa.terminal_truth_scenarios import build_pass
-from zerg.qa.terminal_truth_scenarios import stop_pass
+from zerg.qa.terminal_truth_scenarios import run_input_suite
 from zerg.qa.terminal_truth_verdicts import CellSpec
 
 SCENARIOS = ("question", "question_steer")
@@ -424,56 +421,5 @@ def run_question_cell_in(pas: Any, plan: QuestionPlan, *, ready_timeout: float, 
     return out
 
 
-def run_question_suite(
-    specs: Sequence[CellSpec],
-    *,
-    engine: Path,
-    longhouse_cli: Path | None = None,
-    keep: bool = False,
-    ready_timeout: float = 120.0,
-    drivers: dict[str, ProviderDriver] | None = None,
-    host_environment: dict[str, str] | None = None,
-    engine_environment: dict[str, str] | None = None,
-    log: Callable[[str], None] = lambda _m: None,
-) -> list[dict[str, Any]]:
-    """Run each question cell in a pass of its own (one host, engine and HOME per cell)."""
-
-    import shutil
-
-    drivers = drivers or PROVIDERS
-    cli = longhouse_cli or (Path(shutil.which("longhouse")) if shutil.which("longhouse") else None)
-    results: list[dict[str, Any]] = []
-    for spec in specs:
-        plan = plan_question_cell(spec)
-        row = {"cell": spec.key, "provider": spec.provider, "mode": spec.mode, "scenario": spec.scenario}
-        if plan.not_measured:
-            results.append({**row, "outcome": "not_measured", "reason": plan.not_measured})
-            continue
-        try:
-            pas = build_pass(
-                [spec],
-                {spec.key: plan},
-                engine=engine,
-                cli=cli,
-                host_environment=host_environment,
-                engine_environment=engine_environment,
-                log=log,
-            )  # type: ignore[dict-item]
-        except Exception as exc:  # noqa: BLE001
-            results.append({**row, "outcome": "fail", "reason": f"pass setup failed: {type(exc).__name__}: {exc}"})
-            continue
-        try:
-            log(f"running {spec.key} {spec.scenario}")
-            results.append(run_question_cell_in(pas, plan, ready_timeout=ready_timeout, drivers=drivers))
-        finally:
-            stop_pass(pas, keep)
-    return results
-
-
-def render_question(results: Sequence[dict[str, Any]]) -> str:
-    lines = []
-    for r in results:
-        lines.append(f"{r['cell']}:{r['scenario']}  {r['outcome'].upper()}  {r.get('reason') or ''}".rstrip())
-        for check in r.get("checks") or []:
-            lines.append(f"  {'ok  ' if check['ok'] else 'FAIL'} {check['check']}: {check['detail']}")
-    return "\n".join(lines)
+def run_question_suite(specs: Sequence[CellSpec], **options: Any) -> list[dict[str, Any]]:
+    return run_input_suite(specs, planner=plan_question_cell, runner=run_question_cell_in, **options)
