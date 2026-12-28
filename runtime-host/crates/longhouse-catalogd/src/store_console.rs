@@ -12,6 +12,7 @@ use std::collections::HashSet;
 use uuid::Uuid;
 
 use crate::store::{CatalogReadStore, StoreError};
+use crate::store_console_turns::resolve_effective_thread_config;
 use crate::store_directed_prefs::session_explicitly_belongs_to_owner;
 use crate::store_inputs::{console_turns_with_reporting_run, TurnBrief};
 use crate::store_visibility_ws::{
@@ -363,7 +364,11 @@ impl CatalogWriteStore {
                     && ex_prov == provider
                     && ex_dev.as_deref().unwrap_or("") == device_id
                     && ex_cwd.as_deref().unwrap_or("") == cwd
-                    && session_explicitly_belongs_to_owner(conn, session_id, data["owner_id"].as_i64().unwrap_or(0))?;
+                    && session_explicitly_belongs_to_owner(
+                        conn,
+                        session_id,
+                        data["owner_id"].as_i64().unwrap_or(0),
+                    )?;
                 let cseq = Self::current_commit_seq(conn)?;
                 return Ok(json!({
                     "created": false,
@@ -524,17 +529,23 @@ impl CatalogWriteStore {
                 }));
             }
 
-            let parent_thread: Option<(Option<String>, Option<String>, Option<String>)> = conn
+            type ParentThread = (Option<String>, Option<String>, Option<String>, Option<String>);
+            let parent_thread: Option<ParentThread> = conn
                 .query_row(
-                    "SELECT device_id, cwd, provider_config_json \
+                    "SELECT device_id, cwd, provider_config_json, config_updated_at \
                      FROM live_session_threads WHERE id = ?1 LIMIT 1",
                     [&parent_thread_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()
                 .map_err(StoreError::from)?;
-            let Some((Some(parent_device_id), Some(parent_cwd), parent_pconf_raw)) =
-                parent_thread.filter(|(d, c, _)| {
+            let Some((
+                Some(parent_device_id),
+                Some(parent_cwd),
+                parent_pconf_raw,
+                parent_config_updated_at,
+            )) =
+                parent_thread.filter(|(d, c, _, _)| {
                     d.as_deref().map(|s| !s.is_empty()).unwrap_or(false)
                         && c.as_deref().map(|s| !s.is_empty()).unwrap_or(false)
                 })
@@ -557,23 +568,20 @@ impl CatalogWriteStore {
                 return Ok(json!({ "found": true, "unavailable": "provider_identity_missing" }));
             };
 
-            let parent_pconf_obj = parent_pconf_raw
-                .as_deref()
-                .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                .and_then(|v| v.as_object().cloned())
-                .unwrap_or_default();
+            // The child runs on what the parent's next turn would have. It keeps
+            // both on its own thread: a summary retry reads them from there.
+            let (model, effort) = resolve_effective_thread_config(
+                conn,
+                &parent_thread_id,
+                parent_pconf_raw.as_deref(),
+                parent_config_updated_at.as_deref(),
+            )?;
             let mut child_pconf = Map::new();
-            if let Some(eff) = parent_pconf_obj.get("effort").and_then(|v| v.as_str()) {
-                child_pconf.insert("effort".to_string(), Value::String(eff.to_string()));
+            for (key, value) in [("model", &model), ("effort", &effort)] {
+                if let Some(value) = value {
+                    child_pconf.insert(key.to_string(), json!(value));
+                }
             }
-            let effort = child_pconf
-                .get("effort")
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
-            let model = parent_pconf_obj
-                .get("model")
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
 
             let mut shell = Map::new();
             shell.insert("session_id".into(), Value::String(child_session_id.into()));
@@ -865,5 +873,70 @@ impl CatalogWriteStore {
                 ),
             }))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_branch_keeps_the_parents_model_even_when_it_falls_back_to_a_summary() {
+        let dir = std::env::temp_dir().join(format!("longhouse-branch-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("live.db");
+        crate::schema::initialize_catalog_schema(&db).unwrap();
+        let mut store = CatalogWriteStore::open(&db, None).unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO users (id, email) VALUES (1, 'owner@example.com')",
+                [],
+            )
+            .unwrap();
+        let object = |value: Value| value.as_object().unwrap().clone();
+        let now = Utc::now();
+        let [parent, parent_thread, child, child_thread] =
+            std::array::from_fn(|_| Uuid::new_v4().to_string());
+        store
+            .create_console_session(
+                &object(json!({
+                    "session_id": parent, "thread_id": parent_thread, "owner_id": 1,
+                    "provider": "claude", "device_id": "laptop", "cwd": "/project",
+                    "provider_config": {"model": "claude-opus-5-5", "effort": "high"},
+                })),
+                now - Duration::minutes(2),
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO live_session_thread_aliases \
+                 (thread_id, provider, alias_kind, alias_value, first_seen_at, last_seen_at) \
+                 VALUES (?1, 'claude', 'provider_session_id', 'native-1', ?2, ?2)",
+                params![parent_thread, format_sqlite_naive_utc(now)],
+            )
+            .unwrap();
+
+        let branch = store
+            .create_branch_session(
+                &object(json!({
+                    "parent_session_id": parent, "session_id": child, "thread_id": child_thread,
+                    "owner_id": 1, "message": "go", "client_request_id": "branch-1",
+                })),
+                now - Duration::minutes(1),
+            )
+            .unwrap();
+        assert_eq!(
+            branch["turn"]["provider_config"]["model"],
+            "claude-opus-5-5"
+        );
+
+        let retry = store
+            .fallback_continuation_to_brief(&child, 1, "go", "summary", "branch-1-brief", now)
+            .unwrap();
+        assert_eq!(retry["turn"]["provider_config"]["model"], "claude-opus-5-5");
+        assert_eq!(retry["turn"]["provider_config"]["effort"], "high");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
