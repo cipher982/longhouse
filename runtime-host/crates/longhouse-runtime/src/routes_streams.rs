@@ -56,7 +56,7 @@ use longhouse_catalogd::events::{
 
 use longhouse_core::state_projector::{format_utc, parse_dt, project_catalog_session_facts};
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, mpsc};
 use uuid::Uuid;
@@ -64,14 +64,12 @@ use uuid::Uuid;
 use crate::agent_auth::{verify_agents_caller, AgentAuthError};
 use crate::control_channel::SseStreamGuard;
 use crate::env_config::env_nonempty;
-use crate::http_util::{bool_field, json_err, str_field};
+use crate::http_util::{json_err, str_field};
 use crate::routes_auth::{authenticate_user, credential_revoked, presented_credential};
 use crate::routes_workspace::projection::{
-    build_runtime_display_json, build_session_capabilities_json, connected_machines_map_for_facts,
-    hex_encode, inject_console_control_facts, project_session_hud_json, timeline_card,
-    workspace_revision_for_state, workspace_transcript_revision,
+    build_session_delta_json, connected_machines_map_for_facts, hex_encode,
+    inject_console_control_facts, workspace_revision_for_state, workspace_transcript_revision,
 };
-use longhouse_catalog_core::title::resolve_timeline_title;
 use crate::AppState;
 
 // ---------------------------------------------------------------------------
@@ -667,11 +665,6 @@ fn parse_i64_value(val: &Value) -> Option<i64> {
         .or_else(|| val.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
 }
 
-fn normalize_iso_dt(val: Option<&Value>) -> Option<String> {
-    let v = val?;
-    parse_dt(v, true).map(format_utc)
-}
-
 fn tokio_stream_from_mpsc<T>(rx: mpsc::Receiver<T>) -> impl Stream<Item = T> {
     futures_util::stream::unfold(rx, |mut rx| async move {
         rx.recv().await.map(|item| (item, rx))
@@ -859,13 +852,6 @@ async fn lookup_owned_session(
     }))
 }
 
-fn extract_first_user_message<'a>(card: &'a Value, catalog: &'a Value) -> Option<&'a str> {
-    str_field(card, "first_user_message_preview")
-        .or_else(|| str_field(catalog, "first_user_message_preview"))
-        .or_else(|| str_field(card, "first_user_message"))
-        .or_else(|| str_field(catalog, "first_user_message"))
-}
-
 fn project_pause_request_display(pending_interaction: Option<&Value>) -> Value {
     let Some(interaction) = pending_interaction.filter(|v| v.is_object()) else {
         return Value::Null;
@@ -935,305 +921,6 @@ fn project_pause_request_display(pending_interaction: Option<&Value>) -> Value {
     Value::Object(proj)
 }
 
-fn build_session_json(
-    sid: &str,
-    legacy_facts: &Value,
-    proj: &longhouse_core::state_projector::ProjectedCatalogSession,
-    observed_at: &str,
-) -> Value {
-    let catalog = legacy_facts.get("catalog").unwrap_or(&Value::Null);
-    let card = legacy_facts.get("card").unwrap_or(&Value::Null);
-    let runtime_row = legacy_facts
-        .get("runtime")
-        .or_else(|| legacy_facts.get("runtime_state"))
-        .unwrap_or(&Value::Null);
-    let primary_thread = legacy_facts.get("primary_thread").unwrap_or(&Value::Null);
-    let latest_run = legacy_facts.get("latest_run").unwrap_or(&Value::Null);
-    let config = legacy_facts.get("console_config").unwrap_or(&Value::Null);
-    let pending_interaction = legacy_facts.get("pending_interaction");
-
-    let provider = str_field(catalog, "provider").unwrap_or("unknown");
-    let provider_session_id = crate::http_util::provider_session_id(legacy_facts);
-    let project = str_field(catalog, "project");
-    let device_id = str_field(catalog, "device_id");
-    let environment = str_field(catalog, "environment");
-    let cwd = str_field(catalog, "cwd");
-    let git_repo = str_field(catalog, "git_repo");
-    let git_branch = str_field(catalog, "git_branch");
-    let started_at =
-        normalize_iso_dt(catalog.get("started_at")).unwrap_or_else(|| observed_at.to_string());
-    let ended_at = normalize_iso_dt(catalog.get("ended_at"));
-
-    let user_messages = card
-        .get("user_messages")
-        .and_then(parse_i64_value)
-        .or_else(|| catalog.get("user_messages").and_then(parse_i64_value))
-        .unwrap_or(0);
-    let assistant_messages = card
-        .get("assistant_messages")
-        .and_then(parse_i64_value)
-        .or_else(|| catalog.get("assistant_messages").and_then(parse_i64_value))
-        .unwrap_or(0);
-    let tool_calls = card
-        .get("tool_calls")
-        .and_then(parse_i64_value)
-        .or_else(|| catalog.get("tool_calls").and_then(parse_i64_value))
-        .unwrap_or(0);
-
-    let summary = str_field(card, "summary").or_else(|| str_field(catalog, "summary"));
-    let summary_title =
-        str_field(card, "summary_title").or_else(|| str_field(catalog, "summary_title"));
-    let anchor_title = str_field(catalog, "anchor_title");
-    let first_user_message = extract_first_user_message(card, catalog);
-    let (timeline_title, title_source, title_state) =
-        resolve_timeline_title(anchor_title, summary_title, first_user_message, project);
-
-    let summary_status = if summary.is_some() {
-        "ready"
-    } else if user_messages + assistant_messages > 0 {
-        "pending"
-    } else {
-        "unavailable"
-    };
-
-    let state = &proj.session_state;
-    let capabilities = build_session_capabilities_json(legacy_facts, state);
-    let provider_facts = legacy_facts
-        .get("provider_facts")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let runtime_meta = legacy_facts.get("runtime_meta").unwrap_or(&Value::Null);
-    let hud = project_session_hud_json(
-        provider_facts,
-        runtime_meta,
-        Some(provider),
-        &state.delegation,
-    );
-    let pause_request = state
-        .pending_interaction
-        .as_ref()
-        .map(|_| project_pause_request_display(pending_interaction));
-    let now = observed_at.parse().unwrap_or_else(|_| Utc::now());
-    let runtime_display = build_runtime_display_json(state, pause_request.as_ref(), now);
-    let presence_state = runtime_display.get("state").cloned().unwrap_or(Value::Null);
-    let status_str = match state.activity.state.as_str() {
-        "thinking" | "executing" => "working",
-        "waiting_input" | "blocked" => "active",
-        "idle" | "quiescent" if state.disposition.state == "open" => "idle",
-        _ => "completed",
-    };
-
-    let control_obj = state.control.as_ref().map(|c| {
-        json!({
-            "managed_transport": str_field(catalog, "managed_transport").or(c.control_plane.as_deref()),
-            "execution_home": str_field(catalog, "execution_home"),
-            "device_id": device_id,
-            "control_plane": c.control_plane,
-            "connection_id": c.connection_id,
-            "connection": c.connection,
-            "ownership": c.ownership,
-            "lease_generation": c.lease_generation,
-            "terminal_attached": c.terminal_attached,
-            "run_id": state.run.as_ref().and_then(|r| r.id.as_deref()).or_else(|| str_field(latest_run, "run_id")),
-        })
-    });
-
-    let primary_thread_config_val: Option<Value> = primary_thread
-        .get("provider_config_json")
-        .and_then(|v| match v {
-            Value::Object(_) => Some(v.clone()),
-            Value::String(s) => serde_json::from_str::<Value>(s).ok(),
-            _ => None,
-        });
-    let selected_model = primary_thread_config_val
-        .as_ref()
-        .and_then(|c| str_field(c, "model"))
-        .or_else(|| str_field(config, "model"))
-        .or_else(|| str_field(catalog, "selected_model"));
-    let selected_effort = primary_thread_config_val
-        .as_ref()
-        .and_then(|c| str_field(c, "effort"))
-        .or_else(|| str_field(config, "effort"))
-        .or_else(|| str_field(catalog, "selected_effort"));
-    // The provider's own mode first, as the workspace route serves it. The launch
-    // record says "bypass" where Claude says "bypassPermissions", and a viewer that
-    // gets one from each route redraws on every frame.
-    let permission_mode = hud
-        .permission_mode
-        .as_deref()
-        .or_else(|| str_field(catalog, "permission_mode"))
-        .or_else(|| str_field(runtime_row, "permission_mode"));
-
-    let thread_root = str_field(catalog, "thread_root_session_id").unwrap_or(sid);
-    let continued_from = str_field(catalog, "continued_from_session_id");
-    let continuation_kind = str_field(catalog, "continuation_kind");
-    let origin_label = str_field(catalog, "origin_label").or(environment);
-    let home_label = str_field(catalog, "home_label").or_else(|| {
-        str_field(catalog, "device_name")
-            .or(device_id)
-            .or(Some("Local"))
-    });
-    let user_hidden = bool_field(catalog, "user_hidden_from_timeline");
-    let hidden_from_default = bool_field(catalog, "hidden_from_default_timeline") || user_hidden;
-
-    let mut out = Map::new();
-    out.insert("id".to_string(), json!(sid));
-    out.insert(
-        "origin_kind".to_string(),
-        json!(str_field(catalog, "origin_kind")),
-    );
-    out.insert("provider".to_string(), json!(provider));
-    out.insert(
-        "provider_session_id".to_string(),
-        json!(provider_session_id),
-    );
-    out.insert("project".to_string(), json!(project));
-    out.insert("device_id".to_string(), json!(device_id));
-    out.insert("environment".to_string(), json!(environment));
-    out.insert("cwd".to_string(), json!(cwd));
-    out.insert("git_repo".to_string(), json!(git_repo));
-    out.insert("git_branch".to_string(), json!(git_branch));
-    out.insert("started_at".to_string(), json!(started_at));
-    out.insert("ended_at".to_string(), json!(ended_at));
-    out.insert("user_messages".to_string(), json!(user_messages));
-    out.insert("assistant_messages".to_string(), json!(assistant_messages));
-    out.insert("tool_calls".to_string(), json!(tool_calls));
-    out.insert("last_activity_at".to_string(), json!(proj.last_activity_at));
-    out.insert(
-        "timeline_anchor_at".to_string(),
-        json!(proj.timeline_anchor_at),
-    );
-    out.insert(
-        "runtime_phase".to_string(),
-        json!(str_field(runtime_row, "runtime_phase")),
-    );
-    out.insert(
-        "phase_started_at".to_string(),
-        json!(normalize_iso_dt(runtime_row.get("phase_started_at"))),
-    );
-    out.insert(
-        "last_progress_at".to_string(),
-        json!(normalize_iso_dt(runtime_row.get("last_progress_at"))),
-    );
-    out.insert(
-        "runtime_source".to_string(),
-        json!(str_field(runtime_row, "runtime_source")),
-    );
-    out.insert(
-        "terminal_state".to_string(),
-        json!(
-            str_field(runtime_row, "terminal_state").or(state.disposition.close_reason.as_deref())
-        ),
-    );
-    out.insert(
-        "runtime_version".to_string(),
-        json!(runtime_row.get("runtime_version").and_then(parse_i64_value)),
-    );
-    out.insert("status".to_string(), json!(status_str));
-    out.insert("presence_state".to_string(), presence_state);
-    out.insert("presence_tool".to_string(), json!(state.activity.tool));
-    out.insert(
-        "presence_updated_at".to_string(),
-        json!(state.activity.observed_at),
-    );
-    out.insert(
-        "last_live_at".to_string(),
-        json!(state.activity.observed_at),
-    );
-    out.insert(
-        "display_phase".to_string(),
-        runtime_display
-            .get("headline")
-            .cloned()
-            .unwrap_or(Value::Null),
-    );
-    out.insert("active_tool".to_string(), json!(state.activity.tool));
-    out.insert(
-        "confidence".to_string(),
-        runtime_display
-            .get("confidence")
-            .cloned()
-            .unwrap_or(Value::Null),
-    );
-    out.insert("summary".to_string(), json!(summary));
-    out.insert("summary_title".to_string(), json!(summary_title));
-    out.insert("anchor_title".to_string(), json!(anchor_title));
-    out.insert("timeline_title".to_string(), json!(timeline_title));
-    out.insert("title_state".to_string(), json!(title_state));
-    out.insert("title_source".to_string(), json!(title_source));
-    out.insert(
-        "hidden_from_default_timeline".to_string(),
-        json!(hidden_from_default),
-    );
-    out.insert("user_hidden_from_timeline".to_string(), json!(user_hidden));
-    out.insert(
-        "launch_actor".to_string(),
-        json!(str_field(catalog, "launch_actor")),
-    );
-    out.insert(
-        "launch_surface".to_string(),
-        json!(str_field(catalog, "launch_surface")),
-    );
-    out.insert("summary_status".to_string(), json!(summary_status));
-    out.insert("first_user_message".to_string(), json!(first_user_message));
-    out.insert("match_event_id".to_string(), Value::Null);
-    out.insert("match_snippet".to_string(), Value::Null);
-    out.insert("match_role".to_string(), Value::Null);
-    out.insert("match_score".to_string(), Value::Null);
-    out.insert("thread_root_session_id".to_string(), json!(thread_root));
-    let head = str_field(catalog, "thread_head_session_id").unwrap_or(sid);
-    out.insert("thread_head_session_id".to_string(), json!(head));
-    out.insert("thread_continuation_count".to_string(), json!(catalog.get("thread_continuation_count").and_then(Value::as_i64).unwrap_or(1)));
-    out.insert(
-        "continued_from_session_id".to_string(),
-        json!(continued_from),
-    );
-    out.insert("continuation_kind".to_string(), json!(continuation_kind));
-    out.insert("origin_label".to_string(), json!(origin_label));
-    out.insert("provider_sign_in_notice".to_string(), Value::Null);
-    out.insert("preference_version".to_string(), json!(catalog.get("preference_version")));
-    out.insert("home_label".to_string(), json!(home_label));
-    out.insert("branched_from_event_id".to_string(), Value::Null);
-    out.insert("is_writable_head".to_string(), json!(head == sid));
-    out.insert(
-        "is_sidechain".to_string(),
-        json!(bool_field(catalog, "is_sidechain")),
-    );
-    out.insert("control".to_string(), json!(control_obj));
-    out.insert("capabilities".to_string(), capabilities);
-    out.insert("session_state".to_string(), json!(state));
-    out.insert("timeline_card".to_string(), timeline_card(state));
-    out.insert("runtime_display".to_string(), runtime_display);
-    out.insert("transcript_preview".to_string(), Value::Null);
-    out.insert("input_receipts".to_string(), json!([]));
-    out.insert("last_turn".to_string(), Value::Null);
-    out.insert("recap".to_string(), Value::Null);
-    out.insert("goal".to_string(), Value::Null);
-    out.insert("sync_warning".to_string(), Value::Null);
-    out.insert("checklist".to_string(), Value::Null);
-    out.insert("selected_model".to_string(), json!(selected_model));
-    out.insert("selected_effort".to_string(), json!(selected_effort));
-    out.insert("usage_latest".to_string(), json!(hud.usage_latest));
-    out.insert("permission_mode".to_string(), json!(permission_mode));
-    out.insert(
-        "execution_lifetime".to_string(),
-        json!(
-            legacy_facts
-                .get("readiness")
-                .and_then(|r| str_field(r, "execution_lifetime"))
-        ),
-    );
-    out.insert("provider_title".to_string(), json!(hud.provider_title));
-    out.insert("worktree".to_string(), json!(hud.worktree));
-    out.insert("session_crons".to_string(), json!(hud.session_crons));
-    out.insert(
-        "pending_background_agent_count".to_string(),
-        json!(hud.pending_background_agent_count),
-    );
-    Value::Object(out)
-}
-
 struct Sha256Writer<'a>(&'a mut Sha256);
 
 impl std::io::Write for Sha256Writer<'_> {
@@ -1248,39 +935,37 @@ impl std::io::Write for Sha256Writer<'_> {
 }
 
 /// Project a session's workspace state delta and compute its stable content signature
-/// in a single pass so `project_catalog_session_facts` and `build_session_json` only
+/// in a single pass so `project_catalog_session_facts` and `build_session_delta_json` only
 /// run once per wakeup.
 ///
 /// The signature excludes volatile global `commit_seq` and wall-clock `observed_at`
 /// fallbacks so unrelated tenant mutations (e.g. background search/title projector ticks)
 /// do not emit spurious `workspace_changed` / `state_delta` frames.
 fn project_owned_session_state_delta_with_sig(snap: &OwnedSessionSnapshot) -> (String, Value) {
-    let legacy_facts = snap
-        .raw_snapshot
-        .get("legacy_facts")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    let heads = snap
-        .raw_snapshot
-        .get("heads")
-        .cloned()
-        .unwrap_or_else(|| json!([]));
+    let snapshot = &snap.raw_snapshot;
     let row = json!({
-        "facts": &legacy_facts,
-        "heads_truncated": snap.raw_snapshot.get("heads_truncated").cloned().unwrap_or(json!(false)),
-        "heads": &heads,
+        "facts": snapshot.get("legacy_facts").unwrap_or(&json!({})),
+        "heads_truncated": snapshot.get("heads_truncated").unwrap_or(&Value::Bool(false)),
+        "heads": snapshot.get("heads").unwrap_or(&json!([])),
     });
+    let legacy_facts = &row["facts"];
     let proj = project_catalog_session_facts(&row, snap.commit_seq, &snap.observed_at);
-    let mut session_payload = build_session_json(
+    let pause_request = proj
+        .session_state
+        .pending_interaction
+        .as_ref()
+        .map(|_| project_pause_request_display(legacy_facts.get("pending_interaction")));
+    let mut session_payload = build_session_delta_json(
         &snap.effective_session_id,
-        &legacy_facts,
+        legacy_facts,
         &proj,
         &snap.observed_at,
+        pause_request.as_ref(),
     );
     let workspace_revision = workspace_revision_for_state(
         &snap.effective_session_id,
         snap.commit_seq,
-        &legacy_facts,
+        legacy_facts,
         &proj.session_state,
         proj.last_activity_at.as_deref(),
     );
@@ -1288,19 +973,23 @@ fn project_owned_session_state_delta_with_sig(snap: &OwnedSessionSnapshot) -> (S
         .transcript_revision
         .unwrap_or(proj.session_state.transcript.transcript_revision);
 
-    // Temporarily mask volatile `commit_seq` (and wall-clock fallback timestamps when
-    // `catalog.started_at` is absent) while streaming directly into SHA-256.
-    let saved_commit_seq = session_payload
-        .pointer_mut("/session_state/commit_seq")
-        .map(|slot| std::mem::replace(slot, Value::from(0)));
-    let mut saved_fallbacks: Vec<(&'static str, Value)> = Vec::new();
-    if normalize_iso_dt(legacy_facts.pointer("/catalog/started_at")).is_none() {
-        if let Some(obj) = session_payload.as_object_mut() {
-            for key in ["started_at", "last_activity_at", "timeline_anchor_at"] {
-                if let Some(slot) = obj.get_mut(key) {
-                    let prev = std::mem::replace(slot, Value::Null);
-                    saved_fallbacks.push((key, prev));
-                }
+    // Mask only global or wall-clock fallbacks. A real card timestamp and
+    // the session's runtime_version must still participate in the signature.
+    let commit_seq = session_payload["session_state"]["commit_seq"].take();
+    let mut saved_fallbacks = Vec::new();
+    let has_time = |path: &str| {
+        legacy_facts
+            .pointer(path)
+            .and_then(|v| parse_dt(v, true))
+            .is_some()
+    };
+    if !has_time("/catalog/started_at") {
+        if !has_time("/card/started_at") {
+            saved_fallbacks.push(("started_at", session_payload["started_at"].take()));
+        }
+        if !has_time("/card/last_activity_at") && !has_time("/catalog/last_activity_at") {
+            for key in ["last_activity_at", "timeline_anchor_at"] {
+                saved_fallbacks.push((key, session_payload[key].take()));
             }
         }
     }
@@ -1310,27 +999,16 @@ fn project_owned_session_state_delta_with_sig(snap: &OwnedSessionSnapshot) -> (S
     hasher.update(b"|");
     let _ = serde_json::to_writer(Sha256Writer(&mut hasher), &session_payload);
     hasher.update(b"|");
-    let _ = serde_json::to_writer(Sha256Writer(&mut hasher), &heads);
+    let _ = serde_json::to_writer(Sha256Writer(&mut hasher), &row["heads"]);
     let sig = hex_encode(&hasher.finalize());
 
-    if let Some(prev) = saved_commit_seq {
-        if let Some(slot) = session_payload.pointer_mut("/session_state/commit_seq") {
-            *slot = prev;
-        }
+    session_payload["session_state"]["commit_seq"] = commit_seq;
+    for (key, value) in saved_fallbacks {
+        session_payload[key] = value;
     }
-    if !saved_fallbacks.is_empty() {
-        if let Some(obj) = session_payload.as_object_mut() {
-            for (key, prev) in saved_fallbacks {
-                obj.insert(key.to_string(), prev);
-            }
-        }
-    }
-
-    let delta = json!({
-        "session": session_payload,
-        "transcript_revision": transcript_revision,
-        "workspace_revision": workspace_revision,
-    });
+    let mut delta = json!({"transcript_revision": transcript_revision});
+    delta["session"] = session_payload;
+    delta["workspace_revision"] = workspace_revision;
     (sig, delta)
 }
 
@@ -4290,6 +3968,96 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn workspace_delta_matches_the_get_projection_and_tracks_only_session_changes() {
+        let sid = Uuid::new_v4().to_string();
+        let mut snap = OwnedSessionSnapshot {
+            effective_session_id: sid.clone(),
+            commit_seq: 42,
+            observed_at: "2026-12-14T20:00:00Z".into(),
+            provider: Some("claude".into()),
+            transcript_revision: Some(17),
+            raw_snapshot: json!({
+                "legacy_facts": {
+                    "catalog": {
+                        "session_id": sid, "provider": "claude", "origin_kind": "console",
+                        "started_at": "2026-12-14T19:59:00Z", "permission_mode": "bypass"
+                    },
+                    "card": {"project": "demo", "device_id": "test"},
+                    "console_prompt_preview": "Check the build",
+                    "primary_thread": {"provider_config_json": {"model": "test-model", "effort": "high"}},
+                    "provider_facts": [{
+                        "kind": "session.permission_mode", "at": "2026-12-14T19:59:10Z",
+                        "source_position": 1, "payload": {"permission_mode": "plan"}
+                    }],
+                    "latest_run": {"id": "run-1", "started_at": "2026-12-14T19:59:00Z"},
+                    "runtime": {"runtime_version": 7, "last_asserted_at": "2026-12-14T19:59:55Z"}
+                },
+                "heads": [{
+                    "family": "activity", "session_id": sid, "subject_key": "run:run-1",
+                    "source": "claude_hook", "source_epoch": "run-1", "evidence_hash": "abc",
+                    "received_at": "2026-12-14T19:59:50Z", "valid_until": "2026-12-14T20:05:00Z",
+                    "value": {
+                        "authority_class": "provider_runtime", "kind": "running", "raw_kind": "running",
+                        "session_id": sid, "provider": "claude", "run_id": "run-1", "source": "claude_hook",
+                        "observed_at": "2026-12-14T19:59:50Z", "valid_until": "2026-12-14T20:05:00Z"
+                    }
+                }]
+            }),
+        };
+        // The timeline head uses the same SessionResponse builder as workspace GET.
+        let mut card = crate::routes_workspace::build_timeline_card_from_catalog_row(
+            snap.raw_snapshot.clone(),
+            snap.commit_seq,
+            &snap.observed_at,
+            &HashMap::new(),
+            None,
+        )
+        .expect("projected card");
+        inject_console_control_facts(&mut snap.raw_snapshot["legacy_facts"], &HashMap::new());
+        let (signature, delta) = project_owned_session_state_delta_with_sig(&snap);
+        let session = &delta["session"];
+        assert_eq!(session["project"], "demo");
+        assert_eq!(session["first_user_message"], "Check the build");
+        assert_eq!(session["selected_model"], "test-model");
+        assert_eq!(session["selected_effort"], "high");
+        assert_eq!(session["permission_mode"], "plan");
+        assert_eq!(session["confidence"], "live");
+
+        assert_eq!(card["head"]["runtime_version"], 42);
+        assert_eq!(session["runtime_version"], 7);
+        card["head"]["runtime_version"] = json!(7);
+        assert_eq!(session, &card["head"]);
+
+        snap.commit_seq += 1;
+        assert_eq!(
+            signature,
+            project_owned_session_state_delta_with_sig(&snap).0
+        );
+        snap.raw_snapshot["legacy_facts"]["runtime"]["runtime_version"] = json!(8);
+        assert_ne!(
+            signature,
+            project_owned_session_state_delta_with_sig(&snap).0
+        );
+
+        let facts = &mut snap.raw_snapshot["legacy_facts"];
+        facts["catalog"]["started_at"] = Value::Null;
+        facts["primary_thread"]["provider_config_json"] = json!(r#"{"model":"other-model"}"#);
+        facts["console_config"] = json!({"effort": "low"});
+        let (fallback_sig, fallback) = project_owned_session_state_delta_with_sig(&snap);
+        assert_eq!(fallback["session"]["selected_model"], "other-model");
+        assert_eq!(fallback["session"]["selected_effort"], "low");
+        snap.observed_at = "2026-12-14T20:00:01Z".into();
+        assert_eq!(
+            fallback_sig,
+            project_owned_session_state_delta_with_sig(&snap).0
+        );
+        snap.raw_snapshot["legacy_facts"]["card"]["started_at"] = json!("2026-12-14T19:59:10Z");
+        let (card_sig, card_delta) = project_owned_session_state_delta_with_sig(&snap);
+        assert_eq!(card_delta["session"]["started_at"], "2026-12-14T19:59:10Z");
+        assert_ne!(fallback_sig, card_sig);
     }
 
     #[test]
