@@ -66,40 +66,48 @@ pub(super) fn prepare_next_envelope_with_limit(
     session_id_override: Option<&str>,
     maximum_batch_bytes: usize,
 ) -> Result<Option<PreparedStorageV2Envelope>> {
-    prepare_next_envelope_or_hold(
-        conn,
-        capabilities,
-        path,
-        provider,
-        session_id_override,
-        maximum_batch_bytes,
-        &mut None,
-    )
+    // Synchronous callers drive progress themselves. The daemon yields to its
+    // scheduler after each step so a large skipped source cannot monopolize it.
+    loop {
+        match prepare_file_step(
+            conn,
+            capabilities,
+            path,
+            provider,
+            session_id_override,
+            maximum_batch_bytes,
+        )? {
+            FileStep::Ready(prepared) => return Ok(Some(*prepared)),
+            FileStep::Current | FileStep::Wait(_) => return Ok(None),
+            FileStep::Continue => {}
+        }
+    }
 }
 
-/// How long a brand-new, unbound Antigravity transcript is held so its
-/// launcher's binding can claim it first (see the hold below).
-const ANTIGRAVITY_CLAIM_WINDOW: Duration = Duration::from_secs(5);
+pub(super) const CLAIM_RETRY: Duration = Duration::from_secs(1);
 
-/// How soon a Cursor agent transcript held for its launch claim is looked at
-/// again. The claim has no window of its own to wait out (a reservation lasts
-/// while its launcher lives), so the hold polls; each look reads only the
-/// claim and reservation directories.
-pub(super) const CURSOR_CLAIM_RETRY: Duration = Duration::from_secs(1);
+pub(super) enum FileStep {
+    Ready(Box<PreparedStorageV2Envelope>),
+    Current,
+    Wait(FileWait),
+    /// Advanced the durable cursor locally, with more bytes remaining.
+    Continue,
+}
 
-/// [`prepare_next_envelope_with_limit`], also saying when it held the source
-/// back for a bounded claim window rather than finding nothing to ship. A held
-/// source sets `hold` to how long until the window closes, so the caller can
-/// come back then: nothing else is due to wake it if the file goes quiet.
-pub(super) fn prepare_next_envelope_or_hold(
+pub(super) enum FileWait {
+    Claim(Duration),
+    Changed,
+    Incomplete,
+}
+
+pub(super) fn prepare_file_step(
     conn: &mut Connection,
     capabilities: &StorageV2Capabilities,
     path: &Path,
     provider: &str,
     session_id_override: Option<&str>,
     maximum_batch_bytes: usize,
-    hold: &mut Option<Duration>,
-) -> Result<Option<PreparedStorageV2Envelope>> {
+) -> Result<FileStep> {
     if provider.eq_ignore_ascii_case("codex") {
         if crate::compressed_source::is_compressed_transcript(path) {
             return prepare_compressed_codex_envelope(
@@ -131,7 +139,6 @@ pub(super) fn prepare_next_envelope_or_hold(
         provider,
         session_id_override,
         maximum_batch_bytes,
-        hold,
     )
 }
 
@@ -206,25 +213,25 @@ fn prepare_compressed_codex_envelope(
     path: &Path,
     session_id_override: Option<&str>,
     maximum_batch_bytes: usize,
-) -> Result<Option<PreparedStorageV2Envelope>> {
+) -> Result<FileStep> {
     let identity_path = crate::compressed_source::uncompressed_path(path);
     if identity_path.exists() {
         // Mid-compression both exist; the plain file is the source until it goes.
-        return Ok(None);
+        return Ok(FileStep::Current);
     }
     let canonical_identity = stable_source_path(&identity_path);
     let opaque_source_id = opaque_source_id(&canonical_identity.to_string_lossy());
     if let Some(pending) =
         pending_source_envelope::load_for_source(conn, "codex", &opaque_source_id)?
     {
-        return pending_to_prepared(pending).map(Some);
+        return Ok(FileStep::Ready(Box::new(pending_to_prepared(pending)?)));
     }
     let cache_dir = compressed_source_cache_dir()?;
     let active = load_active_codex_epoch(conn, &opaque_source_id)?;
     if let Some((_, position, _)) = &active {
         if crate::compressed_source::fully_shipped(path, *position)? {
             crate::compressed_source::evict(&canonical_identity, &cache_dir);
-            return Ok(None);
+            return Ok(FileStep::Current);
         }
     }
     let copy = crate::compressed_source::materialize(path, &canonical_identity, &cache_dir)?;
@@ -240,7 +247,6 @@ fn prepare_compressed_codex_envelope(
         "codex",
         session_id_override,
         maximum_batch_bytes,
-        &mut None,
     )
 }
 
@@ -279,276 +285,34 @@ fn prepare_file_envelope(
     provider: &str,
     session_id_override: Option<&str>,
     maximum_batch_bytes: usize,
-    hold: &mut Option<Duration>,
-) -> Result<Option<PreparedStorageV2Envelope>> {
+) -> Result<FileStep> {
+    use super::file_binding::{resolve_binding, FileBinding};
     let path = view.read_path;
     let canonical_path = stable_source_path(view.identity_path);
     let path_text = canonical_path.to_string_lossy();
     let opaque_source_id = opaque_source_id(&path_text);
-    let mut durable_session_id = session_id_override.map(str::to_string);
-    if provider.eq_ignore_ascii_case("pi") {
-        let claims = crate::turn_claims::default_registry()?.list_all_shared()?;
-        match crate::pi_session::bind_discovered_source(conn, &canonical_path, &claims)? {
-            crate::pi_session::SourceOwnership::Managed(session_id) => {
-                if durable_session_id
-                    .as_deref()
-                    .is_some_and(|override_id| override_id != session_id)
-                {
-                    anyhow::bail!(
-                        "Pi source ownership conflicts with the managed session override"
-                    );
-                }
-                durable_session_id = Some(session_id);
-            }
-            crate::pi_session::SourceOwnership::Pending => {
-                if let Some(session_id) = durable_session_id.as_deref() {
-                    let Ok(provider_thread_id) =
-                        crate::pi_session::read_session_header_id(&canonical_path)
-                    else {
-                        return Ok(None);
-                    };
-                    crate::pi_session::bind_source_for_thread(
-                        conn,
-                        &canonical_path,
-                        session_id,
-                        &provider_thread_id,
-                    )?;
-                } else {
-                    return Ok(None);
-                }
-            }
-            crate::pi_session::SourceOwnership::Unclaimed => {
-                if let Some(session_id) = durable_session_id.as_deref() {
-                    let Ok(provider_thread_id) =
-                        crate::pi_session::read_session_header_id(&canonical_path)
-                    else {
-                        return Ok(None);
-                    };
-                    crate::pi_session::bind_source_for_thread(
-                        conn,
-                        &canonical_path,
-                        session_id,
-                        &provider_thread_id,
-                    )?;
-                }
-            }
-        }
-    }
-    if provider.eq_ignore_ascii_case("omp") {
-        match crate::omp_session::bind_discovered_source(conn, &canonical_path)? {
-            crate::omp_session::SourceOwnership::Managed(session_id) => {
-                if durable_session_id
-                    .as_deref()
-                    .is_some_and(|override_id| override_id != session_id)
-                {
-                    anyhow::bail!(
-                        "OMP source ownership conflicts with the managed session override"
-                    );
-                }
-                durable_session_id = Some(session_id);
-            }
-            crate::omp_session::SourceOwnership::Pending => {
-                // A managed wake's session override is not native identity
-                // confirmation. Keep the source held until its provider header
-                // has been verified against the exact reported binding.
-                return Ok(None);
-            }
-            crate::omp_session::SourceOwnership::Unclaimed => {
-                if let Some(session_id) = durable_session_id.as_deref() {
-                    let Ok(native_id) = crate::omp_session::read_session_header(&canonical_path)
-                    else {
-                        return Ok(None);
-                    };
-                    crate::omp_session::bind_source_for_thread(
-                        conn,
-                        &canonical_path,
-                        session_id,
-                        &native_id.native_id,
-                    )?;
-                }
-            }
-        }
-    }
-    // Read the binding together with the thread it was made for. A binding that
-    // names this transcript's own thread was written deliberately for it; one
-    // that names something else was inherited, and cannot be trusted to say who
-    // owns this file.
-    let binding = crate::state::session_binding::SessionBinding::new(conn)
-        .get_with_thread_for_provider(&path_text, provider)?;
-    let binding_thread = binding.as_ref().and_then(|(_, thread)| thread.clone());
-    if durable_session_id.is_none() {
-        durable_session_id = binding.map(|(session_id, _)| session_id);
-    }
-    // A worker another Antigravity conversation recorded spawning is its own
-    // session, named by its own conversation id, whatever a hook or binding
-    // says. A worker runs inside its parent's process and inherits the parent's
-    // managed session id, so a hook that trusts the environment hands the
-    // child's transcript to the parent; shipped that way, the child's events
-    // land in the parent's transcript and its worker flag hides the parent.
-    // Naming the child's own id here also moves a source that already shipped
-    // under the parent: the epoch rotates as a session rebind and the host
-    // retires the predecessor's rows from the parent.
-    let antigravity_child = if provider.eq_ignore_ascii_case("antigravity") {
-        crate::antigravity_subagents::child_of(&canonical_path)
-    } else {
-        None
-    };
-    if let Some(own_session_id) = antigravity_child
-        .as_ref()
-        .and_then(|_| crate::pipeline::parser::antigravity_session_id_from_path(&canonical_path))
-    {
-        if let Some(inherited) = durable_session_id
-            .as_deref()
-            .filter(|session_id| *session_id != own_session_id)
-        {
-            tracing::warn!(
-                path = %canonical_path.display(),
-                inherited_session_id = inherited,
-                own_session_id = %own_session_id,
-                "Antigravity worker transcript carried its parent's session id; shipping it as its own session"
-            );
-            // A binding that names the parent is the inherited claim itself;
-            // drop it so the path stops reading as the parent's transcript.
-            let bindings = crate::state::session_binding::SessionBinding::new(conn);
-            if bindings
-                .get_for_provider(&path_text, provider)?
-                .is_some_and(|bound| bound != own_session_id)
-            {
-                bindings.unbind(&path_text)?;
-            }
-            durable_session_id = Some(own_session_id);
-        }
-    }
+
     if let Some(pending) =
-        pending_source_envelope::load_for_source(conn, provider, &opaque_source_id)?
+        pending_file(conn, provider, path, &opaque_source_id, maximum_batch_bytes)?
     {
-        if !retire_empty_blocked_source_if_safe(conn, provider, &pending)? {
-            let oversized_render_rejected = pending.raw_bytes > maximum_batch_bytes as u64
-                && pending.block_kind.as_deref() == Some("envelope_rejected")
-                && pending
-                    .block_detail
-                    .as_deref()
-                    .is_some_and(|d| d.contains("render object exceeds"));
-            let oversized_unattempted = pending.raw_bytes > maximum_batch_bytes as u64
-                && pending.attempt_count == 0
-                && maximum_batch_bytes < MAX_RAW_BATCH_BYTES;
-            // An envelope prepared before this binary decided the Cursor
-            // projection is raw-only still carries a render, and shipping it
-            // would take the current generation back from the store. Drop the
-            // unattempted one and re-prepare from the same bytes.
-            let obsolete_unattempted_cursor_render = pending.attempt_count == 0
-                && cursor_projection_is_raw_only(provider, path)
-                && pending_carries_render(&pending)?;
-            if oversized_render_rejected {
-                if !pending_source_envelope::discard_after_cursor_resync(
-                    conn,
-                    pending.source_epoch,
-                    &pending.envelope_id,
-                )? {
-                    return pending_to_prepared(pending).map(Some);
-                }
-            } else if !(oversized_unattempted || obsolete_unattempted_cursor_render)
-                || !pending_source_envelope::discard_unattempted(
-                    conn,
-                    pending.source_epoch,
-                    &pending.envelope_id,
-                )?
-            {
-                return pending_to_prepared(pending).map(Some);
-            }
-        }
+        return Ok(FileStep::Ready(Box::new(pending)));
     }
-    if durable_session_id.is_none() {
-        if let Some(conversation_uuid) = cursor_agent_transcript_conversation_id(provider, path) {
-            let source_was_seen =
-                source_epoch::active_source_incarnation(conn, "cursor", &opaque_source_id)?
-                    .is_some();
-            let source_is_fresh = path
-                .metadata()
-                .and_then(|metadata| metadata.modified())
-                .ok()
-                .and_then(|modified| modified.elapsed().ok())
-                .is_some_and(|age| age <= Duration::from_secs(5));
-            let launch_reservation_may_be_pending =
-                crate::cursor_launch_binding::launch_reservation_may_be_pending()?;
-            match crate::cursor_launch_binding::launch_binding_state_for_conversation(
-                &conversation_uuid,
-            )? {
-                crate::cursor_launch_binding::CursorLaunchBindingState::Managed(binding) => {
-                    durable_session_id = Some(binding.session_id);
-                }
-                crate::cursor_launch_binding::CursorLaunchBindingState::Pending => {
-                    *hold = Some(CURSOR_CLAIM_RETRY);
-                    return Ok(None);
-                }
-                crate::cursor_launch_binding::CursorLaunchBindingState::Unclaimed
-                    if should_wait_for_unclaimed_cursor_source(
-                        source_was_seen,
-                        launch_reservation_may_be_pending,
-                        source_is_fresh
-                            && crate::cursor_launch_binding::reset_binding_may_be_pending(
-                                &conversation_uuid,
-                            )?,
-                    ) =>
-                {
-                    // Cursor writes the agent-transcript projection before its
-                    // launch probe or completion wake can persist the managed
-                    // owner. Hold only that bounded claim window so the first
-                    // envelope cannot freeze a duplicate Shadow identity.
-                    // The claim lands in a file this source's watcher never
-                    // sees, so the caller must come back on its own: a quiet
-                    // transcript otherwise waits for the reconciliation scan.
-                    *hold = Some(CURSOR_CLAIM_RETRY);
-                    return Ok(None);
-                }
-                crate::cursor_launch_binding::CursorLaunchBindingState::Unclaimed => {}
-            }
-        }
+    if !path.exists() {
+        return Ok(FileStep::Current);
     }
-    // A conversation another Antigravity conversation recorded spawning is a
-    // worker, never the conversation a Longhouse launch is waiting to bind, so
-    // neither the Console claim nor the claim window below applies to it. The
-    // parent's record lands before the child's transcript exists.
-    let antigravity_unclaimed_root = provider.eq_ignore_ascii_case("antigravity")
-        && durable_session_id.is_none()
-        && antigravity_child.is_none();
-    if antigravity_unclaimed_root {
-        match crate::antigravity_acp::bind_discovered_source(
-            conn,
-            &canonical_path,
-            &crate::turn_claims::default_registry()?.list_all_shared()?,
-            &crate::config::get_agent_dir()?,
-        )? {
-            crate::antigravity_acp::SourceOwnership::Managed(session_id) => {
-                durable_session_id = Some(session_id);
-            }
-            crate::antigravity_acp::SourceOwnership::Pending => return Ok(None),
-            crate::antigravity_acp::SourceOwnership::Unclaimed => {}
-        }
-    }
-    if antigravity_unclaimed_root && durable_session_id.is_none() {
-        // Antigravity creates the transcript immediately before its first
-        // synchronous hook records the managed binding. Avoid freezing a new
-        // unmanaged envelope in that short discovery race. Only a source that
-        // has never shipped can be in that race: once its first envelope is
-        // out, its identity is settled, and holding every later write back
-        // only delayed live work until the file went quiet (when no watcher
-        // event is left to wake it). The caller retries when the window
-        // closes. Exact pending retries above remain authoritative.
-        let never_shipped =
-            source_epoch::active_source_epoch(conn, provider, &opaque_source_id)?.is_none();
-        let remaining = path
-            .metadata()
-            .and_then(|metadata| metadata.modified())
-            .ok()
-            .and_then(|modified| modified.elapsed().ok())
-            .and_then(|age| ANTIGRAVITY_CLAIM_WINDOW.checked_sub(age));
-        if let (true, Some(remaining)) = (never_shipped, remaining) {
-            *hold = Some(remaining + Duration::from_millis(250));
-            return Ok(None);
-        }
-    }
-    let session_id_override = durable_session_id.as_deref();
+    let stamp = source_stamp(path)?;
+    let (session, thread) = match resolve_binding(
+        conn,
+        &canonical_path,
+        path,
+        provider,
+        &opaque_source_id,
+        session_id_override,
+    )? {
+        FileBinding::Resolved { session, thread } => (session, thread),
+        FileBinding::Pending(delay) => return Ok(FileStep::Wait(FileWait::Claim(delay))),
+    };
+    let session_id_override = session.as_deref();
     let legacy_offset = legacy_offset_for_adoption(
         conn,
         provider,
@@ -556,9 +320,6 @@ fn prepare_file_envelope(
         &path_text,
         &canonical_path,
     )?;
-    if !path.exists() {
-        return Ok(None);
-    }
     let framing = if provider.eq_ignore_ascii_case("antigravity")
         && path
             .extension()
@@ -583,7 +344,7 @@ fn prepare_file_envelope(
         } else {
             None
         };
-    let resolution = observe_view(
+    let mut resolution = observe_view(
         conn,
         provider,
         &opaque_source_id,
@@ -593,14 +354,9 @@ fn prepare_file_envelope(
         session_id_override,
         SourceChangeHint::None,
     )?;
-    let position = source_epoch::lane_position(conn, resolution.source_epoch, SourceLane::Durable)?;
-    // Identity and length catch a replaced or shortened file. A file rewritten
-    // in place to the same or a greater length passes both, and the cursor
-    // would go on reading new bytes as if they followed the old ones. The
-    // anchor recorded when the range ending here was prepared says what the
-    // bytes before the cursor were; if they changed, ship the source again
-    // from the start under a new epoch. Checked before the "nothing new" exit
-    // so a same-length rewrite is seen without waiting for an append.
+    let mut position =
+        source_epoch::lane_position(conn, resolution.source_epoch, SourceLane::Durable)?;
+    // Same-length rewrites evade incarnation and length checks, even at EOF.
     if framing == RawSourceFraming::LfDelimited
         && position > 0
         && rewritten_under_cursor(conn, path, resolution.source_epoch, position)?
@@ -612,7 +368,7 @@ fn prepare_file_envelope(
             position,
             "Source was rewritten under its cursor; shipping it again under a new epoch"
         );
-        observe_view(
+        resolution = observe_view(
             conn,
             provider,
             &opaque_source_id,
@@ -622,41 +378,46 @@ fn prepare_file_envelope(
             session_id_override,
             SourceChangeHint::Rewrite,
         )?;
-        return prepare_file_envelope(
-            conn,
-            capabilities,
-            view,
-            provider,
-            session_id_override,
-            maximum_batch_bytes,
-            hold,
-        );
+
+        position = source_epoch::lane_position(conn, resolution.source_epoch, SourceLane::Durable)?;
     }
-    let source_len = std::fs::metadata(path)?.len();
+    let source_len = stamp.0;
     if position >= source_len {
-        return Ok(None);
+        return Ok(if source_stamp(path)? == stamp {
+            FileStep::Current
+        } else {
+            FileStep::Wait(FileWait::Changed)
+        });
     }
-    // The raw batch and the parsed events are separate reads of a file the
-    // provider may rewrite between them, which would publish raw bytes from one
-    // version with rendered events from another. Stamp the source here and
-    // re-check it after the parse; a change means this batch describes no single
-    // version, so decline it and let the next tick read a consistent one.
-    let source_stamp_before = source_stamp(path)?;
-    let maximum_record_bytes = usize::try_from(capabilities.max_raw_record_bytes)
-        .context("storage-v2 raw record limit exceeds usize")?;
-    // A record over the host's limit ships as a same-length stand-in rather
-    // than holding every later turn behind it (raw_records::SkippedRecord).
-    let Some(mut raw_batch) = read_next_raw_batch_handling_oversized(
-        path,
+    let capture = capture_range(
+        conn,
+        view,
+        &resolution,
+        provider,
         framing,
         position,
         maximum_batch_bytes,
-        maximum_record_bytes,
-        OversizedRecords::Substitute,
-    )?
+        capabilities.max_raw_record_bytes,
+    );
+    // Provider lookbacks and epoch identity still depend on the file. Even a
+    // short read or parse failure during replacement gets a scheduled retry.
+    if source_stamp(path)? != stamp {
+        return Ok(FileStep::Wait(FileWait::Changed));
+    }
+    let Some(Capture {
+        mut raw_batch,
+        mut parse_result,
+        mut captured_witness,
+        anchor_tail,
+        starting_clock,
+    }) = capture?
     else {
-        return Ok(None);
+        return Ok(FileStep::Wait(FileWait::Incomplete));
     };
+    parse_result.metadata.managed_binding_is_exact = thread
+        .as_deref()
+        .is_some_and(|t| t == parse_result.metadata.session_id);
+    captured_witness.managed_binding_is_exact = parse_result.metadata.managed_binding_is_exact;
     if let Some(skipped) = raw_batch.skipped {
         if skipped_source_record::record(
             conn,
@@ -671,102 +432,12 @@ fn prepare_file_envelope(
                 source_epoch = %resolution.source_epoch,
                 range_start = skipped.start,
                 skipped_bytes = skipped.len(),
-                maximum_record_bytes,
+                maximum_record_bytes = capabilities.max_raw_record_bytes,
                 "Source record exceeds the host's record limit; shipping a stand-in notice in its place"
             );
         }
     }
-    // Parse exactly the captured range. Reading the whole remaining file made
-    // the raw batch and the rendered events two independent reads of a mutable
-    // file: unbounded work proportional to the file, and a rewrite between them
-    // could publish bytes from one version with events from another.
-    // Parse with a witness that records every answer it gives, dated by the
-    // epoch's opening time, and ship those answers beside the bytes: a host
-    // holding only this envelope then parses identically.
-    let epoch_opened_at = DateTime::parse_from_rfc3339(&resolution.opened_at)
-        .context("source epoch opened_at is not RFC 3339")?
-        .with_timezone(&Utc);
-    let file_source = crate::pipeline::source::FileSource::named(path, view.identity_path);
-    // A record with no clock of its own takes the last clock before it. The
-    // range ending here recorded where its parse ended; the first range
-    // starts from the epoch's opening.
-    let starting_clock = if position > 0 {
-        source_epoch::last_clock_at(conn, resolution.source_epoch, position)?
-    } else {
-        None
-    }
-    .unwrap_or(epoch_opened_at);
-    let capturing =
-        crate::pipeline::source::CapturingWitness::new(view.identity_path, starting_clock);
-    // Parse what the host will hold: any skipped record reads as its stand-in.
-    let skipped_records = if framing == RawSourceFraming::LfDelimited {
-        skipped_source_record::for_epoch(conn, resolution.source_epoch, raw_batch.range_end)?
-    } else {
-        raw_batch.skipped.into_iter().collect()
-    };
-    let skipped_view;
-    let parse_view: &dyn crate::pipeline::source::SourceBytes = if skipped_records.is_empty() {
-        &file_source
-    } else {
-        skipped_view = SkippedRecordSource::new(&file_source, skipped_records);
-        &skipped_view
-    };
-    let mut parse_result = parser::parse_source(
-        parse_view,
-        &capturing,
-        position,
-        Some(raw_batch.range_end),
-        Some(provider),
-    )?;
-    let mut captured_witness =
-        capturing.finish(crate::pipeline::source::SourceBytes::identity(&file_source).clone());
-    if is_cursor_agent_transcript_path(provider, path)
-        && parse_result.metadata.started_at.is_none()
-        && parse_result.events.is_empty()
-    {
-        tracing::warn!(
-            path = %path.display(),
-            "Cursor transcript has no source clock; archiving raw-only with the stable source epoch clock"
-        );
-    }
-    // A binding is "exact" when it names the very thread this transcript
-    // records. That is what separates a fork Longhouse started — it bound the
-    // child's path to the child's session at fork time — from one a managed
-    // parent left on the next file that appeared.
-    parse_result.metadata.managed_binding_is_exact = binding_thread
-        .as_deref()
-        .is_some_and(|thread| thread == parse_result.metadata.session_id);
-    captured_witness.managed_binding_is_exact = parse_result.metadata.managed_binding_is_exact;
-    if framing == RawSourceFraming::LfDelimited
-        && raw_batch.range_end > parse_result.last_good_offset
-    {
-        raw_batch
-            .records
-            .retain(|record| record.range_end <= parse_result.last_good_offset);
-        let Some(last) = raw_batch.records.last() else {
-            return Ok(None);
-        };
-        raw_batch.range_end = last.range_end;
-    }
-    if source_stamp(path)? != source_stamp_before {
-        tracing::info!(
-            path = %path.display(),
-            "Source changed between the raw read and the parse; declining this batch"
-        );
-        return Ok(None);
-    }
-    if framing == RawSourceFraming::LfDelimited {
-        // Anchor the end of this range from the bytes being shipped, not a later
-        // read of the file: a rewrite before the receipt lands must still be
-        // seen as one. The anchor is consulted only once the lane reaches
-        // exactly this position, so a batch that is declined or replaced leaves
-        // nothing wrong behind.
-        // A stand-in batch's bytes are not the file's; anchor it from the file.
-        let anchor_tail = if raw_batch.skipped.is_some() {
-            file_tail(path, raw_batch.range_end)?
-        } else {
-            batch_tail(&raw_batch)
-        };
+    if let Some(anchor_tail) = anchor_tail {
         source_epoch::record_content_anchor(
             conn,
             resolution.source_epoch,
@@ -814,62 +485,9 @@ fn prepare_file_envelope(
         &session_id,
         &crate::state::deleted_session::host_key(&capabilities.tenant_id, &capabilities.machine_id),
     )? {
-        // The host deleted this session and refuses every envelope for it
-        // (`ship::drop_deleted_session`). Its later bytes are passed over here
-        // rather than offered to the host one refusal at a time.
-        source_epoch::acknowledge_position(
-            conn,
-            resolution.source_epoch,
-            SourceLane::Durable,
-            position,
-            raw_batch.range_end,
-        )?;
-        if raw_batch.range_end < source_len {
-            return prepare_file_envelope(
-                conn,
-                capabilities,
-                view,
-                provider,
-                session_id_override,
-                maximum_batch_bytes,
-                hold,
-            );
-        }
-        return Ok(None);
+        return acknowledge_skipped(conn, resolution.source_epoch, &raw_batch, source_len);
     }
-    crate::state::preview_links::observe(conn, &session_id, &parse_result);
-    if let Err(error) =
-        crate::state::session_title::observe_parse_result(conn, &session_id, &parse_result)
-    {
-        tracing::warn!(session_id, error = %error, "Unable to persist local prompt title");
-    }
-    // The hook is the authority on interactions and it can miss. The transcript
-    // carries the same outcome, so the wait a question opened is closed here too
-    // — a backstop for an Esc, a dropped write, a killed process, or a machine
-    // that never registered the hook. Resolution only: nothing here opens a wait.
-    if provider.eq_ignore_ascii_case("claude") {
-        for event in crate::claude_lifecycle_hook::transcript_resolutions_for_events(
-            &session_id,
-            &parse_result.events,
-        ) {
-            match crate::config::get_agent_runtime_events_outbox_dir() {
-                Ok(dir) => {
-                    if let Err(error) = crate::outbox::enqueue_runtime_event(&dir, &event) {
-                        tracing::warn!(
-                            session_id,
-                            error = %error,
-                            "Unable to queue a transcript-derived interaction resolution"
-                        );
-                    }
-                }
-                Err(error) => tracing::warn!(
-                    session_id,
-                    error = %error,
-                    "No runtime-events outbox for a transcript-derived interaction resolution"
-                ),
-            }
-        }
-    }
+    observe_local_session(conn, provider, &session_id, &parse_result);
     if crate::media_redaction::shrinking_imported_images()
         && framing == RawSourceFraming::LfDelimited
         && raw_batch.skipped.is_none()
@@ -882,33 +500,11 @@ fn prepare_file_envelope(
             &parse_result.source_lines,
         );
     }
-    let raw_bytes: Vec<Vec<u8>> = raw_batch
-        .records
-        .iter()
-        .map(|record| record.bytes.clone())
-        .collect();
-    let identity = EnvelopeIdentity {
-        tenant_id: capabilities.tenant_id.clone(),
-        machine_id: capabilities.machine_id.clone(),
-        provider: provider.to_ascii_lowercase(),
-        opaque_source_id: opaque_source_id.clone(),
-        source_epoch: resolution.source_epoch,
-        range_kind: RangeKind::ByteOffset,
-        range_start: raw_batch.range_start,
-        range_end: raw_batch.range_end,
-        record_hashes: storage_v2_contract::hash_records(&raw_bytes),
-    };
-    let expected_envelope_id = hex_hash(storage_v2_contract::envelope_id(&identity)?);
-    let provider_session_id = parse_result
-        .metadata
-        .provider_session_id
-        .as_deref()
-        .unwrap_or(&parse_result.metadata.session_id)
-        .trim()
-        .to_string();
+
+    let provider_session_id = native_session_id(&parse_result.metadata);
     let routes_as_provider_head = routes_as_provider_head(&parse_result.metadata);
     let previous_provider_session_id = if position == 0 && routes_as_provider_head {
-        if let Some(managed_session_id) = durable_session_id.as_deref() {
+        if let Some(managed_session_id) = session_id_override {
             source_epoch::previous_provider_session_id(
                 conn,
                 resolution.source_epoch,
@@ -930,109 +526,17 @@ fn prepare_file_envelope(
         source_epoch::record_provider_session_id(
             conn,
             resolution.source_epoch,
-            &provider_session_id,
+            provider_session_id,
         )?;
     }
-    // How each provider rotates its native id (who authorizes a new head):
-    // Claude `/clear` (eager id): the `SessionStart` hook binds the new JSONL.
-    // Codex `/clear` (eager): the app-server thread binding; generic source
-    // rollover adds the boundary and alias. OpenCode `/new` (lazy `ses_*` on
-    // the first prompt): an authenticated, workspace-scoped `/global/event`
-    // session-created event, child sessions excluded. Cursor `/clear` (lazy):
-    // the foreground `sessionStart` or first foreground `beforeSubmitPrompt`;
-    // background-agent hooks are rejected. Antigravity `/clear` (lazy): the hook
-    // binds the new transcript before publishing presence (no reattach).
-    // OpenCode and Cursor briefly hold a fresh source while the claim rotates.
-    let conversation_reset = previous_provider_session_id
-        .as_deref()
-        .is_some_and(|previous| previous != provider_session_id.as_str());
-    let mut render_records = render_records_for_batch(&parse_result, &raw_batch)?;
-    if conversation_reset {
-        captured_witness.previous_provider_session_id = previous_provider_session_id.clone();
-        insert_conversation_reset_boundary(
-            &mut render_records,
-            resolution.source_epoch,
-            raw_batch.range_start,
-            &resolution.opened_at,
-            &session_id,
-            previous_provider_session_id.as_deref().unwrap_or_default(),
-            &provider_session_id,
-        )?;
-    }
-    let render_generation = render_generation_id(session_uuid);
-    let session = session_facts(
-        provider,
-        &parse_result.metadata,
-        &render_records,
-        &resolution.opened_at,
-    )?;
-    let media_objects = parse_result
-        .media_objects
-        .iter()
-        .filter(|media| {
-            media.source_offset >= raw_batch.range_start
-                && media.source_offset < raw_batch.range_end
-        })
-        .cloned()
-        .collect::<Vec<_>>();
-    let mut facts = parse_result
-        .provider_facts
-        .iter()
-        .filter(|fact| {
-            fact.source_offset >= raw_batch.range_start && fact.source_offset < raw_batch.range_end
-        })
-        .map(|fact| StorageV2ProviderFact {
-            kind: fact.kind.clone(),
-            at: fact.at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
-            source_position: fact.source_offset,
-            payload: fact.payload.clone(),
-        })
-        .collect::<Vec<_>>();
-    // Cursor's agent-transcripts JSONL is raw evidence only (see the render
-    // field below); the host must withhold its render exactly when the laptop
-    // does.
-    let render_shipped = !cursor_projection_is_raw_only(provider, path)
-        && (!is_cursor_agent_transcript_path(provider, path)
-            || parse_result.metadata.started_at.is_some()
-            || !render_records.is_empty());
-    captured_witness.render_withheld = !render_shipped;
-    // First, so a host that truncates an oversized fact list keeps it.
-    facts.insert(
-        0,
-        capture_witness_fact(&captured_witness, raw_batch.range_start)?,
-    );
-    if position == 0
-        && render_records.is_empty()
-        && media_objects.is_empty()
-        && provider.eq_ignore_ascii_case("claude")
-        && raw_batch_is_claude_startup_metadata(&raw_batch)
-    {
-        // Startup metadata may be skipped only while establishing the first
-        // host coordinate. Once an epoch has shipped data, advancing the
-        // local cursor over new metadata would create a host-side range gap:
-        // the next event envelope would start after bytes Runtime Host has
-        // never accepted. Preserve those bytes in a zero-event envelope so
-        // the durable raw range remains contiguous.
-        source_epoch::acknowledge_position(
-            conn,
-            resolution.source_epoch,
-            SourceLane::Durable,
-            position,
-            raw_batch.range_end,
-        )?;
-        if raw_batch.range_end < source_len {
-            return prepare_file_envelope(
-                conn,
-                capabilities,
-                view,
-                provider,
-                session_id_override,
-                maximum_batch_bytes,
-                hold,
-            );
-        }
-        return Ok(None);
-    }
+
+    captured_witness.previous_provider_session_id =
+        previous_provider_session_id.filter(|prior| prior != provider_session_id);
+    let has_clock = parse_result.metadata.started_at.is_some();
+    let has_reply_evidence = parse_result.events.iter().any(|event| {
+        event.source_offset >= raw_batch.range_start
+            && matches!(event.role, Role::Assistant | Role::Tool)
+    });
     let batch_event_count = parse_result
         .events
         .iter()
@@ -1041,6 +545,59 @@ fn prepare_file_envelope(
                 && event.source_offset < raw_batch.range_end
         })
         .count();
+
+    let epoch = resolution.source_epoch.to_string();
+    let FileRender {
+        records: render_records,
+        media: media_objects,
+        session,
+        mut facts,
+    } = render_file_batch(
+        parse_result,
+        &raw_batch,
+        provider,
+        &epoch,
+        &resolution.opened_at,
+        &session_id,
+        captured_witness.previous_provider_session_id.as_deref(),
+    )?;
+    // Skipping metadata after the first host coordinate would create a range
+    // gap. Later metadata rides in a zero-event envelope.
+    if position == 0
+        && provider.eq_ignore_ascii_case("claude")
+        && render_records.is_empty()
+        && media_objects.is_empty()
+        && raw_batch_is_claude_startup_metadata(&raw_batch)
+    {
+        return acknowledge_skipped(conn, resolution.source_epoch, &raw_batch, source_len);
+    }
+    // Cursor store.db owns the render when present. A clockless, empty
+    // projection cannot certify an empty transcript even without a store.
+    let render_shipped = !cursor_projection_is_raw_only(provider, path)
+        && (!is_cursor_agent_transcript_path(provider, path)
+            || has_clock
+            || !render_records.is_empty());
+    captured_witness.render_withheld = !render_shipped;
+    facts.insert(
+        0,
+        capture_witness_fact(&captured_witness, raw_batch.range_start)?,
+    );
+    let identity = EnvelopeIdentity {
+        tenant_id: capabilities.tenant_id.clone(),
+        machine_id: capabilities.machine_id.clone(),
+        provider: provider.to_ascii_lowercase(),
+        opaque_source_id,
+        source_epoch: resolution.source_epoch,
+        range_kind: RangeKind::ByteOffset,
+        range_start: raw_batch.range_start,
+        range_end: raw_batch.range_end,
+        record_hashes: raw_batch
+            .records
+            .iter()
+            .map(|r| storage_v2_contract::hash_record(&r.bytes))
+            .collect(),
+    };
+    let expected_envelope_id = hex_hash(storage_v2_contract::envelope_id(&identity)?);
     let wire_predecessor = if is_cursor_agent_transcript_path(provider, path)
         || provider.eq_ignore_ascii_case("antigravity")
     {
@@ -1055,30 +612,19 @@ fn prepare_file_envelope(
     let prepared = PreparedStorageV2Envelope {
         envelope: StorageV2Envelope {
             protocol_version: 2,
-            tenant_id: capabilities.tenant_id.clone(),
-            machine_id: capabilities.machine_id.clone(),
+            tenant_id: identity.tenant_id,
+            machine_id: identity.machine_id,
             session_id,
-            provider: provider.to_ascii_lowercase(),
-            opaque_source_id,
-            source_epoch: resolution.source_epoch.to_string(),
+            provider: identity.provider,
+            opaque_source_id: identity.opaque_source_id,
+            source_epoch: epoch,
             predecessor_source_epoch: wire_predecessor.map(|value| value.to_string()),
             epoch_opened_at: resolution.opened_at,
             range_kind: "byte_offset".to_string(),
             range_start: raw_batch.range_start,
             range_end: raw_batch.range_end,
-            // Cursor's agent-transcripts JSONL is raw evidence only. It has
-            // no tool results, no tool_call_ids, no per-event clock and no
-            // reasoning blocks, and it inlines thought summaries into the
-            // committed answer; store.db carries all of it. Both sources bind
-            // one session, and whichever publishes a render last becomes the
-            // current generation, so attaching a render here is what let the
-            // lossy projection overwrite the authoritative one. Keep shipping
-            // its bytes; never let it claim render authority.
-            // Suppressed outright when store.db owns this conversation's render;
-            // otherwise the original rule stands, because a Cursor snapshot
-            // without a clock cannot certify an empty transcript.
             render: render_shipped.then(|| StorageV2Render {
-                generation_id: render_generation.to_string(),
+                generation_id: render_generation_id(session_uuid).to_string(),
                 parser_revision: PARSER_REVISION.to_string(),
                 ordering_revision: ORDERING_REVISION.to_string(),
                 records: render_records,
@@ -1097,15 +643,184 @@ fn prepare_file_envelope(
         range_start: raw_batch.range_start,
         range_end: raw_batch.range_end,
         event_count: batch_event_count,
-        has_reply_evidence: parse_result.events.iter().any(|event| {
-            event.source_offset >= raw_batch.range_start
-                && matches!(event.role, Role::Assistant | Role::Tool)
-        }),
+        has_reply_evidence,
         raw_bytes: raw_batch.range_end - raw_batch.range_start,
         has_more: raw_batch.range_end < source_len,
         media_objects,
     };
-    persist_prepared(conn, &path_text, prepared).map(Some)
+
+    Ok(FileStep::Ready(Box::new(persist_prepared(
+        conn, &path_text, prepared,
+    )?)))
+}
+
+fn acknowledge_skipped(
+    conn: &mut Connection,
+    epoch: Uuid,
+    batch: &RawRecordBatch,
+    source_len: u64,
+) -> Result<FileStep> {
+    source_epoch::acknowledge_position(
+        conn,
+        epoch,
+        SourceLane::Durable,
+        batch.range_start,
+        batch.range_end,
+    )?;
+    Ok(if batch.range_end < source_len {
+        FileStep::Continue
+    } else {
+        FileStep::Current
+    })
+}
+
+struct Capture {
+    raw_batch: RawRecordBatch,
+    parse_result: parser::ParseResult,
+    captured_witness: crate::pipeline::source::CapturedWitness,
+    anchor_tail: Option<Vec<u8>>,
+    starting_clock: DateTime<Utc>,
+}
+
+fn capture_range(
+    conn: &Connection,
+    view: &FileSourceView<'_>,
+    resolution: &source_epoch::SourceEpochResolution,
+    provider: &str,
+    framing: RawSourceFraming,
+    position: u64,
+    maximum_batch_bytes: usize,
+    record_limit: u64,
+) -> Result<Option<Capture>> {
+    let path = view.read_path;
+    let maximum_record_bytes =
+        usize::try_from(record_limit).context("storage-v2 raw record limit exceeds usize")?;
+    // A record over the host's limit ships as a same-length stand-in rather
+    // than holding every later turn behind it (raw_records::SkippedRecord).
+    let Some(mut raw_batch) = read_next_raw_batch_handling_oversized(
+        path,
+        framing,
+        position,
+        maximum_batch_bytes,
+        maximum_record_bytes,
+        OversizedRecords::Substitute,
+    )?
+    else {
+        return Ok(None);
+    };
+    let epoch_opened_at = DateTime::parse_from_rfc3339(&resolution.opened_at)
+        .context("source epoch opened_at is not RFC 3339")?
+        .with_timezone(&Utc);
+    let file_source = crate::pipeline::source::FileSource::named(path, view.identity_path);
+    // A record with no clock of its own takes the last clock before it. The
+    // range ending here recorded where its parse ended; the first range
+    // starts from the epoch's opening.
+    let starting_clock = if position > 0 {
+        source_epoch::last_clock_at(conn, resolution.source_epoch, position)?
+    } else {
+        None
+    }
+    .unwrap_or(epoch_opened_at);
+    let capturing =
+        crate::pipeline::source::CapturingWitness::new(view.identity_path, starting_clock);
+    let parse_view = super::batch_source::BatchSource {
+        file: &file_source,
+        batch: &raw_batch,
+        skipped: if position > 0 {
+            skipped_source_record::for_epoch(conn, resolution.source_epoch, position)?
+        } else {
+            Vec::new()
+        },
+    };
+    let parse_result = parser::parse_source(
+        &parse_view,
+        &capturing,
+        position,
+        Some(raw_batch.range_end),
+        Some(provider),
+    )?;
+    let captured_witness =
+        capturing.finish(crate::pipeline::source::SourceBytes::identity(&file_source).clone());
+    if is_cursor_agent_transcript_path(provider, path)
+        && parse_result.metadata.started_at.is_none()
+        && parse_result.events.is_empty()
+    {
+        tracing::warn!(
+            path = %path.display(),
+            "Cursor transcript has no source clock; archiving raw-only with the stable source epoch clock"
+        );
+    }
+    if framing == RawSourceFraming::LfDelimited
+        && raw_batch.range_end > parse_result.last_good_offset
+    {
+        raw_batch
+            .records
+            .retain(|record| record.range_end <= parse_result.last_good_offset);
+        let Some(last) = raw_batch.records.last() else {
+            return Ok(None);
+        };
+        raw_batch.range_end = last.range_end;
+    }
+
+    let anchor_tail = if framing == RawSourceFraming::LfDelimited {
+        // A stand-in must anchor the original file, even though the host
+        // receives substitute bytes.
+        Some(if raw_batch.skipped.is_some() {
+            file_tail(path, raw_batch.range_end)?
+        } else {
+            batch_tail(&raw_batch)
+        })
+    } else {
+        None
+    };
+    Ok(Some(Capture {
+        raw_batch,
+        parse_result,
+        captured_witness,
+        anchor_tail,
+        starting_clock,
+    }))
+}
+
+fn observe_local_session(
+    conn: &Connection,
+    provider: &str,
+    session_id: &str,
+    parse_result: &parser::ParseResult,
+) {
+    crate::state::preview_links::observe(conn, session_id, parse_result);
+    if let Err(error) =
+        crate::state::session_title::observe_parse_result(conn, session_id, parse_result)
+    {
+        tracing::warn!(session_id, error = %error, "Unable to persist local prompt title");
+    }
+    // The hook is the authority on interactions and it can miss. The transcript
+    // carries the same outcome, so the wait a question opened is closed here too
+    // — a backstop for an Esc, a dropped write, a killed process, or a machine
+    // that never registered the hook. Resolution only: nothing here opens a wait.
+    if provider.eq_ignore_ascii_case("claude") {
+        for event in crate::claude_lifecycle_hook::transcript_resolutions_for_events(
+            session_id,
+            &parse_result.events,
+        ) {
+            match crate::config::get_agent_runtime_events_outbox_dir() {
+                Ok(dir) => {
+                    if let Err(error) = crate::outbox::enqueue_runtime_event(&dir, &event) {
+                        tracing::warn!(
+                            session_id,
+                            error = %error,
+                            "Unable to queue a transcript-derived interaction resolution"
+                        );
+                    }
+                }
+                Err(error) => tracing::warn!(
+                    session_id,
+                    error = %error,
+                    "No runtime-events outbox for a transcript-derived interaction resolution"
+                ),
+            }
+        }
+    }
 }
 
 pub(super) fn retire_empty_blocked_source_if_safe(

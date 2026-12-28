@@ -48,6 +48,70 @@ pub(crate) fn bounded_record_ordinal_end(
     ))
 }
 
+pub(crate) struct FileRender {
+    pub records: Vec<StorageV2RenderRecord>,
+    pub session: StorageV2SessionFacts,
+    pub media: Vec<ParsedMediaObject>,
+    pub facts: Vec<StorageV2ProviderFact>,
+}
+
+pub(crate) fn native_session_id(metadata: &SessionMetadata) -> &str {
+    metadata
+        .provider_session_id
+        .as_deref()
+        .unwrap_or(&metadata.session_id)
+        .trim()
+}
+
+/// Shared by live capture and offline replay. Everything outside the batch
+/// that can affect its render must be available to the host.
+pub(crate) fn render_file_batch(
+    parsed: ParseResult,
+    batch: &RawRecordBatch,
+    provider: &str,
+    epoch: &str,
+    opened_at: &str,
+    session_id: &str,
+    previous: Option<&str>,
+) -> Result<FileRender> {
+    let mut records = render_records_for_batch(&parsed, batch)?;
+    if let Some(previous) = previous {
+        insert_conversation_reset_boundary(
+            &mut records,
+            Uuid::parse_str(epoch).context("source epoch is not a UUID")?,
+            batch.range_start,
+            opened_at,
+            session_id,
+            previous,
+            native_session_id(&parsed.metadata),
+        )?;
+    }
+    let session = session_facts(provider, &parsed.metadata, &records, opened_at)?;
+    let range = batch.range_start..batch.range_end;
+    let media = parsed
+        .media_objects
+        .into_iter()
+        .filter(|item| range.contains(&item.source_offset))
+        .collect();
+    let facts = parsed
+        .provider_facts
+        .into_iter()
+        .filter(|fact| range.contains(&fact.source_offset))
+        .map(|fact| StorageV2ProviderFact {
+            kind: fact.kind,
+            at: fact.at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+            source_position: fact.source_offset,
+            payload: fact.payload,
+        })
+        .collect();
+    Ok(FileRender {
+        records,
+        session,
+        media,
+        facts,
+    })
+}
+
 pub(crate) fn render_records_for_batch(
     parse_result: &ParseResult,
     batch: &RawRecordBatch,

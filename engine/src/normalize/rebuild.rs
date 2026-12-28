@@ -13,7 +13,7 @@
 
 use super::cursor::CursorRawRecord;
 use super::render::{
-    cursor_render_generation_id, render_generation_id, render_records_for_batch, session_facts,
+    cursor_render_generation_id, render_file_batch, render_generation_id, session_facts,
     storage_v2_media_refs,
 };
 use super::*;
@@ -201,62 +201,25 @@ pub(crate) fn rebuild_envelope(
         records,
         skipped: None,
     };
-    let mut render_records = render_records_for_batch(&parse_result, &batch)?;
-    if let Some(previous) = witness.previous_provider_session_id.as_deref() {
-        let current = parse_result
-            .metadata
-            .provider_session_id
-            .as_deref()
-            .unwrap_or(&parse_result.metadata.session_id)
-            .trim()
-            .to_string();
-        super::render::insert_conversation_reset_boundary(
-            &mut render_records,
-            Uuid::parse_str(&envelope.source_epoch).context("source epoch is not a UUID")?,
-            envelope.range_start,
-            &envelope.epoch_opened_at,
-            &envelope.session_id,
-            previous,
-            &current,
-        )?;
-    }
-    let session = session_facts(
+    let rendered = render_file_batch(
+        parse_result,
+        &batch,
         &envelope.provider,
-        &parse_result.metadata,
-        &render_records,
+        &envelope.source_epoch,
         &envelope.epoch_opened_at,
+        &envelope.session_id,
+        witness.previous_provider_session_id.as_deref(),
     )?;
-    let media_objects = parse_result
-        .media_objects
-        .iter()
-        .filter(|media| {
-            media.source_offset >= envelope.range_start && media.source_offset < envelope.range_end
-        })
-        .cloned()
-        .collect::<Vec<_>>();
-    let facts = parse_result
-        .provider_facts
-        .iter()
-        .filter(|fact| {
-            fact.source_offset >= envelope.range_start && fact.source_offset < envelope.range_end
-        })
-        .map(|fact| StorageV2ProviderFact {
-            kind: fact.kind.clone(),
-            at: fact.at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
-            source_position: fact.source_offset,
-            payload: fact.payload.clone(),
-        })
-        .collect();
     Ok(RebuiltRender {
         withheld: witness.render_withheld,
         records: if witness.render_withheld {
             Vec::new()
         } else {
-            render_records
+            rendered.records
         },
-        session,
-        media: storage_v2_media_refs(&media_objects),
-        facts,
+        session: rendered.session,
+        media: storage_v2_media_refs(&rendered.media),
+        facts: rendered.facts,
     })
 }
 

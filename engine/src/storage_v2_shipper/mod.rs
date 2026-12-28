@@ -45,9 +45,11 @@ use crate::storage_v2_wire::{
 };
 use crate::storage_v2_wire::{StorageV2Render, StorageV2ResumeQuery, StorageV2SessionFacts};
 
+mod batch_source;
 mod cursor_acp_source;
 mod cursor_clocks;
 mod cursor_store_source;
+mod file_binding;
 mod opencode_source;
 mod pending;
 mod prepare;
@@ -58,7 +60,6 @@ mod resume;
 mod ship;
 #[cfg(test)]
 mod shipper_dst;
-mod skipped_source;
 
 pub(crate) use self::cursor_acp_source::*;
 use self::cursor_clocks::cursor_message_clocks;
@@ -69,7 +70,6 @@ pub(crate) use self::prepare::*;
 use self::reconcile::*;
 use self::resume::*;
 pub(crate) use self::ship::*;
-use self::skipped_source::SkippedRecordSource;
 use crate::normalize::cursor::*;
 use crate::normalize::opencode::*;
 use crate::normalize::render::*;
@@ -133,7 +133,8 @@ pub(crate) enum ShipNext {
     Shipped(StorageV2ShipOutcome),
     Current,
     WaitingOnClaim,
-    /// Waiting for a claim window or import budget.
+    AwaitingWrite,
+    /// A quiet file needs a timed wake, or the import budget is spent.
     Held(Duration),
     /// A previous send failed. Keep the durable envelope until its next attempt.
     RetryAfter(Duration),
@@ -965,21 +966,20 @@ mod tests {
         // never looks, so the hold must name its own retry or a quiet file
         // waits for the reconciliation scan.
         let held = |conn: &mut Connection| {
-            let mut hold = None;
-            let prepared = prepare_next_envelope_or_hold(
+            let FileStep::Wait(FileWait::Claim(delay)) = prepare_file_step(
                 conn,
                 &capabilities(),
                 &path,
                 "cursor",
                 None,
                 MAX_RAW_BATCH_BYTES,
-                &mut hold,
             )
-            .unwrap();
-            assert!(prepared.is_none());
-            hold
+            .unwrap() else {
+                panic!("expected claim wait")
+            };
+            Some(delay)
         };
-        assert_eq!(held(&mut conn), Some(super::prepare::CURSOR_CLAIM_RETRY));
+        assert_eq!(held(&mut conn), Some(super::prepare::CLAIM_RETRY));
         assert_eq!(pending_source_envelope::count(&conn).unwrap(), 0);
 
         // A pending claim for this conversation holds the same way.
@@ -997,7 +997,7 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        assert_eq!(held(&mut conn), Some(super::prepare::CURSOR_CLAIM_RETRY));
+        assert_eq!(held(&mut conn), Some(super::prepare::CLAIM_RETRY));
         assert_eq!(pending_source_envelope::count(&conn).unwrap(), 0);
 
         fs::write(
@@ -4559,19 +4559,17 @@ mod tests {
 
         // Freshly written and bound to nothing: a root conversation would be
         // held for its launcher's claim. A recorded worker is not held.
-        let mut hold = None;
-        let prepared = prepare_next_envelope_or_hold(
+        let FileStep::Ready(prepared) = prepare_file_step(
             &mut conn,
             &capabilities(),
             &path,
             "antigravity",
             None,
             MAX_RAW_BATCH_BYTES,
-            &mut hold,
         )
-        .unwrap()
-        .expect("a worker's transcript ships while it is still being written");
-        assert_eq!(hold, None);
+        .unwrap() else {
+            panic!("a worker's transcript ships while it is still being written")
+        };
 
         let session = &prepared.envelope.session;
         assert_eq!(prepared.envelope.session_id, AGY_CHILD);
@@ -4725,19 +4723,17 @@ mod tests {
         .unwrap();
         let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
 
-        let mut hold = None;
-        assert!(prepare_next_envelope_or_hold(
+        let FileStep::Wait(FileWait::Claim(held)) = prepare_file_step(
             &mut conn,
             &capabilities(),
             &path,
             "antigravity",
             None,
             MAX_RAW_BATCH_BYTES,
-            &mut hold,
         )
-        .unwrap()
-        .is_none());
-        let held = hold.expect("a held source says when its claim window closes");
+        .unwrap() else {
+            panic!("a held source says when its claim window closes")
+        };
         assert!(held > Duration::from_millis(250) && held <= Duration::from_millis(5250));
 
         // Nobody claimed it; once it has shipped, its identity is settled and
@@ -4763,19 +4759,19 @@ mod tests {
             .as_bytes(),
         )
         .unwrap();
-        let mut hold = None;
-        let next = prepare_next_envelope_or_hold(
+        let next = prepare_file_step(
             &mut conn,
             &capabilities(),
             &path,
             "antigravity",
             None,
             MAX_RAW_BATCH_BYTES,
-            &mut hold,
         )
         .unwrap();
-        assert!(next.is_some(), "a shipped root's fresh write ships at once");
-        assert_eq!(hold, None);
+        assert!(
+            matches!(next, FileStep::Ready(_)),
+            "a shipped root's fresh write ships at once"
+        );
     }
 
     #[test]

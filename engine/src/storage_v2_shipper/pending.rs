@@ -3,6 +3,52 @@
 
 use super::*;
 
+/// A tried request wins even after source growth, rewrites or ownership changes.
+/// Reframe only an unattempted range or an explicit host rejection.
+pub(super) fn pending_file(
+    conn: &mut Connection,
+    provider: &str,
+    path: &Path,
+    source_id: &str,
+    limit: usize,
+) -> Result<Option<PreparedStorageV2Envelope>> {
+    let Some(pending) = pending_source_envelope::load_for_source(conn, provider, source_id)? else {
+        return Ok(None);
+    };
+    if retire_empty_blocked_source_if_safe(conn, provider, &pending)? {
+        return Ok(None);
+    }
+    let oversized = pending.raw_bytes > limit as u64;
+    let rejected = oversized
+        && pending.block_kind.as_deref() == Some("envelope_rejected")
+        && pending
+            .block_detail
+            .as_deref()
+            .is_some_and(|d| d.contains("render object exceeds"));
+    let discarded = if rejected {
+        pending_source_envelope::discard_after_cursor_resync(
+            conn,
+            pending.source_epoch,
+            &pending.envelope_id,
+        )?
+    } else {
+        pending.attempt_count == 0
+            && ((oversized && limit < MAX_RAW_BATCH_BYTES)
+                || (cursor_projection_is_raw_only(provider, path)
+                    && pending_carries_render(&pending)?))
+            && pending_source_envelope::discard_unattempted(
+                conn,
+                pending.source_epoch,
+                &pending.envelope_id,
+            )?
+    };
+    if discarded {
+        Ok(None)
+    } else {
+        pending_to_prepared(pending).map(Some)
+    }
+}
+
 pub(super) fn persist_prepared(
     conn: &mut Connection,
     source_path: &str,
@@ -17,7 +63,19 @@ pub(super) fn persist_prepared(
     } else {
         pending_source_envelope::persist_or_load(conn, &candidate)?
     };
-    pending_to_prepared(persisted)
+    // The ID covers raw records only. A competing writer can have the same
+    // ID and a different render, media or scheduling decision.
+    if persisted.request_body_zstd != candidate.request_body_zstd
+        || persisted.media_objects_zstd != candidate.media_objects_zstd
+    {
+        return pending_to_prepared(persisted);
+    }
+    validate_pending_matches_prepared(&persisted, &prepared)?;
+    prepared.has_more = persisted.has_more;
+    prepared.raw_bytes = persisted.raw_bytes;
+    prepared.event_count = persisted.event_count;
+    prepared.has_reply_evidence = persisted.has_reply_evidence;
+    Ok(prepared)
 }
 
 /// Negative control for the transcript-search producer. Every provider's

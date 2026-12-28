@@ -27,7 +27,7 @@ pub(crate) async fn ship_next_envelope(
         .await?
         {
             ShipNext::Shipped(outcome) => Some(outcome),
-            ShipNext::Current | ShipNext::Held(_) => None,
+            ShipNext::Current | ShipNext::AwaitingWrite | ShipNext::Held(_) => None,
             other => anyhow::bail!("unexpected file ship result: {other:?}"),
         },
     )
@@ -68,25 +68,31 @@ pub(crate) async fn ship_next_envelope_or_hold(
     } else {
         BACKLOG_TARGET_BATCH_BYTES
     };
-    let mut hold = None;
-    let prepared = {
+    let step = {
         // Images in imported history are shrunk here, once, before they are
         // hashed, stored in the outbox or uploaded. No `.await` in this scope.
         let _shrink = crate::media_redaction::ImageShrinkScope::enter(history);
-        preparation_result(prepare_next_envelope_or_hold(
+        preparation_result(prepare_file_step(
             conn,
             capabilities,
             path,
             provider,
             session_id_override,
             maximum_batch_bytes,
-            &mut hold,
         ))?
     };
-    let Some(prepared) = prepared else {
-        return Ok(hold.map_or(ShipNext::Current, ShipNext::Held));
-    };
-    ship_when_due(conn, client, capabilities, prepared, lane, request_timeout).await
+    match step {
+        FileStep::Ready(prepared) => {
+            ship_when_due(conn, client, capabilities, *prepared, lane, request_timeout).await
+        }
+        FileStep::Current => Ok(ShipNext::Current),
+        FileStep::Continue => Ok(ShipNext::Continue),
+        FileStep::Wait(FileWait::Claim(delay)) => Ok(ShipNext::Held(delay)),
+        FileStep::Wait(FileWait::Changed) => {
+            Ok(ShipNext::Held(crate::daemon::LIVE_LOCAL_RETRY_DELAY))
+        }
+        FileStep::Wait(FileWait::Incomplete) => Ok(ShipNext::AwaitingWrite),
+    }
 }
 
 /// Whether a history source still has bytes to send. Handles both plain files

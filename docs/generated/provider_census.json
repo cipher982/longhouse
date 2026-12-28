@@ -708,6 +708,15 @@
       ]
     },
     {
+      "path": "engine/src/storage_v2_shipper/file_binding.rs",
+      "providers": [
+        "antigravity",
+        "cursor",
+        "omp",
+        "pi"
+      ]
+    },
+    {
       "path": "engine/src/storage_v2_shipper/mod.rs",
       "providers": [
         "antigravity",
@@ -725,7 +734,6 @@
         "antigravity",
         "claude",
         "codex",
-        "cursor",
         "omp",
         "pi"
       ]
