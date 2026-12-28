@@ -776,6 +776,83 @@ def test_release_ships_native_artifacts_without_wheel_or_pypi() -> None:
     assert any("longhouse-runtime-linux-x64.tar.gz" in name for name in cr.REQUIRED_ASSETS)
 
 
+def test_macos_notarization() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        log = root / "calls"
+        env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", LONGHOUSE_NOTARY_POLL_INTERVAL_SECONDS="0")
+        # Record actual command order. No Apple tools or credentials are used.
+        tool = root / "xcrun"
+        tool.write_text("""#!/bin/bash
+set -eu
+echo "${0##*/} $*" >>calls
+if [[ ${0##*/} == ditto ]]; then echo archive >>"${!#}"; exit; fi
+case "$1 $2" in
+  'notarytool submit')
+    if [[ -e no-id ]]; then echo '{}'; exit; fi
+    echo '{"id":"abc"}' ;;
+  'notarytool info')
+    test "$3" = abc
+    echo 'warning from notarytool' >&2
+    if [[ -e processing ]]; then rm processing; echo '{"status":"In Progress"}'; exit; fi
+    if [[ -e retry ]]; then rm retry; exit 1; fi
+    echo "{\\"status\\":\\"${STATUS:-Accepted}\\"}" ;;
+  'stapler validate') test ! -e fail-validation ;;
+esac
+""")
+        tool.chmod(0o755)
+        (root / "ditto").symlink_to(tool)
+        (root / "My App.app").mkdir()
+        (root / "image.dmg").touch()
+        archive = root / "output/My App.zip"
+        receipt = root / "state/request"
+
+        def run(*args: str, status: str = "Accepted", ok: bool = True) -> list[str]:
+            script = ROOT / "scripts/release" / f"macos-notarize-{args[0][2:]}.sh"
+            log.write_text("")
+            result = subprocess.run(
+                [script, *args, "--keychain-profile", "profile", "--keychain", "test chain"],
+                cwd=root, env=dict(env, STATUS=status), capture_output=True, text=True, timeout=8,
+            )
+            calls = log.read_text().splitlines()
+            assert (result.returncode == 0) == ok, (calls, result.stdout, result.stderr)
+            assert all("--keychain-profile profile" in c and "--keychain test chain" in c for c in calls if "notarytool" in c)
+            return [c if "stapler" in c else c.split()[2] if "notarytool" in c else "zip" for c in calls]
+
+        app = ["--app", "My App.app", "--archive", str(archive)]
+        dmg = ["--file", "image.dmg"]
+        resume = ["--submission-id", "abc"]
+        for args, prefix in ((app, ["zip"]), (dmg, [])):
+            assert run(*args, "--submit-only", "--submission-id-file", str(receipt)) == prefix + ["submit"]
+            assert receipt.read_text() == "abc\n"
+            receipt.unlink()
+            assert run(*args, "--timeout", "bad", ok=False) == []
+            assert run(*args, *resume, status=" ", ok=False) == ["info"]
+            (root / "no-id").touch()
+            assert run(*args, "--submit-only", "--submission-id-file", str(receipt), ok=False) == prefix + ["submit"]
+            assert not receipt.exists()
+            (root / "no-id").unlink()
+            assert run(*args, *resume, "--submit-only", ok=False) == []
+            assert run(*args, *resume, status="Invalid", ok=False) == ["info", "log"]
+            assert run(*args, *resume, "--timeout", "0s", ok=False) == ["info", "log"]
+        archive.write_text("original")
+        (root / "fail-validation").touch()
+        steps = ["xcrun stapler staple -v My App.app", "xcrun stapler validate -v My App.app"]
+        assert run(*app, *resume, ok=False) == ["info", *steps]
+        assert archive.read_text() == "original"
+        (root / "fail-validation").unlink()
+        (root / "retry").touch()
+        (root / "processing").touch()
+        assert run(*app, *resume) == ["info", "info", "info", *steps, "zip"]
+        assert archive.read_text() == "archive\n"
+        assert run(*dmg, *resume, "--timeout", "10") == ["info"]
+        assert run(*app, *resume, "--timeout", "10", ok=False) == []
+        assert run(*dmg, "--staple", "one", "--staple", "two") == [
+            "submit", "info", "xcrun stapler staple -v one", "xcrun stapler validate -v one",
+            "xcrun stapler staple -v two", "xcrun stapler validate -v two",
+        ]
+
+
 if __name__ == "__main__":
     tests = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]
     for test in tests:
