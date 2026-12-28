@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-WbLcYCUs3XrDh5KUu1d8VK5fZf8W90Wo3eZx0XiqjsY='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-GLwOGuccRLG9VDxzvoA7jHPLnKgJOrcrhItx9ay+4Oo='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -13238,6 +13238,10 @@ summary:has(> .run-dot) {
 	function holdTail(root, before, replaced) {
 		const line = liveLineIn(root);
 		if (!line) return;
+		if (!before) {
+			line.style.marginTop = "";
+			return;
+		}
 		const tops = new Map([...before.tops].map(([row, top]) => [replaced.get(row) ?? row, top]));
 		const held = heldSpace({
 			...before,
@@ -13340,7 +13344,8 @@ summary:has(> .run-dot) {
 		const payload = decodePayload(base64);
 		const decodeMs = performance.now() - decodeStartedAt;
 		const nextSessionKey = returnContext?.sessionKey ?? (payload.projection?.items.at(-1)?.session_id || null);
-		if (Boolean(returnContext?.reset) || returnContext?.sessionKey != null && returnContext.sessionKey !== activeSessionKey) {
+		const isSessionSwitch = Boolean(returnContext?.reset) || returnContext?.sessionKey != null && returnContext.sessionKey !== activeSessionKey;
+		if (isSessionSwitch) {
 			heldLive = null;
 			sendSides = /* @__PURE__ */ new Map();
 			currentItems = [];
@@ -13391,7 +13396,7 @@ summary:has(> .run-dot) {
 		const presentMs = payload.projection ? performance.now() - presentStartedAt : 0;
 		const root = document.getElementById("root");
 		if (!isStickingToBottom()) captureAnchor();
-		const tail = drawnTail(root);
+		const tail = isSessionSwitch ? null : drawnTail(root);
 		const result = reconcile(root, currentItems, payload.errorMessage, attachExpandHandlers);
 		holdTail(root, tail, result.replaced);
 		syncRunningTimerInterval(root);

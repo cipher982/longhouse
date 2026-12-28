@@ -472,14 +472,15 @@ export function useTimelineScroll({
   // Nothing drawn moves down while the reader is pinned (heldSpace.ts). This
   // runs before the prepend compensation below reads any layout, so that reads
   // the held height and nothing is clamped first.
-  const tailRef = useRef<{ layout: TailLayout; flat: boolean; box: { space: number; settled: TailLayout } | null } | null>(null);
+  const tailRef = useRef<{ readingKey: string | null; layout: TailLayout; flat: boolean; box: { space: number; settled: TailLayout } | null } | null>(null);
   const flatRowsRef = useRef(false);
   flatRowsRef.current = !foldsWork;
 
   useLayoutEffect(() => {
     const rows = rowsElement;
     if (!rows) return;
-    const before = tailRef.current;
+    // Another session's rows start afresh.
+    const before = tailRef.current?.readingKey === readingKey ? tailRef.current : null;
     const pinned = wasAtBottomRef.current;
     // A filter or search reads rows flat: nothing to hold for.
     const flat = flatRowsRef.current;
@@ -501,7 +502,7 @@ export function useTimelineScroll({
       const scroller = scrollContainerRef.current;
       if (scroller && scroller.scrollTop < lastScrollTopRef.current) scroller.scrollTop = lastScrollTopRef.current;
     }
-    tailRef.current = { layout, flat, box: null };
+    tailRef.current = { readingKey, layout, flat, box: null };
     if (box) {
       // The box grows by a CSS transition: when it leaves, count it at the height it was going to.
       const style = getComputedStyle(box);

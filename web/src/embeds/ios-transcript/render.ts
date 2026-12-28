@@ -279,9 +279,13 @@ function drawnTail(root: HTMLElement): TailLayout {
 
 /// Keeps what an update would push down where it was, as the web page does
 /// (heldSpace.ts). Only an open session has the line, and only its rows move.
-function holdTail(root: HTMLElement, before: TailLayout, replaced: ReadonlyMap<Element, Element>): void {
+function holdTail(root: HTMLElement, before: TailLayout | null, replaced: ReadonlyMap<Element, Element>): void {
   const line = liveLineIn(root);
   if (!line) return;
+  if (!before) {
+    line.style.marginTop = "";
+    return;
+  }
   // The line's node may be a kept one that still carries the space held before.
   const tops = new Map([...before.tops].map(([row, top]) => [replaced.get(row) ?? row, top]));
   const held = heldSpace({ ...before, tops }, tailLayout(root, line, 0), { pinned: isStickingToBottom() });
@@ -493,7 +497,8 @@ export function renderTranscript(
   const root = document.getElementById("root")!;
   // The reader's place, taken before anything changes.
   if (!isStickingToBottom()) captureAnchor();
-  const tail = drawnTail(root);
+  // Another session's rows start afresh, even where an id is the same.
+  const tail = isSessionSwitch ? null : drawnTail(root);
   const result = reconcile(root, currentItems, payload.errorMessage, attachExpandHandlers);
   holdTail(root, tail, result.replaced);
   syncRunningTimerInterval(root);

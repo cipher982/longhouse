@@ -1092,12 +1092,21 @@ export const scenarios: Scenario[] = [
         gap = Math.max(gap, seen.gap);
         blank = seen.blank;
       }
+      // Another session opens in the same document while space is held. Its rows can carry the same ids.
+      const spaceHeld = () => h.page.evaluate(() => parseFloat(document.querySelector<HTMLElement>('[data-testid="session-live-line"]')!.style.marginTop) || 0);
+      for (const [items, sends] of steps.slice(1, 3)) await h.renderProjection(items, true, null, work, sends);
+      const heldBefore = await spaceHeld();
+      const other = [saved, ...before].map((item, i) => ({ ...item, session_id: "s-other", event: { ...item.event, id: i + 1, content_text: `Row ${i}` } }));
+      await h.renderProjection(other, true, { sessionKey: "s-other", reset: true, settled: true }, work);
+      const heldAfter = await spaceHeld();
       const pushed = tops.slice(1).reduce((worst, top, i) => Math.max(worst, top - tops[i]), 0);
       return [
         le("renders without the reply", 4 - tops.length, 0, "steps"),
         le("reply pushed down", pushed, 1, "pt"),
         le("gap from bottom", gap, 2, "pt"),
         le("space left once the reply grew", blank, 0, "pt"),
+        le("no space held before the switch (0=held)", heldBefore > 0 ? 0 : 1, 0, "bool"),
+        le("space carried into another session", heldAfter, 0, "pt"),
       ];
     },
   },
