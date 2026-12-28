@@ -32,9 +32,9 @@ Two Console scenarios aim at the edges of a turn, where a person on a phone land
   possibly before the adapter has the turn's control channel. It must enter that turn exactly as ``steer`` does, or,
   when the provider has not called the model yet, ride that first call with the first message (Pi drains its steering
   queue before its first model call): either way the model sees both before it answers, and answers once.
-- ``steer_now`` (OMP): "Stop and send now". The steer is held by the provider while the tool runs; the host offers to
+- ``steer_now`` (OMP): "Stop and send now". The model holds its reply open, so OMP holds the steer; the host offers to
   hand it over (``live_work.can_deliver_now``), the harness presses that, and the model must read the steer in the same
-  turn well before the tool would have ended.
+  turn while the first reply is still held.
 - ``follow_up``: the first turn is a plain reply; the next message is sent (``intent: "auto"``, as the composer sends)
   the moment the model has answered, so it lands as the turn ends. It must reach the provider as the next turn of the
   same live session, be answered once, and leave the session free for one more message. On Codex Helm we explicitly queue
@@ -85,7 +85,7 @@ SCENARIOS = ("steer", "steer_early", "steer_now", "follow_up", *GOAL_SCENARIOS)
 CONSOLE_EDGE_SCENARIOS = ("steer_early", "steer_now")
 EARLY_GATE_TIMEOUT_S = 25.0  # how long the model holds the first answer of steer_early before answering anyway
 TOOL_SLEEP_S = 10  # how long the first turn's tool runs: the window the steer must land in
-STEER_NOW_WAIT_S = TOOL_SLEEP_S / 2  # press to the model reading it; waiting for the tool instead takes longer
+STEER_NOW_WAIT_S = 5.0  # to be offered, and from the press to the model reading it; the gate holds far longer
 STEER_ACCEPT_S = 8.0  # the host refuses a steer (409) until it serves the turn as running; it trails the engine by ~0.5 s
 STEERED_WAIT_S = TOOL_SLEEP_S + 45.0  # the steer sent to the steered reply in the model receipt
 SETTLE_S = 3.0  # after the steered reply, how long a late `closed` request still counts against the cell
@@ -189,7 +189,7 @@ def plan_steer_cell(spec: CellSpec) -> SteerPlan:
         )
         if spec.scenario == "goal_restart":
             plan.turns[-1].update(wait_gate=plan.gate, gate_timeout_s=EARLY_GATE_TIMEOUT_S)
-    if spec.scenario == "steer_early":
+    if spec.scenario in ("steer_early", "steer_now"):
         # The first answer waits until the steer has been delivered (or the gate times out): the steer lands before the
         # provider has produced a token.
         plan.turns[-1] = {**plan.turns[-1], "wait_gate": plan.gate, "gate_timeout_s": EARLY_GATE_TIMEOUT_S}
@@ -396,6 +396,30 @@ def _wait(predicate: Callable[[], bool], seconds: float) -> bool:
             return True
         time.sleep(0.5)
     return predicate()
+
+
+def _send_now(
+    api: RuntimeApi, plan: SteerPlan, sid: str, served: Callable[[Sequence[str]], int], out: dict[str, Any]
+) -> list[tuple[str, str, bool, str]]:
+    """Press "Stop and send now" while the model still holds the first reply open."""
+
+    activity: dict[str, Any] = {}
+
+    def offered() -> bool:
+        nonlocal activity
+        activity = (host_view(api, sid).get("session_state") or {}).get("activity") or {}
+        return bool((activity.get("live_work") or {}).get("can_deliver_now"))
+
+    shown = _wait(offered, STEER_NOW_WAIT_S)
+    before = served([plan.turn_id("steered")])
+    pressed = time.monotonic()
+    status, body = api.post_raw(f"/api/sessions/{sid}/turns/current/deliver-queued", {}, browser=True)
+    read = _wait(lambda: served([plan.turn_id("steered")]) >= 1, STEER_NOW_WAIT_S)
+    out["steer_now_s"] = round(time.monotonic() - pressed, 2)
+    return [
+        ("offered", "the host offers to send the held steer now", shown and before == 0, f"served before={before} activity={activity}"),
+        ("now", "the model reads it while the first reply is still held", read and status == 200, f"http={status} {body[:200]}"),
+    ]
 
 
 class _CellDone(Exception):
@@ -659,12 +683,17 @@ def run_steer_cell_in(pas: Any, plan: SteerPlan, *, ready_timeout: float, driver
         if spec.scenario == "follow_up":
             _follow_up(dump, api, plan, sid, served, checks, sends, out)
             raise _CellDone
-        if spec.scenario == "steer_early":
+        early = spec.scenario in ("steer_early", "steer_now")
+        if early:
             # The model holds its first answer: the steer goes out the moment the host serves the turn as running.
+            if spec.scenario == "steer_now":
+                _wait(lambda: pas.model.received_requests([plan.turn_id("first")]) >= 1, REPLY_WAIT_S)
             steer = send_steer(api, sid, plan.steer)
             sends.append(steer)
             answered_before = served([plan.turn_id("first")])
             received_before = pas.model.received_requests([plan.turn_id("first")])
+            if spec.scenario == "steer_now":
+                checks.extend(_send_now(api, plan, sid, served, out))
             out["gate_opened"] = open_gate(pas, plan.gate)
             checks.append(
                 (
@@ -680,7 +709,7 @@ def run_steer_cell_in(pas: Any, plan: SteerPlan, *, ready_timeout: float, driver
             nonlocal joined
             if served([plan.turn_id("first")]) >= 1:
                 return True
-            joined = spec.scenario == "steer_early" and served([plan.turn_id("steered")]) >= 1 and steer_joined_first(plan, dump)
+            joined = early and served([plan.turn_id("steered")]) >= 1 and steer_joined_first(plan, dump)
             return joined
 
         tool_called = _wait(first_answered, REPLY_WAIT_S)
@@ -688,7 +717,7 @@ def run_steer_cell_in(pas: Any, plan: SteerPlan, *, ready_timeout: float, driver
             (
                 "first_turn",
                 "the first message reaches the model, which starts the sleeping tool"
-                + (" (or answers it with the steer that rode its first request)" if spec.scenario == "steer_early" else ""),
+                + (" (or answers it with the steer that rode its first request)" if early else ""),
                 tool_called,
                 f"{first.get('status', '')}{': the steer rode the first model request' if joined else ''}",
             )
@@ -696,7 +725,7 @@ def run_steer_cell_in(pas: Any, plan: SteerPlan, *, ready_timeout: float, driver
         if not tool_called:
             raise RuntimeError("the model never received the first message")
 
-        if spec.scenario != "steer_early":
+        if not early:
             steer = send_steer(api, sid, plan.steer)
             sends.append(steer)
         detail = f"status={steer.get('status')} http={steer['http_status']} tries={steer['tries']}"
@@ -711,19 +740,6 @@ def run_steer_cell_in(pas: Any, plan: SteerPlan, *, ready_timeout: float, driver
             )
         )
 
-        if spec.scenario == "steer_now":
-
-            def offered() -> bool:
-                activity = (host_view(api, sid).get("session_state") or {}).get("activity") or {}
-                return bool((activity.get("live_work") or {}).get("can_deliver_now"))
-
-            checks.append(("offered", "the host offers to send the held steer now", _wait(offered, STEER_NOW_WAIT_S), ""))
-            pressed = time.monotonic()
-            status, body = api.post_raw(f"/api/sessions/{sid}/turns/current/deliver-queued", {}, browser=True)
-            read = _wait(lambda: served([plan.turn_id("steered")]) >= 1, STEER_NOW_WAIT_S)
-            out["steer_now_s"] = round(time.monotonic() - pressed, 2)
-            detail = f"http={status} after {out['steer_now_s']}s {body[:200] if status >= 300 else ''}"
-            checks.append(("now", "the model reads it without waiting for the tool", read and status == 200, detail))
         steered = _wait(lambda: served([plan.turn_id("steered")]) >= 1, STEERED_WAIT_S)
         time.sleep(SETTLE_S)
         closed = served([plan.turn_id("closed")])
