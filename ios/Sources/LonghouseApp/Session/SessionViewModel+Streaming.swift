@@ -154,18 +154,13 @@ extension SessionViewModel {
             return
         }
         setRealtimeConnection(.connecting)
-        // A sequence without its runtime epoch is not comparable to the
-        // current process. Old snapshots may predate epoch persistence, so
-        // deliberately start cold and let the durable tail provide truth.
-        let resumeSeq = streamEpoch == nil ? nil : lastPubsubSeq
         openWaterfall?.mark(
             "stream_start",
-            "since_seq=\(resumeSeq ?? 0) known_epoch=\(streamEpoch != nil)"
+            "since_seq=\(appliedCursor.sequence ?? 0) known_epoch=\(appliedCursor.epoch != nil)"
         )
-        let s = streamFactory(base, sessionId, resumeSeq)
+        let s = streamFactory(base, sessionId, appliedCursor)
         stream = s
         streamTask = Task { [weak self] in
-            await s.setStreamEpoch(self?.streamEpoch)
             let events = await s.start()
             for await event in events {
                 if Task.isCancelled { break }
@@ -177,12 +172,7 @@ extension SessionViewModel {
     private func handleStreamEvent(_ event: SessionWorkspaceStream.Event, sessionId: String, appState: AppState) async {
         switch event {
         case .connected(let connected):
-            let epochChanged = connected.stream_epoch != nil
-                && streamEpoch != nil
-                && connected.stream_epoch != streamEpoch
-            if let epoch = connected.stream_epoch {
-                streamEpoch = epoch
-            }
+            appliedCursor.observe(epoch: connected.stream_epoch)
             streamConnected = true
             if connected.admission == .open {
                 observeHostServingEvidence(sessionId: sessionId)
@@ -192,8 +182,6 @@ extension SessionViewModel {
                 "stream_connected",
                 "epoch=\(connected.stream_epoch ?? "unknown")"
             )
-            // A restarted process can reuse sequence values.
-            if epochChanged { lastPubsubSeq = nil }
             // Whatever changed while nobody listened reaches no later frame.
             wakeTranscript(
                 sessionId: sessionId,
@@ -223,8 +211,6 @@ extension SessionViewModel {
             setRealtimeConnection(.disconnected)
             openWaterfall?.mark("stream_disconnected", "error=\(error?.localizedDescription ?? "none")")
         case .decodeFailed(let detail):
-            // The cursor is already past the frame; only durable state can
-            // recover whatever it carried.
             openWaterfall?.mark("stream_decode_failed", detail)
             wakeTranscript(sessionId: sessionId, appState: appState)
         case .diagnostic(let stage, let detail):
@@ -235,25 +221,15 @@ extension SessionViewModel {
             openWaterfall?.mark("stream_unauthorized")
             await handleStreamUnauthorized(sessionId: sessionId, appState: appState)
         case .replayGap(let gap):
+            // The host resolves session aliases, so its canonical ID can
+            // differ from the route that opened this session stream.
             streamConnected = true
             setRealtimeConnection(.connected)
-            let epochChanged = gap.stream_epoch != nil
-                && streamEpoch != nil
-                && gap.stream_epoch != streamEpoch
-            if let epoch = gap.stream_epoch {
-                streamEpoch = epoch
-            }
+            appliedCursor.reset(gap)
             openWaterfall?.mark(
                 "stream_replay_gap",
-                "requested=\(gap.requested_seq) latest=\(gap.latest_seq) reason=\(gap.reason)"
+                "requested=\(gap.requested_seq.map(String.init) ?? "none") latest=\(gap.latest_seq) reason=\(gap.reason)"
             )
-            if gap.session_id == sessionId {
-                // A runtime restart is an unconfirmed cursor boundary. Do not
-                // carry its sequence into the next stream; refresh truth.
-                lastPubsubSeq = epochChanged || gap.reason == "stream_epoch_changed"
-                    ? nil
-                    : (gap.latest_seq > 0 ? gap.latest_seq : nil)
-            }
             wakeTranscript(sessionId: sessionId, appState: appState)
         case .heartbeat:
             break
@@ -263,9 +239,7 @@ extension SessionViewModel {
                   !Task.isCancelled,
                   frame.sessionId == sessionId
             else { return }
-            if let seq = frame.pubsubSeq {
-                lastPubsubSeq = max(lastPubsubSeq ?? 0, seq)
-            }
+            appliedCursor.advance(frame.pubsubSeq)
             let loaded = frame.state.session.sessionDetail
             applyPrimaryDetail(loaded)
             openWaterfall?.mark(
@@ -273,14 +247,7 @@ extension SessionViewModel {
                 "seq=\(frame.pubsubSeq ?? 0) title_chars=\(loaded.displayTitle.count)"
             )
         case .changed(let change):
-            let epochChanged = change.stream_epoch != nil
-                && streamEpoch != nil
-                && change.stream_epoch != streamEpoch
-            if let epoch = change.stream_epoch {
-                streamEpoch = epoch
-            }
-            if epochChanged {
-                lastPubsubSeq = nil
+            if appliedCursor.observe(epoch: change.stream_epoch) {
                 wakeTranscript(sessionId: sessionId, appState: appState, revision: change.transcript_revision)
                 return
             }
@@ -305,9 +272,7 @@ extension SessionViewModel {
                     pubsubSeq: change.pubsub_seq
                 )
                 : nil
-            if let seq = change.pubsub_seq {
-                lastPubsubSeq = seq
-            }
+            appliedCursor.advance(change.pubsub_seq)
             openWaterfall?.mark(
                 "stream_changed",
                 "latest=\(change.latest_event_id) seq=\(change.pubsub_seq ?? 0) catalog_commit=\(change.catalog_commit_seq ?? 0) preview=\(change.transcript_preview != nil)"

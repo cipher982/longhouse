@@ -195,9 +195,7 @@ final class SessionViewModel: ObservableObject {
     var stream: SessionWorkspaceStreamSource?
     var streamTask: Task<Void, Never>?
     var streamConnected: Bool = false
-    /// The server process epoch last accepted by this route. A pubsub cursor
-    /// from another epoch cannot be used to infer transcript continuity.
-    var streamEpoch: String?
+    var appliedCursor = SessionWorkspaceStream.Cursor()
 
     /// Guards against an auth-refresh→reconnect→401 loop: we attempt at most
     /// one refresh per stream session, reset once a connection succeeds.
@@ -245,7 +243,7 @@ final class SessionViewModel: ObservableObject {
     /// never from disk cache alone: opening places the reader by those rows.
     var hasFreshSessionFacts: Bool { detail != nil && transcriptRowsReconciled }
     let apiFactory: (String) -> SessionWorkspaceClient?
-    let streamFactory: (URL, String, Int?) -> SessionWorkspaceStreamSource
+    let streamFactory: (URL, String, SessionWorkspaceStream.Cursor) -> SessionWorkspaceStreamSource
     let enableRealtime: Bool
     /// Warm reopen and cold relaunch both come from here; the store owns which
     /// tier answers.
@@ -255,7 +253,6 @@ final class SessionViewModel: ObservableObject {
     let pendingInputStore: PendingInputStore
     let askMinGap: Duration
     let askRetryBase: Duration
-    var lastPubsubSeq: Int?
     /// The server deduplicates a branch on its request id, so the id has to
     /// survive a retry of the same text: after a dropped response the first
     /// attempt may have succeeded, and a fresh id would start a second branch.
@@ -268,13 +265,7 @@ final class SessionViewModel: ObservableObject {
 
     init(
         apiFactory: @escaping (String) -> SessionWorkspaceClient? = { LonghouseAPI(host: $0) },
-        streamFactory: @escaping (URL, String, Int?) -> SessionWorkspaceStreamSource = { baseURL, sessionId, sinceSeq in
-            SessionWorkspaceStreamSource.live(
-                baseURL: baseURL,
-                sessionId: sessionId,
-                sinceSeq: sinceSeq
-            )
-        },
+        streamFactory: @escaping (URL, String, SessionWorkspaceStream.Cursor) -> SessionWorkspaceStreamSource = SessionWorkspaceStreamSource.live,
         enableRealtime: Bool = true,
         snapshotStore: TranscriptSnapshotStore? = nil,
         pendingInputStore: PendingInputStore = .shared,
@@ -400,8 +391,7 @@ final class SessionViewModel: ObservableObject {
             cancelPrimaryDetailLoad()
             subagentsTask?.cancel()
             subagentsTask = nil
-            lastPubsubSeq = nil
-            streamEpoch = nil
+            appliedCursor = .init()
             transcriptRevisionFloor = transcriptRevision
             refreshErrorMessage = nil
             pauseResponseErrorMessage = nil

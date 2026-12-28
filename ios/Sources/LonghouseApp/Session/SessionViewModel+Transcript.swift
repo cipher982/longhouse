@@ -452,8 +452,9 @@ extension SessionViewModel {
             // Saved rows never move the unread boundary: only rows the server
             // just answered with prove what the reader has seen.
             markTranscriptNeedsReadThrough(nil)
-            lastPubsubSeq = lastPubsubSeq ?? snapshot.lastPubsubSeq
-            streamEpoch = streamEpoch ?? snapshot.streamEpoch
+            if appliedCursor.epoch == nil, let epoch = snapshot.streamEpoch {
+                appliedCursor = .init(epoch: epoch, sequence: snapshot.lastPubsubSeq)
+            }
             setHasLoadedTranscript(true)
             isInitialLoading = false
             errorMessage = nil
@@ -486,8 +487,8 @@ extension SessionViewModel {
             snapshot: TranscriptSnapshot(
                 detail: detail.withoutTranscriptPreview,
                 window: window,
-                lastPubsubSeq: lastPubsubSeq,
-                streamEpoch: streamEpoch
+                lastPubsubSeq: appliedCursor.sequence,
+                streamEpoch: appliedCursor.epoch
             )
         )
     }

@@ -134,11 +134,44 @@ actor SessionWorkspaceStream {
 
     struct ReplayGap: Decodable, Sendable {
         let session_id: String
-        let requested_seq: Int
+        let requested_seq: Int?
         let earliest_seq: Int?
         let latest_seq: Int
         let reason: String
         var stream_epoch: String? = nil
+    }
+
+    /// The transport and view keep separate positions. Receiving a frame
+    /// does not mean the view has applied it.
+    struct Cursor: Sendable {
+        private(set) var epoch: String?
+        private(set) var sequence: Int?
+
+        init(epoch: String? = nil, sequence: Int? = nil) {
+            self.epoch = epoch
+            advance(sequence)
+        }
+
+        @discardableResult
+        mutating func observe(epoch incoming: String?) -> Bool {
+            guard let incoming, incoming != epoch else { return false }
+            let restarted = epoch != nil
+            self = Cursor(epoch: incoming)
+            return restarted
+        }
+
+        mutating func advance(_ seq: Int?) {
+            // Initial snapshots have seq 0. A sequence without its epoch
+            // cannot be compared to this process.
+            guard let epoch, !epoch.isEmpty, let seq, seq > (sequence ?? 0) else { return }
+            sequence = seq
+        }
+
+        mutating func reset(_ gap: ReplayGap) {
+            // latest_seq is a catalog commit, as is the gap event ID on
+            // restart. Neither can seed a pubsub stream.
+            self = Cursor(epoch: gap.stream_epoch ?? epoch)
+        }
     }
 
     enum Event: Sendable {
@@ -153,10 +186,8 @@ actor SessionWorkspaceStream {
         /// pointless. The actor stops its retry loop and hands control to the
         /// caller, which signs out.
         case unauthorized
-        /// A `workspace_changed` frame arrived but did not decode. The SSE
-        /// cursor has already moved past it, so a reconnect will never replay
-        /// it: the consumer must refresh from durable state or the change is
-        /// lost for good.
+        /// A frame failed to decode. The transport may already have moved
+        /// past it, so the view must refresh from durable state.
         case decodeFailed(detail: String)
         /// Transport facts never count as host-serving evidence.
         case diagnostic(stage: String, detail: String)
@@ -175,12 +206,7 @@ actor SessionWorkspaceStream {
     private var drainLineCount = 0
     private var drainByteCount = 0
     private let logger = Logger(subsystem: "ai.longhouse.ios", category: "SessionStream")
-    private var lastEventId: Int = 0
-    /// Runtime epochs fence pubsub sequences. A process restart may reuse
-    /// sequence values, so an old Last-Event-ID is not replay-safe.
-    private var streamEpoch: String?
-    /// Epoch paired with Last-Event-ID on the next HTTP request.
-    private var requestedStreamEpoch: String?
+    private var received: Cursor
     private var serverClockSkewMs: Int64 = 0
     private var continuation: AsyncStream<Event>.Continuation?
     private var task: Task<Void, Never>?
@@ -188,15 +214,13 @@ actor SessionWorkspaceStream {
     init(
         baseURL: URL,
         sessionId: String,
-        sinceSeq: Int? = nil,
+        cursor: Cursor,
         staleTimeoutSeconds: TimeInterval = 45
     ) {
         self.baseURL = baseURL
         self.sessionId = sessionId
         self.staleTimeoutSeconds = staleTimeoutSeconds
-        if let sinceSeq, sinceSeq > 0 {
-            self.lastEventId = sinceSeq
-        }
+        self.received = cursor
     }
 
     static func streamURL(
@@ -214,10 +238,6 @@ actor SessionWorkspaceStream {
         }
         components.queryItems = queryItems
         return components.url!
-    }
-
-    func setStreamEpoch(_ epoch: String?) {
-        requestedStreamEpoch = epoch
     }
 
     func clockSkewMs() -> Int64 { serverClockSkewMs }
@@ -285,32 +305,29 @@ actor SessionWorkspaceStream {
         Date().timeIntervalSince(lastEventAt) >= staleTimeoutSeconds
     }
 
-    private func setLastEventId(_ id: Int) {
-        if id > lastEventId { lastEventId = id }
-    }
-
-    private func replaceLastEventId(_ id: Int) {
-        lastEventId = max(0, id)
-    }
-
     private func setSkew(_ serverNowMs: Int64?) {
         guard let serverNowMs else { return }
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         serverClockSkewMs = nowMs - serverNowMs
     }
 
-    private func openAndDrain() async throws {
+    func streamRequest() -> URLRequest {
         let url = Self.streamURL(
             baseURL: baseURL,
             sessionId: sessionId,
-            streamEpoch: requestedStreamEpoch
+            streamEpoch: received.epoch
         )
         var req = URLRequest(url: url)
         req.addValue("text/event-stream", forHTTPHeaderField: "Accept")
         req.addValue("no-cache", forHTTPHeaderField: "Cache-Control")
-        if lastEventId > 0 {
+        if let lastEventId = received.sequence {
             req.addValue(String(lastEventId), forHTTPHeaderField: "Last-Event-ID")
         }
+        return req
+    }
+
+    private func openAndDrain() async throws {
+        var req = streamRequest()
         if let authorizationHeader = SharedAuthStore.authorizationHeader(for: baseURL.absoluteString) {
             req.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
         }
@@ -323,7 +340,7 @@ actor SessionWorkspaceStream {
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
 
-        logger.debug("workspace stream request started session=\(self.sessionId, privacy: .public) since_seq=\(self.lastEventId, privacy: .public)")
+        logger.debug("workspace stream request started session=\(self.sessionId, privacy: .public) since_seq=\(self.received.sequence ?? 0, privacy: .public)")
         let transport = StreamTransportMetrics()
         let openedAt = Date()
         drainLineCount = 0
@@ -385,7 +402,9 @@ actor SessionWorkspaceStream {
             drainLineCount += 1
             drainByteCount += line.utf8.count + 1
             if line.isEmpty {
-                await self.dispatch(eventName: eventName, eventId: eventId, payload: dataBuffer)
+                if let event = receive(eventName: eventName, eventId: eventId, payload: dataBuffer) {
+                    emit(event)
+                }
                 eventName = ""
                 eventId = nil
                 dataBuffer = ""
@@ -423,80 +442,40 @@ actor SessionWorkspaceStream {
         note("stream_stale", "stale_after_s=\(Int(staleTimeoutSeconds)) lines=\(drainLineCount) bytes=\(drainByteCount)")
     }
 
-    private func dispatch(eventName: String, eventId: String?, payload: String) async {
-        if let eventId, let parsed = Int(eventId) {
-            setLastEventId(parsed)
-        }
-        guard let data = payload.data(using: .utf8) else { return }
-        switch eventName {
-        case "connected":
-            do {
-                let c = try JSONDecoder().decode(Connected.self, from: data)
-                if let incomingEpoch = c.stream_epoch {
-                    if let previousEpoch = streamEpoch, previousEpoch != incomingEpoch {
-                        // Sequence values are not comparable across process
-                        // epochs. Do not carry an old cursor into the next
-                        // reconnect after this handshake.
-                        replaceLastEventId(0)
-                    }
-                    streamEpoch = incomingEpoch
-                    requestedStreamEpoch = incomingEpoch
-                }
-                setSkew(c.server_now_ms)
-                emit(.connected(c))
-            } catch {
-                logger.error("workspace stream connected decode failed session=\(self.sessionId, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
+    func receive(eventName: String, eventId: String?, payload: String) -> Event? {
+        let data = Data(payload.utf8)
+        do {
+            switch eventName {
+            case "connected":
+                let connected = try JSONDecoder().decode(Connected.self, from: data)
+                received.observe(epoch: connected.stream_epoch)
+                setSkew(connected.server_now_ms)
+                return .connected(connected)
+            case "host_lifecycle":
+                return .hostLifecycle(try JSONDecoder.snakeCase.decode(HostLifecycle.self, from: data))
+            case "workspace_changed":
+                // Read the frame's epoch before advancing. Even a malformed
+                // payload has been received, and forces a durable refresh.
+                defer { received.advance(eventId.flatMap(Int.init)) }
+                let change = try JSONDecoder().decode(WorkspaceChanged.self, from: data)
+                received.observe(epoch: change.stream_epoch)
+                return .changed(change)
+            case "state_delta":
+                return .stateDelta(try JSONDecoder.snakeCase.decode(StateDeltaFrame.self, from: data))
+            case "replay_gap":
+                let gap = try JSONDecoder().decode(ReplayGap.self, from: data)
+                received.reset(gap)
+                return .replayGap(gap)
+            case "heartbeat":
+                return .heartbeat
+            default:
+                return nil
             }
-        case "host_lifecycle":
-            do {
-                let lifecycle = try JSONDecoder.snakeCase.decode(HostLifecycle.self, from: data)
-                emit(.hostLifecycle(lifecycle))
-            } catch {
-                logger.error("workspace stream host_lifecycle decode failed session=\(self.sessionId, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
-            }
-        case "workspace_changed":
-            do {
-                let w = try JSONDecoder().decode(WorkspaceChanged.self, from: data)
-                if let incomingEpoch = w.stream_epoch {
-                    if let previousEpoch = streamEpoch, previousEpoch != incomingEpoch {
-                        replaceLastEventId(0)
-                    }
-                    streamEpoch = incomingEpoch
-                    requestedStreamEpoch = incomingEpoch
-                }
-                emit(.changed(w))
-            } catch {
-                logger.error(
-                    "workspace stream decode failed session=\(self.sessionId, privacy: .public) error=\(error.localizedDescription, privacy: .public) payload=\(payload, privacy: .private(mask: .hash))"
-                )
-                emit(.decodeFailed(detail: "event=workspace_changed bytes=\(payload.utf8.count) error=\(error)"))
-            }
-        case "state_delta":
-            do {
-                let frame = try JSONDecoder.snakeCase.decode(StateDeltaFrame.self, from: data)
-                emit(.stateDelta(frame))
-            } catch {
-                logger.error(
-                    "workspace stream state_delta decode failed session=\(self.sessionId, privacy: .public) error=\(error.localizedDescription, privacy: .public)"
-                )
-                emit(.decodeFailed(detail: "event=state_delta bytes=\(payload.utf8.count) error=\(error)"))
-            }
-        case "replay_gap":
-            if let gap = try? JSONDecoder().decode(ReplayGap.self, from: data) {
-                if let incomingEpoch = gap.stream_epoch {
-                    streamEpoch = incomingEpoch
-                    requestedStreamEpoch = incomingEpoch
-                }
-                // The cursor belongs to an old or truncated replay domain.
-                // Reset to the server's current latest seq so future reconnects
-                // do not keep asking for an impossible cursor.
-                replaceLastEventId(gap.latest_seq)
-                emit(.replayGap(gap))
-            }
-        case "heartbeat":
-            emit(.heartbeat)
-        default:
-            break
+        } catch {
+            logger.error(
+                "workspace stream \(eventName, privacy: .public) decode failed session=\(self.sessionId, privacy: .public) error=\(error.localizedDescription, privacy: .public)"
+            )
+            return .decodeFailed(detail: "event=\(eventName) bytes=\(data.count) error=\(error)")
         }
     }
 }
