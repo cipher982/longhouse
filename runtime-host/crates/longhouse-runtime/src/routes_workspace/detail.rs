@@ -22,24 +22,22 @@ use uuid::Uuid;
 use crate::agent_auth::{verify_agents_caller, AgentAuthError};
 use crate::http_util::{bool_field, i64_field, json_err, str_field};
 use crate::transcript_render::{
-    build_projection_value, cut_page_items, decode_raw_export_cursor_token,
-    encode_jsonl_b64_gzip, format_transcript_json_export, format_transcript_markdown,
-    input_anchor_requests, input_rows, is_lower_sha256, lite_projection, lite_workspace, project_goal,
-    project_last_turn, project_page_items, project_recap, project_turn_ends_by_event,
-    raw_export_cursor_token, read_raw_object, read_verified_compressed, served_event_id,
-    splice_input_rows, strip_noise, InputRow, ObjectReadError, RawExportCursor, RenderPageResult,
-    DETAIL_LITE,
+    build_projection_value, cut_page_items, decode_raw_export_cursor_token, encode_jsonl_b64_gzip,
+    format_transcript_json_export, format_transcript_markdown, input_anchor_requests, input_rows,
+    is_lower_sha256, lite_projection, lite_workspace, project_goal, project_last_turn,
+    project_page_items, project_recap, project_turn_ends_by_event, raw_export_cursor_token,
+    read_raw_object, read_verified_compressed, served_event_id, splice_input_rows, strip_noise,
+    InputRow, ObjectReadError, RawExportCursor, RenderPageResult, DETAIL_LITE,
 };
 use crate::AppState;
 
 use super::machines::is_known_effort;
 use super::projection::{
     attach_session_headers, build_machine_session_response, build_session_response_json,
-    build_workspace_revision, cursor_run_ended, workspace_transcript_revision, load_machine_sleeps, load_session_hud_extras,
-    input_origins_unavailable, input_receipts_unavailable, load_session_input_receipts,
-    load_session_input_receipts_at,
-    project_session_hud_json,
-    resolve_live_session, ResolvedSession,
+    build_workspace_revision, cursor_run_ended, input_origins_unavailable,
+    input_receipts_unavailable, load_machine_sleeps, load_session_hud_extras,
+    load_session_input_receipts, load_session_input_receipts_at, project_session_hud_json,
+    resolve_live_session, workspace_transcript_revision, ResolvedSession,
 };
 use super::render_cache::{
     read_storage_v2_event_bodies, read_storage_v2_events_page,
@@ -76,20 +74,29 @@ pub(super) fn requested_input_rows(
 
 pub(super) fn insert_machine_change(items: &mut Vec<Value>, facts: &Value) {
     let catalog = &facts["catalog"];
-    let Some(request) = catalog["continuation_request_id"].as_str() else {return;};
+    let Some(request) = catalog["continuation_request_id"].as_str() else {
+        return;
+    };
     let Some(index) = items.iter().position(|item| {
-        item.pointer("/event/input_origin/client_request_id").and_then(Value::as_str) == Some(request)
-    }) else {return;};
+        item.pointer("/event/input_origin/client_request_id")
+            .and_then(Value::as_str)
+            == Some(request)
+    }) else {
+        return;
+    };
     let lineage = &facts["continuation_lineage"];
-    items.insert(index, json!({
-        "kind": "seam",
-        "session_id": catalog["session_id"],
-        "timestamp": items[index]["timestamp"],
-        "continued_from_session_id": catalog["continued_from_session_id"],
-        "continuation_kind": "continuation",
-        "origin_label": lineage["origin_label"],
-        "parent_origin_label": lineage["parent_origin_label"],
-    }));
+    items.insert(
+        index,
+        json!({
+            "kind": "seam",
+            "session_id": catalog["session_id"],
+            "timestamp": items[index]["timestamp"],
+            "continued_from_session_id": catalog["continued_from_session_id"],
+            "continuation_kind": "continuation",
+            "origin_label": lineage["origin_label"],
+            "parent_origin_label": lineage["parent_origin_label"],
+        }),
+    );
 }
 
 /// Splice the requested input rows among the loaded rows, in commit order,
@@ -188,7 +195,7 @@ async fn session_detail_impl(
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    let (storage, provider_facts, _media_refs, sync_warning) =
+    let (_, provider_facts, _media_refs, sync_warning) =
         load_session_hud_extras(&state, &resolved, owner_id, !is_agents_surface).await;
     let input_receipts = load_session_input_receipts(&state, &resolved, owner_id).await;
     let provider = resolved
@@ -212,7 +219,6 @@ async fn session_detail_impl(
 
     let full = build_session_response_json(
         &resolved,
-        storage.as_ref(),
         sync_warning,
         last_turn,
         recap,
@@ -289,7 +295,7 @@ async fn session_workspace_impl(
         Err(r) => return r,
     };
 
-    let (storage, provider_facts, media_refs, sync_warning) =
+    let (_, provider_facts, media_refs, sync_warning) =
         load_session_hud_extras(&state, &resolved, owner_id, true).await;
     let (input_receipts, _) =
         match load_session_input_receipts_at(&state, &resolved, owner_id).await {
@@ -322,7 +328,16 @@ async fn session_workspace_impl(
             branch_mode: &branch_mode,
             inputs: query.inputs.as_deref(),
         }
-        .read(&state, owner_id, effective_uuid, &resolved, &provider_facts, &media_refs, &sleeps, &input_receipts)
+        .read(
+            &state,
+            owner_id,
+            effective_uuid,
+            &resolved,
+            &provider_facts,
+            &media_refs,
+            &sleeps,
+            &input_receipts,
+        )
         .await;
         let (proj, page, turn_ends) = match page {
             Ok(read) => read,
@@ -372,7 +387,6 @@ async fn session_workspace_impl(
 
     let session_json = build_session_response_json(
         &resolved,
-        storage.as_ref(),
         sync_warning,
         last_turn,
         recap,
@@ -469,9 +483,19 @@ impl PageRead<'_> {
     ) -> Result<(Value, RenderPageResult, HashMap<String, Value>), Response> {
         let catalog = &resolved.legacy_facts["catalog"];
         let rows = requested_input_rows(self.inputs, receipts);
-        let anchor_requests = rows.as_deref().map(input_anchor_requests).unwrap_or_default();
+        let anchor_requests = rows
+            .as_deref()
+            .map(input_anchor_requests)
+            .unwrap_or_default();
         let loaded = read_storage_v2_events_page_with_inputs(
-            state, id, owner_id, self.cursor, self.anchor, self.limit, self.branch_mode, &anchor_requests,
+            state,
+            id,
+            owner_id,
+            self.cursor,
+            self.anchor,
+            self.limit,
+            self.branch_mode,
+            &anchor_requests,
         )
         .await?;
         let origins = crate::routes_session_chat::input_origins_for_events(
@@ -491,11 +515,19 @@ impl PageRead<'_> {
             facts,
             media,
             sleeps,
-            catalog["device_name"].as_str().or_else(|| catalog["device_id"].as_str()),
+            catalog["device_name"]
+                .as_str()
+                .or_else(|| catalog["device_id"].as_str()),
             &origins,
         );
         insert_machine_change(&mut items, &resolved.legacy_facts);
-        let items = with_input_rows(items, rows.as_deref(), &loaded.input_anchors, id, &loaded.page);
+        let items = with_input_rows(
+            items,
+            rows.as_deref(),
+            &loaded.input_anchors,
+            id,
+            &loaded.page,
+        );
         let projection = build_projection_value(
             id,
             self.branch_mode,
@@ -503,7 +535,9 @@ impl PageRead<'_> {
             self.cursor,
             Some(&loaded.page),
             items,
-            catalog["thread_root_session_id"].as_str().unwrap_or(&resolved.effective_session_id),
+            catalog["thread_root_session_id"]
+                .as_str()
+                .unwrap_or(&resolved.effective_session_id),
             &resolved.effective_session_id,
             Some(
                 workspace_transcript_revision(&resolved.legacy_facts)
@@ -551,9 +585,22 @@ pub(crate) async fn read_session_projection(
         branch_mode: &branch_mode,
         inputs: query.inputs.as_deref(),
     }
-    .read(&state, owner_id, effective_uuid, &resolved, &provider_facts, &media_refs, &sleeps, &input_receipts)
+    .read(
+        &state,
+        owner_id,
+        effective_uuid,
+        &resolved,
+        &provider_facts,
+        &media_refs,
+        &sleeps,
+        &input_receipts,
+    )
     .await?;
-    Ok(if detail == DETAIL_LITE { lite_projection(&projection) } else { projection })
+    Ok(if detail == DETAIL_LITE {
+        lite_projection(&projection)
+    } else {
+        projection
+    })
 }
 
 async fn session_projection_impl(
@@ -727,7 +774,9 @@ async fn session_events_impl(
             events.truncate(limit);
             events.last()
         };
-        next_cursor = last.and_then(|event| event["cursor"].as_str()).map(str::to_owned);
+        next_cursor = last
+            .and_then(|event| event["cursor"].as_str())
+            .map(str::to_owned);
     }
     let has_more = loaded.page.has_more || truncated;
     let total = if has_filter {
@@ -873,7 +922,12 @@ pub async fn agents_session_tail_handler(
         Err(resp) => return resp,
     };
 
-    let filtered = filter_events(loaded.page.events().to_vec(), query.roles.as_deref(), None, None);
+    let filtered = filter_events(
+        loaded.page.events().to_vec(),
+        query.roles.as_deref(),
+        None,
+        None,
+    );
     let start = filtered.len().saturating_sub(limit);
     let mut events = Vec::with_capacity(filtered.len() - start);
     for mut ev in filtered.into_iter().skip(start) {
@@ -932,7 +986,7 @@ async fn session_thread_impl(state: AppState, owner_id: i64, session_id: String)
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    let (storage, provider_facts, _media_refs, sync_warning) =
+    let (_, provider_facts, _media_refs, sync_warning) =
         load_session_hud_extras(&state, &resolved, owner_id, false).await;
     let input_receipts = load_session_input_receipts(&state, &resolved, owner_id).await;
     let provider = resolved
@@ -952,7 +1006,6 @@ async fn session_thread_impl(state: AppState, owner_id: i64, session_id: String)
     );
     let session_json = build_session_response_json(
         &resolved,
-        storage.as_ref(),
         sync_warning,
         project_last_turn(&provider_facts, &turn_ends),
         project_recap(&provider_facts),
@@ -2228,7 +2281,10 @@ async fn patch_session_preferences_impl(
     }
     if let Some(version) = obj.get("if_preference_version") {
         if done.is_none() || !version.is_string() {
-            return json_err(StatusCode::BAD_REQUEST, "Expected a session version and Done state");
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                "Expected a session version and Done state",
+            );
         }
         rpc.insert("if_preference_version".into(), version.clone());
     }
@@ -2267,7 +2323,10 @@ async fn patch_session_preferences_impl(
         return json_err(StatusCode::NOT_FOUND, "Session not found");
     }
     if bool_field(&result, "version_changed") {
-        return json_err(StatusCode::PRECONDITION_FAILED, "Session changed. Check its current state and try again.");
+        return json_err(
+            StatusCode::PRECONDITION_FAILED,
+            "Session changed. Check its current state and try again.",
+        );
     }
     if let Some(work) = result.get("live_work").filter(|w| w.is_array()) {
         return json_err(

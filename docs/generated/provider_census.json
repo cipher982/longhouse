@@ -1193,8 +1193,11 @@
     {
       "path": "runtime-host/crates/longhouse-catalogd/src/store_console_turns.rs",
       "providers": [
+        "antigravity",
+        "claude",
         "codex",
         "omp",
+        "opencode",
         "pi"
       ]
     },
@@ -1258,15 +1261,6 @@
       "path": "runtime-host/crates/longhouse-catalogd/src/store_state_writer.rs",
       "providers": [
         "omp",
-        "pi"
-      ]
-    },
-    {
-      "path": "runtime-host/crates/longhouse-catalogd/src/store_title_dep.rs",
-      "providers": [
-        "claude",
-        "omp",
-        "opencode",
         "pi"
       ]
     },

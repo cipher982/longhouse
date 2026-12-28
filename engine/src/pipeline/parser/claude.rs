@@ -886,6 +886,20 @@ fn push_claude_terminal_api_error(
     );
 }
 
+/// Bedrock and Vertex mark the ids of the responses they serve; Anthropic's own
+/// start `msg_0`. A gateway may mint any other id, which says nothing.
+fn claude_response_route(id: &str) -> Option<&'static str> {
+    if id.starts_with("msg_bdrk_") {
+        Some("bedrock")
+    } else if id.starts_with("msg_vrtx_") {
+        Some("vertex")
+    } else if id.starts_with("msg_0") {
+        Some("anthropic")
+    } else {
+        None
+    }
+}
+
 fn extract_claude_assistant_facts(
     obj: &RawLine,
     at: DateTime<Utc>,
@@ -911,6 +925,14 @@ fn extract_claude_assistant_facts(
         let mut payload = serde_json::Map::new();
         if let Some(model) = message.model_id.as_deref() {
             payload.insert("model".to_string(), Value::from(model));
+        }
+        if let Some(route) = message
+            .id
+            .as_ref()
+            .and_then(Value::as_str)
+            .and_then(claude_response_route)
+        {
+            payload.insert("native_provider".to_string(), Value::from(route));
         }
         if let Some(effort) = obj.effort.as_deref() {
             payload.insert("effort".to_string(), Value::from(effort));

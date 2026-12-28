@@ -183,9 +183,8 @@ pub(super) fn primary_threads(
                 "is_primary": row_i64_or(r, 12, 0)?,
                 "created_at": encode_opt_dt(row_opt_str(r, 13)?.as_deref()),
                 "updated_at": encode_opt_dt(row_opt_str(r, 14)?.as_deref()),
-                "latest_turn_model": Value::Null,
-                "latest_turn_effort": Value::Null,
-                "latest_turn_created_at": Value::Null,
+                "next_model": Value::Null,
+                "next_effort": Value::Null,
                 "config_updated_at": encode_opt_dt(row_opt_str(r, 15)?.as_deref()),
             }),
         ))

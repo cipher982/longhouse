@@ -18,8 +18,8 @@ use crate::control_channel::ConnectedMachine;
 use crate::http_util::{bool_field, i64_field, json_err, str_field};
 use crate::routes_session_chat::{attachments_supported, provider_supports_steer};
 use crate::transcript_render::project_usage_latest;
-use longhouse_catalog_core::title::resolve_timeline_title;
 use crate::AppState;
+use longhouse_catalog_core::title::resolve_timeline_title;
 
 use super::machines::derive_machine_health;
 use super::{normalize_iso_dt, DEFAULT_HEARTBEAT_STALE_SECS};
@@ -1348,7 +1348,6 @@ struct SessionView<'a> {
 
 #[derive(Default)]
 struct SessionDetails<'a> {
-    extra_storage: Option<&'a Value>,
     sync_warning: Option<Value>,
     last_turn: Option<Value>,
     recap: Option<Value>,
@@ -1361,7 +1360,6 @@ struct SessionDetails<'a> {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_session_response_json(
     resolved: &ResolvedSession,
-    extra_storage: Option<&Value>,
     sync_warning: Option<Value>,
     last_turn: Option<Value>,
     recap: Option<Value>,
@@ -1382,7 +1380,6 @@ pub(super) fn build_session_response_json(
         hud,
     };
     let details = SessionDetails {
-        extra_storage,
         sync_warning,
         last_turn,
         recap,
@@ -1450,14 +1447,6 @@ fn build_session_json(view: SessionView<'_>, details: SessionDetails<'_>) -> Val
     let card = &facts["card"];
     let search_match = details.search_match;
     let latest_run = &facts["latest_run"];
-    let config = facts
-        .get("console_config")
-        .or_else(|| {
-            details
-                .extra_storage
-                .and_then(|s| s.pointer("/session/console_config"))
-        })
-        .unwrap_or(&Value::Null);
     let provider = str_field(catalog, "provider").unwrap_or("unknown");
     let provider_session_id = crate::http_util::provider_session_id(facts);
     let project = str_field(catalog, "project").or_else(|| str_field(card, "project"));
@@ -1537,17 +1526,8 @@ fn build_session_json(view: SessionView<'_>, details: SessionDetails<'_>) -> Val
         })
     });
 
-    let raw = &facts["primary_thread"]["provider_config_json"];
-    let decoded = raw
-        .as_str()
-        .and_then(|s| serde_json::from_str::<Value>(s).ok());
-    let thread_config = decoded.as_ref().unwrap_or(raw);
-    let selected_model = str_field(thread_config, "model")
-        .or_else(|| str_field(config, "model"))
-        .or_else(|| str_field(catalog, "selected_model"));
-    let selected_effort = str_field(thread_config, "effort")
-        .or_else(|| str_field(config, "effort"))
-        .or_else(|| str_field(catalog, "selected_effort"));
+    let selected_model = str_field(&facts["primary_thread"], "next_model");
+    let selected_effort = str_field(&facts["primary_thread"], "next_effort");
     // A provider-reported mode supersedes the launch record on both routes.
     let permission_mode = hud
         .permission_mode

@@ -141,7 +141,6 @@ pub(crate) fn build_timeline_card_from_catalog_row(
     let head = build_session_response_json(
         &resolved,
         None,
-        None,
         last_turn,
         recap,
         goal,

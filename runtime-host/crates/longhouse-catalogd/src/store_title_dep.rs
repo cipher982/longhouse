@@ -2,6 +2,7 @@
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use longhouse_catalog_core::models::rank_model_history_for_provider;
+use longhouse_catalog_core::session_views::sendable_model;
 use longhouse_catalog_core::time::{
     format_python_utc_iso, format_sqlite_naive_utc, parse_sqlite_utc,
 };
@@ -1274,10 +1275,6 @@ impl CatalogReadStore {
                     .map_err(StoreError::from)?;
 
                 for prov in &providers {
-                    let multi_upstream = matches!(
-                        prov.trim().to_ascii_lowercase().as_str(),
-                        "omp" | "pi" | "opencode"
-                    );
                     let mut binds: Vec<&dyn rusqlite::ToSql> =
                         Vec::with_capacity(owner_device_ids.len() + 1);
                     binds.push(prov);
@@ -1315,20 +1312,8 @@ impl CatalogReadStore {
                                 if trimmed.is_empty() {
                                     continue;
                                 }
-                                let wire_model = if multi_upstream {
-                                    if let Some(np) = np_opt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                                        let prefix = format!("{}/", np.to_ascii_lowercase());
-                                        if !trimmed.to_ascii_lowercase().starts_with(&prefix) {
-                                            format!("{np}/{trimmed}")
-                                        } else {
-                                            trimmed.to_string()
-                                        }
-                                    } else {
-                                        trimmed.to_string()
-                                    }
-                                } else {
-                                    trimmed.to_string()
-                                };
+                                let wire_model = sendable_model(prov, trimmed, np_opt.as_deref())
+                                    .unwrap_or_else(|| trimmed.to_string());
                                 used.entry(prov.clone())
                                     .or_default()
                                     .push((wire_model, at_dt, sdev.clone()));

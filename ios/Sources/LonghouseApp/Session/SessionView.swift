@@ -179,9 +179,6 @@ struct SessionView: View {
         .onChange(of: viewModel.detail?.selectedEffort) { _, _ in
             synchronizeComposerModelFromSessionIfUnchosen()
         }
-        .onChange(of: viewModel.detail?.usageLatest?.effort) { _, _ in
-            synchronizeComposerModelFromSessionIfUnchosen()
-        }
         // Prefetch the machine's model catalog so the chip names the model
         // and the picker opens on rows, not a spinner.
         .task(id: composerModelDeviceId) { await refreshComposerModels() }
@@ -421,12 +418,8 @@ struct SessionView: View {
             }
         }
         if !composerEffortWasChosen {
-            // On Console sessions, detail.selectedEffort is authoritative (nil means
-            // CLI default); falling back to usageLatest.effort would undo a Default reset.
-            let rawEffort = detail.sendsViaConsole
-                ? (detail.selectedEffort ?? "")
-                : (detail.selectedEffort ?? detail.usageLatest?.effort ?? "")
-            let cleanedEffort = rawEffort.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            // What the next turn runs on, as the server resolves it; nil means the CLI's default.
+            let cleanedEffort = (detail.selectedEffort ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let selectedEffort = cleanedEffort.isEmpty ? nil : cleanedEffort
             if composerEffort != selectedEffort {
                 composerEffort = selectedEffort

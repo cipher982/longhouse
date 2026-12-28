@@ -212,12 +212,8 @@ export function SessionChat({
     sessionId: session.id,
     explicit: false,
   });
-  // On Console sessions, selected_effort is authoritative (null means CLI default).
-  // Falling back to usage_latest.effort there would undo an explicit "Default" reset.
-  const sessionConfiguredEffort =
-    session.session_state.mode === "console"
-      ? (session.selected_effort?.trim() || null)
-      : (session.selected_effort?.trim() || session.usage_latest?.effort?.trim() || null);
+  // What the next turn runs on, as the server resolves it; null means the CLI's default.
+  const sessionConfiguredEffort = session.selected_effort?.trim() || null;
   const [selectedEffort, setSelectedEffort] = useState<string | null>(
     () => sessionConfiguredEffort,
   );

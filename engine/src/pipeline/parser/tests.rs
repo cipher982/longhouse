@@ -6422,3 +6422,30 @@ fn codex_async_agent_message_emits_durable_assistant_row_without_duplicating_nor
     );
     assert_eq!(messages[3].role, Role::User);
 }
+
+#[test]
+fn claude_usage_names_the_route_its_response_id_carries() {
+    let route = |id: &str| {
+        let mut file = tempfile::Builder::new()
+            .suffix(".jsonl")
+            .tempfile()
+            .unwrap();
+        writeln!(
+            file,
+            r#"{{"type":"assistant","uuid":"a1","timestamp":"2026-12-28T00:00:01Z","message":{{"id":{id},"role":"assistant","model":"claude-opus-5-6","content":[{{"type":"text","text":"hi"}}],"usage":{{"input_tokens":1,"output_tokens":1}}}}}}"#
+        )
+        .unwrap();
+        let result = parse_session_file(file.path(), 0).unwrap();
+        let usage = result
+            .provider_facts
+            .iter()
+            .find(|fact| fact.kind == "step.usage")
+            .unwrap();
+        usage.payload.get("native_provider").cloned()
+    };
+    assert_eq!(route(r#""msg_011CiUiJyEVoFr""#), Some(json!("anthropic")));
+    assert_eq!(route(r#""msg_bdrk_01D9TRPz""#), Some(json!("bedrock")));
+    assert_eq!(route(r#""msg_vrtx_01D9TRPz""#), Some(json!("vertex")));
+    assert_eq!(route(r#""gateway-7""#), None);
+    assert_eq!(route("7"), None);
+}

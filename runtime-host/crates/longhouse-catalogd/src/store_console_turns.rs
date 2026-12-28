@@ -4,7 +4,7 @@
 
 use chrono::{DateTime, Duration, Utc};
 use longhouse_catalog_core::inputs::CONTROL_LEASE_TTL_SECS;
-use longhouse_catalog_core::session_views::resolve_console_effort;
+use longhouse_catalog_core::session_views::{resolve_console_effort, sendable_model};
 use longhouse_catalog_core::time::{format_sqlite_naive_utc, parse_sqlite_utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
@@ -45,6 +45,43 @@ fn console_turn_attachments_digest(attachments_json: Option<&str>) -> Option<Str
         .map(str::to_string)
 }
 
+/// A turn someone sent. Wakes repeat an earlier turn's choice.
+pub(crate) const LATEST_CHOSEN_TURN: &str = "SELECT model, effort, created_at \
+    FROM live_console_turns \
+    WHERE thread_id = ?1 AND COALESCE(origin, 'user') <> 'wake' \
+    ORDER BY created_at DESC, id DESC LIMIT 1";
+
+/// The model and effort of the newest response the provider recorded.
+/// Placeholder rows (`<synthetic>`) can follow it, never many in a row.
+fn last_ran_config(
+    conn: &Connection,
+    thread_id: &str,
+) -> Result<(Option<String>, Option<String>), StoreError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT t.provider, f.payload_json \
+         FROM live_session_threads t \
+         JOIN session_provider_facts f \
+              INDEXED BY ix_session_provider_facts_session_kind_latest \
+              ON f.session_id = t.session_id AND f.kind = 'step.usage' \
+         WHERE t.id = ?1 \
+         ORDER BY f.at DESC, f.source_position DESC, f.id DESC LIMIT 4",
+    )?;
+    let mut rows = stmt.query([thread_id])?;
+    while let Some(row) = rows.next()? {
+        let provider: String = row.get(0)?;
+        let Ok(usage) = serde_json::from_str::<Value>(&row.get::<_, String>(1)?) else {
+            continue;
+        };
+        let Some(name) = usage["model"].as_str().filter(|m| !m.starts_with('<')) else {
+            continue;
+        };
+        let model = sendable_model(&provider, name, usage["native_provider"].as_str());
+        let effort = resolve_console_effort(&provider, usage["effort"].as_str()).unwrap_or(None);
+        return Ok((model, effort));
+    }
+    Ok((None, None))
+}
+
 /// Resolve the effective `(model, effort)` a new Console turn on `thread_id`
 /// would inherit when a send omits `model` or `effort`.
 ///
@@ -53,6 +90,9 @@ fn console_turn_attachments_digest(attachments_json: Option<&str>) -> Option<Str
 /// row: if `config_updated_at >= latest_turn.created_at`, the thread config
 /// wins (even when it clears a field back to `None`); otherwise the latest
 /// turn's own config wins with thread config as fallback.
+///
+/// Until anyone chooses here, a session that ran in its own terminal keeps the
+/// model and effort it last ran on.
 pub(crate) fn resolve_effective_thread_config(
     conn: &Connection,
     thread_id: &str,
@@ -60,13 +100,8 @@ pub(crate) fn resolve_effective_thread_config(
     config_updated_at_raw: Option<&str>,
 ) -> Result<(Option<String>, Option<String>), StoreError> {
     let latest_turn_meta: Option<(Option<String>, Option<String>, Option<String>)> = conn
-        .query_row(
-            "SELECT model, effort, created_at FROM live_console_turns \
-             WHERE thread_id = ?1 AND COALESCE(origin, 'user') <> 'wake' \
-             ORDER BY created_at DESC, id DESC LIMIT 1",
-            [thread_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
+        .prepare_cached(LATEST_CHOSEN_TURN)?
+        .query_row([thread_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()
         .map_err(StoreError::from)?;
     let (latest_turn_model, latest_turn_effort, latest_turn_created_at) = match latest_turn_meta {
@@ -95,6 +130,14 @@ pub(crate) fn resolve_effective_thread_config(
         .and_then(|v| v.get("effort").and_then(|e| e.as_str()))
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty());
+
+    if config_updated_at.is_none()
+        && latest_turn_created_at.is_none()
+        && pconf_model.is_none()
+        && pconf_effort.is_none()
+    {
+        return last_ran_config(conn, thread_id);
+    }
 
     let thread_model = if config_is_authoritative {
         pconf_model
@@ -2260,5 +2303,94 @@ mod tests {
             assert_eq!(parsed["code"], "prior_turn_failed");
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_session_nobody_configured_keeps_what_it_last_ran_on() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE live_session_threads (id TEXT, session_id TEXT, provider TEXT);
+             CREATE TABLE live_console_turns
+                 (id TEXT, thread_id TEXT, origin TEXT, model TEXT, effort TEXT, created_at TEXT);
+             CREATE TABLE session_provider_facts (id INTEGER PRIMARY KEY, session_id TEXT,
+                 kind TEXT, at TEXT, source_position INTEGER, payload_json TEXT);
+             CREATE INDEX ix_session_provider_facts_session_kind_latest
+                 ON session_provider_facts (session_id, kind, at, source_position);",
+        )
+        .unwrap();
+        let ran = |provider: &str, usage: &[Value]| {
+            let id = Uuid::new_v4().to_string();
+            conn.execute(
+                "INSERT INTO live_session_threads VALUES (?1, ?1, ?2)",
+                params![id, provider],
+            )
+            .unwrap();
+            for (position, payload) in usage.iter().enumerate() {
+                conn.execute(
+                    "INSERT INTO session_provider_facts
+                         (session_id, kind, at, source_position, payload_json)
+                     VALUES (?1, 'step.usage', '2026-12-28 12:00:00', ?2, ?3)",
+                    params![id, position as i64, payload.to_string()],
+                )
+                .unwrap();
+            }
+            id
+        };
+        let next = |id: &str, config: Option<&str>, chosen_at: Option<&str>| {
+            resolve_effective_thread_config(&conn, id, config, chosen_at).unwrap()
+        };
+        let some = |s: &str| Some(s.to_string());
+
+        let claude = ran(
+            "claude",
+            &[
+                json!({"model": "claude-sonnet-5-6", "native_provider": "anthropic", "effort": "low"}),
+                json!({"model": "claude-opus-5-6", "native_provider": "anthropic", "effort": "high"}),
+                json!({"model": "<synthetic>"}),
+            ],
+        );
+        let last = (some("claude-opus-5-6"), some("high"));
+        assert_eq!(next(&claude, Some("{}"), None), last);
+
+        // Choosing the CLI's default is a choice too.
+        assert_eq!(
+            next(&claude, None, Some("2026-12-28 13:00:00")),
+            (None, None)
+        );
+
+        // The route decides the id, and an unknown route decides nothing.
+        for (provider, usage, model) in [
+            (
+                "claude",
+                json!({"model": "claude-opus-5-5", "native_provider": "bedrock"}),
+                None,
+            ),
+            ("claude", json!({"model": "claude-opus-5-5"}), None),
+            (
+                "opencode",
+                json!({"model": "deepseek/v4", "native_provider": "openrouter"}),
+                some("openrouter/deepseek/v4"),
+            ),
+            ("omp", json!({"model": "gemini-4-neon"}), None),
+            (
+                "antigravity",
+                json!({"model": "gemini-4-neon-high"}),
+                some("gemini-4-neon-high"),
+            ),
+        ] {
+            assert_eq!(
+                next(&ran(provider, &[usage]), None, None).0,
+                model,
+                "{provider}"
+            );
+        }
+
+        conn.execute(
+            "INSERT INTO live_console_turns
+             VALUES ('t', ?1, 'user', 'claude-haiku-5-5', NULL, '2026-12-28 13:00:00')",
+            [&claude],
+        )
+        .unwrap();
+        assert_eq!(next(&claude, None, None), (some("claude-haiku-5-5"), None));
     }
 }

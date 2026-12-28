@@ -147,6 +147,9 @@ pub(super) struct RawLine {
 
 #[derive(Deserialize)]
 pub(super) struct RawMessage {
+    /// Claude's response id; its prefix names the route that served it. Other
+    /// providers put other types here.
+    pub(super) id: Option<Value>,
     /// Kept as raw JSON — avoids building a full serde_json::Value DOM tree.
     /// Parsed on-demand in extraction functions via ContentItem.
     #[serde(default)]

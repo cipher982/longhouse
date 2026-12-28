@@ -521,7 +521,8 @@ fn session_response_reads_first_user_message_preview_and_search_match() {
                 "user_messages": 1,
             },
             "primary_thread": {
-                "provider_config_json": "{\"model\":\"gemini-4-hydrogen-xhigh\",\"effort\":\"high\"}"
+                "next_model": "gemini-4-hydrogen-xhigh",
+                "next_effort": "high"
             }
         }),
         session_state: ss,
@@ -537,7 +538,6 @@ fn session_response_reads_first_user_message_preview_and_search_match() {
     };
     let resp = build_session_response_json(
         &resolved,
-        None,
         None,
         None,
         None,
@@ -803,7 +803,6 @@ fn session_capabilities_and_response_match_openapi_contract() {
     };
     let session = build_session_response_json(
         &resolved,
-        None,
         None,
         None,
         None,

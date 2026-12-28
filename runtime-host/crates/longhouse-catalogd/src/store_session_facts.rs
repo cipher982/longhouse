@@ -23,8 +23,9 @@ use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 
 use crate::store::{CatalogReadStore, StoreError};
-use crate::store_reads_extra::MACHINE_ENROLLMENT_LIMIT;
+use crate::store_console_turns::resolve_effective_thread_config;
 use crate::store_directed_prefs::{owner_is_active, resolve_session_owners};
+use crate::store_reads_extra::MACHINE_ENROLLMENT_LIMIT;
 
 mod current;
 
@@ -640,9 +641,6 @@ fn load_latest_provider_facts(
 
 // Seek by thread/session and time, breaking ties only within the
 // winning timestamp. Return one row even for a long Console history.
-const LATEST_TURN: &str = "SELECT model, effort, created_at FROM live_console_turns
-    WHERE thread_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 1";
-
 const LATEST_RUN: &str = "SELECT id, provider, host_id, boot_id, pid, process_start_time,
         cwd, launch_origin, started_at, ended_at, exit_status
     FROM live_session_runs WHERE thread_id = ?1
@@ -984,26 +982,23 @@ pub(crate) fn assemble_session_facts(
     // 7. Primary thread per session
     let mut primary_by_sid = current::primary_threads(conn, &ids_json)?;
 
-    // 8. Latest turn, run and connections for each chosen thread
+    // 8. Next turn config, latest run and connections for each chosen thread
     let mut latest_run_by_tid = HashMap::new();
     let mut thread_ids = Vec::with_capacity(primary_by_sid.len());
     if !primary_by_sid.is_empty() {
-        let mut turns = conn.prepare_cached(LATEST_TURN)?;
         let mut runs = conn.prepare_cached(LATEST_RUN)?;
         for thread in primary_by_sid.values_mut() {
             let Some(tid) = thread["id"].as_str().map(str::to_owned) else {
                 continue;
             };
-            let turn = turns
-                .query_row([&tid], |r| {
-                    Ok((row_opt_str(r, 0)?, row_opt_str(r, 1)?, row_opt_str(r, 2)?))
-                })
-                .optional()?;
-            if let Some((model, effort, created_at)) = turn {
-                thread["latest_turn_model"] = json!(model);
-                thread["latest_turn_effort"] = json!(effort);
-                thread["latest_turn_created_at"] = encode_opt_dt(created_at.as_deref());
-            }
+            let (model, effort) = resolve_effective_thread_config(
+                conn,
+                &tid,
+                thread["provider_config_json"].as_str(),
+                thread["config_updated_at"].as_str(),
+            )?;
+            thread["next_model"] = json!(model);
+            thread["next_effort"] = json!(effort);
             if let Some(run) = runs.query_row([&tid], |r| latest_run(r, &tid)).optional()? {
                 latest_run_by_tid.insert(tid.clone(), run);
             }
@@ -1407,22 +1402,34 @@ pub(crate) fn assemble_session_facts(
             .unwrap_or(Value::Null);
         let mut catalog = cat;
         if let Some(thread) = primary_thread {
-            if matches!(thread["branch_kind"].as_str(), Some("continuation" | "fork")) {
-                catalog.insert("continued_from_session_id".into(), thread["parent_session_id"].clone());
+            if matches!(
+                thread["branch_kind"].as_str(),
+                Some("continuation" | "fork")
+            ) {
+                catalog.insert(
+                    "continued_from_session_id".into(),
+                    thread["parent_session_id"].clone(),
+                );
                 catalog.insert("continuation_kind".into(), thread["branch_kind"].clone());
             }
         }
         if let Some(lineage) = lineages_by_sid.get(sid) {
-            if let Some(thread_id) = tid.filter(|_| catalog.get("continuation_kind").and_then(Value::as_str) == Some("continuation")) {
+            if let Some(thread_id) = tid.filter(|_| {
+                catalog.get("continuation_kind").and_then(Value::as_str) == Some("continuation")
+            }) {
                 // Only the receipt that opened this segment marks a machine
                 // change. A page of later messages must never repeat it.
-                let first_request: Option<String> = conn.query_row(
-                    "SELECT r.client_request_id FROM live_console_turns t
+                let first_request: Option<String> = conn
+                    .query_row(
+                        "SELECT r.client_request_id FROM live_console_turns t
                      JOIN live_session_input_receipts r ON r.id = t.receipt_id
                      WHERE t.thread_id = ?1 AND t.fork_from_session_id IS NOT NULL
                      ORDER BY t.created_at DESC, t.id DESC LIMIT 1",
-                    params![thread_id], |r| r.get(0)
-                ).optional().map_err(StoreError::from)?;
+                        params![thread_id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(StoreError::from)?;
                 catalog.insert("continuation_request_id".into(), json!(first_request));
             }
             for (dest, source) in [
@@ -1433,18 +1440,17 @@ pub(crate) fn assemble_session_facts(
                 catalog.insert(dest.into(), lineage[source].clone());
             }
             if lineage["root_session_id"] != *sid {
-                if let Some(title) = lineage["root_anchor_title"].as_str()
+                if let Some(title) = lineage["root_anchor_title"]
+                    .as_str()
                     .or_else(|| lineage["root_summary_title"].as_str())
-                    .or_else(|| lineage["root_first_user_message_preview"].as_str()) {
+                    .or_else(|| lineage["root_first_user_message_preview"].as_str())
+                {
                     catalog.insert("anchor_title".into(), json!(title));
                 }
             }
         }
         item.insert("catalog".into(), Value::Object(catalog));
-        item.insert(
-            "card".into(),
-            cards.remove(sid).unwrap_or(Value::Null),
-        );
+        item.insert("card".into(), cards.remove(sid).unwrap_or(Value::Null));
         item.insert(
             "continuation_lineage".into(),
             lineages_by_sid.remove(sid).unwrap_or(Value::Null),
@@ -2608,7 +2614,7 @@ mod tests {
         let lookup = || {
             [
                 check(LATEST_RUN, "t", "b"),
-                check(LATEST_TURN, "t", "d"),
+                check(crate::store_console_turns::LATEST_CHOSEN_TURN, "t", "d"),
                 check(FIRST_USER_PROMPT, "s", "first"),
             ]
         };

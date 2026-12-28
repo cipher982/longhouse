@@ -88,16 +88,42 @@ pub fn is_turn_start_dispatchable_activity_state(state: Option<&str>) -> bool {
         .unwrap_or(false)
 }
 
+/// The id that starts `provider` on a model a transcript recorded, or None when
+/// the record does not say enough. OMP, Pi and OpenCode ids name the route that
+/// pays. Claude writes the same name on every route, but Bedrock and Vertex
+/// start it under ids of their own.
+pub fn sendable_model(
+    provider: &str,
+    model: &str,
+    native_provider: Option<&str>,
+) -> Option<String> {
+    let model = model.trim();
+    if model.is_empty() || model.starts_with('<') {
+        return None;
+    }
+    let route = native_provider.map(str::trim).filter(|r| !r.is_empty());
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "omp" | "pi" | "opencode" => {
+            let route = route?;
+            let prefix = format!("{}/", route.to_ascii_lowercase());
+            Some(if model.to_ascii_lowercase().starts_with(&prefix) {
+                model.to_string()
+            } else {
+                format!("{route}/{model}")
+            })
+        }
+        "claude" => (route == Some("anthropic")).then(|| model.to_string()),
+        _ => Some(model.to_string()),
+    }
+}
+
 /// Reasoning effort is chosen by Longhouse at launch, like the model, and is
 /// stored in the thread's `provider_config` as `effort`. A provider with no
 /// levels refuses one. A level is explicit: nothing is inferred from provider
 /// memory (Codex, OMP and Pi keep an effort once one is sent, so "send
 /// nothing" cannot mean default). The provider may still clamp it downward;
 /// what ran is read from the transcript, not from this value.
-pub fn resolve_console_effort(
-    provider: &str,
-    raw: Option<&str>,
-) -> Result<Option<String>, String> {
+pub fn resolve_console_effort(provider: &str, raw: Option<&str>) -> Result<Option<String>, String> {
     let harness = provider.trim().to_ascii_lowercase();
     let allowed: Option<&[&str]> = match harness.as_str() {
         "claude" => Some(&["low", "medium", "high", "xhigh", "max"]),
@@ -297,7 +323,10 @@ pub fn copy_delegation_item_metadata(
         .map(str::trim)
         .filter(|s| !s.is_empty() && s.chars().count() <= 256);
     if let Some(pid) = parent_agent_id {
-        target.insert("parent_agent_id".to_string(), Value::String(pid.to_string()));
+        target.insert(
+            "parent_agent_id".to_string(),
+            Value::String(pid.to_string()),
+        );
     } else {
         target.remove("parent_agent_id");
     }
@@ -350,7 +379,10 @@ pub fn codex_launch_visibility_repair_refusals(
     facts: &CodexLaunchVisibilityRepairFacts,
 ) -> Vec<&'static str> {
     let checks: [(bool, &'static str); 13] = [
-        (facts.provider.as_deref() == Some("codex"), "provider_not_codex"),
+        (
+            facts.provider.as_deref() == Some("codex"),
+            "provider_not_codex",
+        ),
         (facts.mode.as_deref() == Some("helm"), "mode_not_helm"),
         (
             facts.execution_home.as_deref() == Some("managed_local"),
@@ -494,9 +526,18 @@ mod tests {
 
     #[test]
     fn test_infer_context_window() {
-        assert_eq!(infer_context_window(None, Some("claude-opus-4-6"), None), Some(1_000_000));
-        assert_eq!(infer_context_window(Some("claude"), Some("claude-sonnet-4-5"), Some(250_000)), Some(1_000_000));
-        assert_eq!(infer_context_window(Some("codex"), Some("gpt-5"), Some(250_000)), None);
+        assert_eq!(
+            infer_context_window(None, Some("claude-opus-4-6"), None),
+            Some(1_000_000)
+        );
+        assert_eq!(
+            infer_context_window(Some("claude"), Some("claude-sonnet-4-5"), Some(250_000)),
+            Some(1_000_000)
+        );
+        assert_eq!(
+            infer_context_window(Some("codex"), Some("gpt-5"), Some(250_000)),
+            None
+        );
     }
 
     #[test]

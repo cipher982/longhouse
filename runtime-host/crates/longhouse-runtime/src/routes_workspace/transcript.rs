@@ -86,7 +86,11 @@ fn row_hash(item: &Value) -> String {
 /// The window in order: runs of held rows (`keep`: first index in `have`,
 /// count) and the rows the client lacks. Drops the presentations only kept
 /// rows use.
-fn answer_rows(items: Vec<Value>, have: &str, presentations: &mut Map<String, Value>) -> Vec<Value> {
+fn answer_rows(
+    items: Vec<Value>,
+    have: &str,
+    presentations: &mut Map<String, Value>,
+) -> Vec<Value> {
     let mut held: HashMap<&[u8], Vec<usize>> = HashMap::new();
     for (at, hash) in have.as_bytes().chunks_exact(HASH_CHARS).enumerate() {
         held.entry(hash).or_default().push(at);
@@ -184,8 +188,12 @@ async fn session_transcript(
         read_machine_sleeps(&state, &resolved, owner_id),
         load_session_input_receipts_at(&state, &resolved, owner_id),
     );
-    let unavailable =
-        |what: &str| json_err(StatusCode::SERVICE_UNAVAILABLE, format!("{what} unavailable; read again"));
+    let unavailable = |what: &str| {
+        json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("{what} unavailable; read again"),
+        )
+    };
     if storage.is_none() {
         return Err(unavailable("session facts"));
     }
@@ -198,14 +206,24 @@ async fn session_transcript(
     let mut window = TranscriptWindow {
         rows: match &start {
             Some(_) => ask.extend.min(MAX_ROWS_PER_READ),
-            None => ask.limit.unwrap_or(OPENING_ROWS).clamp(1, MAX_ROWS_PER_READ),
+            None => ask
+                .limit
+                .unwrap_or(OPENING_ROWS)
+                .clamp(1, MAX_ROWS_PER_READ),
         },
         from: start.as_ref().map(|cursor| cursor.order_key()),
         at_most: ask.limit.filter(|_| ask.extend == 0 && ask.reach.is_none()),
         reach: ask.reach.clone(),
     };
-    let mut loaded =
-        read_transcript_window(&state, id, owner_id, &window, &branch_mode, &anchor_requests).await?;
+    let mut loaded = read_transcript_window(
+        &state,
+        id,
+        owner_id,
+        &window,
+        &branch_mode,
+        &anchor_requests,
+    )
+    .await?;
     // A rebuild can renumber rows, so the place held may now be past them.
     // The reader keeps at least the length of chat they had, and gets what
     // they asked for beyond it.
@@ -215,11 +233,21 @@ async fn session_transcript(
     let most = window.at_most.unwrap_or(usize::MAX);
     let wanted = held.min(most) + window.rows;
     let short = loaded.page.window.len() < wanted;
-    if start.is_some() && loaded.page.has_more && (loaded.page.window.is_empty() || (rebuilt && short)) {
+    if start.is_some()
+        && loaded.page.has_more
+        && (loaded.page.window.is_empty() || (rebuilt && short))
+    {
         (window.from, window.at_most) = (None, None);
         window.rows = wanted.max(OPENING_FLOOR.min(most));
-        loaded = read_transcript_window(&state, id, owner_id, &window, &branch_mode, &anchor_requests)
-            .await?;
+        loaded = read_transcript_window(
+            &state,
+            id,
+            owner_id,
+            &window,
+            &branch_mode,
+            &anchor_requests,
+        )
+        .await?;
     }
     let input_anchors = loaded.input_anchors;
     let mut page = loaded.page;
@@ -234,7 +262,9 @@ async fn session_transcript(
 
     let catalog = &resolved.legacy_facts["catalog"];
     let provider = catalog["provider"].as_str();
-    let machine = catalog["device_name"].as_str().or_else(|| catalog["device_id"].as_str());
+    let machine = catalog["device_name"]
+        .as_str()
+        .or_else(|| catalog["device_id"].as_str());
     let root = catalog["thread_root_session_id"]
         .as_str()
         .unwrap_or(&resolved.effective_session_id);
@@ -283,7 +313,10 @@ async fn session_transcript(
     }
 
     let Value::Array(items) = projection["items"].take() else {
-        return Err(json_err(StatusCode::INTERNAL_SERVER_ERROR, "transcript has no rows"));
+        return Err(json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "transcript has no rows",
+        ));
     };
     let mut presentations = match projection["tool_presentations"].take() {
         Value::Object(map) => map,
@@ -304,14 +337,21 @@ async fn session_transcript(
         "transcript_revision": revision,
     });
     if ask.session {
-        let latest = page.events().last().map(served_event_id).filter(|id| !id.is_empty());
+        let latest = page
+            .events()
+            .last()
+            .map(served_event_id)
+            .filter(|id| !id.is_empty());
         body["workspace_revision"] = build_workspace_revision(&resolved, latest.as_deref(), 1);
         body["control_only"] = json!(page.total == 0 && resolved.session_state.control.is_some());
-        body["session"] = session_header(&resolved, storage.as_ref(), sync_warning, &facts, &ends, receipts);
+        body["session"] = session_header(&resolved, sync_warning, &facts, &ends, receipts);
     }
     let mut resp = (StatusCode::OK, Json(body)).into_response();
     attach_session_headers(&mut resp, &resolved);
-    let timing = format!("transcript;dur={:.1}", started.elapsed().as_secs_f64() * 1000.0);
+    let timing = format!(
+        "transcript;dur={:.1}",
+        started.elapsed().as_secs_f64() * 1000.0
+    );
     if let Ok(value) = HeaderValue::from_str(&timing) {
         resp.headers_mut().append("server-timing", value);
     }
@@ -322,18 +362,24 @@ async fn session_transcript(
 
 fn session_header(
     resolved: &ResolvedSession,
-    storage: Option<&Value>,
     sync_warning: Option<Value>,
     facts: &[Value],
     ends: &HashMap<String, Value>,
     receipts: Vec<Value>,
 ) -> Value {
-    let runtime_meta = resolved.legacy_facts.get("runtime_meta").unwrap_or(&Value::Null);
+    let runtime_meta = resolved
+        .legacy_facts
+        .get("runtime_meta")
+        .unwrap_or(&Value::Null);
     let provider = resolved.legacy_facts["catalog"]["provider"].as_str();
-    let hud = project_session_hud_json(facts, runtime_meta, provider, &resolved.session_state.delegation);
+    let hud = project_session_hud_json(
+        facts,
+        runtime_meta,
+        provider,
+        &resolved.session_state.delegation,
+    );
     build_session_response_json(
         resolved,
-        storage,
         sync_warning,
         project_last_turn(facts, ends),
         project_recap(facts),
@@ -347,7 +393,12 @@ fn session_header(
 async fn answer(state: AppState, owner_id: i64, session_id: String, req: Request) -> Response {
     let bytes = match axum::body::to_bytes(req.into_body(), MAX_BODY_BYTES).await {
         Ok(bytes) => bytes,
-        Err(_) => return json_err(StatusCode::PAYLOAD_TOO_LARGE, "transcript request too large"),
+        Err(_) => {
+            return json_err(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "transcript request too large",
+            )
+        }
     };
     let ask = match serde_json::from_slice(&bytes) {
         Ok(ask) => ask,
@@ -385,7 +436,10 @@ mod tests {
     use super::*;
 
     fn rows(names: &[&str]) -> Vec<Value> {
-        names.iter().map(|name| json!({"kind": "event", "event": {"id": name}})).collect()
+        names
+            .iter()
+            .map(|name| json!({"kind": "event", "event": {"id": name}}))
+            .collect()
     }
 
     /// What every client does with an answer: one pass over the rows it held.
@@ -393,10 +447,16 @@ mod tests {
         let mut out = Vec::new();
         for row in answer {
             if let Some(keep) = row["keep"].as_array() {
-                let (from, count) = (keep[0].as_u64().unwrap() as usize, keep[1].as_u64().unwrap() as usize);
+                let (from, count) = (
+                    keep[0].as_u64().unwrap() as usize,
+                    keep[1].as_u64().unwrap() as usize,
+                );
                 out.extend_from_slice(&held[from..from + count]);
             } else {
-                out.push((row["hash"].as_str().unwrap().to_owned(), row["item"].clone()));
+                out.push((
+                    row["hash"].as_str().unwrap().to_owned(),
+                    row["item"].clone(),
+                ));
             }
         }
         out
@@ -416,11 +476,17 @@ mod tests {
             let held = apply(&[], &answer_rows(rows(&before), "", &mut Map::new()));
             let have: String = held.iter().map(|(hash, _)| hash.as_str()).collect();
             let answer = answer_rows(rows(after), &have, &mut Map::new());
-            let now: Vec<Value> = apply(&held, &answer).into_iter().map(|(_, item)| item).collect();
+            let now: Vec<Value> = apply(&held, &answer)
+                .into_iter()
+                .map(|(_, item)| item)
+                .collect();
             assert_eq!(now, rows(after));
         }
         let have: String = rows(&before).iter().map(row_hash).collect();
-        assert_eq!(answer_rows(rows(&before), &have, &mut Map::new()), [json!({"keep": [0, 7]})]);
+        assert_eq!(
+            answer_rows(rows(&before), &have, &mut Map::new()),
+            [json!({"keep": [0, 7]})]
+        );
     }
 
     #[test]
