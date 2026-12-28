@@ -566,10 +566,11 @@ impl DaemonState {
         // managed snapshot is empty, and projecting would ship a
         // sessionless digest that the first real scan immediately
         // replaces.
-        if self.last_status_projection.is_some() && self.managed_observation_valid {
-            if !self.maybe_start_projection_build(config) {
-                self.projection_build_pending = true;
-            }
+        if self.last_status_projection.is_some()
+            && self.managed_observation_valid
+            && !self.maybe_start_projection_build(config)
+        {
+            self.projection_build_pending = true;
         }
     }
 
