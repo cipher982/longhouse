@@ -82,91 +82,6 @@ pub(super) fn latest_phase_watermark(conn: &rusqlite::Connection) -> Option<i64>
     .flatten()
 }
 
-pub(super) fn maybe_start_projection_build(
-    tasks: &mut JoinSet<ProjectionBuildResult>,
-    input: ProjectionBuildInput,
-) -> bool {
-    if !tasks.is_empty() {
-        return false;
-    }
-    let ProjectionBuildInput {
-        generation,
-        managed_observation_generation,
-        managed_scan_partial,
-        managed_snapshot_complete,
-        managed_captured_at,
-        unmanaged_snapshot_complete,
-        db_pool,
-        parse_tracker,
-        ship_stats,
-        is_offline,
-        last_ship_at,
-        machine_id,
-        managed,
-        unmanaged,
-        continuation,
-        limiter,
-        scheduler,
-        archive_repair_mode,
-        last_full_reconciled_at,
-        mut session_snapshot_state,
-    } = input;
-    // Unobserved continuation evidence is not an observed empty set. The
-    // periodic observer retries a full pass until the first cache exists.
-    let Some(continuation) = continuation else {
-        return false;
-    };
-    tasks.spawn_blocking(move || {
-        let started = Instant::now();
-        let result = db_pool
-            .get()
-            .map_err(|error| error.to_string())
-            .map(|conn| {
-                let mut projection = build_local_status_projection_with_omp(
-                    &conn,
-                    &parse_tracker,
-                    &ship_stats,
-                    is_offline,
-                    &last_ship_at,
-                    &machine_id,
-                    &managed.codex,
-                    &managed.antigravity,
-                    &managed.claude,
-                    &managed.opencode,
-                    &managed.cursor,
-                    &managed.pi,
-                    &managed.omp,
-                    &unmanaged,
-                    &continuation,
-                    managed_snapshot_complete,
-                    &managed_captured_at,
-                    unmanaged_snapshot_complete,
-                    Some(limiter),
-                    Some(scheduler),
-                    archive_repair_mode,
-                    &mut session_snapshot_state,
-                );
-                projection.payload.managed_sessions.sort_by(|left, right| {
-                    left.provider
-                        .cmp(&right.provider)
-                        .then_with(|| left.session_id.cmp(&right.session_id))
-                });
-                projection.set_last_reconciled_at(last_full_reconciled_at);
-                (projection, session_snapshot_state)
-            });
-        ProjectionBuildResult {
-            generation,
-            managed_observation_generation,
-            managed_scan_partial,
-            managed_snapshot_complete,
-            unmanaged_snapshot_complete,
-            result,
-            elapsed_ms: started.elapsed().as_millis() as u64,
-        }
-    });
-    true
-}
-
 #[allow(clippy::too_many_arguments)]
 #[cfg(test)]
 pub(super) fn build_local_status_projection(
@@ -452,6 +367,90 @@ pub(super) fn history_runtime_work_active(
 }
 
 impl DaemonState {
+    pub(super) fn maybe_start_projection_build(&mut self, config: &ConnectConfig) -> bool {
+        if !self.projection_build_tasks.is_empty() {
+            return false;
+        }
+        // Until the first full observation, missing continuation evidence cannot
+        // be treated as an empty set. The periodic observer will retry.
+        let Some(continuation) = self.last_resume_contracts.clone() else {
+            return false;
+        };
+        // A Shadow refresh and a managed scan invalidate different generations.
+        // Capture both alongside the observations and their original timestamp.
+        let generation = self.projection_generation;
+        let managed_observation_generation = self.managed_observation_generation;
+        let managed_scan_partial = self.last_projected_managed_scan_partial;
+        let managed_snapshot_complete = self.last_projected_managed_snapshot_complete;
+        let managed_captured_at = self.last_managed_captured_at.clone();
+        let unmanaged_snapshot_complete = self.last_projected_unmanaged_snapshot_complete;
+        let db_pool = self.task_context.db_pool.clone();
+        let parse_tracker = self.parse_tracker.clone();
+        let ship_stats = self.ship_stats.clone();
+        let is_offline = self.offline.is_offline();
+        let last_ship_at = self.last_ship_at.clone();
+        let machine_id = config.shipper_config.machine_name.clone();
+        let managed = self.last_projected_managed_observations.clone();
+        let unmanaged = self
+            .last_unmanaged_session_bindings
+            .clone()
+            .unwrap_or_default();
+        let limiter = self.adaptive_limiter.snapshot();
+        let scheduler = self.scheduler.snapshot();
+        let archive_repair_mode = config.archive_repair_mode;
+        let last_full_reconciled_at = self.last_full_reconciled_at.clone();
+        let mut session_snapshot_state = self.session_snapshot_state.clone();
+        self.projection_build_tasks.spawn_blocking(move || {
+            let started = Instant::now();
+            let result = db_pool
+                .get()
+                .map_err(|error| error.to_string())
+                .map(|conn| {
+                    let mut projection = build_local_status_projection_with_omp(
+                        &conn,
+                        &parse_tracker,
+                        &ship_stats,
+                        is_offline,
+                        &last_ship_at,
+                        &machine_id,
+                        &managed.codex,
+                        &managed.antigravity,
+                        &managed.claude,
+                        &managed.opencode,
+                        &managed.cursor,
+                        &managed.pi,
+                        &managed.omp,
+                        &unmanaged,
+                        &continuation,
+                        managed_snapshot_complete,
+                        &managed_captured_at,
+                        unmanaged_snapshot_complete,
+                        Some(limiter),
+                        Some(scheduler),
+                        archive_repair_mode,
+                        &mut session_snapshot_state,
+                    );
+                    projection.payload.managed_sessions.sort_by(|left, right| {
+                        left.provider
+                            .cmp(&right.provider)
+                            .then_with(|| left.session_id.cmp(&right.session_id))
+                    });
+                    projection.set_last_reconciled_at(last_full_reconciled_at);
+                    (projection, session_snapshot_state)
+                });
+            ProjectionBuildResult {
+                generation,
+                managed_observation_generation,
+                managed_scan_partial,
+                managed_snapshot_complete,
+                unmanaged_snapshot_complete,
+                result,
+                elapsed_ms: started.elapsed().as_millis() as u64,
+            }
+        });
+        true
+    }
+
     pub(super) fn on_projection_build_done(
         &mut self,
         config: &ConnectConfig,
@@ -556,32 +555,7 @@ impl DaemonState {
 
         if self.projection_build_pending && self.managed_observation_valid {
             self.projection_build_pending = false;
-            let input = ProjectionBuildInput {
-                generation: self.projection_generation,
-                managed_observation_generation: self.managed_observation_generation,
-                managed_scan_partial: self.last_projected_managed_scan_partial,
-                managed_snapshot_complete: self.last_projected_managed_snapshot_complete,
-                managed_captured_at: self.last_managed_captured_at.clone(),
-                unmanaged_snapshot_complete: self.last_projected_unmanaged_snapshot_complete,
-                db_pool: self.task_context.db_pool.clone(),
-                parse_tracker: self.parse_tracker.clone(),
-                ship_stats: self.ship_stats.clone(),
-                is_offline: self.offline.is_offline(),
-                last_ship_at: self.last_ship_at.clone(),
-                machine_id: config.shipper_config.machine_name.clone(),
-                managed: self.last_projected_managed_observations.clone(),
-                unmanaged: self
-                    .last_unmanaged_session_bindings
-                    .clone()
-                    .unwrap_or_default(),
-                limiter: self.adaptive_limiter.snapshot(),
-                scheduler: self.scheduler.snapshot(),
-                archive_repair_mode: config.archive_repair_mode,
-                last_full_reconciled_at: self.last_full_reconciled_at.clone(),
-                continuation: self.last_resume_contracts.clone(),
-                session_snapshot_state: self.session_snapshot_state.clone(),
-            };
-            let _ = maybe_start_projection_build(&mut self.projection_build_tasks, input);
+            let _ = self.maybe_start_projection_build(config);
         }
     }
 
@@ -593,32 +567,7 @@ impl DaemonState {
         // sessionless digest that the first real scan immediately
         // replaces.
         if self.last_status_projection.is_some() && self.managed_observation_valid {
-            let input = ProjectionBuildInput {
-                generation: self.projection_generation,
-                managed_observation_generation: self.managed_observation_generation,
-                managed_scan_partial: self.last_projected_managed_scan_partial,
-                managed_snapshot_complete: self.last_projected_managed_snapshot_complete,
-                managed_captured_at: self.last_managed_captured_at.clone(),
-                unmanaged_snapshot_complete: self.last_projected_unmanaged_snapshot_complete,
-                db_pool: self.task_context.db_pool.clone(),
-                parse_tracker: self.parse_tracker.clone(),
-                ship_stats: self.ship_stats.clone(),
-                is_offline: self.offline.is_offline(),
-                last_ship_at: self.last_ship_at.clone(),
-                machine_id: config.shipper_config.machine_name.clone(),
-                managed: self.last_projected_managed_observations.clone(),
-                unmanaged: self
-                    .last_unmanaged_session_bindings
-                    .clone()
-                    .unwrap_or_default(),
-                limiter: self.adaptive_limiter.snapshot(),
-                scheduler: self.scheduler.snapshot(),
-                archive_repair_mode: config.archive_repair_mode,
-                last_full_reconciled_at: self.last_full_reconciled_at.clone(),
-                continuation: self.last_resume_contracts.clone(),
-                session_snapshot_state: self.session_snapshot_state.clone(),
-            };
-            if !maybe_start_projection_build(&mut self.projection_build_tasks, input) {
+            if !self.maybe_start_projection_build(config) {
                 self.projection_build_pending = true;
             }
         }

@@ -1090,37 +1090,7 @@ impl DaemonState {
                         {
                             self.projection_generation =
                                 self.projection_generation.saturating_add(1);
-                            let input = ProjectionBuildInput {
-                                generation: self.projection_generation,
-                                managed_observation_generation: self.managed_observation_generation,
-                                managed_scan_partial: self.last_projected_managed_scan_partial,
-                                managed_snapshot_complete: self
-                                    .last_projected_managed_snapshot_complete,
-                                managed_captured_at: self.last_managed_captured_at.clone(),
-                                unmanaged_snapshot_complete: self
-                                    .last_projected_unmanaged_snapshot_complete,
-                                db_pool: self.task_context.db_pool.clone(),
-                                parse_tracker: self.parse_tracker.clone(),
-                                ship_stats: self.ship_stats.clone(),
-                                is_offline: self.offline.is_offline(),
-                                last_ship_at: self.last_ship_at.clone(),
-                                machine_id: config.shipper_config.machine_name.clone(),
-                                managed: self.last_projected_managed_observations.clone(),
-                                unmanaged: self
-                                    .last_unmanaged_session_bindings
-                                    .clone()
-                                    .unwrap_or_default(),
-                                limiter: self.adaptive_limiter.snapshot(),
-                                scheduler: self.scheduler.snapshot(),
-                                archive_repair_mode: config.archive_repair_mode,
-                                last_full_reconciled_at: self.last_full_reconciled_at.clone(),
-                                continuation: self.last_resume_contracts.clone(),
-                                session_snapshot_state: self.session_snapshot_state.clone(),
-                            };
-                            if !maybe_start_projection_build(
-                                &mut self.projection_build_tasks,
-                                input,
-                            ) {
+                            if !self.maybe_start_projection_build(config) {
                                 self.projection_build_pending = true;
                             }
                         }
