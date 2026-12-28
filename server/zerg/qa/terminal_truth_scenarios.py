@@ -11,6 +11,7 @@ import secrets
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -191,6 +192,14 @@ def pass_host(root: Path, host_environment: dict[str, str] | None) -> ScratchRun
     return ScratchRuntimeHost(root, host_environment)
 
 
+def _stop_shipper(shipper: Any) -> None:
+    # Keep the completed verdicts even if the engine fails to shut down. stop_pass also sweeps for leaks.
+    try:
+        shipper.stop()
+    except Exception as exc:  # noqa: BLE001
+        print(f"terminal truth: engine shutdown failed: {exc}", file=sys.stderr, flush=True)
+
+
 def build_pass(
     specs: Sequence[CellSpec],
     plans: dict[str, CellPlan],
@@ -280,7 +289,7 @@ def build_pass(
         shipper = toolkit.start_transcript_shipper(
             "claude" if "claude" in providers else providers[0], args, home=home, environment=environment, evidence_root=root / "evidence"
         )
-        services.callback(shipper.stop)
+        services.callback(_stop_shipper, shipper)
         engine_s = time.monotonic() - t0
         timing = {"boot_host_s": host_s, "boot_engine_s": engine_s, "setup_s": time.monotonic() - started}
         # start_transcript_shipper adds LONGHOUSE_HOME to `environment` (the Helm launcher finds the engine through it)
@@ -404,10 +413,14 @@ def run_input_suite(
         try:
             log(f"running {spec.key} {spec.scenario}")
             results.append(runner(pas, plan, ready_timeout=ready_timeout, drivers=drivers))
-            if export:
-                shutil.copytree(pas.root / "model-requests", Path(export) / spec.key.replace("/", "_"), dirs_exist_ok=True)
         finally:
-            stop_pass(pas, keep)
+            try:
+                if export:
+                    shutil.copytree(pas.root / "model-requests", Path(export) / spec.key.replace("/", "_"), dirs_exist_ok=True)
+            except OSError as exc:
+                log(f"{spec.key}: could not export model requests: {exc}")
+            finally:
+                stop_pass(pas, keep)
     return results
 
 

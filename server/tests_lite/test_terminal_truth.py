@@ -114,9 +114,14 @@ def test_pass_stops_the_machine_agent_after_the_last_console_owner_releases(tmp_
     pas = Mock(root=tmp_path, environment={"LONGHOUSE_HOME": str(tmp_path)})
     pas.services = scenarios.contextlib.ExitStack()
     pas.shipper.stop.side_effect = lambda: calls.append("stop")
-    pas.services.callback(pas.shipper.stop)
+    pas.services.callback(scenarios._stop_shipper, pas.shipper)
     scenarios.stop_pass(pas, keep=True)
     assert calls == ["release", "stop"]
+
+    pas.shipper.stop.side_effect = TimeoutError("engine did not exit")
+    pas.services.callback(scenarios._stop_shipper, pas.shipper)
+    scenarios.stop_pass(pas, keep=True)
+    assert pas.shipper.stop.call_count == 2
 
 
 def test_a_process_left_behind_is_found_by_the_real_path_of_a_scratch_directory_reached_through_a_link(tmp_path) -> None:
@@ -778,8 +783,6 @@ def test_keep_stops_the_pass_even_if_request_copy_fails(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import Mock
 
-    import pytest
-
     from zerg.qa import terminal_truth_command as command
     from zerg.qa import terminal_truth_scenarios as scenarios
 
@@ -796,6 +799,8 @@ def test_keep_stops_the_pass_even_if_request_copy_fails(tmp_path, monkeypatch):
 
     monkeypatch.setattr(command, "run_command_cell_in", check_cell)
     monkeypatch.setattr(shutil, "copytree", Mock(side_effect=OSError("disk full")))
-    with pytest.raises(OSError, match="disk full"):
-        tt.run_command_suite([tt.CellSpec("opencode", "helm", "slash_command")], engine=tmp_path, keep=True)
+    log = []
+    rows = tt.run_command_suite([tt.CellSpec("opencode", "helm", "slash_command")], engine=tmp_path, keep=True, log=log.append)
+    assert rows == [{"outcome": "pass"}]
+    assert "disk full" in log[-1]
     stopped.assert_called_once_with(pas, True)
