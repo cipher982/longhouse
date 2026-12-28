@@ -6932,10 +6932,18 @@ for line in sys.stdin:
         (started, run_id)
     }
 
+    /// The fake's marker says a response is in flight; the claim says the engine
+    /// has read OMP's acknowledgement. Stop sends no `abort` before the latter.
     async fn wait_for_active_response(started: &OmpPrintRunSummary) {
         let marker = PathBuf::from(format!("{}.active", started.session_file));
+        let claims = crate::turn_claims::default_registry().unwrap();
+        let acknowledged = || {
+            claims
+                .read(&started.run_id)
+                .is_ok_and(|claim| claim.prompt_fence == crate::turn_claims::PromptFence::Accepted)
+        };
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while !marker.exists() {
+        while !(marker.exists() && acknowledged()) {
             assert!(
                 tokio::time::Instant::now() < deadline,
                 "fake OMP did not start its in-flight response"
@@ -9028,8 +9036,7 @@ for line in sys.stdin:
         }
         let jobs = runtime_events()
             .into_iter()
-            .filter(|event| event["kind"] == "delegation_signal")
-            .next_back()
+            .rfind(|event| event["kind"] == "delegation_signal")
             .expect("the job was reported");
         assert!(
             !jobs["payload"].to_string().contains("\"running\""),
