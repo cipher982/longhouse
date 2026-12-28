@@ -353,6 +353,14 @@ pub struct ObservationTrace {
     pub file_len_hint: Option<u64>,
 }
 
+impl ObservationTrace {
+    pub(crate) fn merge_for_retry(&mut self, candidate: Self) {
+        if should_replace_observation(self, &candidate) {
+            *self = candidate;
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct ReadyJob {
     provider: &'static str,
@@ -764,11 +772,10 @@ impl PathScheduler {
         }
     }
 
-    /// Complete a failed job without admitting an observation that arrived
-    /// while it was in flight. The daemon owns the bounded retry deadline and
-    /// will re-admit the path when that deadline expires.
-    pub fn complete_without_rerun(&mut self, path: &Path) {
-        self.in_flight.remove(path);
+    /// Transfer a coalesced observation to the daemon's deferred retry without
+    /// scheduling another job before the retry deadline.
+    pub fn complete_without_rerun(&mut self, path: &Path) -> Option<ObservationTrace> {
+        self.in_flight.remove(path)?.rerun_observation
     }
 
     pub fn has_in_flight(&self) -> bool {
@@ -1361,7 +1368,8 @@ mod tests {
         let _job = scheduler.pop_launchable().unwrap();
         scheduler.enqueue_observed(path.clone(), "codex", WorkPriority::Live, "fsevent", 200);
 
-        scheduler.complete_without_rerun(&path);
+        let observed = scheduler.complete_without_rerun(&path).unwrap();
+        assert_eq!(observed.source, "fsevent");
 
         assert!(scheduler.pop_launchable().is_none());
         assert!(!scheduler.has_path(&path));

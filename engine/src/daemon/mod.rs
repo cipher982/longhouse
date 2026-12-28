@@ -5026,6 +5026,87 @@ mod tests {
     }
 
     #[test]
+    fn deferred_retry_keeps_wakes_during_the_job_and_during_backoff() {
+        let transcript = tempfile::NamedTempFile::new().unwrap();
+        let path = transcript.path().to_path_buf();
+        let db = tempfile::NamedTempFile::new().unwrap();
+        let conn = open_db(Some(db.path())).unwrap();
+        let wake = |at: i64| TranscriptWakeSignal {
+            provider: "codex".into(),
+            path: path.clone(),
+            phase: "idle".into(),
+            observed_at_ms: at,
+            session_id: Some(format!("session-{at}")),
+            turn_id: Some(format!("turn-{at}")),
+            wake_reason: Some("turn_completed".into()),
+            file_len_hint: Some(456),
+            received_at_ms: Some(at + 1),
+        };
+        for fallback in [false, true] {
+            let mut scheduler = PathScheduler::new(1);
+            let mut retries = HashMap::new();
+            let mut latest = HashMap::new();
+            let due_at = Instant::now() + Duration::from_secs(60);
+            let retry = |observation| DeferredRetry {
+                session_only: false,
+                due_at,
+                provider: "codex",
+                priority: WorkPriority::Retry,
+                observation,
+            };
+            scheduler.enqueue(path.clone(), "codex", WorkPriority::Live);
+            let job = scheduler.pop_launchable().unwrap();
+            enqueue_transcript_wake_signal(
+                &conn,
+                &mut scheduler,
+                &mut latest,
+                &mut retries,
+                wake(10),
+            );
+            if fallback {
+                retries.insert(path.clone(), retry(test_observation()));
+                enqueue_transcript_wake_signal(
+                    &conn,
+                    &mut scheduler,
+                    &mut latest,
+                    &mut retries,
+                    wake(15),
+                );
+            }
+            defer_path_retry(
+                &mut scheduler,
+                &mut retries,
+                job.path,
+                retry(job.observation),
+            );
+            assert!(!scheduler.has_path(&path));
+            let expected = if fallback { "session-15" } else { "session-10" };
+            assert_eq!(
+                retries[&path].observation.session_id.as_deref(),
+                Some(expected)
+            );
+
+            enqueue_transcript_wake_signal(
+                &conn,
+                &mut scheduler,
+                &mut latest,
+                &mut retries,
+                wake(20),
+            );
+            assert_eq!(retries[&path].due_at, due_at);
+            drain_due_local_retries(&mut scheduler, &mut retries);
+            assert!(scheduler.pop_launchable().is_none());
+            retries.get_mut(&path).unwrap().due_at = Instant::now();
+            drain_due_local_retries(&mut scheduler, &mut retries);
+            let retry = scheduler.pop_launchable().unwrap();
+            assert_eq!(retry.priority, WorkPriority::Retry);
+            assert_eq!(retry.observation.session_id.as_deref(), Some("session-20"));
+            assert_eq!(retry.observation.turn_id.as_deref(), Some("turn-20"));
+            assert_eq!(retry.observation.file_len_hint, Some(456));
+        }
+    }
+
+    #[test]
     fn test_cursor_agent_transcript_wake_persists_managed_session_binding() {
         let dir = tempfile::tempdir().unwrap();
         let transcript = dir

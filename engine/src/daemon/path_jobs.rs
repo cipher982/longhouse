@@ -174,6 +174,24 @@ pub(super) fn local_work_is_live_only(offline: bool, background_paused: bool) ->
     offline || background_paused
 }
 
+pub(super) fn defer_path_retry(
+    scheduler: &mut PathScheduler,
+    deferred_retries: &mut HashMap<PathBuf, DeferredRetry>,
+    path: PathBuf,
+    mut retry: DeferredRetry,
+) {
+    if !retry.session_only {
+        if let Some(observation) = scheduler.complete_without_rerun(&path) {
+            retry.observation.merge_for_retry(observation);
+        }
+        // A filesystem fallback can itself receive a wake while this job runs.
+        if let Some(fallback) = deferred_retries.remove(&path) {
+            retry.observation.merge_for_retry(fallback.observation);
+        }
+    }
+    deferred_retries.insert(path, retry);
+}
+
 pub(super) fn drain_due_local_retries(
     scheduler: &mut PathScheduler,
     deferred_retries: &mut HashMap<PathBuf, DeferredRetry>,
@@ -722,21 +740,21 @@ impl DaemonState {
                     let reconciled_to_head = result.reconciled_to_head
                         && result.rerun_priority.is_none()
                         && result.local_retry_after.is_none();
-                    if result.local_retry_after.is_some() && !result.session_only_retry {
-                        self.scheduler.complete_without_rerun(&retry_path);
-                    } else {
+                    if result.local_retry_after.is_none() || result.session_only_retry {
                         self.scheduler.complete(&retry_path, result.rerun_priority);
                     }
                     if let Some(delay) = result.local_retry_after {
                         let priority = result.local_retry_priority.unwrap_or(result.job.priority);
-                        self.deferred_retries.insert(
+                        defer_path_retry(
+                            &mut self.scheduler,
+                            &mut self.deferred_retries,
                             retry_path.clone(),
                             DeferredRetry {
                                 due_at: Instant::now() + delay,
                                 session_only: result.session_only_retry,
                                 provider: retry_provider,
                                 priority,
-                                observation: result.job.observation.clone(),
+                                observation: result.job.observation,
                             },
                         );
                     }

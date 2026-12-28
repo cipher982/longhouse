@@ -405,6 +405,8 @@ pub(super) fn enqueue_transcript_wake_signal(
         let scheduled_path = path.clone();
         if retry_admission_open(&path, deferred_retries) {
             scheduler.enqueue_observation(path, provider, WorkPriority::Live, observation);
+        } else if let Some(retry) = deferred_retries.get_mut(&path) {
+            retry.observation.merge_for_retry(observation);
         }
         Some(scheduled_path)
     } else {
