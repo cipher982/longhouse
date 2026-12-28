@@ -34,7 +34,8 @@ Two Console scenarios aim at the edges of a turn, where a person on a phone land
   queue before its first model call): either way the model sees both before it answers, and answers once.
 - ``follow_up``: the first turn is a plain reply; the next message is sent (``intent: "auto"``, as the composer sends)
   the moment the model has answered, so it lands as the turn ends. It must reach the provider as the next turn of the
-  same live session, be answered once, and leave the session free for one more message.
+  same live session, be answered once, and leave the session free for one more message. On Codex Helm we explicitly queue
+  a follow-up with a PNG and check for native image content in the model request.
 """
 
 from __future__ import annotations
@@ -214,6 +215,8 @@ def send(api: RuntimeApi, sid: str, text: str, *, intent: str, png: bytes | None
     if status >= 300:
         out["status"] = "rejected"
         return out
+    if png is not None:
+        out["outcome"] = json.loads(body).get("outcome")
     deadline = time.monotonic() + CASE_WAIT_S
     receipt: dict[str, Any] = {}
     while time.monotonic() < deadline:
@@ -418,7 +421,7 @@ def _follow_up(
         # Explicit follow-up always uses the queue, even if the first turn has already ended.
         pixel = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
         follow = send(api, sid, plan.follow, intent="follow_up", png=pixel)
-        queued = follow["http_status"] < 300 and '"queued"' in follow["response"]
+        queued = follow.get("outcome") == "queued"
         checks.append(("queued", "the host queues the image follow-up", queued, follow["response"][:180]))
     else:
         follow = send(api, sid, plan.follow, intent="auto")
@@ -436,9 +439,9 @@ def _follow_up(
             part
             for raw in _request_bodies()
             if plan.follow in raw
-            for message in json.loads(raw).get("input", [])
-            if message.get("role") == "user"
-            for part in message.get("content", [])
+            for message in json.loads(raw)["payload"]["input"]
+            if message.get("role") == "user" and plan.follow in str(message.get("content"))
+            for part in message["content"]
             if isinstance(part, dict) and part.get("type") == "input_image" and part.get("image_url", "").startswith("data:image/")
         ]
         checks.append(("image", "Codex sends the queued image to the model", bool(images), f"images={len(images)}"))
