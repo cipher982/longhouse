@@ -109,6 +109,7 @@ protocol SessionWorkspaceClient: Sendable {
         effort: String?
     ) async throws -> SessionConfigUpdateResponse
     func interruptConsoleTurn(id: String) async throws
+    func deliverQueuedConsoleInput(id: String) async throws
     func sessionResumeIntent(id: String) async throws -> SessionResumeIntent
     func createSessionBranch(id: String, message: String, clientRequestId: String) async throws -> SessionBranch
     func sessionContinuationTargets(id: String) async throws -> SessionContinuationTargetsResponse
@@ -294,6 +295,10 @@ extension SessionWorkspaceClient {
     }
 
     func interruptConsoleTurn(id: String) async throws {
+        throw LonghouseAPIError.requestFailed
+    }
+
+    func deliverQueuedConsoleInput(id: String) async throws {
         throw LonghouseAPIError.requestFailed
     }
 

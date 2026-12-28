@@ -206,7 +206,7 @@ export function submitted(item: TranscriptItem): string {
   // that never reached Longhouse can be retried under its own request id, and
   // a failure the provider reported before reading it (`canRetry`, e.g. a
   // signed-out agent) is retried by the app as a new request.
-  const button = (action: "edit" | "discard" | "retry", label: string) =>
+  const button = (action: keyof typeof SUBMITTED_ACTIONS, label: string) =>
     `<button type="button" data-submitted-action="${action}" data-client-request-id="${id}">${label}</button>`;
   const buttons =
     item.status === "noAnswer"
@@ -217,7 +217,9 @@ export function submitted(item: TranscriptItem): string {
           ? [button("retry", "Retry"), button("edit", "Edit"), button("discard", "Discard")]
           : item.status === "failed" || item.status === "needsUserDecision"
             ? [button("edit", "Edit"), button("discard", "Discard")]
-          : [];
+            : item.canDeliverNow === true
+              ? [button("deliver", "Stop and send now")]
+              : [];
   const actions = buttons.length > 0 ? `<div class="submitted-actions">${buttons.join("")}</div>` : "";
   const cmd = item.command;
   const submittedBubble = cmd
@@ -243,6 +245,7 @@ const SUBMITTED_ACTIONS = {
   edit: "editSubmitted",
   discard: "discardSubmitted",
   retry: "retrySubmitted",
+  deliver: "deliverSubmitted",
 } as const;
 
 export function attachSubmittedInputHandlers(scope: ParentNode = document): void {

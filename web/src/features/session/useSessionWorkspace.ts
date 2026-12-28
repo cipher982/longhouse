@@ -112,6 +112,14 @@ function shouldRefreshWorkspaceSession(
   );
 }
 
+type LiveWork = AgentSession["session_state"]["activity"]["live_work"];
+
+export function rowsRestatedByLiveWork(before: LiveWork, now: LiveWork): boolean {
+  if (!before?.open_calls || !now?.open_calls) return false;
+  const open = new Set(now.open_calls);
+  return before.open_calls.some((id) => !open.has(id)) || !before.retry !== !now.retry;
+}
+
 function applyTranscriptPreviewToSession(
   session: AgentSession,
   transcriptPreview: SessionTranscriptPreview | null,
@@ -131,6 +139,7 @@ export function useSessionWorkspace(
   const windowActivity = useWindowActivity();
   const windowActivityRef = useRef(windowActivity);
   windowActivityRef.current = windowActivity;
+  const liveWorkRef = useRef<LiveWork>(undefined);
   const onlineEpoch = useOnlineEpoch();
   const queryClient = useQueryClient();
   const [streamConnected, setStreamConnected] = useState(false);
@@ -515,6 +524,12 @@ export function useSessionWorkspace(
             stateDeltaWaitTimer = null;
           }
           const incoming = data.state.session;
+          // Rows say what the engine said when they were read. Its word that a
+          // call ended, or that a retry began or worked, writes no new row.
+          if (rowsRestatedByLiveWork(liveWorkRef.current, incoming.session_state?.activity.live_work)) {
+            followerRef.current?.changed();
+          }
+          liveWorkRef.current = incoming.session_state?.activity.live_work;
           queryClient.setQueriesData<AgentSessionWorkspaceResponse>(
             { queryKey: ["agent-session-workspace", sessionId] },
             (current) => {

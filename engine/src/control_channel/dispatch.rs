@@ -365,6 +365,26 @@ async fn execute_turn_steer(
     }))
 }
 
+async fn execute_turn_deliver_queued(
+    payload: &Value,
+    session_id: &str,
+) -> std::result::Result<Value, CommandError> {
+    let run_id = payload_required_string(payload, "run_id")?;
+    let provider = payload_required_string(payload, "provider")?;
+    let turn_id = payload_required_string(payload, "turn_id")?;
+    let thread_id = payload_required_string(payload, "thread_id")?;
+    if provider != "omp" {
+        return Err(CommandError {
+            code: "provider_unsupported".to_string(),
+            message: format!("provider={provider} cannot hand over its held messages early"),
+        });
+    }
+    crate::omp_print::deliver_queued_omp_input(&run_id, session_id, &thread_id, &turn_id)
+        .await
+        .map_err(CommandError::command_failed)?;
+    Ok(json!({"provider": provider, "run_id": run_id, "requested": true}))
+}
+
 async fn execute_turn_interrupt(
     payload: &Value,
     session_id: &str,
@@ -527,6 +547,7 @@ pub(super) async fn execute_command(
         COMMAND_TURN_START => execute_turn_start(frame, &payload, &session_id, config).await,
         COMMAND_TURN_STEER => execute_turn_steer(&payload, &session_id, config).await,
         COMMAND_TURN_INTERRUPT => execute_turn_interrupt(&payload, &session_id).await,
+        COMMAND_TURN_DELIVER_QUEUED => execute_turn_deliver_queued(&payload, &session_id).await,
         COMMAND_SEND_TEXT => {
             let provider = payload_optional_string(&payload, "provider")
                 .unwrap_or_else(|| DEFAULT_COMMAND_PROVIDER.to_string());

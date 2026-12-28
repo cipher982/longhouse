@@ -775,6 +775,7 @@ pub fn apply_state_from_facts(
                                 "valid_until": iso_z(valid_until),
                                 "received_at": received_iso,
                                 "evidence_hash": fact.evidence_hash,
+                                "live_work": fact.value.get("live_work").cloned().unwrap_or(Value::Null),
                             }),
                         );
                         if activity_clips.len() > MAX_SOURCE_CLIPS {

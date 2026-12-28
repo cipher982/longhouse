@@ -879,6 +879,10 @@ struct StatusPublisherState {
     /// A delayed callback cannot reclaim a run superseded in this process.
     superseded_runs: HashSet<String>,
     preview: Option<StatusPreview>,
+    /// The run's `live_work` snapshot (`omp_live`), restated with every phase
+    /// and preview: the slot holds one value, so a statement without it would
+    /// erase it.
+    live_work: Option<Value>,
     last_written: Option<Instant>,
     last_phase: Option<(String, Option<String>, Option<String>)>,
     seq: u64,
@@ -890,6 +894,10 @@ struct StatusPublisherState {
 /// stream restates the preview every few milliseconds; the reader only ever
 /// wants the newest one.
 pub const STATUS_SLOT_COALESCE: Duration = Duration::from_millis(100);
+
+fn json_key(extra_payload: &Option<Value>, live_work: &Option<Value>) -> String {
+    serde_json::json!([extra_payload, live_work]).to_string()
+}
 
 impl StatusPublisher {
     pub fn new(dir: PathBuf, provider: &str, transport: &str) -> Self {
@@ -937,6 +945,7 @@ impl StatusPublisher {
             }
             guard.run_id = Some(run_id.to_string());
             guard.preview = None;
+            guard.live_work = None;
             guard.last_written = None;
             guard.last_phase = None;
             guard.retired = false;
@@ -958,7 +967,7 @@ impl StatusPublisher {
         let phase_key = (
             phase.to_string(),
             tool.map(str::to_string),
-            extra_payload.as_ref().map(|value| value.to_string()),
+            Some(json_key(&extra_payload, &guard.live_work)),
         );
         let transition = guard.last_phase.as_ref() != Some(&phase_key);
         let due = guard
@@ -996,6 +1005,9 @@ impl StatusPublisher {
                         target.insert(key, value);
                     }
                 }
+                if let Some(live_work) = &guard.live_work {
+                    payload[crate::omp_live::LIVE_WORK] = live_work.clone();
+                }
                 payload
             },
             preview: guard.preview.clone(),
@@ -1008,6 +1020,27 @@ impl StatusPublisher {
                 self.provider, slot.session_id
             );
         }
+    }
+
+    /// State what `run_id` has open, from its next publish on. A run this
+    /// publisher has not seen yet is taken up here, so the snapshot is not lost
+    /// to the reset its first publish would do.
+    pub fn set_live_work(&self, run_id: &str, live_work: Value) {
+        let mut guard = self.state.lock();
+        if guard.superseded_runs.contains(run_id) {
+            return;
+        }
+        if guard.run_id.as_deref() != Some(run_id) {
+            if let Some(previous) = guard.run_id.take() {
+                guard.superseded_runs.insert(previous);
+            }
+            guard.run_id = Some(run_id.to_string());
+            guard.preview = None;
+            guard.last_written = None;
+            guard.last_phase = None;
+            guard.retired = false;
+        }
+        guard.live_work = Some(live_work);
     }
 
     /// A new turn starts with no preview. Without this the next phase snapshot
@@ -1034,6 +1067,7 @@ impl StatusPublisher {
         guard.run_id = Some(run_id.to_string());
         guard.retired = true;
         guard.preview = None;
+        guard.live_work = None;
         if let Err(error) = retire_if_run(&self.dir, session_id, run_id) {
             eprintln!(
                 "[{}] status slot retirement failed for {} run {}: {error}",
@@ -1048,6 +1082,7 @@ impl StatusPublisher {
         if guard.run_id.as_deref() == Some(run_id) {
             guard.retired = true;
             guard.preview = None;
+            guard.live_work = None;
         }
         retire_if_run(&self.dir, session_id, run_id)
     }

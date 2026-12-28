@@ -260,6 +260,26 @@ final class WebTranscriptViewTests: XCTestCase {
         XCTAssertEqual(try row("delivered").receipt, "delivered")
     }
 
+    /// A provider that runs its tools inside one long reply reads a steer when
+    /// that reply ends; the row says so, and offers to cut the reply once the
+    /// provider holds the message.
+    func testASteerHeldUntilTheReplyEndsSaysSoAndCanGoNow() throws {
+        func row(_ delivery: String?, _ steer: WebTranscriptView.SteerDelivery) throws -> WebTranscriptOverlayItem {
+            var input = makeSubmittedInput(text: "t", clientRequestId: "r", serverInputId: nil, phase: .sent, lastError: nil)
+            input.appliedIntent = "steer"
+            input.delivery = delivery
+            return try XCTUnwrap(
+                WebTranscriptView.overlayRows(projectionItems: [], submittedInputs: [input], steer: steer).first?.row
+            )
+        }
+        let held = WebTranscriptView.SteerDelivery(readAfterReply: true, canDeliverNow: true)
+        XCTAssertEqual(try row("waiting_for_agent", held).subtitle, "Read when this reply ends")
+        XCTAssertEqual(try row("waiting_for_agent", held).canDeliverNow, true)
+        XCTAssertNil(try row("sending", held).canDeliverNow)
+        XCTAssertNil(try row("waiting_for_agent", .init()).canDeliverNow)
+        XCTAssertEqual(try row("unread", held).subtitle, "Delivered, not confirmed read")
+    }
+
     /// A send held for its machine says which machine, in the attention colour.
     func testOverlayNamesTheMachineASendWaitsFor() throws {
         var input = makeSubmittedInput(text: "t", clientRequestId: "r", serverInputId: nil, phase: .working, lastError: nil)

@@ -1143,8 +1143,16 @@ struct LonghouseAPI: Sendable {
     }
 
     func interruptConsoleTurn(id: String) async throws {
+        try await controlCurrentTurn(id: id, action: "interrupt")
+    }
+
+    func deliverQueuedConsoleInput(id: String) async throws {
+        try await controlCurrentTurn(id: id, action: "deliver-queued")
+    }
+
+    private func controlCurrentTurn(id: String, action: String) async throws {
         var request = URLRequest(
-            url: baseURL.appendingPathComponent("/api/sessions/\(id)/turns/current/interrupt")
+            url: baseURL.appendingPathComponent("/api/sessions/\(id)/turns/current/\(action)")
         )
         request.httpMethod = "POST"
         request.addValue("application/json", forHTTPHeaderField: "Accept")

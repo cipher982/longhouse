@@ -33,6 +33,7 @@ use longhouse_catalog_core::time::{
     format_python_utc_iso as format_iso_utc, format_sqlite_naive_utc,
     parse_sqlite_utc as parse_iso_utc, parse_sqlite_utc,
 };
+use longhouse_core::state_contract::SessionLiveWork;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -1773,7 +1774,7 @@ fn build_runtime_activity_facts(
             }
         };
         let valid_until = event.occurred_at + Duration::milliseconds(fms);
-        let value_map = match json!({
+        let mut value_map = match json!({
             "authority_class": "provider_runtime",
             "provider": event.provider,
             "session_id": sid,
@@ -1788,6 +1789,13 @@ fn build_runtime_activity_facts(
             Value::Object(m) => m,
             _ => unreachable!(),
         };
+        if let Some(live_work) = event
+            .payload
+            .get("live_work")
+            .and_then(SessionLiveWork::from_value)
+        {
+            value_map.insert("live_work".to_string(), json!(live_work));
+        }
         let value_json = canonical_value_json(&Value::Object(value_map.clone()));
         let evidence_hash = canonical_evidence_hash(&Value::Object(value_map.clone()));
         let dedupe_key = sha256_hex(&format!(
@@ -3684,6 +3692,57 @@ mod tests {
         assert_eq!(rows[0]["kind"], "step.api_error");
         assert_eq!(rows[0]["payload"]["failure_class"], "crash");
         assert_eq!(rows[0]["payload"]["source"], "runtime");
+    }
+
+    /// The engine's live-work snapshot reaches the head the projector reads, and
+    /// goes with the next statement that has none.
+    #[test]
+    fn a_phase_signals_live_work_is_stored_and_served_with_its_activity() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::initialize_catalog_schema_on_conn(&conn).unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO live_session_threads (id, session_id, provider, is_primary, created_at, updated_at)
+             VALUES ('thread-1', 'session-1', 'omp', 1, '2026-12-28', '2026-12-28');
+             INSERT INTO live_session_runs (id, thread_id, provider, started_at)
+             VALUES ('run-1', 'thread-1', 'omp', '2026-12-28');",
+        )
+        .unwrap();
+        let mut commit = 0;
+        let mut served = |at: &str, live_work: Value| {
+            let mut event = runtime_event("run-1", at, at);
+            event.payload.insert("live_work".into(), live_work);
+            let keys = HashSet::from([event.runtime_key.clone()]);
+            let facts = build_runtime_activity_facts(&conn, &[event], &keys).unwrap();
+            commit += 1;
+            apply_state_from_facts(&conn, &facts, parse_sqlite_utc(at).unwrap(), commit, None, None)
+                .unwrap();
+            let row = conn
+                .query_row(
+                    "SELECT activity_run_id, activity_sources_json FROM live_session_state \
+                     WHERE session_id = 'session-1'",
+                    [],
+                    |r| {
+                        Ok(longhouse_catalog_core::heads::TypedStateRow {
+                            updated_commit_seq: commit,
+                            activity_run_id: r.get(0)?,
+                            activity_sources_json: r.get(1)?,
+                            delegation_run_id: None,
+                            delegation_sources_json: None,
+                            delegation_edges_json: None,
+                        })
+                    },
+                )
+                .unwrap();
+            longhouse_catalog_core::heads::heads_from_typed_state("session-1", Some(&row), &[], None)
+                [0]["value"]["live_work"]
+                .clone()
+        };
+        let work = json!({"open_calls": ["call-3"], "retry": null, "unread_inputs": 1, "steer_point": "reply_end", "can_deliver_now": true});
+        let mut noisy = work.clone();
+        noisy["output"] = json!("not a fact this stores");
+        assert_eq!(served("2026-12-28T20:40:00Z", noisy), work);
+        assert_eq!(served("2026-12-28T20:40:01Z", Value::Null), Value::Null);
     }
 
     #[test]

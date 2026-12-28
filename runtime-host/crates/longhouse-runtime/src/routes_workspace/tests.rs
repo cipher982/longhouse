@@ -43,6 +43,7 @@ fn dummy_session_state(resume_available: bool) -> SessionStateFacts {
             source: None,
             observed_at: None,
             valid_until: None,
+            live_work: None,
         },
         delegation: SessionDelegationFacts::default(),
         control: Some(SessionControlFacts {

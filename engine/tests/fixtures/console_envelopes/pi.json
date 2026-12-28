@@ -109,16 +109,13 @@
           "type": "tool_execution_end"
         },
         "execution_lifetime": "one_shot",
-        "isError": false,
         "item_id": "call-1",
         "managed_transport": "pi_print",
         "progress_kind": "pi_print_stream",
         "provider_thread_id": "golden-provider-thread",
-        "result": "ok",
         "seq": 2,
         "thread_id": "00000000-0000-4000-8000-0000000000bb",
         "toolCallId": "call-1",
-        "toolName": "bash",
         "turn_id": "golden-turn"
       },
       "provider": "pi",

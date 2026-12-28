@@ -1011,6 +1011,9 @@ struct SessionView: View {
                             )
                         }
                     },
+                    onDeliverSubmittedInput: {
+                        Task { await viewModel.deliverHeldInput(sessionId: sessionId, appState: appState) }
+                    },
                     onLoadToolBodies: { cursors in
                         Task {
                             await viewModel.loadToolBodies(cursors: cursors, sessionId: sessionId, appState: appState)

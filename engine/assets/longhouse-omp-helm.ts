@@ -1500,6 +1500,13 @@ export default function (pi: any) {
         compact.errorId = msg.errorId;
       }
     };
+    if (
+      (kind === "message_start" || kind === "message_end") &&
+      isRecord(event.message) &&
+      typeof event.message.role === "string"
+    ) {
+      compact.message_role = event.message.role.slice(0, 64);
+    }
     if (kind === "message_end") {
       inspectAssistantError(event.message);
     }

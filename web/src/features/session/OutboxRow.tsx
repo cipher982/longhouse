@@ -119,6 +119,12 @@ export const OUTBOX_STATE_LABEL: Record<OutboxEntryState, string> = {
   failed: "Not delivered",
 };
 
+/**
+ * A steer to a provider that runs its tools inside one long reply (OMP on a
+ * Cursor model): it is read when that reply ends, which can take an hour.
+ */
+export const STEER_AFTER_REPLY_LABEL = "Read when this reply ends";
+
 export function isFollowUpIntent(intent: string | null | undefined): boolean {
   return intent === "follow_up";
 }

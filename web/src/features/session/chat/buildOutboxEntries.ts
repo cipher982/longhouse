@@ -4,11 +4,13 @@ import { copyToClipboard } from "@/shared/lib/clipboard";
 import {
   isFollowUpIntent,
   receiptOutboxState,
+  STEER_AFTER_REPLY_LABEL,
   type OutboxEntry,
   type OutboxEntryState,
 } from "../OutboxRow";
 import { sendPreviewUrls } from "./sendPreviews";
 import type { InputRow } from "@/shared/session/model/inputRows";
+import type { SessionStateFacts } from "@/shared/api/agents";
 import {
   ACCEPTED_INPUT_PHASES,
   inTranscript,
@@ -31,6 +33,7 @@ export interface OutboxActionHandlers {
   discard: (clientRequestId: string) => void;
   retryReceipt: (row: QueuedInputSummary) => Promise<void>;
   retryFailedPending: (pending: PendingManagedLocalInput) => Promise<void>;
+  deliverNow: () => Promise<void>;
 }
 
 interface BuildOutboxEntriesOptions {
@@ -49,6 +52,8 @@ interface BuildOutboxEntriesOptions {
   outboxActionsRef: RefObject<OutboxActionHandlers>;
   /** The machine this session runs on, for "Waiting for cinder". */
   machineName?: string | null;
+  /** What the engine says is open in the running turn. */
+  liveWork?: SessionStateFacts["activity"]["live_work"];
 }
 
 export function buildOutboxEntries({
@@ -63,6 +68,7 @@ export function buildOutboxEntries({
   pendingManagedLocalInputs,
   outboxActionsRef,
   machineName = null,
+  liveWork = null,
 }: BuildOutboxEntriesOptions): OutboxEntry[] {
   if (!ownsManagedInputs) return [];
   const canEditInComposer = isManagedLocal && !isComposerDisabled;
@@ -133,7 +139,15 @@ export function buildOutboxEntries({
     }
   };
   const offlineLabel = machineName ? `Waiting for ${machineName}` : null;
-  const labelFor = (state: OutboxEntryState) => (state === "offline" ? offlineLabel : null);
+  const labelFor = (state: OutboxEntryState) => {
+    if (state === "offline") return offlineLabel;
+    return state === "steering" && liveWork?.steer_point === "reply_end" ? STEER_AFTER_REPLY_LABEL : null;
+  };
+  // Only for a message the provider holds: one still on its way would miss it.
+  const steerActions = (state: OutboxEntryState, delivery: ReceiptDelivery) =>
+    state === "steering" && delivery === "waiting_for_agent" && liveWork?.can_deliver_now
+      ? { actions: [{ label: "Stop and send now", onClick: () => void outboxActionsRef.current.deliverNow() }] }
+      : {};
   const failed: OutboxEntry[] = [];
   const inFlight: OutboxEntry[] = [];
   const queued: OutboxEntry[] = [];
@@ -270,6 +284,7 @@ export function buildOutboxEntries({
         detail: delivery === "stale" ? STALE_CONSOLE_TURN_DETAIL : null,
         starting: delivery === "starting",
         commandReply: row.command ?? null,
+        ...steerActions(state, delivery),
       }, inFlight);
     }
   }
@@ -309,7 +324,12 @@ export function buildOutboxEntries({
       const state = receipt
         ? stateFor(receiptDelivery(receipt), appliedIntent, "delivered")
         : receiptOutboxState(appliedIntent, "delivered", true) ?? "delivered";
-      push({ ...base, state }, inFlight);
+      push({
+        ...base,
+        state,
+        label: labelFor(state),
+        ...(receipt ? steerActions(state, receiptDelivery(receipt)) : {}),
+      }, inFlight);
     } else if (pending.phase === "unknown" && receiptDelivery(receipt) === "unconfirmed") {
       // The server waited for the machine past every budget and the
       // transcript never showed the message. It may still arrive (a late

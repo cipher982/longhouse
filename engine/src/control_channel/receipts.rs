@@ -195,6 +195,7 @@ pub(super) fn command_requires_restart_fence(frame: &Value) -> bool {
                 | COMMAND_ANSWER_PAUSE
                 | COMMAND_TERMINATE
                 | COMMAND_TURN_INTERRUPT
+                | COMMAND_TURN_DELIVER_QUEUED
                 | COMMAND_INVOCATION_CLOSE
                 | COMMAND_TURN_STEER
         )

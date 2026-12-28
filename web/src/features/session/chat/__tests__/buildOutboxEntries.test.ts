@@ -286,3 +286,34 @@ describe("buildOutboxEntries reads the server's delivery", () => {
     ).toBe("waiting");
   });
 });
+
+describe("a steer to a provider that reads it only when its reply ends", () => {
+  const held = { open_calls: ["c1"], retry: null, unread_inputs: 1, steer_point: "reply_end" as const, can_deliver_now: true };
+  const steer = receipt({ intent: "steer", status: "delivered", delivery: "waiting_for_agent", turn: null });
+
+  it("says when it is read and offers to send it now", () => {
+    let sent = 0;
+    const handlers = { current: { deliverNow: async () => void (sent += 1) } as OutboxActionHandlers };
+    const [entry] = build([steer], [], { liveWork: held, outboxActionsRef: handlers });
+    expect(entry).toMatchObject({ state: "steering", label: "Read when this reply ends" });
+    expect(entry.actions?.map((action) => action.label)).toEqual(["Stop and send now"]);
+    entry.actions?.[0].onClick();
+    expect(sent).toBe(1);
+  });
+
+  it("does the same for this page's own send", () => {
+    const pending = pendingSend({ intent: "steer", phase: "delivered" });
+    const [entry] = build([steer], [pending], { liveWork: held });
+    expect(entry).toMatchObject({ state: "steering", label: "Read when this reply ends" });
+    expect(entry.actions).toHaveLength(1);
+  });
+
+  it("offers nothing while the message is on its way, or when the agent reads it at the next step", () => {
+    const sending = receipt({ intent: "steer", status: "delivering", delivery: "sending", turn: null });
+    expect(build([sending], [], { liveWork: held })[0].actions).toBeUndefined();
+    const step = { ...held, steer_point: "step" as const, can_deliver_now: false };
+    const [entry] = build([steer], [], { liveWork: step });
+    expect(entry.label).toBeNull();
+    expect(entry.actions).toBeUndefined();
+  });
+});

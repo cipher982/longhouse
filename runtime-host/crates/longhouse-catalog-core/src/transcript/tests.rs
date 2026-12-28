@@ -255,6 +255,7 @@ fn a_codex_page_names_each_script_by_what_ran_in_it() {
         &[],
         None,
         &HashMap::new(),
+        None,
     );
     let text = |index: usize| {
         let event = &items[index]["event"];
@@ -276,6 +277,7 @@ fn a_call_without_a_result_is_settled_once_its_session_or_run_is_over() {
     let state = |provider: &str, closed: bool, cursor_run_ended: bool| {
         let (items, _) = project_page_items(
             Uuid::nil(), Some(provider), closed, cursor_run_ended, Some(&page), &[], &[], &[], None, &HashMap::new(),
+            None,
         );
         items[0]["event"]["tool_call_state"].clone()
     };
@@ -674,6 +676,7 @@ fn project_page_items_preserves_compaction_task_notif_pending_turn_end_and_api_e
         &[],
         None,
         &HashMap::new(),
+        None,
     );
     // 4 events + 1 spliced unattached api_error notice = 5 items
     assert_eq!(items.len(), 5);
@@ -768,6 +771,7 @@ fn project_page_items_names_the_background_task_a_call_became() {
         &[],
         None,
         &HashMap::new(),
+        None,
     );
     let task = |id: &str| {
         items.iter().find(|i| i["event"]["id"] == id).unwrap()["event"]["background_task_id"]
@@ -818,6 +822,7 @@ fn project_page_items_stamps_linked_send_request_id_on_its_user_row() {
         &[],
         None,
         &origins,
+        None,
     );
     let sent = items.iter().find(|i| i["event"]["id"] == "e-sent").unwrap();
     assert_eq!(
@@ -909,6 +914,7 @@ fn omp_multi_block_cursor_usage_limit_splices_after_tool_results_never_on_thinki
         &[],
         None,
         &HashMap::new(),
+        None,
     );
 
     // Thinking row must NOT carry api_error.
@@ -962,6 +968,7 @@ fn turn_1_failure_with_zero_events_still_renders_spliced_notice() {
         &[],
         None,
         &HashMap::new(),
+        None,
     );
     assert_eq!(items.len(), 1);
     assert_eq!(
@@ -1037,6 +1044,7 @@ fn hook_runtime_failure_dedups_against_transcript_error_within_window_but_keeps_
         &[],
         None,
         &HashMap::new(),
+        None,
     );
     let notices: Vec<&Value> = items
         .iter()
@@ -1105,6 +1113,7 @@ fn claude_is_api_error_message_promotes_in_place_to_provider_notification_with_s
         &sleeps,
         Some("cinder"),
         &HashMap::new(),
+        None,
     );
     let api_error_rows: Vec<&Value> = items
         .iter()
@@ -1177,6 +1186,7 @@ fn claude_interrupt_marker_leaves_the_turn_end_on_the_stopped_turns_last_row() {
         &[],
         None,
         &HashMap::new(),
+        None,
     );
     let ends: Vec<(&Value, &Value)> = items
         .iter()
@@ -1257,6 +1267,7 @@ fn deterministic_no_reply_turn_end_flags_only_unexplained_real_turns() {
         &[],
         None,
         &HashMap::new(),
+        None,
     );
     let t1 = items.iter().find(|i| i["event"]["id"] == "t1").unwrap();
     assert_eq!(t1["event"]["turn_end"]["outcome"], json!("no_reply"));
@@ -1555,7 +1566,7 @@ impl RandomSession {
             0,
             None,
         );
-        let (items, _) = project_page_items(sid, Some(provider), false, false, Some(&page), &self.facts, &[], &self.sleeps, Some("cinder"), &HashMap::new());
+        let (items, _) = project_page_items(sid, Some(provider), false, false, Some(&page), &self.facts, &[], &self.sleeps, Some("cinder"), &HashMap::new(), None);
         let items = splice_input_rows(items, &self.inputs, &self.anchors, &sid.to_string(), page.reaches_oldest, page.reaches_newest);
         (cut_page_items(items, &page), page.next_cursor)
     }
@@ -1669,7 +1680,7 @@ fn windows_end_the_transcript(seed: u64) {
                 }
                 count += 1;
             };
-            let (items, _) = project_page_items(sid, Some(provider), false, false, Some(&page), &session.facts, &[], &session.sleeps, Some("cinder"), &HashMap::new());
+            let (items, _) = project_page_items(sid, Some(provider), false, false, Some(&page), &session.facts, &[], &session.sleeps, Some("cinder"), &HashMap::new(), None);
             let items = splice_input_rows(items, &session.inputs, &session.anchors, &sid.to_string(), page.reaches_oldest, page.reaches_newest);
             let items = cut_page_items(items, &page);
             assert_eq!(page.events()[0]["cursor"], starts[wanted], "seed {seed}: start {at}, limit {limit}");
@@ -1713,4 +1724,126 @@ fn usage_before_a_source_restart_belongs_to_the_next_turn_end() {
     let ends = project_turn_ends_by_event(&facts, &events, true, Some("claude"));
     assert_eq!(ends["reply"]["usage"]["calls"], 1);
     assert!(ends["last"]["usage"].is_null());
+}
+
+/// One OMP turn on a model that runs its tools inside one long reply, whose
+/// stream dropped and was retried (2026-12-28). `later` rows follow the drop.
+fn dropped_reply(later: Vec<Value>) -> (RenderPageResult, Vec<Value>) {
+    let row = |id: &str, pos: i64, at: &str, role: &str, extra: Value| {
+        let mut row = json!({
+            "event_id": id, "served_id": id, "cursor": id, "role": role,
+            "timestamp": format!("2026-12-28T20:{at}Z"),
+            "raw_locator": {"source_position": pos, "event_subordinal": 0},
+        });
+        row.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        row
+    };
+    let start = |id: &str, pos: i64, at: &str| {
+        row(id, pos, at, "assistant", json!({
+            "tool_name": "bash", "tool_call_id": id, "tool_input_json": {"command": "make"},
+            "item": {"kind": "tool_start"},
+        }))
+    };
+    let mut rows = vec![
+        row("ask", 10, "00:00", "user", json!({"content_text": "build it"})),
+        row("said", 20, "01:00", "assistant", json!({"content_text": "Building."})),
+        start("old-1", 30, "39:50"),
+        start("old-2", 40, "39:55"),
+        start("fresh", 50, "44:59"),
+    ];
+    rows.extend(later);
+    let facts = vec![
+        json!({"kind": "step.api_error", "source_epoch": "e", "source_position": 20,
+               "at": "2026-12-28T20:39:42Z", "payload": {"stop_reason": "error", "error": "stream closed"}}),
+        json!({"kind": "turn.end", "source_epoch": "e", "source_position": 20,
+               "at": "2026-12-28T20:39:42Z", "payload": {"outcome": "error"}}),
+    ];
+    (RenderPageResult::whole(rows), facts)
+}
+
+fn project_dropped(
+    (page, facts): &(RenderPageResult, Vec<Value>),
+    live: Option<&LiveRows>,
+) -> HashMap<String, Value> {
+    let (items, ends) = project_page_items(
+        Uuid::nil(), Some("omp"), false, false, Some(page), facts, &[], &[], None,
+        &HashMap::new(), live,
+    );
+    let mut rows: HashMap<String, Value> = items
+        .into_iter()
+        .map(|item| (item["event"]["id"].as_str().unwrap().to_string(), item["event"].clone()))
+        .collect();
+    rows.insert("ends".into(), json!(ends));
+    rows
+}
+
+fn live_rows(open: Option<&[&str]>, retrying: bool) -> LiveRows {
+    LiveRows {
+        open_calls: open.map(|ids| ids.iter().map(|id| id.to_string()).collect()),
+        retrying,
+        observed_at: "2026-12-28T20:45:00Z".parse().unwrap(),
+    }
+}
+
+#[test]
+fn a_call_runs_only_while_the_engine_says_so_and_a_call_it_has_not_seen_keeps_its_row() {
+    let turn = dropped_reply(vec![]);
+    let states = |live: Option<&LiveRows>| {
+        let rows = project_dropped(&turn, live);
+        ["old-1", "old-2", "fresh"].map(|id| rows[id]["tool_call_state"].as_str().unwrap().to_string())
+    };
+    // The transcript alone cannot tell: this is the "+8 more running" page.
+    assert_eq!(states(None), ["running", "running", "running"]);
+    assert_eq!(states(Some(&live_rows(None, false))), ["running", "running", "running"]);
+    // "fresh" started a second before the engine looked.
+    assert_eq!(states(Some(&live_rows(Some(&["old-2"]), false))), ["completed", "running", "running"]);
+}
+
+#[test]
+fn a_call_the_engine_says_is_open_runs_although_the_agent_spoke_after_it() {
+    let mut spoke = dropped_reply(vec![]);
+    let mut rows = spoke.0.loaded.to_vec();
+    rows.push(json!({"event_id": "note", "served_id": "note", "cursor": "note", "role": "assistant",
+        "timestamp": "2026-12-28T20:44:59.5Z", "content_text": "Still waiting.",
+        "raw_locator": {"source_position": 60, "event_subordinal": 0}}));
+    spoke.0 = RenderPageResult::whole(rows);
+    assert_eq!(project_dropped(&spoke, None)["old-1"]["tool_call_state"], "completed");
+    let live = live_rows(Some(&["old-1"]), false);
+    assert_eq!(project_dropped(&spoke, Some(&live))["old-1"]["tool_call_state"], "running");
+}
+
+#[test]
+fn an_error_the_provider_got_past_is_not_the_end_of_the_turn() {
+    let turn = dropped_reply(vec![]);
+    // Tool rows after the drop: the agent went on with nobody asking.
+    let rows = project_dropped(&turn, None);
+    let error = &rows["api_error:20"]["api_error"];
+    assert_eq!((&error["terminal"], &error["headline"]), (&json!(false), &json!("Reconnected")));
+    assert_eq!(rows["ends"], json!({}), "the failed attempt ended no turn");
+}
+
+#[test]
+fn an_error_with_nothing_after_it_ends_the_turn_unless_the_engine_reports_a_retry() {
+    let (page, facts) = dropped_reply(vec![]);
+    let stopped = (RenderPageResult::whole(page.loaded[..2].to_vec()), facts);
+    let rows = project_dropped(&stopped, None);
+    assert_eq!(rows["api_error:20"]["api_error"]["terminal"], true);
+    assert_eq!(rows["ends"]["said"]["outcome"], "error");
+
+    let rows = project_dropped(&stopped, Some(&live_rows(Some(&[]), true)));
+    assert_eq!(rows["api_error:20"]["api_error"]["terminal"], false);
+    assert_eq!(rows["api_error:20"]["api_error"]["headline"], "Reconnecting");
+    assert_eq!(rows["ends"], json!({}));
+
+    // The user asked again: that work is theirs, not a recovery.
+    let mut asked = stopped.0.loaded.to_vec();
+    for (id, pos, role) in [("again", 60, "user"), ("reply", 70, "assistant")] {
+        asked.push(json!({"event_id": id, "served_id": id, "cursor": id, "role": role,
+            "timestamp": format!("2026-12-28T20:5{}:00Z", pos / 10 - 5), "content_text": id,
+            "raw_locator": {"source_position": pos, "event_subordinal": 0}}));
+    }
+    let rows = project_dropped(&(RenderPageResult::whole(asked), stopped.1), None);
+    assert_eq!(rows["api_error:20"]["api_error"]["terminal"], true);
 }

@@ -56,6 +56,7 @@ struct WebTranscriptView: UIViewRepresentable {
     let onEditSubmittedInput: ((String) -> Void)?
     let onDiscardSubmittedInput: ((String) -> Void)?
     let onRetrySubmittedInput: ((String) -> Void)?
+    let onDeliverSubmittedInput: (() -> Void)?
     /// An expanded row wants the full bodies of its cut events.
     let onLoadToolBodies: (([String]) -> Void)?
     /// Fires when WebKit rejects the payload's frame acknowledgement.
@@ -92,6 +93,7 @@ struct WebTranscriptView: UIViewRepresentable {
         onEditSubmittedInput: ((String) -> Void)? = nil,
         onDiscardSubmittedInput: ((String) -> Void)? = nil,
         onRetrySubmittedInput: ((String) -> Void)? = nil,
+        onDeliverSubmittedInput: (() -> Void)? = nil,
         onLoadToolBodies: (([String]) -> Void)? = nil,
         onFrameFailed: ((WebTranscriptRenderReceipt) -> Void)? = nil,
         onFrameRendered: ((WebTranscriptRenderReceipt) -> Void)? = nil
@@ -111,6 +113,7 @@ struct WebTranscriptView: UIViewRepresentable {
         self.onEditSubmittedInput = onEditSubmittedInput
         self.onDiscardSubmittedInput = onDiscardSubmittedInput
         self.onRetrySubmittedInput = onRetrySubmittedInput
+        self.onDeliverSubmittedInput = onDeliverSubmittedInput
         self.onLoadToolBodies = onLoadToolBodies
         self.liteBodies = liteBodies
         self.submittedInputs = submittedInputs
@@ -144,6 +147,7 @@ struct WebTranscriptView: UIViewRepresentable {
         context.coordinator.onEditSubmittedInput = onEditSubmittedInput
         context.coordinator.onDiscardSubmittedInput = onDiscardSubmittedInput
         context.coordinator.onRetrySubmittedInput = onRetrySubmittedInput
+        context.coordinator.onDeliverSubmittedInput = onDeliverSubmittedInput
         context.coordinator.onLoadToolBodies = onLoadToolBodies
         context.coordinator.onRefresh = onRefresh
         context.coordinator.onFrameFailed = onFrameFailed
@@ -224,6 +228,7 @@ struct WebTranscriptView: UIViewRepresentable {
         context.coordinator.onEditSubmittedInput = onEditSubmittedInput
         context.coordinator.onDiscardSubmittedInput = onDiscardSubmittedInput
         context.coordinator.onRetrySubmittedInput = onRetrySubmittedInput
+        context.coordinator.onDeliverSubmittedInput = onDeliverSubmittedInput
         context.coordinator.onLoadToolBodies = onLoadToolBodies
         context.coordinator.ensureDocumentServerURL(serverURL, on: webView)
         context.coordinator.configureReadingSession(

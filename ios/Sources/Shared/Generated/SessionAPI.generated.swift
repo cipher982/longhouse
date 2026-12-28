@@ -302,7 +302,21 @@ struct APISessionRuntimeDisplayResponse: Codable, Hashable, Sendable {
     let truthTier: APITruthTier
 }
 
+struct APISessionLiveRetry: Codable, Hashable, Sendable {
+    let attempt: Int?
+    let maxAttempts: Int?
+}
+
+struct APISessionLiveWork: Codable, Hashable, Sendable {
+    let canDeliverNow: Bool?
+    let openCalls: [String]?
+    let retry: APISessionLiveRetry?
+    let steerPoint: String?
+    let unreadInputs: Int?
+}
+
 struct APISessionActivityFacts: Codable, Hashable, Sendable {
+    let liveWork: APISessionLiveWork?
     let observedAt: String?
     let rawKind: String?
     let source: String?

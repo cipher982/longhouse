@@ -6,7 +6,7 @@
 type NativeMessage =
   | { type: "previewFile"; sessionId: string; path: string; lines: string | null }
   | { type: "openSubagent"; sessionId: string }
-  | { type: "editSubmitted" | "discardSubmitted" | "retrySubmitted"; clientRequestId: string }
+  | { type: "editSubmitted" | "discardSubmitted" | "retrySubmitted" | "deliverSubmitted"; clientRequestId: string }
   | { type: "loadToolBodies"; cursors: string[] }
   | { type: "copyMessage"; text: string };
 

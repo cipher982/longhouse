@@ -259,7 +259,10 @@ fact_families:
   disposition: [state, 'closed_at?', 'close_reason?']
   launch: [state, 'error_code?', 'error_message?']
   run: ['id?', lifecycle, 'started_at?', 'ended_at?', 'end_reason?']
-  activity: [state, 'raw_kind?', 'tool?', 'source?', 'observed_at?', 'valid_until?']
+  activity: [state, 'raw_kind?', 'tool?', 'source?', 'observed_at?', 'valid_until?', 'live_work?']
+  # What the Machine Agent says is open in the running turn. It beats transcript
+  # rows up to activity.observed_at. A null open_calls is unknown, not none.
+  live_work: ['open_calls?', 'retry?', unread_inputs, 'steer_point?', can_deliver_now]
   # Unknown is not completed. A missing item list is aggregate-only evidence.
   delegation: [state, count, kinds, 'items?', 'source?', 'observed_at?', 'valid_until?', 'summary?']
   delegation_task: [id, kind, status, 'description?', 'first_observed_at?', 'started_at?', 'last_activity_at?', 'session_id?']

@@ -27,6 +27,12 @@ extension WebTranscriptView {
         var work: TranscriptWork?
     }
 
+    /// When a steer the provider holds is read (`activity.live_work`).
+    struct SteerDelivery: Hashable, Encodable, Sendable {
+        var readAfterReply = false
+        var canDeliverNow = false
+    }
+
     /// The session's state as the document's live line reads it
     /// (`TranscriptWork` in types.ts). Nil where no line closes the transcript:
     /// the facts are not loaded, or the session is closed.
@@ -53,6 +59,8 @@ extension WebTranscriptView {
         let registryObservedAt: String?
         let tasks: [Task]
         let agents: [Agent]
+        /// How a steer the provider holds reads and what it offers.
+        var steer = SteerDelivery()
 
         init?(detail: SessionDetail?, roster: SubagentRoster = SubagentRoster(), asOf now: Date = Date()) {
             guard let detail, !detail.isClosed else { return nil }
@@ -63,6 +71,10 @@ extension WebTranscriptView {
             waiting = isWorking && isDelegated && facts.delegation?.blocksParent == true
             turnStartedAt = [facts.turn?.startedAt, facts.lastUserInputAt].compactMap { $0 }.max()
             thinkingLabel = facts.primary?.key == "compacting" ? facts.primary?.mainLabel : nil
+            steer = SteerDelivery(
+                readAfterReply: facts.activitySteerPoint == "reply_end",
+                canDeliverNow: facts.activityCanDeliverNow
+            )
             registryObservedAt = facts.delegation?.state == "unknown" ? nil : facts.delegation?.observedAt
             tasks = (facts.delegation?.items ?? []).map {
                 Task(id: $0.id, status: $0.status, description: $0.description, startedAt: $0.startedAt ?? $0.firstObservedAt)
@@ -198,7 +210,7 @@ extension WebTranscriptView {
         out.append(Data(",\"liteBodies\":".utf8))
         out.append(part(WebTranscriptLiteBodies(liteBodies), wire))
         out.append(Data(",\"overlay\":".utf8))
-        out.append(part(overlayRows(projectionItems: projectionItems, submittedInputs: submittedInputs, provider: provider), plain))
+        out.append(part(overlayRows(projectionItems: projectionItems, submittedInputs: submittedInputs, provider: provider, steer: work?.steer ?? SteerDelivery()), plain))
         out.append(Data("}}".utf8))
         return out
     }
@@ -209,13 +221,14 @@ extension WebTranscriptView {
     nonisolated static func overlayRows(
         projectionItems: [SessionProjectionItem],
         submittedInputs: [SubmittedInput],
-        provider: String? = nil
+        provider: String? = nil,
+        steer: SteerDelivery = SteerDelivery()
     ) -> [WebTranscriptOverlayRow] {
         guard !submittedInputs.isEmpty else { return [] }
         let durable = durableUserInputIdentities(projectionItems)
         return submittedInputs
             .filter { !durable.contains($0) }
-            .map { overlayRow($0, provider: provider) }
+            .map { overlayRow($0, provider: provider, steer: steer) }
     }
 
     private nonisolated static func durableUserInputIdentities(
@@ -241,7 +254,11 @@ extension WebTranscriptView {
         )
     }
 
-    private nonisolated static func overlayRow(_ input: SubmittedInput, provider: String?) -> WebTranscriptOverlayRow {
+    private nonisolated static func overlayRow(
+        _ input: SubmittedInput,
+        provider: String?,
+        steer: SteerDelivery
+    ) -> WebTranscriptOverlayRow {
         let row: WebTranscriptOverlayItem
         if input.origin == "wake" || input.origin == "longhouse" {
             row = WebTranscriptOverlayItem(
@@ -263,12 +280,15 @@ extension WebTranscriptView {
                 id: input.id,
                 kind: "submitted",
                 role: "user",
-                subtitle: submittedStatus(input),
+                subtitle: input.awaitsAgent && steer.readAfterReply
+                    ? "Read when this reply ends"
+                    : submittedStatus(input),
                 receipt: submittedReceipt(input),
                 body: input.text,
                 status: status,
                 attachments: input.attachmentSummaries,
                 canRetry: input.canRetryAsFreshSend ? true : nil,
+                canDeliverNow: input.delivery == "waiting_for_agent" && input.awaitsAgent && steer.canDeliverNow ? true : nil,
                 command: overlayCommandPresentation(input, provider: provider)
             )
         }
@@ -454,6 +474,7 @@ struct WebTranscriptOverlayItem: Encodable {
     var attachments: [SubmittedInputAttachmentSummary]? = nil
     /// A failed send the provider never read, so the row offers Retry.
     var canRetry: Bool? = nil
+    var canDeliverNow: Bool? = nil
     var command: WebTranscriptOverlayCommand? = nil
     let collapsed = false
     let calls: [String] = []

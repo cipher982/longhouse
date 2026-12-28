@@ -142,6 +142,8 @@ export interface TranscriptItem {
   attachments?: AttachmentSummary[] | null;
   /** A failed submitted row the provider never read: the app can send it again. */
   canRetry?: boolean | null;
+  /** A steer the provider holds and can take now by cutting its reply. */
+  canDeliverNow?: boolean | null;
   /** A submitted row's receipt mark: sending, saved, delivered or failed. */
   receipt?: string | null;
   attachedImages?: number | null;

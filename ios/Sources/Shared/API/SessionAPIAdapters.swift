@@ -118,6 +118,8 @@ private extension APISessionStateFacts {
             activitySource: activity.source,
             activityObservedAt: activity.observedAt,
             activityValidUntil: activity.validUntil,
+            activitySteerPoint: activity.liveWork?.steerPoint,
+            activityCanDeliverNow: activity.liveWork?.canDeliverNow ?? false,
             controlOwnership: control.ownership,
             controlConnection: control.connection,
             // Absent on pre-tier servers; history is the safe default because

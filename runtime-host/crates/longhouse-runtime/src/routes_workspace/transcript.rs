@@ -18,6 +18,8 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use chrono::{DateTime, Utc};
+use longhouse_core::state_contract::SessionActivityFacts;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -26,7 +28,7 @@ use crate::agent_auth::{verify_agents_caller, AgentAuthError};
 use crate::http_util::json_err;
 use crate::transcript_render::{
     build_projection_value, decode_render_detail_cursor_token, input_anchor_requests, input_rows,
-    lite_projection, project_goal, project_last_turn, project_page_items, project_recap,
+    lite_projection, project_goal, project_last_turn, project_page_items, project_recap, LiveRows,
     served_event_id, RenderPageResult,
 };
 use crate::AppState;
@@ -162,6 +164,21 @@ fn keep_newest(page: &mut RenderPageResult, count: usize) {
     page.next_cursor = page.events()[0]["cursor"].as_str().map(str::to_owned);
 }
 
+/// The engine's own account of the running turn, for `project_page_items`.
+pub(super) fn live_rows(activity: &SessionActivityFacts) -> Option<LiveRows> {
+    let work = activity.live_work.as_ref()?;
+    Some(LiveRows {
+        open_calls: work
+            .open_calls
+            .as_ref()
+            .map(|ids| ids.iter().cloned().collect()),
+        retrying: work.retry.is_some(),
+        observed_at: DateTime::parse_from_rfc3339(activity.observed_at.as_deref()?)
+            .ok()?
+            .with_timezone(&Utc),
+    })
+}
+
 async fn session_transcript(
     state: AppState,
     owner_id: i64,
@@ -282,6 +299,7 @@ async fn session_transcript(
             &sleeps,
             machine,
             &origins,
+            live_rows(&resolved.session_state.activity).as_ref(),
         );
         insert_machine_change(&mut items, &resolved.legacy_facts);
         let items = with_input_rows(items, Some(&inputs), &input_anchors, id, page);

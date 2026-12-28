@@ -8419,6 +8419,16 @@
       },
       "SessionActivityFacts": {
         "properties": {
+          "live_work": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionLiveWork"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "observed_at": {
             "anyOf": [
               {
@@ -10586,6 +10596,24 @@
         "title": "SessionDeletionResponse",
         "type": "object"
       },
+      "SessionDeliverQueuedResponse": {
+        "properties": {
+          "requested": {
+            "title": "Requested",
+            "type": "boolean"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "requested"
+        ],
+        "title": "SessionDeliverQueuedResponse",
+        "type": "object"
+      },
       "SessionDispositionFacts": {
         "properties": {
           "close_reason": {
@@ -11155,6 +11183,91 @@
           "state"
         ],
         "title": "SessionLaunchFacts",
+        "type": "object"
+      },
+      "SessionLiveRetry": {
+        "description": "The provider is retrying a failed model request.",
+        "properties": {
+          "attempt": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attempt"
+          },
+          "max_attempts": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Attempts"
+          }
+        },
+        "title": "SessionLiveRetry",
+        "type": "object"
+      },
+      "SessionLiveWork": {
+        "description": "What the Machine Agent says is open in the running turn, as of the activity observation.\n\nIt beats transcript rows up to that time. A null `open_calls` is unknown, not none. `steer_point` says when the model reads a message sent now: after the current tool call (`step`) or only when the reply ends (`reply_end`). `can_deliver_now` offers to cut the reply and hand the held messages over.",
+        "properties": {
+          "can_deliver_now": {
+            "default": false,
+            "title": "Can Deliver Now",
+            "type": "boolean"
+          },
+          "open_calls": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Open Calls"
+          },
+          "retry": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionLiveRetry"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "steer_point": {
+            "anyOf": [
+              {
+                "enum": [
+                  "reply_end",
+                  "step"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steer Point"
+          },
+          "unread_inputs": {
+            "default": 0,
+            "title": "Unread Inputs",
+            "type": "integer"
+          }
+        },
+        "title": "SessionLiveWork",
         "type": "object"
       },
       "SessionLockInfo": {
@@ -27398,6 +27511,50 @@
           }
         },
         "summary": "Terminate Live Session",
+        "tags": [
+          "session-chat"
+        ]
+      }
+    },
+    "/api/sessions/{session_id}/turns/current/deliver-queued": {
+      "post": {
+        "description": "Cut the running reply and continue the same run with the messages the provider holds.",
+        "operationId": "deliver_queued_console_input_sessions__session_id__turns_current_deliver_queued_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionDeliverQueuedResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Deliver Queued Console Input",
         "tags": [
           "session-chat"
         ]

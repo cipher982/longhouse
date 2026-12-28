@@ -1778,6 +1778,132 @@ pub fn input_origins_by_event(receipts: &[Value]) -> HashMap<String, Value> {
     origins
 }
 
+/// What the Machine Agent said was open when it last looked, for the rows of a
+/// turn still running. The transcript of a provider that writes it only when a
+/// reply ends cannot say that a call finished until then.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LiveRows {
+    /// None: the engine does not know them all, so the rows decide.
+    pub open_calls: Option<HashSet<String>>,
+    /// The provider is retrying a failed request now.
+    pub retrying: bool,
+    pub observed_at: DateTime<Utc>,
+}
+
+impl LiveRows {
+    /// The engine reads the provider's events up to a poll behind the
+    /// provider's own clock on them, so a call this fresh may not have been
+    /// counted yet and keeps what its row says.
+    const UNREAD_WINDOW_SECS: i64 = 2;
+
+    fn says_finished(&self, call_id: &str, started_at: DateTime<Utc>) -> bool {
+        started_at + ChronoDuration::seconds(Self::UNREAD_WINDOW_SECS) <= self.observed_at
+            && self
+                .open_calls
+                .as_ref()
+                .is_some_and(|open| !open.contains(call_id))
+    }
+
+    fn says_open(&self, call_id: &str) -> bool {
+        self.open_calls
+            .as_ref()
+            .is_some_and(|open| open.contains(call_id))
+    }
+}
+
+/// `facts` with every provider error the provider itself got past marked
+/// `terminal: false`, and without the turn end that error wrote.
+///
+/// Pi and OMP write a failed attempt as an assistant message with
+/// `stop_reason: "error"`, which reads as the end of the turn, and then retry
+/// it. Two things say the attempt was not the end: the agent went on working
+/// after it with no input in between, or the engine reports a retry now.
+/// Until 2026-12-28 a dropped connection OMP recovered from in two seconds
+/// stood as "Provider unreachable" for the rest of a two-hour turn.
+fn with_recovered_errors<'a>(
+    facts: &'a [Value],
+    events: &[Value],
+    live: Option<&LiveRows>,
+) -> std::borrow::Cow<'a, [Value]> {
+    let is_attempt = |fact: &Value| {
+        fact.get("kind").and_then(Value::as_str) == Some("step.api_error")
+            && fact_payload_obj(fact).is_some_and(|payload| {
+                payload.get("stop_reason").and_then(Value::as_str) == Some("error")
+                    && !payload.contains_key("terminal")
+            })
+    };
+    if !facts.iter().any(is_attempt) {
+        return facts.into();
+    }
+    let position = |row: &Value| {
+        row.pointer("/raw_locator/source_position")
+            .and_then(Value::as_i64)
+    };
+    // The first input, or work the agent did on its own, after `at`. The failed
+    // message's own rows and its tools' late results are neither.
+    let went_on = |at: DateTime<Utc>, failed: Option<i64>| {
+        events
+            .iter()
+            .filter(|row| parse_iso_utc(row.get("timestamp")).is_some_and(|ts| ts > at))
+            .filter(|row| failed.is_none_or(|failed| position(row).is_none_or(|p| p > failed)))
+            .filter_map(|row| Some((parse_iso_utc(row.get("timestamp"))?, row)))
+            .filter(|(_, row)| matches!(row["role"].as_str(), Some("user" | "assistant")))
+            .min_by_key(|(ts, _)| *ts)
+            .is_some_and(|(_, row)| row["role"] == "assistant")
+    };
+    let newest_attempt = facts
+        .iter()
+        .filter(|fact| is_attempt(fact))
+        .filter_map(|fact| parse_iso_utc(fact.get("at")))
+        .max();
+    let mut recovered: HashMap<(Option<&str>, Option<i64>), &str> = HashMap::new();
+    for fact in facts.iter().filter(|fact| is_attempt(fact)) {
+        let Some(at) = parse_iso_utc(fact.get("at")) else {
+            continue;
+        };
+        let pos = fact.get("source_position").and_then(Value::as_i64);
+        if went_on(at, pos) {
+            recovered.insert((source_epoch(fact), pos), "Reconnected");
+        } else if live.is_some_and(|live| live.retrying && at <= live.observed_at)
+            && Some(at) == newest_attempt
+        {
+            recovered.insert((source_epoch(fact), pos), "Reconnecting");
+        }
+    }
+    if recovered.is_empty() {
+        return facts.into();
+    }
+    facts
+        .iter()
+        .filter_map(|fact| {
+            let line = (
+                source_epoch(fact),
+                fact.get("source_position").and_then(Value::as_i64),
+            );
+            let Some(headline) = recovered.get(&line) else {
+                return Some(fact.clone());
+            };
+            let mut payload = fact_payload_obj(fact).unwrap_or_default();
+            match fact.get("kind").and_then(Value::as_str) {
+                Some("step.api_error") => {
+                    payload.insert("terminal".into(), json!(false));
+                    payload.insert("headline".into(), json!(headline));
+                }
+                Some("turn.end")
+                    if payload.get("outcome").and_then(Value::as_str) == Some("error") =>
+                {
+                    return None;
+                }
+                _ => return Some(fact.clone()),
+            }
+            let mut fact = fact.clone();
+            fact["payload"] = Value::Object(payload);
+            Some(fact)
+        })
+        .collect::<Vec<_>>()
+        .into()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn project_page_items(
     session_id: Uuid,
@@ -1790,9 +1916,11 @@ pub fn project_page_items(
     machine_sleeps: &[(DateTime<Utc>, DateTime<Utc>)],
     machine_name: Option<&str>,
     input_origins: &HashMap<String, Value>,
+    live: Option<&LiveRows>,
 ) -> (Vec<Value>, HashMap<String, Value>) {
     let empty_vec = Vec::new();
     let events = page.map(|p| p.loaded.as_slice()).unwrap_or(&empty_vec);
+    let facts = &*with_recovered_errors(facts, events, live);
     let mut completed_tool_call_ids: HashSet<String> = events
         .iter()
         .filter(|e| e.get("role").and_then(Value::as_str) == Some("tool"))
@@ -1806,7 +1934,13 @@ pub fn project_page_items(
     for ev in events {
         if is_tool_start(ev.get("item")) {
             if let Some(tcid) = ev.get("tool_call_id").and_then(Value::as_str) {
-                if !running_starts.contains(tcid) {
+                let started_at = parse_iso_utc(ev.get("timestamp"));
+                let finished = match live {
+                    Some(live) if live.says_open(tcid) => false,
+                    Some(live) if started_at.is_some_and(|at| live.says_finished(tcid, at)) => true,
+                    _ => !running_starts.contains(tcid),
+                };
+                if finished {
                     completed_tool_call_ids.insert(tcid.to_string());
                 }
             }

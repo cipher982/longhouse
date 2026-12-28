@@ -245,6 +245,11 @@ export async function interruptLiveSession(
   });
 }
 
+/** Cut the running reply and let it continue with the messages the provider holds. */
+export async function deliverQueuedConsoleInput(sessionId: string): Promise<void> {
+  await request(`/sessions/${sessionId}/turns/current/deliver-queued`, { method: "POST" });
+}
+
 export async function interruptConsoleTurn(
   sessionId: string,
 ): Promise<SessionInterruptResponse> {

@@ -2507,6 +2507,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{session_id}/turns/current/deliver-queued": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Deliver Queued Console Input
+         * @description Cut the running reply and continue the same run with the messages the provider holds.
+         */
+        post: operations["deliver_queued_console_input_sessions__session_id__turns_current_deliver_queued_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{session_id}/turns/current/interrupt": {
         parameters: {
             query?: never;
@@ -6841,6 +6861,7 @@ export interface components {
         };
         /** SessionActivityFacts */
         SessionActivityFacts: {
+            live_work?: components["schemas"]["SessionLiveWork"] | null;
             /** Observed At */
             observed_at?: string | null;
             /** Raw Kind */
@@ -7756,6 +7777,13 @@ export interface components {
             /** Tiers */
             tiers: components["schemas"]["TierStatusResponse"][];
         };
+        /** SessionDeliverQueuedResponse */
+        SessionDeliverQueuedResponse: {
+            /** Requested */
+            requested: boolean;
+            /** Session Id */
+            session_id: string;
+        };
         /** SessionDispositionFacts */
         SessionDispositionFacts: {
             /** Close Reason */
@@ -7976,6 +8004,39 @@ export interface components {
              * @enum {string}
              */
             state: "pending" | "dispatched" | "failed" | "adopted" | "abandoned";
+        };
+        /**
+         * SessionLiveRetry
+         * @description The provider is retrying a failed model request.
+         */
+        SessionLiveRetry: {
+            /** Attempt */
+            attempt?: number | null;
+            /** Max Attempts */
+            max_attempts?: number | null;
+        };
+        /**
+         * SessionLiveWork
+         * @description What the Machine Agent says is open in the running turn, as of the activity observation.
+         *
+         *     It beats transcript rows up to that time. A null `open_calls` is unknown, not none. `steer_point` says when the model reads a message sent now: after the current tool call (`step`) or only when the reply ends (`reply_end`). `can_deliver_now` offers to cut the reply and hand the held messages over.
+         */
+        SessionLiveWork: {
+            /**
+             * Can Deliver Now
+             * @default false
+             */
+            can_deliver_now: boolean;
+            /** Open Calls */
+            open_calls?: string[] | null;
+            retry?: components["schemas"]["SessionLiveRetry"] | null;
+            /** Steer Point */
+            steer_point?: ("reply_end" | "step") | null;
+            /**
+             * Unread Inputs
+             * @default 0
+             */
+            unread_inputs: number;
         };
         /**
          * SessionLockInfo
@@ -15989,6 +16050,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionTerminateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    deliver_queued_console_input_sessions__session_id__turns_current_deliver_queued_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionDeliverQueuedResponse"];
                 };
             };
             /** @description Validation Error */

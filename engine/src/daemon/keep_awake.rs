@@ -10,6 +10,11 @@
 //! `-w` makes caffeinate exit with the engine, so a crash cannot leave the
 //! machine pinned awake.
 //!
+//! Console sessions have no Helm process to scan for, so they come from the turn
+//! claims (2026-12-28: a two-hour Console turn on a laptop had no hold at all,
+//! and OMP's own happened to cover it). A Console session parked on background
+//! work counts too: its commands die with a sleeping machine just the same.
+//!
 //! A turn's phases flicker between tools and replies, so the hold is released
 //! only after `RELEASE_AFTER` without a working session. A phase row that never
 //! got its closing hook counts for at most `MAX_PHASE_AGE`.
@@ -24,19 +29,18 @@ pub(super) const MAX_PHASE_AGE: chrono::Duration = chrono::Duration::hours(2);
 const WORKING_PHASES: &[&str] = &["running", "thinking"];
 
 /// Sessions on this machine with a live process whose newest phase says a turn
-/// is in progress.
+/// is in progress, or that wait on background work.
 pub(super) fn working_sessions(
     conn: &rusqlite::Connection,
     live_session_ids: &HashSet<String>,
+    waiting_on_background: &HashSet<String>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> rusqlite::Result<Vec<String>> {
     if live_session_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let mut stmt = conn.prepare_cached(
-        "SELECT session_id, phase, observed_at FROM session_phase_state
-         WHERE phase IN ('running', 'thinking')",
-    )?;
+    let mut stmt =
+        conn.prepare_cached("SELECT session_id, phase, observed_at FROM session_phase_state")?;
     let rows = stmt.query_map([], |row| {
         Ok((
             row.get::<_, String>(0)?,
@@ -47,7 +51,10 @@ pub(super) fn working_sessions(
     let mut out = Vec::new();
     for row in rows {
         let (session_id, phase, observed_at) = row?;
-        if !WORKING_PHASES.contains(&phase.as_str()) || !live_session_ids.contains(&session_id) {
+        if !live_session_ids.contains(&session_id)
+            || !(WORKING_PHASES.contains(&phase.as_str())
+                || waiting_on_background.contains(&session_id))
+        {
             continue;
         }
         let Ok(observed) = chrono::DateTime::parse_from_rfc3339(&observed_at) else {
@@ -156,7 +163,24 @@ impl super::DaemonState {
                 .filter(|o| o.provider_alive)
                 .map(|o| o.session_id.clone()),
         );
-        match working_sessions(&self.conn, &live, chrono::Utc::now()) {
+        let mut waiting_on_background = HashSet::new();
+        match crate::turn_claims::default_registry().and_then(|claims| claims.list_all_shared()) {
+            Ok(claims) => {
+                for claim in claims.iter().filter(|claim| claim.state == "spawned") {
+                    live.insert(claim.session_id.clone());
+                    if claim.pending_count > 0 {
+                        waiting_on_background.insert(claim.session_id.clone());
+                    }
+                }
+            }
+            Err(error) => tracing::warn!(%error, "Keep-awake could not read the turn claims"),
+        }
+        match working_sessions(
+            &self.conn,
+            &live,
+            &waiting_on_background,
+            chrono::Utc::now(),
+        ) {
             Ok(working) => self.keep_awake.observe(working),
             Err(error) => tracing::warn!(%error, "Keep-awake could not read the phase ledger"),
         }
@@ -226,8 +250,14 @@ mod tests {
         .map(String::from)
         .collect();
         assert_eq!(
-            working_sessions(&conn, &live, now).unwrap(),
+            working_sessions(&conn, &live, &HashSet::new(), now).unwrap(),
             vec!["running-live".to_string(), "thinking-live".to_string()]
+        );
+        // A parked Console session is idle and still has commands to lose.
+        let parked = HashSet::from(["idle-live".to_string(), "thinking-dead".to_string()]);
+        assert_eq!(
+            working_sessions(&conn, &live, &parked, now).unwrap(),
+            vec!["idle-live", "running-live", "thinking-live"]
         );
     }
 

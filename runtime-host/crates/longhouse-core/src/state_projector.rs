@@ -1634,6 +1634,7 @@ pub fn project_catalog_session_facts(
             source: None,
             observed_at: None,
             valid_until: None,
+            live_work: None,
         },
         Some(w) => {
             let vobj = w.value.as_object();
@@ -1657,6 +1658,10 @@ pub fn project_catalog_session_facts(
                 source: str_field(Some(w.head), "source"),
                 observed_at: Some(format_utc(w.observed_at)),
                 valid_until: Some(format_utc(w.valid_until)),
+                live_work: vobj
+                    .and_then(|value| value.get("live_work"))
+                    .filter(|_| w.valid_until > now)
+                    .and_then(SessionLiveWork::from_value),
             }
         }
     };
@@ -2163,7 +2168,7 @@ pub fn project_catalog_session_facts(
     // 16. Turn facts (with Claim B wake-turn clock fix)
     let turn = project_turn_facts(
         catalog.and_then(|c| c.get("turn_state")),
-        &activity.state,
+        &activity,
         latest_run,
         latest_console_turn,
     );
@@ -2509,7 +2514,7 @@ fn project_pending_interaction(
 /// forward.
 fn project_turn_facts(
     turn_state_val: Option<&Value>,
-    activity_state: &str,
+    activity: &SessionActivityFacts,
     latest_run: Option<&Map<String, Value>>,
     latest_console_turn: Option<&Map<String, Value>>,
 ) -> Option<SessionTurnFacts> {
@@ -2535,7 +2540,7 @@ fn project_turn_facts(
             }
         }
     }
-    if matches!(activity_state, "thinking" | "executing") {
+    if matches!(activity.state.as_str(), "thinking" | "executing") {
         if let Some(r_at) = opt_wire_dt(latest_run.and_then(|r| r.get("started_at"))) {
             if started_at.map_or(true, |s| r_at > s) {
                 started_at = Some(r_at);
@@ -2551,11 +2556,32 @@ fn project_turn_facts(
         });
     };
 
+    // The engine's own list of running calls decides for every call the sealed
+    // state had seen by then; a call sealed after the observation still counts.
+    let live = activity
+        .live_work
+        .as_ref()
+        .and_then(|work| work.open_calls.as_deref())
+        .zip(opt_wire_dt(activity.observed_at.clone().map(Value::from).as_ref()));
     let open_calls: Option<Vec<&Map<String, Value>>> = state
         .get("open")
         .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(Value::as_object).collect());
-    let active_call_count = open_calls.as_ref().map(Vec::len);
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_object)
+                .filter(|call| {
+                    live.is_none_or(|(ids, observed_at)| {
+                        str_field(Some(call), "id").is_some_and(|id| ids.contains(&id))
+                            || turn_time_from_us(i64_field(Some(call), "at_us"))
+                                .is_some_and(|at| at > observed_at)
+                    })
+                })
+                .collect()
+        });
+    let active_call_count = open_calls
+        .as_ref()
+        .map(Vec::len)
+        .max(live.map(|(ids, _)| ids.len()));
     let lead_call = open_calls
         .as_ref()
         .and_then(|calls| calls.first().copied())
@@ -3126,6 +3152,63 @@ mod tests {
             tool_status_phrase(Some("mcp__github__list_pull_requests")).as_deref(),
             Some("Using list pull requests")
         );
+    }
+
+    /// 2026-12-28: a two-hour OMP turn read "Wait 25:15, +8 more running" when
+    /// one call ran, because its transcript is written when a reply ends.
+    #[test]
+    fn the_engines_open_calls_decide_what_the_turn_is_doing() {
+        let at_us = |at: &str| at.parse::<DateTime<Utc>>().unwrap().timestamp_micros();
+        let call = |id: &str, at: &str| json!({"id": id, "tool": "bash", "at_us": at_us(at)});
+        let mut row = json!({
+            "facts": {
+                "catalog":{"session_id":"s","provider":"omp","origin_kind":"console","started_at":"2026-12-28T20:00:00Z",
+                    "turn_state": {"turn_at_us": at_us("2026-12-28T20:00:00Z"), "open": [
+                        call("done", "2026-12-28T20:10:00Z"), call("runs", "2026-12-28T20:39:00Z")]}},
+                "latest_run":{"id":"r","launch_origin":"console_turn","started_at":"2026-12-28T20:00:00Z"},
+                "runtime":{"run_id":"r"}
+            },
+            "heads":[{
+                "family":"activity", "session_id":"s", "subject_key":"run:r", "source":"omp_print",
+                "received_at":"2026-12-28T20:40:00Z",
+                "value":{"session_id":"s","run_id":"r","source":"omp_print","authority_class":"provider_runtime",
+                    "observed_at":"2026-12-28T20:40:00Z","valid_until":"2026-12-28T20:50:00Z",
+                    "kind":"running","raw_kind":"running","tool_name":"bash"}}],
+            "heads_truncated":false
+        });
+        let state = |row: &Value, now: &str| project_catalog_session_facts(row, 1, now).session_state;
+        let turn = |row: &Value, now: &str| {
+            let turn = state(row, now).turn.unwrap();
+            (turn.active_call_count, turn.lead_call.map(|call| call.tool_call_id))
+        };
+        let now = "2026-12-28T20:40:01Z";
+        assert_eq!(turn(&row, now), (Some(2), Some("done".into())));
+
+        row["heads"][0]["value"]["live_work"] =
+            json!({"open_calls": ["runs"], "retry": {"attempt": 1, "max_attempts": 3}, "unread_inputs": 1, "steer_point": "reply_end"});
+        assert_eq!(turn(&row, now), (Some(1), Some("runs".into())));
+        let work = state(&row, now).activity.live_work.unwrap();
+        assert_eq!(work.steer_point.as_deref(), Some("reply_end"));
+        assert_eq!((work.unread_inputs, work.retry.unwrap().attempt), (1, Some(1)));
+
+        // A call the engine knows and the transcript does not yet still counts.
+        row["heads"][0]["value"]["live_work"]["open_calls"] = json!(["runs", "unsealed"]);
+        assert_eq!(turn(&row, now).0, Some(2));
+        // Too many to list is unknown, so the transcript decides.
+        row["heads"][0]["value"]["live_work"]["open_calls"] = json!(null);
+        assert_eq!(turn(&row, now).0, Some(2));
+        // An expired observation states nothing.
+        assert_eq!(state(&row, "2026-12-28T23:00:00Z").activity.live_work, None);
+    }
+
+    #[test]
+    fn a_live_work_list_out_of_bounds_is_unknown_never_shorter() {
+        let ids = |n: usize| (0..n).map(|i| format!("call-{i}")).collect::<Vec<_>>();
+        let read = |open: Value| SessionLiveWork::from_value(&json!({"open_calls": open})).unwrap().open_calls;
+        assert_eq!(read(json!(ids(64))).map(|open| open.len()), Some(64));
+        assert_eq!(read(json!(ids(65))), None);
+        assert_eq!(read(json!(["ok", 7])), None);
+        assert_eq!(read(json!(["x".repeat(257)])), None);
     }
 
     #[test]

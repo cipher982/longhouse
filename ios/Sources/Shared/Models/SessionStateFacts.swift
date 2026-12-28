@@ -415,6 +415,10 @@ struct SessionStateFacts: Hashable, Codable, Sendable {
     let activitySource: String?
     let activityObservedAt: String?
     let activityValidUntil: String?
+    /// When the model reads a message sent now: `step` or `reply_end`.
+    var activitySteerPoint: String? = nil
+    /// The provider holds messages and can take them now by cutting its reply.
+    var activityCanDeliverNow = false
     let controlOwnership: String
     let controlConnection: String
     /// Which timeline tier this session belongs to, decided server-side.

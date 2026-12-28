@@ -1660,11 +1660,6 @@ impl PiPrintSink {
         {
             payload["item_id"] = json!(tool_call_id);
             payload["toolCallId"] = json!(tool_call_id);
-            for key in ["toolName", "args", "partialResult", "result", "isError"] {
-                if let Some(value) = event.get(key) {
-                    payload[key] = value.clone();
-                }
-            }
         }
         self.post_event(&self.run_event("progress_signal", &format!("stdout:{seq}"), payload));
     }

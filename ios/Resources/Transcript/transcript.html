@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-GLwOGuccRLG9VDxzvoA7jHPLnKgJOrcrhItx9ay+4Oo='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-hQmZ/gl+vBZVd6T6UFco/3e10kNtnu0wip2Y13Sej7A='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -6591,7 +6591,7 @@ summary:has(> .run-dot) {
 			button("retry", "Retry"),
 			button("edit", "Edit"),
 			button("discard", "Discard")
-		] : item.status === "failed" || item.status === "needsUserDecision" ? [button("edit", "Edit"), button("discard", "Discard")] : [];
+		] : item.status === "failed" || item.status === "needsUserDecision" ? [button("edit", "Edit"), button("discard", "Discard")] : item.canDeliverNow === true ? [button("deliver", "Stop and send now")] : [];
 		const actions = buttons.length > 0 ? `<div class="submitted-actions">${buttons.join("")}</div>` : "";
 		const cmd = item.command;
 		const submittedBubble = cmd ? `<span class="cmd-chip${cmd.tone === "warn" ? " warn" : cmd.tone === "bad" ? " bad" : ""}" data-testid="session-command-chip">${escapeHtml$1(cmd.token)}</span>${cmd.bodyAfterToken ? escapeHtml$1(cmd.bodyAfterToken) : ""}` : escapeHtml$1(item.body || "");
@@ -6611,7 +6611,8 @@ summary:has(> .run-dot) {
 	var SUBMITTED_ACTIONS = {
 		edit: "editSubmitted",
 		discard: "discardSubmitted",
-		retry: "retrySubmitted"
+		retry: "retrySubmitted",
+		deliver: "deliverSubmitted"
 	};
 	function attachSubmittedInputHandlers(scope = document) {
 		for (const button of scope.querySelectorAll("[data-submitted-action]")) button.addEventListener("click", () => {

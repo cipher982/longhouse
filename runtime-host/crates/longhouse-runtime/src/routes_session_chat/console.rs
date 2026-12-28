@@ -32,7 +32,7 @@ use super::{
     provider_supports_coordination_tools, resolve_automated_input_source, resolve_console_effort,
     shlex_quote, validate_session_input_utf8_size, verify_device_agents_caller,
     wrap_automated_input_text, CONSOLE_CONTROL_REPLY_TIMEOUT_SECS,
-    CONSOLE_INVOCATION_CLOSE_COMMAND, CONSOLE_TURN_INTERRUPT_COMMAND, INPUT_FAILED_STATUS,
+    CONSOLE_INVOCATION_CLOSE_COMMAND, CONSOLE_TURN_DELIVER_QUEUED_COMMAND, CONSOLE_TURN_INTERRUPT_COMMAND, INPUT_FAILED_STATUS,
     INPUT_INTENT_AUTO, INPUT_OUTCOME_UNKNOWN_STATUS, MANAGED_LOCAL_HOT_LAUNCH_LEASE_SECS,
 };
 
@@ -1194,6 +1194,82 @@ async fn interrupt_console_turn_impl(
     json_err(
         StatusCode::CONFLICT,
         json!({"code": "no_active_turn", "message": "Session has no active Console turn"}),
+    )
+}
+
+/// `POST /api/sessions/{session_id}/turns/current/deliver-queued`: "Stop and send
+/// now". The provider cuts its reply and continues the same run with the messages
+/// it already holds, so nothing is sent a second time.
+pub async fn deliver_queued_console_input_handler(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    let caller = match authenticate_user(&headers, &state).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    let sid = match parse_uuid_400(&session_id, "session_id") {
+        Ok(u) => u.hyphenated().to_string(),
+        Err(r) => return r,
+    };
+    let refused = |code: &str, message: &str| {
+        json_err(StatusCode::CONFLICT, json!({"code": code, "message": message}))
+    };
+    let Ok(current) = state
+        .catalog
+        .call(
+            "session.console.turn.current.v2",
+            json!({ "session_id": sid, "owner_id": caller.owner_id }),
+        )
+        .await
+    else {
+        return refused("catalog_unavailable", "Console turn catalog is unavailable");
+    };
+    let Some((turn, run_id)) = current
+        .get("turn")
+        .and_then(|turn| Some((turn, str_field(turn, "run_id")?)))
+    else {
+        return refused("no_active_turn", "This turn has already ended");
+    };
+    let device_id = str_field(turn, "device_id").unwrap_or("");
+    if let Err(resp) = caller.machine_scope().allow(Some(device_id), "steer a turn") {
+        return resp;
+    }
+    let sent = state
+        .control_registry
+        .send_command_with_id(
+            caller.owner_id,
+            device_id,
+            // Each press is its own request: the message held now may not be
+            // the one an earlier press delivered.
+            format!("{run_id}:deliver:{}", Uuid::new_v4()),
+            CONSOLE_TURN_DELIVER_QUEUED_COMMAND,
+            json!({
+                "session_id": sid,
+                "provider": str_field(turn, "provider").unwrap_or(""),
+                "run_id": run_id,
+                "turn_id": str_field(turn, "turn_id").unwrap_or(""),
+                "thread_id": str_field(turn, "thread_id").unwrap_or(""),
+            }),
+            Duration::from_secs(CONSOLE_CONTROL_REPLY_TIMEOUT_SECS),
+        )
+        .await;
+    let failure = match sent {
+        Ok(reply) if reply.get("ok").and_then(Value::as_bool) == Some(true) => {
+            return (StatusCode::OK, Json(json!({"session_id": sid, "requested": true})))
+                .into_response();
+        }
+        Ok(reply) => reply
+            .pointer("/error/message")
+            .and_then(Value::as_str)
+            .unwrap_or("The agent did not take the message early")
+            .to_string(),
+        Err(reason) => format!("No answer from the machine: {reason}"),
+    };
+    json_err(
+        StatusCode::FAILED_DEPENDENCY,
+        json!({"code": "deliver_queued_failed", "message": failure}),
     )
 }
 

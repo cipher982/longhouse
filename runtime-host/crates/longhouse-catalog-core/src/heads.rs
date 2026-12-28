@@ -206,7 +206,7 @@ pub fn heads_from_typed_state(
                         .or_else(|| clip.get("kind"))
                         .cloned()
                         .unwrap_or(Value::Null);
-                    let value = json!({
+                    let mut value = json!({
                         "authority_class": authority_class,
                         "provider": clip.get("provider").cloned().unwrap_or(Value::Null),
                         "session_id": session_id,
@@ -218,6 +218,9 @@ pub fn heads_from_typed_state(
                         "observed_at": clip.get("observed_at").cloned().unwrap_or(Value::Null),
                         "valid_until": clip.get("valid_until").cloned().unwrap_or(Value::Null),
                     });
+                    if let Some(live_work) = clip.get("live_work").filter(|v| v.is_object()) {
+                        value["live_work"] = live_work.clone();
+                    }
                     let ev_hash = clip
                         .get("evidence_hash")
                         .and_then(|v| v.as_str())

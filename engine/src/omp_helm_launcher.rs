@@ -482,6 +482,8 @@ struct SharedState {
     identity_retry_after: Option<Instant>,
     /// Native controls can be ready before OMP flushes its first history file.
     native_source_bound: bool,
+    /// What OMP says is open now (`omp_live`), stated with every phase.
+    live: crate::omp_live::OmpLive,
 }
 
 /// What a running launch needs to become another session's run: the machine
@@ -552,6 +554,7 @@ impl OmpHelmServer {
                 live_message_seq: 0,
                 identity_retry_after: None,
                 native_source_bound,
+                live: Default::default(),
             })),
             socket_path,
             state_path: Arc::new(Mutex::new(state_path)),
@@ -1603,7 +1606,10 @@ impl OmpHelmServer {
                 }
                 self.record_activity(kind, &frame)
             }
+            // Not activity of its own: the next statement of the phase carries it.
+            "auto_retry_start" => self.record_retry(&frame),
             "auto_retry_end" => {
+                self.record_retry(&frame);
                 if frame
                     .get("event")
                     .and_then(|e| e.get("success"))
@@ -1626,6 +1632,27 @@ impl OmpHelmServer {
             }
             _ => {}
         }
+    }
+
+    /// State a retry as soon as OMP schedules it, so the failed attempt reads as
+    /// being retried while the session waits out the delay.
+    fn record_retry(&self, frame: &Value) {
+        let Some(event) = frame.get("event") else {
+            return;
+        };
+        let (current, live_work) = {
+            let mut shared = self.shared.lock();
+            if shared.state.status == "stopped"
+                || shared.state.terminal_state.is_some()
+                || !shared.live.observe(event)
+            {
+                return;
+            }
+            shared.state.updated_at = Utc::now().to_rfc3339();
+            (shared.state.clone(), shared.live.snapshot())
+        };
+        self.status.set_live_work(&current.run_id, live_work);
+        self.publish_phase_snapshot(&current, &current.phase, current.tool_name.as_deref());
     }
 
     fn maybe_report_provider_failure(&self, event: Option<&Value>) {
@@ -1823,6 +1850,10 @@ impl OmpHelmServer {
             state.state.agent_end_will_continue_present =
                 event.and_then(|value| value.get("willContinue")).is_some();
         }
+        if let Some(event) = event {
+            state.live.observe(event);
+        }
+        let live_work = state.live.snapshot();
         if let Some(delta) = live_delta.as_deref() {
             Self::append_live_text(&mut state.live_assistant_text, delta);
             state.live_text_seq = state.live_text_seq.saturating_add(1);
@@ -1847,6 +1878,7 @@ impl OmpHelmServer {
         }
         drop(state);
         drop(_persist_lock);
+        self.status.set_live_work(&current.run_id, live_work);
         // The local phase ledger is written by the daemon from this session's
         // status slot. A callback that wrote its own file per frame is exactly
         // the cost this lane exists to remove.
@@ -2721,24 +2753,7 @@ fn live_turn_id(run_id: &str, turn_seq: u64, message_seq: u64) -> String {
 }
 
 fn is_terminal_agent_end(event: Option<&Value>) -> bool {
-    for field in ["isTerminal", "willContinue"] {
-        if event
-            .and_then(|value| value.get(field))
-            .is_some_and(|value| !value.is_boolean())
-        {
-            return false;
-        }
-    }
-    event
-        .and_then(|value| value.get("isTerminal"))
-        .and_then(Value::as_bool)
-        .or_else(|| {
-            event
-                .and_then(|value| value.get("willContinue"))
-                .and_then(Value::as_bool)
-                .map(|value| !value)
-        })
-        .unwrap_or(true)
+    event.is_none_or(crate::omp_live::agent_end_is_terminal)
 }
 
 fn settle_pending_terminate_locked(state: &mut SharedState) {
@@ -4347,6 +4362,7 @@ mod tests {
             live_message_seq: 0,
             identity_retry_after: None,
             native_source_bound: false,
+            live: Default::default(),
         };
 
         settle_pending_terminate_locked(&mut shared);
@@ -4378,6 +4394,7 @@ mod tests {
             live_message_seq: 0,
             identity_retry_after: None,
             native_source_bound: false,
+            live: Default::default(),
         };
         let frame = json!({
             "auth_token": "token",
@@ -6176,6 +6193,7 @@ mod tests {
             live_message_seq: 0,
             identity_retry_after: None,
             native_source_bound: false,
+            live: Default::default(),
         };
         fail_pending_locked(&mut shared, "replacement");
         let response = receiver.recv().unwrap();

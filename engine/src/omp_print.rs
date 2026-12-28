@@ -23,6 +23,7 @@
 //! Rejected: forcing OpenRouter, `--no-tools`, `--no-context-files` or
 //! trusted-only extension loading in production.
 
+use crate::omp_live::{agent_end_is_terminal, OmpLive};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -775,6 +776,9 @@ async fn prepare_omp_delivery(
         negotiate_omp_rpc_v2(child, rpc_stdin, stdout_path, stderr_path)
             .await
             .context("negotiating OMP RPC protocol v2")?;
+        request_message_deltas(rpc_stdin)
+            .await
+            .context("asking OMP for message deltas")?;
     }
     let identity_start = std::fs::metadata(stdout_path)
         .map(|metadata| metadata.len())
@@ -1167,6 +1171,29 @@ async fn negotiate_omp_rpc_v2(
         "OMP RPC did not confirm protocol v2"
     );
     Ok(())
+}
+
+/// Ask OMP to stream what changed in a reply, not the whole reply each time.
+///
+/// By default every `message_update` restates the message so far, so a turn's
+/// stdout grows with the square of its length: on 2026-12-28 one 25-minute turn
+/// wrote 672 MB, 611 MB of it restated messages. `ReplyText` and
+/// `ThinkingTracker` read deltas, and `message_end` still carries the message.
+///
+/// The answer is not awaited. OMP takes commands in order, so this holds before
+/// the prompt runs, and a version that does not know it answers with an error
+/// that nothing reads and keeps restating.
+async fn request_message_deltas(rpc_stdin: &Path) -> Result<()> {
+    crate::console_rpc::write_command_until_taken(
+        rpc_stdin,
+        &json!({
+            "id": crate::console_rpc::RPC_EVENT_FILTER_ID,
+            "type": "set_event_filter",
+            "events": null,
+            "messageUpdates": "delta",
+        }),
+    )
+    .await
 }
 
 fn turn_binding(config: &OmpPrintRunConfig, origin: TurnOrigin) -> TurnBinding {
@@ -2544,12 +2571,14 @@ pub async fn recover_omp_print_turns(
     Ok(recovered)
 }
 
-pub async fn interrupt_omp_print_turn(
+/// The claim of a running OMP turn, checked against the live process so that no
+/// control reaches another process or another turn.
+fn live_omp_turn(
     run_id: &str,
     session_id: &str,
     thread_id: &str,
     turn_id: &str,
-) -> Result<()> {
+) -> Result<(crate::turn_claims::TurnClaim, i32)> {
     let registry = crate::turn_claims::default_registry()?;
     let claim = registry.read(run_id)?;
     if claim.session_id != session_id
@@ -2583,6 +2612,38 @@ pub async fn interrupt_omp_print_turn(
     if actual_pgid != pgid || crate::process_group::leader_group_for(pid) != Some(pgid) {
         anyhow::bail!("OMP Console provider process-group identity changed");
     }
+    Ok((claim, pgid))
+}
+
+/// Stop the reply that is streaming and let OMP continue the same run with the
+/// messages it holds; its running tools go on in the background. OMP does
+/// nothing when it holds none, so a message it took a moment earlier is not cut.
+pub async fn deliver_queued_omp_input(
+    run_id: &str,
+    session_id: &str,
+    thread_id: &str,
+    turn_id: &str,
+) -> Result<()> {
+    let (claim, _) = live_omp_turn(run_id, session_id, thread_id, turn_id)?;
+    if start_unacknowledged(&claim) {
+        anyhow::bail!("OMP has not started this turn yet");
+    }
+    let stdout_path = claim
+        .stdout_path
+        .as_deref()
+        .context("OMP Console turn has no stdout path")?;
+    let fifo = Path::new(stdout_path).with_file_name(crate::console_rpc::RPC_STDIN);
+    crate::console_rpc::write_command(&fifo, &json!({"type": "abort_and_deliver_queue"})).await
+}
+
+pub async fn interrupt_omp_print_turn(
+    run_id: &str,
+    session_id: &str,
+    thread_id: &str,
+    turn_id: &str,
+) -> Result<()> {
+    let (_, pgid) = live_omp_turn(run_id, session_id, thread_id, turn_id)?;
+    let registry = crate::turn_claims::default_registry()?;
     // Decide on the claim as Stop marked it, not as first read.
     let claim = registry.mark_cancel_requested(run_id)?;
     let stdout_path = claim
@@ -2794,9 +2855,7 @@ async fn monitor_omp_print(
                 .await;
                 return;
             }
-            if let Some((phase, tool)) = omp_phase_from_event(&event) {
-                sink.post_phase(phase, tool, seq).await;
-            }
+            sink.post_live_status(&event, &projection, seq).await;
 
             let updates = omp_async_job_updates(&event);
             if !updates.is_empty() || is_omp_async_result(&event) {
@@ -2924,7 +2983,7 @@ async fn monitor_omp_print(
 
             let terminal_prompt_error = is_terminal_prompt_result_error(&event);
             if (event.get("type").and_then(Value::as_str) == Some("agent_end")
-                && is_terminal_agent_end(&event))
+                && agent_end_is_terminal(&event))
                 || terminal_prompt_error
                 || is_local_command_result(&event)
             {
@@ -3831,6 +3890,10 @@ struct OmpStreamProjection {
     prompt_delivery_reported: bool,
     /// The thinking of the message in flight, posted on its own, labelled.
     thinking: crate::console_rpc::ThinkingTracker,
+    /// What OMP says is open now: calls, a retry, unread messages.
+    live: OmpLive,
+    /// The last event changed `live`, so the session's status is restated.
+    live_changed: bool,
 }
 
 impl OmpStreamProjection {
@@ -3851,6 +3914,7 @@ impl OmpStreamProjection {
     }
 
     fn apply(&mut self, expected_provider_thread_id: Option<&str>, event: &Value) -> Result<()> {
+        self.live_changed = self.live.observe(event);
         match event.get("type").and_then(Value::as_str) {
             Some("session") => {
                 let observed = event
@@ -3988,7 +4052,7 @@ impl OmpStreamProjection {
             }
             Some("agent_settled" | "session_stop" | "turn_end") => {}
             Some("agent_end") => {
-                let is_terminal = is_terminal_agent_end(event);
+                let is_terminal = agent_end_is_terminal(event);
                 if is_terminal {
                     self.turn_settled = true;
                 }
@@ -4104,6 +4168,7 @@ fn omp_pending_item(
     let id = details
         .get("jobId")
         .or_else(|| details.get("job_id"))
+        .or_else(|| details.get("id"))
         .and_then(Value::as_str)?;
     let job_type = job_type.or_else(|| details.get("type").and_then(Value::as_str));
     let agent_id = details
@@ -4134,7 +4199,23 @@ fn omp_pending_item(
     ))
 }
 
+/// What a live event says about OMP's background jobs. A restated message says
+/// nothing new: OMP over a Cursor model writes "backgrounded, running" for a
+/// call long after that job ended, and reading it reopened three finished jobs
+/// for the rest of a turn (2026-12-28).
 fn omp_async_job_updates(event: &Value) -> Vec<(PendingItem, bool)> {
+    if crate::omp_live::restates_history(event) {
+        return Vec::new();
+    }
+    let listed = crate::omp_live::listed_jobs(event);
+    if !listed.is_empty() {
+        return listed
+            .iter()
+            .filter_map(|job| {
+                omp_pending_item(job, None, job.get("status").and_then(Value::as_str))
+            })
+            .collect();
+    }
     if is_omp_async_result(event) {
         if let Some(jobs) = omp_async_result_jobs(event) {
             return jobs
@@ -4209,24 +4290,6 @@ fn omp_async_trigger(event: &Value, updates: &[(PendingItem, bool)]) -> Option<V
         "task_ids": task_ids,
         "summary": summary,
     }))
-}
-
-fn is_terminal_agent_end(event: &Value) -> bool {
-    for field in ["isTerminal", "willContinue"] {
-        if event.get(field).is_some_and(|value| !value.is_boolean()) {
-            return false;
-        }
-    }
-    event
-        .get("isTerminal")
-        .and_then(Value::as_bool)
-        .or_else(|| {
-            event
-                .get("willContinue")
-                .and_then(Value::as_bool)
-                .map(|value| !value)
-        })
-        .unwrap_or(true)
 }
 
 /// OMP reports pre-invocation failures (missing API key, model resolution,
@@ -4374,9 +4437,7 @@ async fn publish_stdout_growth(
             .as_ref()
             .map(|binding| sink.for_binding(binding))
             .unwrap_or_else(|| sink.clone());
-        if let Some((phase, tool)) = omp_phase_from_event(&event) {
-            event_sink.post_phase(phase, tool, *seq).await;
-        }
+        event_sink.post_live_status(&event, projection, *seq).await;
 
         let updates = omp_async_job_updates(&event);
         if !updates.is_empty() || is_omp_async_result(&event) {
@@ -4464,7 +4525,7 @@ async fn publish_stdout_growth(
                 }
             }
             if (event.get("type").and_then(Value::as_str) == Some("agent_end")
-                && is_terminal_agent_end(&event))
+                && agent_end_is_terminal(&event))
                 || is_terminal_prompt_result_error(&event)
                 || is_local_command_result(&event)
             {
@@ -4563,21 +4624,6 @@ async fn publish_stdout_growth(
         }
     }
     Ok(())
-}
-
-fn omp_phase_from_event(event: &Value) -> Option<(&'static str, Option<String>)> {
-    match event.get("type").and_then(Value::as_str) {
-        Some("tool_execution_start") => Some((
-            "running",
-            event
-                .get("toolName")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-        )),
-        Some("tool_execution_end") => Some(("thinking", None)),
-        Some("agent_end") if is_terminal_agent_end(event) => Some(("idle", None)),
-        _ => None,
-    }
 }
 
 fn replay_projection(path: &Path, limit: u64, expected: Option<&str>) -> OmpStreamProjection {
@@ -4888,6 +4934,26 @@ impl OmpPrintSink {
             tool_name.as_deref(),
             Some(("activity_seq", json!(activity_seq))),
         );
+    }
+    /// Restate the session's status when `event` changed what is open. Every
+    /// statement carries the whole of it, so the newest one is enough.
+    ///
+    /// `agent_start` is left to the caller: it may belong to a wake whose run
+    /// is not bound yet, and this would put its phase on the run that ended.
+    async fn post_live_status(&self, event: &Value, projection: &OmpStreamProjection, seq: u64) {
+        if !projection.live_changed
+            || event.get("type").and_then(Value::as_str) == Some("agent_start")
+        {
+            return;
+        }
+        let Some((phase, tool)) = projection.live.phase() else {
+            return;
+        };
+        let mut live_work = projection.live.snapshot();
+        // Over RPC a held message can also go in now (`deliver_queued_omp_input`).
+        live_work["can_deliver_now"] = json!(live_work["unread_inputs"] != json!(0));
+        self.set_live_work(live_work);
+        self.post_phase(phase, tool, seq).await;
     }
     async fn post_stream_event(&self, seq: u64, event: &Value, projection: &OmpStreamProjection) {
         self.post_event(&self.run_event(
@@ -6092,18 +6158,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn malformed_agent_end_lifecycle_fields_are_not_terminal() {
-        assert!(!is_terminal_agent_end(&json!({
-            "type": "agent_end",
-            "isTerminal": "true"
-        })));
-        assert!(!is_terminal_agent_end(&json!({
-            "type": "agent_end",
-            "willContinue": "false"
-        })));
-    }
-
     fn write_fake_omp(path: &Path) {
         std::fs::write(
             path,
@@ -6344,6 +6398,22 @@ for line in sys.stdin:
             "command": "set_thinking_level",
             "success": True,
         })
+    elif kind == "abort_and_deliver_queue":
+        out({"id":command.get("id"),"type":"response","command":kind,"success":True,"data":{"aborted":True}})
+        cut = {"role":"assistant","content":[{"type":"toolCall","id":"call-1","name":"bash","arguments":{}}],"stopReason":"aborted","errorMessage":"Interrupted by user"}
+        append_native(dict(cut, id=str(uuid.uuid4())))
+        out({"type":"message_end","message":cut})
+        out({"type":"agent_end","isTerminal":False,"yielded":False})
+        out({"type":"agent_start"})
+        out({"type":"queue_update","steering":[],"followUp":[]})
+        user_message("are you there")
+        assistant_message("yes", start=False)
+        out({"type":"session_settled"})
+    elif kind == "set_event_filter":
+        # As a build without the command answers. Nothing may depend on it.
+        with open(os.path.abspath(sys.argv[0]) + ".filter", "w", encoding="utf-8") as stream:
+            stream.write(json.dumps(command))
+        out({"id":command.get("id"),"type":"response","command":"set_event_filter","success":False,"error":"Unknown command: set_event_filter"})
     elif kind == "steer":
         with open(source + ".steer.log", "a", encoding="utf-8") as stream:
             stream.write(command["message"])
@@ -6424,6 +6494,47 @@ for line in sys.stdin:
                     out({"type":"agent_end","isTerminal":False,"yielded":False})
             out({"type":"auto_retry_end","success":False,"attempt":max_retries,"finalError":reset})
             out({"type":"agent_end","isTerminal":True,"yielded":True})
+        elif prompt == "scenario=held-message":
+            user_message(prompt)
+            out({"type":"agent_start"})
+            out({"type":"message_start","message":{"role":"assistant","content":[]}})
+            out({"type":"tool_execution_start","toolCallId":"call-1","toolName":"bash","args":{"command":"sleep 600"}})
+            out({"type":"queue_update","steering":["are you there"],"followUp":[]})
+        elif prompt == "scenario=dropped-long-reply":
+            # Stock OMP 19.7.1 on a Cursor model, 2026-12-28: every tool call
+            # runs inside one reply, the stream drops while the model waits for
+            # a job, and OMP then restates each call as it was first answered.
+            user_message(prompt)
+            out({"type":"agent_start"})
+            out({"type":"message_start","message":{"role":"assistant","content":[]}})
+            started = {"async":{"state":"running","jobId":"job-1","type":"bash"}}
+            out({"type":"tool_execution_start","toolCallId":"call-1","toolName":"bash","args":{"command":"make build"}})
+            out({"type":"tool_execution_end","toolCallId":"call-1","toolName":"bash","result":{"content":[{"type":"text","text":"backgrounded"}],"details":started}})
+            out({"type":"tool_execution_start","toolCallId":"call-2","toolName":"job","args":{"op":"wait"}})
+            out({"type":"tool_execution_end","toolCallId":"call-2","toolName":"job","result":{"content":[],"details":{"op":"wait","jobs":[{"id":"job-1","type":"bash","status":"completed","label":"make build"}]}}})
+            failed = {"id":str(uuid.uuid4()),"role":"assistant","content":[{"type":"toolCall","id":"call-1","name":"bash","arguments":{}},{"type":"toolCall","id":"call-2","name":"job","arguments":{}}],"stopReason":"error","errorMessage":"stream closed"}
+            append_native(failed)
+            out({"type":"message_end","message":failed})
+            restated = {"role":"toolResult","toolCallId":"call-1","toolName":"bash","content":[{"type":"text","text":"backgrounded"}],"details":started}
+            append_native(dict(restated, id=str(uuid.uuid4())))
+            out({"type":"message_start","message":restated})
+            out({"type":"message_end","message":restated})
+            out({"type":"turn_end","message":failed,"toolResults":[restated]})
+            out({"type":"auto_retry_start","attempt":1,"maxAttempts":3,"delayMs":1,"errorMessage":"stream closed"})
+            out({"type":"agent_end","isTerminal":False,"messages":[failed,restated]})
+            out({"type":"agent_start"})
+            out({"type":"message_start","message":{"role":"assistant","content":[]}})
+            out({"type":"tool_execution_start","toolCallId":"call-3","toolName":"read","args":{"path":"build.log"}})
+            held = "are you there"
+            out({"type":"queue_update","steering":[held],"followUp":[]})
+            gate = source + ".release-reply"
+            gate_deadline = time.monotonic() + 30
+            while not os.path.exists(gate) and time.monotonic() < gate_deadline:
+                time.sleep(0.01)
+            out({"type":"tool_execution_end","toolCallId":"call-3","toolName":"read","result":{"content":[{"type":"text","text":"ok"}]}})
+            out({"type":"queue_update","steering":[],"followUp":[]})
+            assistant_message("the build passed", start=False)
+            out({"type":"session_settled"})
         elif active_response is not None:
             first_message = {
                 "id": active_response["id"],
@@ -6797,7 +6908,7 @@ for line in sys.stdin:
         let run_id = new_id();
         crate::turn_claims::default_registry()
             .unwrap()
-            .claim(&run_id, &session_id, &thread_id, None, None, "omp")
+            .claim(&run_id, &session_id, &thread_id, Some(&run_id), None, "omp")
             .unwrap();
         let started = start_delivered(lifecycle_config(
             temp,
@@ -8871,6 +8982,109 @@ for line in sys.stdin:
             "run_completed"
         );
         wait_for_process_group_exit(second.process_group_id.unwrap()).await;
+        restore_test_longhouse_home(previous);
+    }
+
+    /// The 2026-12-28 incident end to end: while OMP retries a dropped reply,
+    /// the slot names the one call that runs, and the finished job neither
+    /// counts as running nor keeps the run open after the answer.
+    #[tokio::test]
+    async fn a_dropped_long_reply_states_only_what_runs_and_its_finished_job_stays_finished() {
+        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let previous = set_test_longhouse_home(temp.path().join("longhouse"));
+        let (started, run_id) =
+            start_fake_turn(temp.path(), "scenario=dropped-long-reply", None).await;
+        let started = started.unwrap();
+        let slot_path = crate::status_slot::slot_path(
+            &crate::status_slot::status_slot_dir(&crate::config::get_agent_dir().unwrap()),
+            &started.session_id,
+        );
+        let expected = json!({
+            "open_calls": ["call-3"],
+            "retry": null,
+            "unread_inputs": 1,
+            "steer_point": "reply_end",
+            "can_deliver_now": true,
+        });
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let mut seen = Value::Null;
+        while seen != expected {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "last stated: {seen}"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            seen = std::fs::read(&slot_path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .map(|slot| slot.pointer("/payload/live_work").cloned().unwrap_or(slot))
+                .unwrap_or_default();
+        }
+        let jobs = runtime_events()
+            .into_iter()
+            .filter(|event| event["kind"] == "delegation_signal")
+            .next_back()
+            .expect("the job was reported");
+        assert!(
+            !jobs["payload"].to_string().contains("\"running\""),
+            "the finished job reads as running: {jobs}"
+        );
+        std::fs::write(format!("{}.release-reply", started.session_file), "").unwrap();
+        let claim = wait_for_terminal(&run_id).await;
+        assert_eq!(
+            claim.result.as_ref().unwrap()["terminal_state"],
+            "run_completed"
+        );
+        wait_for_process_group_exit(started.process_group_id.unwrap()).await;
+        let filter: Value = serde_json::from_slice(
+            &std::fs::read(temp.path().join("omp.filter")).expect("the event filter was sent"),
+        )
+        .unwrap();
+        assert_eq!(filter["messageUpdates"], "delta");
+        restore_test_longhouse_home(previous);
+    }
+
+    /// "Stop and send now": the reply is cut, the held message goes in, and the
+    /// run it entered is the one that completes.
+    #[tokio::test]
+    async fn a_held_message_is_delivered_now_inside_the_same_run() {
+        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let previous = set_test_longhouse_home(temp.path().join("longhouse"));
+        let (started, run_id) = start_fake_turn(temp.path(), "scenario=held-message", None).await;
+        let started = started.unwrap();
+        let slot_path = crate::status_slot::slot_path(
+            &crate::status_slot::status_slot_dir(&crate::config::get_agent_dir().unwrap()),
+            &started.session_id,
+        );
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !std::fs::read_to_string(&slot_path)
+            .is_ok_and(|slot| slot.contains("\"can_deliver_now\":true"))
+        {
+            assert!(tokio::time::Instant::now() < deadline, "never held");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let claim = crate::turn_claims::default_registry()
+            .unwrap()
+            .read(&run_id)
+            .unwrap();
+        let turn_id = claim.turn_id.clone().unwrap();
+        assert!(
+            deliver_queued_omp_input(&run_id, &started.session_id, "another-thread", &turn_id)
+                .await
+                .is_err(),
+            "a control for another thread reached this one"
+        );
+        deliver_queued_omp_input(&run_id, &started.session_id, &claim.thread_id, &turn_id)
+            .await
+            .unwrap();
+        let claim = wait_for_terminal(&run_id).await;
+        assert_eq!(
+            claim.result.as_ref().unwrap()["terminal_state"],
+            "run_completed"
+        );
+        wait_for_process_group_exit(started.process_group_id.unwrap()).await;
         restore_test_longhouse_home(previous);
     }
 

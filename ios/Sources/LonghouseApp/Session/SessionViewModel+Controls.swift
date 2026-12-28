@@ -21,6 +21,24 @@ extension SessionViewModel {
         }
     }
 
+    /// "Stop and send now": the provider cuts its reply and goes on with the
+    /// messages it already holds, so the phone sends nothing again.
+    func deliverHeldInput(sessionId: String, appState: AppState) async {
+        guard let api = apiFactory(appState.serverURL) else {
+            stopErrorMessage = "The Longhouse server URL is invalid."
+            return
+        }
+        stopErrorMessage = nil
+        do {
+            try await api.deliverQueuedConsoleInput(id: sessionId)
+            try? await askTranscript(api: api, sessionId: sessionId)
+        } catch let LonghouseAPIError.structured(_, _, message) {
+            stopErrorMessage = message.isEmpty ? "Could not send the message now." : message
+        } catch {
+            stopErrorMessage = "Could not send the message now. Refresh and try again."
+        }
+    }
+
     func prepareResume(sessionId: String, appState: AppState) async {
         guard !isPreparingResume else { return }
         guard let api = apiFactory(appState.serverURL) else {

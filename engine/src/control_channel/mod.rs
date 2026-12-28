@@ -81,6 +81,10 @@ const COMMAND_TURN_START: &str = "session.turn.start";
 const COMMAND_INVOCATION_CLOSE: &str = "session.invocation.close";
 const COMMAND_TURN_INTERRUPT: &str = "session.turn.interrupt";
 const COMMAND_TURN_STEER: &str = "session.turn.steer";
+/// Stop the running reply and hand over the messages the provider holds. Its own
+/// command, not a flag on the interrupt: an engine that ignored the flag would
+/// stop the turn and drop them.
+const COMMAND_TURN_DELIVER_QUEUED: &str = "session.turn.deliver_queued";
 const COMMAND_PROVIDER_SIGN_IN_START: &str = "provider.sign_in.start";
 const COMMAND_PROVIDER_SIGN_IN_CODE: &str = "provider.sign_in.code";
 const COMMAND_PROVIDER_SIGN_IN_CANCEL: &str = "provider.sign_in.cancel";

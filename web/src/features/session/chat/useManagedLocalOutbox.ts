@@ -11,6 +11,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import {
   cancelSessionInput,
+  deliverQueuedConsoleInput,
   interruptConsoleTurn,
   interruptLiveSession,
   type QueuedInputSummary,
@@ -205,6 +206,7 @@ export function useManagedLocalOutbox({
     discard: () => undefined,
     retryReceipt: async () => undefined,
     retryFailedPending: async () => undefined,
+    deliverNow: async () => undefined,
   });
   const retryingIdsRef = useRef(new Set<string>());
 
@@ -284,6 +286,16 @@ export function useManagedLocalOutbox({
     },
     [queryClient, refreshAfterSend, session.id, setError],
   );
+
+  const handleDeliverNow = useCallback(async () => {
+    setError(null);
+    try {
+      await deliverQueuedConsoleInput(session.id);
+      refreshAfterSend();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not send the message now");
+    }
+  }, [refreshAfterSend, session.id, setError]);
 
   const handleInterrupt = useCallback(async () => {
     if (
@@ -485,6 +497,7 @@ export function useManagedLocalOutbox({
     discard: handleDiscardPending,
     retryReceipt: handleRetryFailedReceipt,
     retryFailedPending: handleRetryFailedPending,
+    deliverNow: handleDeliverNow,
   };
 
   // A reload restores the same waiting phase as a live send. One wake
@@ -519,6 +532,7 @@ export function useManagedLocalOutbox({
         pendingManagedLocalInputs,
         outboxActionsRef,
         machineName,
+        liveWork: session.session_state?.activity.live_work,
       }),
     [
       echoed,
@@ -531,6 +545,7 @@ export function useManagedLocalOutbox({
       pendingManagedLocalInputs,
       machineName,
       session.id,
+      session.session_state?.activity.live_work,
     ],
   );
   // A Console turn is starting its provider for one of these sends: the

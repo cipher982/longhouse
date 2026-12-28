@@ -226,16 +226,21 @@ pub fn read_growth(path: &Path, offset: &mut u64, pending: &mut Vec<u8>) -> Resu
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     *offset += bytes.len() as u64;
-    pending.extend(bytes);
-    let mut lines = Vec::new();
-    while let Some(index) = pending.iter().position(|byte| *byte == b'\n') {
-        let mut line = pending.drain(..=index).collect::<Vec<_>>();
-        line.pop();
-        if !line.is_empty() {
-            lines.push(line);
-        }
-    }
-    Ok(lines)
+    // `pending` never holds a newline, so only the new bytes are searched, and
+    // the buffer moves once per read rather than once per line.
+    let Some(last) = bytes.iter().rposition(|byte| *byte == b'\n') else {
+        pending.extend(bytes);
+        return Ok(Vec::new());
+    };
+    let rest = bytes.split_off(last + 1);
+    bytes.truncate(last);
+    let mut complete = std::mem::replace(pending, rest);
+    complete.append(&mut bytes);
+    Ok(complete
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(<[u8]>::to_vec)
+        .collect())
 }
 
 /// The last few lines of a provider's stderr, for attaching to a terminal.

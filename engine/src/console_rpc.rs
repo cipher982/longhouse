@@ -26,6 +26,7 @@ pub const APPLIED_SETTINGS_FILE: &str = "applied-settings.json";
 pub const RPC_IDENTITY_ID: &str = "longhouse-identity";
 pub const RPC_PROMPT_ID: &str = "longhouse-prompt";
 pub const RPC_PROTOCOL_ID: &str = "longhouse-protocol";
+pub const RPC_EVENT_FILTER_ID: &str = "longhouse-event-filter";
 /// The chunked RPC framing OMP advertises in its `ready` frame.
 pub const OMP_RPC_PROTOCOL_V2: u64 = 2;
 const RPC_FRAME_LIMIT_BYTES: usize = 1024 * 1024;
@@ -924,9 +925,13 @@ impl AppliedSettings {
 /// assistant message keeps those and its text blocks, and loses the thinking
 /// blocks and signatures that were 99.9% of its bytes (0.23 MB of text in
 /// 394 MB of messages that day). The host never reads `assistantMessageEvent`,
-/// `agent_end`'s `messages`, or `turn_end`'s `toolResults`. Everything else
-/// passes through unchanged, including tool events, whose arguments and
-/// results Pi's tool previews read.
+/// `agent_end`'s `messages`, or `turn_end`'s `toolResults`.
+///
+/// Tool previews read a call's arguments and the text of its result, of which
+/// the host keeps the last `MAX_TOOL_TAIL_LINES` lines. OMP sends the whole
+/// output so far with every update (1,127 updates, 18 MB in one turn on
+/// 2026-12-28), so a result is cut here to the tail the host would keep, and a
+/// long argument string to its head. The transcript has both in full.
 pub fn runtime_stream_event(event: &Value) -> Value {
     let Some(object) = event.as_object() else {
         return event.clone();
@@ -962,12 +967,65 @@ pub fn runtime_stream_event(event: &Value) -> Value {
                 }
                 reduced.insert(key.clone(), Value::Object(kept));
             }
+            "result" | "partialResult" if is_tool_event(event_type) => {
+                reduced.insert(key.clone(), tool_result_tail(value));
+            }
+            "args" if is_tool_event(event_type) => {
+                reduced.insert(key.clone(), with_short_strings(value));
+            }
             _ => {
                 reduced.insert(key.clone(), value.clone());
             }
         }
     }
     Value::Object(reduced)
+}
+
+/// A live row shows the start of a long argument; an edit's whole file does not
+/// need to travel for it.
+const MAX_LIVE_ARG_CHARS: usize = 2_000;
+
+fn is_tool_event(event_type: Option<&str>) -> bool {
+    matches!(
+        event_type,
+        Some("tool_execution_start" | "tool_execution_update" | "tool_execution_end")
+    )
+}
+
+/// A tool result as the host's previews read it: its text, cut to the tail, as a
+/// plain string. The host prints any other shape as JSON, so every live OMP and
+/// Pi tool row showed `{"content":[{"text":...` instead of the output.
+fn tool_result_tail(result: &Value) -> Value {
+    let text = match result {
+        Value::String(text) => text.clone(),
+        _ => match result.get("content") {
+            Some(Value::String(text)) => text.clone(),
+            Some(Value::Array(blocks)) => blocks
+                .iter()
+                .filter_map(|block| block.get("text").and_then(Value::as_str))
+                .collect(),
+            // No text to show, and no shape to guess at.
+            _ => return Value::Null,
+        },
+    };
+    let tail = crate::status_slot::bounded_tool_tail(&text).unwrap_or_default();
+    Value::String(tail)
+}
+
+fn with_short_strings(value: &Value) -> Value {
+    match value {
+        Value::String(text) => match text.char_indices().nth(MAX_LIVE_ARG_CHARS) {
+            Some((end, _)) => Value::String(format!("{}…", &text[..end])),
+            None => value.clone(),
+        },
+        Value::Array(items) => items.iter().map(with_short_strings).collect(),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(key, field)| (key.clone(), with_short_strings(field)))
+            .collect::<serde_json::Map<_, _>>()
+            .into(),
+        _ => value.clone(),
+    }
 }
 
 /// Whether a Pi/OMP RPC `message_update` frame only carries non-text deltas
@@ -1509,7 +1567,37 @@ mod tests {
             "result": {"content": [{"type": "text", "text": "ok"}]},
             "isError": false
         });
-        assert_eq!(runtime_stream_event(&tool), tool);
+        assert_eq!(
+            runtime_stream_event(&tool)["result"],
+            json!("ok"),
+            "a preview prints any other shape as JSON"
+        );
+    }
+
+    #[test]
+    fn a_live_tool_event_carries_the_tail_of_its_output_and_the_head_of_its_arguments() {
+        let output = (0..5_000)
+            .map(|n| format!("line {n}\n"))
+            .collect::<String>();
+        let event = json!({
+            "type": "tool_execution_update",
+            "toolCallId": "call-1",
+            "toolName": "write",
+            "args": {"path": "a.txt", "content": "é".repeat(50_000), "nested": [{"n": 1}]},
+            "partialResult": {"content": [{"type": "text", "text": output}], "details": {"async": {}}}
+        });
+        let sent = runtime_stream_event(&event);
+        let tail = sent["partialResult"].as_str().unwrap();
+        assert!(tail.ends_with("line 4999"), "{tail}");
+        assert!(!tail.contains("line 1\n"));
+        assert_eq!(sent["args"]["path"], "a.txt");
+        assert_eq!(sent["args"]["nested"], json!([{"n": 1}]));
+        assert_eq!(
+            sent["args"]["content"].as_str().unwrap().chars().count(),
+            MAX_LIVE_ARG_CHARS + 1
+        );
+        let (before, after) = (event.to_string().len(), sent.to_string().len());
+        assert!(after < 10_000 && before > 100_000, "{before} -> {after}");
     }
 
     #[test]

@@ -88,6 +88,83 @@ pub struct SessionActivityFacts {
     pub source: Option<String>,
     pub observed_at: Option<String>,
     pub valid_until: Option<String>,
+    /// Absent for a provider whose adapter does not report it, and once the
+    /// observation expired.
+    #[serde(default)]
+    pub live_work: Option<SessionLiveWork>,
+}
+
+/// What the Machine Agent says is open in the running turn, as of the activity
+/// observation. It beats transcript rows up to that time: a provider that writes
+/// its transcript only when a reply ends shows finished calls as running (or
+/// running ones as absent) until then.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SessionLiveWork {
+    /// Tool call ids running now. None: the engine does not know them all.
+    pub open_calls: Option<Vec<String>>,
+    /// The provider is retrying a failed model request.
+    pub retry: Option<SessionLiveRetry>,
+    /// Messages the provider holds that the model has not read.
+    pub unread_inputs: i64,
+    /// When the model reads a message sent now: `step` (after the current tool
+    /// call) or `reply_end` (the provider runs tools inside one long reply).
+    pub steer_point: Option<String>,
+    /// The engine can cut the reply and hand the held messages over now.
+    pub can_deliver_now: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SessionLiveRetry {
+    pub attempt: Option<i64>,
+    pub max_attempts: Option<i64>,
+}
+
+impl SessionLiveWork {
+    /// As many ids as the engine sends before it says "too many to list".
+    const MAX_OPEN_CALLS: usize = 64;
+    const MAX_CALL_ID_CHARS: usize = 256;
+
+    /// Read an engine's or a stored snapshot. A list that breaks the bounds
+    /// becomes unknown, never shorter: a missing id would read as finished.
+    pub fn from_value(value: &serde_json::Value) -> Option<Self> {
+        use serde_json::Value;
+        let value = value.as_object()?;
+        let open_calls = value
+            .get("open_calls")
+            .and_then(Value::as_array)
+            .filter(|ids| ids.len() <= Self::MAX_OPEN_CALLS)
+            .and_then(|ids| {
+                ids.iter()
+                    .map(|id| {
+                        id.as_str()
+                            .filter(|id| id.chars().count() <= Self::MAX_CALL_ID_CHARS)
+                            .map(str::to_string)
+                    })
+                    .collect::<Option<Vec<_>>>()
+            });
+        let retry = value
+            .get("retry")
+            .and_then(Value::as_object)
+            .map(|retry| SessionLiveRetry {
+                attempt: retry.get("attempt").and_then(Value::as_i64),
+                max_attempts: retry.get("max_attempts").and_then(Value::as_i64),
+            });
+        Some(Self {
+            open_calls,
+            retry,
+            unread_inputs: value
+                .get("unread_inputs")
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+                .max(0),
+            steer_point: value
+                .get("steer_point")
+                .and_then(Value::as_str)
+                .filter(|point| matches!(*point, "reply_end" | "step"))
+                .map(str::to_string),
+            can_deliver_now: value.get("can_deliver_now") == Some(&Value::Bool(true)),
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

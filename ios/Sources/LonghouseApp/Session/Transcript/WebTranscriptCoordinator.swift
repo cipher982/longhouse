@@ -10,6 +10,7 @@ extension WebTranscriptView {
         var onEditSubmittedInput: ((String) -> Void)?
         var onDiscardSubmittedInput: ((String) -> Void)?
         var onRetrySubmittedInput: ((String) -> Void)?
+        var onDeliverSubmittedInput: (() -> Void)?
         /// An expanded row asks for the full bodies a lite page cut. Native
         /// checks every cursor against the rows it rendered before fetching.
         var onLoadToolBodies: (([String]) -> Void)?
@@ -58,6 +59,8 @@ extension WebTranscriptView {
                       !clientRequestId.isEmpty,
                       let handler = onRetrySubmittedInput {
                 Task { @MainActor in handler(clientRequestId) }
+            } else if type == "deliverSubmitted", let handler = onDeliverSubmittedInput {
+                Task { @MainActor in handler() }
             } else if type == "loadToolBodies",
                       let raw = payload["cursors"] as? [Any],
                       let handler = onLoadToolBodies {
@@ -817,6 +820,7 @@ extension WebTranscriptView {
             onEditSubmittedInput = nil
             onDiscardSubmittedInput = nil
             onRetrySubmittedInput = nil
+            onDeliverSubmittedInput = nil
             onNearTop = nil
             onNeedsMoreHistory = nil
             onDiagnostics = nil

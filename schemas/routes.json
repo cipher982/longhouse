@@ -1454,6 +1454,17 @@
         "POST"
       ],
       "names": [
+        "deliver_queued_console_input"
+      ],
+      "path": "/api/sessions/{session_id}/turns/current/deliver-queued"
+    },
+    {
+      "include_in_schema": true,
+      "kind": "http",
+      "methods": [
+        "POST"
+      ],
+      "names": [
         "interrupt_current_console_turn"
       ],
       "path": "/api/sessions/{session_id}/turns/current/interrupt"

@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { useSessionWorkspace } from "../useSessionWorkspace";
+import { rowsRestatedByLiveWork, useSessionWorkspace } from "../useSessionWorkspace";
 import { makeSessionStateFacts } from "@/shared/test/sessionState";
 
 const agentSessionMocks = vi.hoisted(() => ({
@@ -1497,4 +1497,18 @@ describe("useSessionWorkspace", () => {
 
   // Search/filter state tests moved to TimelinePane component tests —
   // that state now lives inside TimelinePane, not the hook.
+});
+
+describe("rowsRestatedByLiveWork", () => {
+  const work = (open_calls: string[] | null, retry: { attempt: number } | null = null) => ({
+    open_calls, retry, unread_inputs: 0, steer_point: null, can_deliver_now: false,
+  });
+  it("re-reads the rows when a call ended or a retry began or worked, not when a call started", () => {
+    expect(rowsRestatedByLiveWork(work(["a", "b"]), work(["b"]))).toBe(true);
+    expect(rowsRestatedByLiveWork(work(["a"]), work(["a"], { attempt: 1 }))).toBe(true);
+    expect(rowsRestatedByLiveWork(work(["a"], { attempt: 1 }), work(["a"]))).toBe(true);
+    expect(rowsRestatedByLiveWork(work(["a"]), work(["a", "b"]))).toBe(false);
+    expect(rowsRestatedByLiveWork(null, work(["a"]))).toBe(false);
+    expect(rowsRestatedByLiveWork(work(null), work([]))).toBe(false);
+  });
 });

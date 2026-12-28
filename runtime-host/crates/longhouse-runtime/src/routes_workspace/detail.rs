@@ -519,6 +519,7 @@ impl PageRead<'_> {
                 .as_str()
                 .or_else(|| catalog["device_id"].as_str()),
             &origins,
+            super::transcript::live_rows(&resolved.session_state.activity).as_ref(),
         );
         insert_machine_change(&mut items, &resolved.legacy_facts);
         let items = with_input_rows(

@@ -323,6 +323,7 @@ pub fn native_rust_routes() -> RouteInventory {
         .with_route("POST", "/api/agents/sessions/{session_id}/terminate-live")
         .with_route("POST", "/api/agents/sessions/{session_id}/turns")
         .with_route("POST", "/api/sessions/{session_id}/turns/current/interrupt")
+        .with_route("POST", "/api/sessions/{session_id}/turns/current/deliver-queued")
         .with_route("POST", "/api/agents/sessions/{session_id}/turns/current/interrupt")
         .with_route("POST", "/api/sessions/{session_id}/branches")
         .with_route("GET", "/api/sessions/{session_id}/continuation-brief")

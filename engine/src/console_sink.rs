@@ -234,6 +234,16 @@ impl ConsoleRun {
         );
     }
 
+    /// What this run has open now; every later status statement carries it.
+    pub fn set_live_work(&self, live_work: Value) {
+        crate::status_slot::publisher_for(
+            self.provider.provider,
+            self.provider.adapter,
+            &self.session_id,
+        )
+        .set_live_work(&self.run_id, live_work);
+    }
+
     /// Post the model's thinking so far, labelled `thinking`, through the
     /// session's status slot. The slot is replaceable and coalesced, so this
     /// goes out no faster than reply text does, and a host that reads the slot

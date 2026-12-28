@@ -108,6 +108,7 @@ mod media_upload;
 mod normalize;
 mod omp_helm_control;
 mod omp_helm_launcher;
+mod omp_live;
 mod omp_print;
 mod omp_session;
 mod opencode_bridge;

@@ -51,7 +51,8 @@ pub use branches::{
 #[allow(unused_imports)]
 pub use console::{
     create_console_session_handler, create_console_turn_agents_handler,
-    interrupt_current_console_turn_agents_handler, interrupt_current_console_turn_handler,
+    deliver_queued_console_input_handler, interrupt_current_console_turn_agents_handler,
+    interrupt_current_console_turn_handler,
     launch_managed_local_this_device_handler, ConsoleSessionCreateRequest,
     ConsoleTurnCreateRequest, ManagedLocalThisDeviceLaunchRequest,
 };
@@ -199,6 +200,7 @@ pub(super) const MANAGED_CONTROL_COMMAND_INTERRUPT: &str = "session.interrupt";
 pub(super) const MANAGED_CONTROL_COMMAND_TERMINATE: &str = "session.terminate";
 pub(super) const MANAGED_CONTROL_COMMAND_ANSWER_PAUSE: &str = "session.answer_pause";
 pub(super) const CONSOLE_TURN_INTERRUPT_COMMAND: &str = "session.turn.interrupt";
+pub(super) const CONSOLE_TURN_DELIVER_QUEUED_COMMAND: &str = "session.turn.deliver_queued";
 pub(super) const CONSOLE_INVOCATION_CLOSE_COMMAND: &str = "session.invocation.close";
 pub(super) const CONSOLE_TURN_STEER_COMMAND: &str = "session.turn.steer";
 pub(super) const CONSOLE_ANSWER_PAUSE_COMMAND: &str = "session.answer_pause";
@@ -290,6 +292,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/sessions/{session_id}/turns/current/interrupt",
             post(interrupt_current_console_turn_handler),
+        )
+        .route(
+            "/api/sessions/{session_id}/turns/current/deliver-queued",
+            post(deliver_queued_console_input_handler),
         )
         .route(
             "/api/agents/sessions/{session_id}/turns/current/interrupt",
