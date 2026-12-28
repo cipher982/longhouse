@@ -686,6 +686,7 @@ pub fn run_benchmark_ship(
         encoding.header_value()
     );
 
+    let repair_start = Instant::now();
     let mut prepared: Vec<PreparedShipEnvelope> = Vec::with_capacity(files.len());
     for path in files {
         let Some((body, envelope)) = prepare_next_envelope_body_for_lane(
@@ -701,23 +702,23 @@ pub fn run_benchmark_ship(
                 path.display()
             );
         };
-        let decoded_bytes = std::fs::metadata(path)
-            .map(|m| m.len())
-            .unwrap_or(envelope.raw_bytes);
         prepared.push(PreparedShipEnvelope {
             lane: "repair",
             event_count: envelope.event_count,
-            decoded_bytes,
+            // A large file contributes only its first batch to this benchmark.
+            decoded_bytes: envelope.raw_bytes,
             body,
             expected_envelope_id: envelope.envelope.expected_envelope_id,
         });
     }
 
+    let repair_time = repair_start.elapsed();
     let live_holder = if mixed_live_count > 0 {
         Some(generate_synthetic_claude_files(mixed_live_count, 1, 256)?)
     } else {
         None
     };
+    let live_start = Instant::now();
     let mut live_prepared: Vec<PreparedShipEnvelope> = Vec::with_capacity(mixed_live_count);
     if let Some(live_files) = live_holder.as_ref() {
         for path in &live_files.files {
@@ -734,18 +735,20 @@ pub fn run_benchmark_ship(
                     path.display()
                 );
             };
-            let decoded_bytes = std::fs::metadata(path)
-                .map(|m| m.len())
-                .unwrap_or(envelope.raw_bytes);
             live_prepared.push(PreparedShipEnvelope {
                 lane: "live",
                 event_count: envelope.event_count,
-                decoded_bytes,
+                decoded_bytes: envelope.raw_bytes,
                 body,
                 expected_envelope_id: envelope.envelope.expected_envelope_id,
             });
         }
     }
+    eprintln!(
+        "Preparation: repair {:.3}ms / live {:.3}ms",
+        repair_time.as_secs_f64() * 1000.0,
+        live_start.elapsed().as_secs_f64() * 1000.0
+    );
     // Keep synthetic live sources alive until ships complete.
     let _live_holder = live_holder;
     let _state_dir = state_dir;
@@ -1307,6 +1310,13 @@ mod tests {
         });
 
         let generated = generate_synthetic_claude_files(2, 3, 128).unwrap();
+        // A final record too large to fit the first batch must not inflate throughput.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&generated.files[0])
+            .unwrap()
+            .set_len(crate::raw_records::MAX_RAW_BATCH_BYTES as u64)
+            .unwrap();
         let result = tokio::task::spawn_blocking(move || {
             run_benchmark_ship(
                 &generated.files,
@@ -1342,6 +1352,7 @@ mod tests {
 
         let mut repair_ids = Vec::new();
         let mut live_ids = Vec::new();
+        let mut repair_bytes = 0;
         for (request_line, headers, body) in requests.into_iter().skip(1) {
             assert!(request_line.starts_with("POST /api/agents/storage/v2/envelopes"));
             assert_eq!(
@@ -1353,12 +1364,16 @@ mod tests {
                 .expect("storage-v2 lane header required");
             let envelope: StorageV2Envelope = serde_json::from_slice(&body).unwrap();
             match lane.as_str() {
-                "repair" => repair_ids.push(envelope.expected_envelope_id),
+                "repair" => {
+                    repair_bytes += envelope.range_end - envelope.range_start;
+                    repair_ids.push(envelope.expected_envelope_id);
+                }
                 "live" => live_ids.push(envelope.expected_envelope_id),
                 other => panic!("unexpected lane {other}"),
             }
         }
         assert_eq!(repair_ids.len(), 2);
+        assert_eq!(result.bytes_decoded, repair_bytes);
         assert_eq!(live_ids.len(), 2);
         assert_eq!(
             repair_ids.len(),
