@@ -353,14 +353,6 @@ pub struct ObservationTrace {
     pub file_len_hint: Option<u64>,
 }
 
-impl ObservationTrace {
-    pub(crate) fn merge_for_retry(&mut self, candidate: Self) {
-        if should_replace_observation(self, &candidate) {
-            *self = candidate;
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 struct ReadyJob {
     provider: &'static str,
@@ -774,8 +766,12 @@ impl PathScheduler {
 
     /// Transfer a coalesced observation to the daemon's deferred retry without
     /// scheduling another job before the retry deadline.
-    pub fn complete_without_rerun(&mut self, path: &Path) -> Option<ObservationTrace> {
-        self.in_flight.remove(path)?.rerun_observation
+    pub fn complete_without_rerun(
+        &mut self,
+        path: &Path,
+    ) -> Option<(WorkPriority, ObservationTrace)> {
+        let job = self.in_flight.remove(path)?;
+        job.rerun_priority.zip(job.rerun_observation)
     }
 
     pub fn has_in_flight(&self) -> bool {
@@ -1000,7 +996,10 @@ fn merge_priority(a: Option<WorkPriority>, b: Option<WorkPriority>) -> Option<Wo
     }
 }
 
-fn should_replace_observation(current: &ObservationTrace, candidate: &ObservationTrace) -> bool {
+pub(crate) fn should_replace_observation(
+    current: &ObservationTrace,
+    candidate: &ObservationTrace,
+) -> bool {
     (candidate.source == "wake_socket" && current.source != "wake_socket")
         || (candidate.source == "wake_socket"
             && current.source == "wake_socket"
@@ -1368,7 +1367,8 @@ mod tests {
         let _job = scheduler.pop_launchable().unwrap();
         scheduler.enqueue_observed(path.clone(), "codex", WorkPriority::Live, "fsevent", 200);
 
-        let observed = scheduler.complete_without_rerun(&path).unwrap();
+        let (priority, observed) = scheduler.complete_without_rerun(&path).unwrap();
+        assert_eq!(priority, WorkPriority::Live);
         assert_eq!(observed.source, "fsevent");
 
         assert!(scheduler.pop_launchable().is_none());

@@ -180,13 +180,13 @@ pub(super) fn defer_path_retry(
     path: PathBuf,
     mut retry: DeferredRetry,
 ) {
-    if !retry.session_only {
-        if let Some(observation) = scheduler.complete_without_rerun(&path) {
-            retry.observation.merge_for_retry(observation);
+    if retry.kind != RetryKind::SessionOnly {
+        if let Some((priority, observation)) = scheduler.complete_without_rerun(&path) {
+            retry.observe(priority, observation);
         }
         // A filesystem fallback can itself receive a wake while this job runs.
         if let Some(fallback) = deferred_retries.remove(&path) {
-            retry.observation.merge_for_retry(fallback.observation);
+            retry.observe(fallback.priority, fallback.observation);
         }
     }
     deferred_retries.insert(path, retry);
@@ -279,7 +279,7 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
         had_fatal_db_error: false,
         rerun_priority: None,
         local_retry_after: None,
-        session_only_retry: false,
+        retry_kind: RetryKind::Backoff,
         local_retry_priority: None,
         reconciled_to_head: false,
         settled_stamp,
@@ -448,13 +448,19 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
             return finish_path_task(result, task_started);
         }
         Ok(ShipNext::RetryAfter(delay)) => {
-            result.session_only_retry = is_opencode_database_job(&result.job);
+            if is_opencode_database_job(&result.job) {
+                result.retry_kind = RetryKind::SessionOnly;
+            }
             result.local_retry_priority = Some(WorkPriority::Retry);
             result.local_retry_after = Some(delay);
             return finish_path_task(result, task_started);
         }
-        Ok(ShipNext::Held(delay) | ShipNext::FileWait(delay)) => {
-            // Come back when the claim window or import budget hold closes.
+        Ok(ShipNext::FileWait(delay)) => {
+            result.retry_kind = RetryKind::FileWait;
+            result.local_retry_after = Some(delay);
+            return finish_path_task(result, task_started);
+        }
+        Ok(ShipNext::Held(delay)) => {
             // OpenCode's DB only returns Held for historical candidates after
             // recent/live ones have been processed, so defer it on Scan rather
             // than holding a Live retry slot.
@@ -740,7 +746,9 @@ impl DaemonState {
                     let reconciled_to_head = result.reconciled_to_head
                         && result.rerun_priority.is_none()
                         && result.local_retry_after.is_none();
-                    if result.local_retry_after.is_none() || result.session_only_retry {
+                    if result.local_retry_after.is_none()
+                        || result.retry_kind == RetryKind::SessionOnly
+                    {
                         self.scheduler.complete(&retry_path, result.rerun_priority);
                     }
                     if let Some(delay) = result.local_retry_after {
@@ -751,7 +759,7 @@ impl DaemonState {
                             retry_path.clone(),
                             DeferredRetry {
                                 due_at: Instant::now() + delay,
-                                session_only: result.session_only_retry,
+                                kind: result.retry_kind,
                                 provider: retry_provider,
                                 priority,
                                 observation: result.job.observation,

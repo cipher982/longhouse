@@ -31,8 +31,13 @@ pub(super) fn retry_admission_open(
     let Some(retry) = deferred_retries.get(path) else {
         return true;
     };
+    // A scan can race the next pump after expiry. Let drain_due_local_retries
+    // admit the live wake with its session, rather than a fresh scan.
+    if retry.kind == RetryKind::FileWait && retry.priority == WorkPriority::Live {
+        return false;
+    }
     if retry.due_at > Instant::now() {
-        return retry.session_only;
+        return retry.kind == RetryKind::SessionOnly;
     }
     deferred_retries.remove(path);
     true

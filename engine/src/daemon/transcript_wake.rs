@@ -406,7 +406,7 @@ pub(super) fn enqueue_transcript_wake_signal(
         if retry_admission_open(&path, deferred_retries) {
             scheduler.enqueue_observation(path, provider, WorkPriority::Live, observation);
         } else if let Some(retry) = deferred_retries.get_mut(&path) {
-            retry.observation.merge_for_retry(observation);
+            retry.observe(WorkPriority::Live, observation);
         }
         Some(scheduled_path)
     } else {
@@ -465,19 +465,9 @@ pub(super) fn schedule_live_file_change(
     source: &'static str,
     event: WatcherEvent,
 ) {
-    if should_defer_fsevent_for_managed_wake(latest_wakes, &event, provider) {
-        // A burst of writes must not push the first fallback further out or
-        // replace an existing backoff. The worker reads through the latest EOF.
-        if let Some(retry) = deferred_retries.get_mut(&event.path) {
-            if matches!(retry.observation.source, "fsevent" | "hot_recheck") {
-                let latest = retry
-                    .observation
-                    .latest_observed_at_ms
-                    .get_or_insert(retry.observation.observed_at_ms);
-                *latest = (*latest).max(event.latest_observed_at_ms);
-            }
-            return;
-        }
+    if should_defer_fsevent_for_managed_wake(latest_wakes, &event, provider)
+        || !retry_admission_open(&event.path, deferred_retries)
+    {
         let observation = ObservationTrace {
             source,
             observed_at_ms: event.observed_at_ms,
@@ -490,6 +480,19 @@ pub(super) fn schedule_live_file_change(
             wake_reason: None,
             file_len_hint: None,
         };
+        // A burst of writes must not push the first fallback further out or
+        // replace an existing backoff. The worker reads through the latest EOF.
+        if let Some(retry) = deferred_retries.get_mut(&event.path) {
+            retry.observe(WorkPriority::Live, observation);
+            if matches!(retry.observation.source, "fsevent" | "hot_recheck") {
+                let latest = retry
+                    .observation
+                    .latest_observed_at_ms
+                    .get_or_insert(retry.observation.observed_at_ms);
+                *latest = (*latest).max(event.latest_observed_at_ms);
+            }
+            return;
+        }
         tracing::debug!(
             provider, source, path = %event.path.display(),
             delay_ms = MANAGED_WAKE_FSEVENT_FALLBACK_DELAY.as_millis(),
@@ -498,14 +501,14 @@ pub(super) fn schedule_live_file_change(
         deferred_retries.insert(
             event.path,
             DeferredRetry {
-                session_only: false,
+                kind: RetryKind::Backoff,
                 due_at: Instant::now() + MANAGED_WAKE_FSEVENT_FALLBACK_DELAY,
                 provider,
                 priority: WorkPriority::Live,
                 observation,
             },
         );
-    } else if retry_admission_open(&event.path, deferred_retries) {
+    } else {
         scheduler.enqueue_observed_window(
             event.path,
             provider,

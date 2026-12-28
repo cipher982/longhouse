@@ -380,7 +380,7 @@ struct PathTaskResult {
     had_fatal_db_error: bool,
     rerun_priority: Option<WorkPriority>,
     local_retry_after: Option<Duration>,
-    session_only_retry: bool,
+    retry_kind: RetryKind,
     local_retry_priority: Option<WorkPriority>,
     reconciled_to_head: bool,
     settled_stamp: Option<discovery::SourceScanStamp>,
@@ -402,13 +402,39 @@ fn is_cursor_acp_source_job(job: &PathJob) -> bool {
         && job.path.extension().and_then(|value| value.to_str()) == Some("jsonl")
 }
 
-struct DeferredRetry {
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum RetryKind {
+    Backoff,
+    // Await a stable file or launch claim. Live wakes may promote the lane.
+    FileWait,
     // A session deadline wakes the shared database but never blocks new work on it.
-    session_only: bool,
+    SessionOnly,
+}
+
+struct DeferredRetry {
+    kind: RetryKind,
     due_at: Instant,
     provider: &'static str,
     priority: WorkPriority,
     observation: ObservationTrace,
+}
+
+impl DeferredRetry {
+    fn observe(&mut self, priority: WorkPriority, candidate: ObservationTrace) {
+        use crate::scheduler::should_replace_observation;
+        let promote = self.kind == RetryKind::FileWait
+            && self.priority != WorkPriority::Live
+            && priority == WorkPriority::Live;
+        if promote {
+            self.priority = WorkPriority::Live;
+        }
+        // Prefer the live trace on a promotion, retaining richer session hints.
+        if should_replace_observation(&self.observation, &candidate)
+            || (promote && !should_replace_observation(&candidate, &self.observation))
+        {
+            self.observation = candidate;
+        }
+    }
 }
 
 struct HeartbeatPostResult {
@@ -5042,36 +5068,34 @@ mod tests {
             file_len_hint: Some(456),
             received_at_ms: Some(at + 1),
         };
-        for fallback in [false, true] {
+        for (kind, during_job, fallback) in [
+            (RetryKind::Backoff, true, false),
+            (RetryKind::Backoff, true, true),
+            (RetryKind::FileWait, true, false),
+            (RetryKind::FileWait, false, false),
+        ] {
             let mut scheduler = PathScheduler::new(1);
             let mut retries = HashMap::new();
             let mut latest = HashMap::new();
+            let mut send = |scheduler: &mut PathScheduler, retries: &mut HashMap<_, _>, at| {
+                enqueue_transcript_wake_signal(&conn, scheduler, &mut latest, retries, wake(at));
+            };
             let due_at = Instant::now() + Duration::from_secs(60);
             let retry = |observation| DeferredRetry {
-                session_only: false,
+                kind,
                 due_at,
                 provider: "codex",
                 priority: WorkPriority::Retry,
                 observation,
             };
-            scheduler.enqueue(path.clone(), "codex", WorkPriority::Live);
+            scheduler.enqueue(path.clone(), "codex", WorkPriority::Retry);
             let job = scheduler.pop_launchable().unwrap();
-            enqueue_transcript_wake_signal(
-                &conn,
-                &mut scheduler,
-                &mut latest,
-                &mut retries,
-                wake(10),
-            );
+            if during_job {
+                send(&mut scheduler, &mut retries, 10);
+            }
             if fallback {
                 retries.insert(path.clone(), retry(test_observation()));
-                enqueue_transcript_wake_signal(
-                    &conn,
-                    &mut scheduler,
-                    &mut latest,
-                    &mut retries,
-                    wake(15),
-                );
+                send(&mut scheduler, &mut retries, 15);
             }
             defer_path_retry(
                 &mut scheduler,
@@ -5080,29 +5104,88 @@ mod tests {
                 retry(job.observation),
             );
             assert!(!scheduler.has_path(&path));
-            let expected = if fallback { "session-15" } else { "session-10" };
-            assert_eq!(
-                retries[&path].observation.session_id.as_deref(),
-                Some(expected)
-            );
+            if during_job {
+                let expected = if fallback { "session-15" } else { "session-10" };
+                assert_eq!(
+                    retries[&path].observation.session_id.as_deref(),
+                    Some(expected)
+                );
+                assert_eq!(
+                    retries[&path].priority == WorkPriority::Live,
+                    kind == RetryKind::FileWait
+                );
+            }
 
-            enqueue_transcript_wake_signal(
-                &conn,
-                &mut scheduler,
-                &mut latest,
-                &mut retries,
-                wake(20),
-            );
+            send(&mut scheduler, &mut retries, 20);
             assert_eq!(retries[&path].due_at, due_at);
             drain_due_local_retries(&mut scheduler, &mut retries);
             assert!(scheduler.pop_launchable().is_none());
             retries.get_mut(&path).unwrap().due_at = Instant::now();
             drain_due_local_retries(&mut scheduler, &mut retries);
-            let retry = scheduler.pop_launchable().unwrap();
-            assert_eq!(retry.priority, WorkPriority::Retry);
+            let retry = if kind == RetryKind::FileWait {
+                scheduler.pop_launchable_live().unwrap()
+            } else {
+                assert!(scheduler.pop_launchable_live().is_none());
+                scheduler.pop_launchable().unwrap()
+            };
             assert_eq!(retry.observation.session_id.as_deref(), Some("session-20"));
             assert_eq!(retry.observation.turn_id.as_deref(), Some("turn-20"));
             assert_eq!(retry.observation.file_len_hint, Some(456));
+        }
+    }
+
+    #[test]
+    fn filesystem_retry_promotes_local_file_wait_only_at_its_deadline() {
+        let path = PathBuf::from("transcript.jsonl");
+        for managed in [false, true] {
+            let mut scheduler = PathScheduler::new(1);
+            let mut retries = HashMap::new();
+            let mut latest = HashMap::new();
+            let due_at = Instant::now() + Duration::from_secs(60);
+            if managed {
+                latest.insert(path.clone(), now_ms());
+            }
+            retries.insert(
+                path.clone(),
+                DeferredRetry {
+                    kind: RetryKind::FileWait,
+                    due_at,
+                    provider: "codex",
+                    priority: WorkPriority::Scan,
+                    observation: test_observation(),
+                },
+            );
+            schedule_live_file_change(
+                &mut scheduler,
+                &mut retries,
+                &latest,
+                "codex",
+                "fsevent",
+                WatcherEvent {
+                    path: path.clone(),
+                    observed_at_ms: 10,
+                    latest_observed_at_ms: 20,
+                },
+            );
+            assert_eq!(retries[&path].due_at, due_at);
+            drain_due_local_retries(&mut scheduler, &mut retries);
+            assert!(scheduler.pop_launchable().is_none());
+            retries.get_mut(&path).unwrap().due_at = Instant::now();
+            enqueue_discovered_files(
+                &mut scheduler,
+                vec![discovery::DiscoveredFile {
+                    path: path.clone(),
+                    provider: "codex",
+                    modified_at_ms: now_ms(),
+                    stamp: None,
+                }],
+                WorkPriority::Scan,
+                &mut retries,
+            );
+            drain_due_local_retries(&mut scheduler, &mut retries);
+            let job = scheduler.pop_launchable_live().unwrap();
+            assert_eq!(job.observation.source, "fsevent");
+            assert_eq!(job.observation.latest_observed_at_ms, Some(20));
         }
     }
 
@@ -5353,7 +5436,7 @@ mod tests {
             (
                 PathBuf::from("/tmp/retry-now.jsonl"),
                 DeferredRetry {
-                    session_only: false,
+                    kind: RetryKind::Backoff,
                     due_at: now - Duration::from_secs(1),
                     provider: "claude",
                     priority: WorkPriority::Live,
@@ -5374,7 +5457,7 @@ mod tests {
             (
                 PathBuf::from("/tmp/retry-later.jsonl"),
                 DeferredRetry {
-                    session_only: false,
+                    kind: RetryKind::Backoff,
                     due_at: now + Duration::from_secs(60),
                     provider: "claude",
                     priority: WorkPriority::Retry,
@@ -5421,7 +5504,7 @@ mod tests {
         let middle = PathBuf::from("/tmp/retry-middle.jsonl");
         let newest = PathBuf::from("/tmp/retry-newest.jsonl");
         let make_retry = |observed_at_ms: i64| DeferredRetry {
-            session_only: false,
+            kind: RetryKind::Backoff,
             due_at: now - Duration::from_secs(1),
             provider: "claude",
             priority: WorkPriority::Scan,
@@ -6157,7 +6240,7 @@ mod tests {
         let mut retries = HashMap::from([(
             path.clone(),
             DeferredRetry {
-                session_only: true,
+                kind: RetryKind::SessionOnly,
                 due_at: Instant::now() + Duration::from_secs(60),
                 provider: "opencode",
                 priority: WorkPriority::Retry,
@@ -6206,7 +6289,7 @@ mod tests {
         let mut deferred_retries = HashMap::from([(
             path.clone(),
             DeferredRetry {
-                session_only: false,
+                kind: RetryKind::Backoff,
                 due_at: Instant::now() + Duration::from_secs(60),
                 provider: "codex",
                 priority: WorkPriority::Retry,
