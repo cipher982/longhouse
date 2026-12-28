@@ -409,11 +409,12 @@ pub async fn replicate(
 pub fn durable(event: &Value) -> bool {
     match event["kind"].as_str() {
         Some("phase_signal" | "status_assertion" | "title_signal") => false,
+        // Only the delivery receipt, which also carries a slash command's answer.
+        // A live tool preview has a `command` too (its shell line). Its events
+        // go out one at a time per session, so a chatty command journaled here
+        // holds the run's terminal, and the next queued message, for minutes.
         Some("progress_signal") => {
-            matches!(
-                event["payload"]["progress_kind"].as_str(),
-                Some("prompt_delivered" | "command_answer")
-            ) || event["payload"].get("command").is_some()
+            event["payload"]["progress_kind"] == crate::omp_print::PROMPT_DELIVERED_PROGRESS
         }
         _ => true,
     }
@@ -508,6 +509,26 @@ mod tests {
             registry.read(&run).unwrap().invocation_state.as_deref(),
             Some("closed")
         );
+    }
+
+    #[test]
+    fn live_tool_output_never_queues_ahead_of_the_run_terminal() {
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = dir.path().join("outbox");
+        std::fs::create_dir_all(&inbox).unwrap();
+        for completed in [false, true] {
+            let preview = json!({"session_id":"a","kind":"progress_signal","payload":{
+                "progress_kind":"console_live_tool_item","command":"git grep x",
+                "output":"line","completed":completed}});
+            assert!(!durable(&preview));
+            publish(&inbox, &preview).unwrap();
+        }
+        let answer = json!({"session_id":"a","kind":"progress_signal","payload":{
+            "progress_kind":"prompt_delivered","command":{"name":"goal","ran":true}}});
+        let terminal = json!({"session_id":"a","kind":"terminal_signal"});
+        publish(&inbox, &answer).unwrap();
+        publish(&inbox, &terminal).unwrap();
+        assert_eq!(all(&root(&inbox)), vec![answer, terminal]);
     }
 
     #[test]

@@ -6599,11 +6599,11 @@ for line in sys.stdin:
     fn in_progress_tool_updates_use_bounded_preview_lane() {
         let in_progress = json!({
             "kind": "progress_signal",
-            "payload": {"progress_kind": "console_live_tool_item", "completed": false}
+            "payload": {"progress_kind": "console_live_tool_item", "command": "ls", "completed": false}
         });
         let completed = json!({
             "kind": "progress_signal",
-            "payload": {"progress_kind": "console_live_tool_item", "completed": true}
+            "payload": {"progress_kind": "console_live_tool_item", "command": "ls", "completed": true}
         });
 
         assert!(!event_is_critical(&in_progress));
