@@ -426,7 +426,7 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
         Ok(ShipNext::Current) => {
             result.reconciled_to_head = true;
         }
-        Ok(ShipNext::WaitingOnClaim | ShipNext::AwaitingWrite) => {
+        Ok(ShipNext::WaitingOnClaim) => {
             return finish_path_task(result, task_started);
         }
         Ok(ShipNext::RetryAfter(delay)) => {

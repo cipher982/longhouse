@@ -1,4 +1,5 @@
 use super::*;
+use crate::state::session_binding::SourceOwnership;
 
 const ANTIGRAVITY_CLAIM_WINDOW: Duration = Duration::from_secs(5);
 
@@ -7,7 +8,7 @@ pub(super) enum FileBinding {
         session: Option<String>,
         thread: Option<String>,
     },
-    Pending(Duration),
+    Pending(FileWait),
 }
 
 /// Decide who owns a new range. A previously frozen request already owns its
@@ -22,73 +23,48 @@ pub(super) fn resolve_binding(
 ) -> Result<FileBinding> {
     let path_text = canonical_path.to_string_lossy();
     let mut durable_session_id = session_id_override.map(str::to_string);
-    if provider.eq_ignore_ascii_case("pi") {
-        let claims = crate::turn_claims::default_registry()?.list_all_shared()?;
-        match crate::pi_session::bind_discovered_source(conn, canonical_path, &claims)? {
-            crate::pi_session::SourceOwnership::Managed(session_id) => {
-                if durable_session_id
-                    .as_deref()
-                    .is_some_and(|override_id| override_id != session_id)
-                {
+    let pi = provider.eq_ignore_ascii_case("pi");
+    if pi || provider.eq_ignore_ascii_case("omp") {
+        let ownership = if pi {
+            let claims = crate::turn_claims::default_registry()?.list_all_shared()?;
+            crate::pi_session::bind_discovered_source(conn, canonical_path, &claims)?
+        } else {
+            crate::omp_session::bind_discovered_source(conn, canonical_path)?
+        };
+        match ownership {
+            SourceOwnership::Managed(id) => {
+                if session_id_override.is_some_and(|owner| owner != id) {
+                    let name = if pi { "Pi" } else { "OMP" };
                     anyhow::bail!(
-                        "Pi source ownership conflicts with the managed session override"
+                        "{name} source ownership conflicts with the managed session override"
                     );
                 }
-                durable_session_id = Some(session_id);
+                durable_session_id = Some(id);
             }
-            crate::pi_session::SourceOwnership::Pending if durable_session_id.is_none() => {
-                return Ok(FileBinding::Pending(CLAIM_RETRY));
-            }
-            crate::pi_session::SourceOwnership::Pending
-            | crate::pi_session::SourceOwnership::Unclaimed => {
-                if let Some(session_id) = durable_session_id.as_deref() {
-                    let Ok(provider_thread_id) =
-                        crate::pi_session::read_session_header_id(canonical_path)
-                    else {
-                        return Ok(FileBinding::Pending(CLAIM_RETRY));
-                    };
-                    crate::pi_session::bind_source_for_thread(
-                        conn,
-                        canonical_path,
-                        session_id,
-                        &provider_thread_id,
-                    )?;
-                }
-            }
-        }
-    }
-    if provider.eq_ignore_ascii_case("omp") {
-        match crate::omp_session::bind_discovered_source(conn, canonical_path)? {
-            crate::omp_session::SourceOwnership::Managed(session_id) => {
-                if durable_session_id
-                    .as_deref()
-                    .is_some_and(|override_id| override_id != session_id)
-                {
-                    anyhow::bail!(
-                        "OMP source ownership conflicts with the managed session override"
-                    );
-                }
-                durable_session_id = Some(session_id);
-            }
-            crate::omp_session::SourceOwnership::Pending => {
-                // A managed wake's session override is not native identity
-                // confirmation. Keep the source held until its provider header
-                // has been verified against the exact reported binding.
-                return Ok(FileBinding::Pending(CLAIM_RETRY));
-            }
-            crate::omp_session::SourceOwnership::Unclaimed => {
-                if let Some(session_id) = durable_session_id.as_deref() {
-                    let Ok(native_id) = crate::omp_session::read_session_header(canonical_path)
-                    else {
-                        return Ok(FileBinding::Pending(CLAIM_RETRY));
-                    };
-                    crate::omp_session::bind_source_for_thread(
-                        conn,
-                        canonical_path,
-                        session_id,
-                        &native_id.native_id,
-                    )?;
-                }
+            SourceOwnership::Unclaimed if session_id_override.is_none() => {}
+            status => {
+                let native_id = if pi {
+                    crate::pi_session::read_session_header_id(canonical_path).ok()
+                } else {
+                    crate::omp_session::read_session_header(canonical_path)
+                        .ok()
+                        .map(|h| h.native_id)
+                };
+                let Some(native_id) = native_id else {
+                    return Ok(FileBinding::Pending(FileWait::Incomplete));
+                };
+                // OMP requires a verified native binding even for a managed wake.
+                let Some(owner) =
+                    session_id_override.filter(|_| pi || status != SourceOwnership::Pending)
+                else {
+                    return Ok(FileBinding::Pending(FileWait::Claim(CLAIM_RETRY)));
+                };
+                let bind = if pi {
+                    crate::pi_session::bind_source_for_thread
+                } else {
+                    crate::omp_session::bind_source_for_thread
+                };
+                bind(conn, canonical_path, owner, &native_id)?;
             }
         }
     }
@@ -152,7 +128,7 @@ pub(super) fn resolve_binding(
                     durable_session_id = Some(binding.session_id);
                 }
                 crate::cursor_launch_binding::CursorLaunchBindingState::Pending => {
-                    return Ok(FileBinding::Pending(CLAIM_RETRY));
+                    return Ok(FileBinding::Pending(FileWait::Claim(CLAIM_RETRY)));
                 }
                 crate::cursor_launch_binding::CursorLaunchBindingState::Unclaimed
                     if should_wait_for_unclaimed_cursor_source(
@@ -164,14 +140,8 @@ pub(super) fn resolve_binding(
                             )?,
                     ) =>
                 {
-                    // Cursor writes the agent-transcript projection before its
-                    // launch probe or completion wake can persist the managed
-                    // owner. Hold only that bounded claim window so the first
-                    // envelope cannot freeze a duplicate Shadow identity.
-                    // The claim lands in a file this source's watcher never
-                    // sees, so the caller must come back on its own: a quiet
-                    // transcript otherwise waits for the reconciliation scan.
-                    return Ok(FileBinding::Pending(CLAIM_RETRY));
+                    // The claim lands outside the transcript watcher. Retry even if the file goes quiet.
+                    return Ok(FileBinding::Pending(FileWait::Claim(CLAIM_RETRY)));
                 }
                 crate::cursor_launch_binding::CursorLaunchBindingState::Unclaimed => {}
             }
@@ -188,13 +158,13 @@ pub(super) fn resolve_binding(
             &crate::turn_claims::default_registry()?.list_all_shared()?,
             &crate::config::get_agent_dir()?,
         )? {
-            crate::antigravity_acp::SourceOwnership::Managed(session_id) => {
+            SourceOwnership::Managed(session_id) => {
                 durable_session_id = Some(session_id);
             }
-            crate::antigravity_acp::SourceOwnership::Pending => {
-                return Ok(FileBinding::Pending(CLAIM_RETRY))
+            SourceOwnership::Pending => {
+                return Ok(FileBinding::Pending(FileWait::Claim(CLAIM_RETRY)))
             }
-            crate::antigravity_acp::SourceOwnership::Unclaimed => {}
+            SourceOwnership::Unclaimed => {}
         }
     }
     if antigravity_unclaimed_root && durable_session_id.is_none() {
@@ -209,7 +179,9 @@ pub(super) fn resolve_binding(
             .and_then(|modified| modified.elapsed().ok())
             .and_then(|age| ANTIGRAVITY_CLAIM_WINDOW.checked_sub(age));
         if let (true, Some(remaining)) = (never_shipped, remaining) {
-            return Ok(FileBinding::Pending(remaining + Duration::from_millis(250)));
+            return Ok(FileBinding::Pending(FileWait::Claim(
+                remaining + Duration::from_millis(250),
+            )));
         }
     }
     Ok(FileBinding::Resolved {

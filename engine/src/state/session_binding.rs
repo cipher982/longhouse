@@ -8,6 +8,14 @@ use anyhow::Result;
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension};
 
+/// Ownership established before a provider transcript can be prepared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceOwnership {
+    Managed(String),
+    Pending,
+    Unclaimed,
+}
+
 /// Whether a binding's owning session is still running.
 ///
 /// A session that exits still owes whatever it wrote before it stopped, so the

@@ -27,7 +27,7 @@ pub(crate) async fn ship_next_envelope(
         .await?
         {
             ShipNext::Shipped(outcome) => Some(outcome),
-            ShipNext::Current | ShipNext::AwaitingWrite | ShipNext::Held(_) => None,
+            ShipNext::Current | ShipNext::Held(_) => None,
             other => anyhow::bail!("unexpected file ship result: {other:?}"),
         },
     )
@@ -85,13 +85,14 @@ pub(crate) async fn ship_next_envelope_or_hold(
         FileStep::Ready(prepared) => {
             ship_when_due(conn, client, capabilities, *prepared, lane, request_timeout).await
         }
-        FileStep::Current => Ok(ShipNext::Current),
+        // A stable partial tail has no complete work until the next write.
+        // Settle only this file stamp. The watcher and hot recheck see growth.
+        FileStep::Current | FileStep::Wait(FileWait::Incomplete) => Ok(ShipNext::Current),
         FileStep::Continue => Ok(ShipNext::Continue),
         FileStep::Wait(FileWait::Claim(delay)) => Ok(ShipNext::Held(delay)),
         FileStep::Wait(FileWait::Changed) => {
             Ok(ShipNext::Held(crate::daemon::LIVE_LOCAL_RETRY_DELAY))
         }
-        FileStep::Wait(FileWait::Incomplete) => Ok(ShipNext::AwaitingWrite),
     }
 }
 
@@ -100,34 +101,22 @@ pub(crate) async fn ship_next_envelope_or_hold(
 /// uncompressed `.jsonl` path and whose decompressed length comes from zstd
 /// frame headers via `compressed_source`).
 pub(super) fn history_has_unshipped_bytes(conn: &Connection, provider: &str, path: &Path) -> bool {
-    if provider.eq_ignore_ascii_case("codex") {
-        let compressed_path = if crate::compressed_source::is_compressed_transcript(path) {
-            Some(path.to_path_buf())
-        } else if !path.exists() {
-            let mut candidate = path.as_os_str().to_os_string();
-            candidate.push(".zst");
-            let candidate = PathBuf::from(candidate);
-            candidate.exists().then_some(candidate)
-        } else {
-            None
-        };
-        if let Some(compressed) = compressed_path {
-            let identity = crate::compressed_source::uncompressed_path(&compressed);
-            if identity.exists() {
-                // Mid-compression both exist; the plain file owns the source until it goes.
-                return false;
-            }
-            let canonical_identity = stable_source_path(&identity);
-            return match durable_lane_position(conn, "codex", &canonical_identity.to_string_lossy())
-            {
-                Ok(Some(position)) => {
-                    !crate::compressed_source::fully_shipped(&compressed, position).unwrap_or(false)
-                }
-                Ok(None) => crate::compressed_source::content_size(&compressed)
-                    .map_or(true, |size| size > 0),
-                Err(_) => true,
-            };
+    if let Some(compressed) = compressed_codex_path(provider, path) {
+        let identity = crate::compressed_source::uncompressed_path(&compressed);
+        if identity.exists() {
+            // Mid-compression both exist; the plain file owns the source until it goes.
+            return false;
         }
+        let canonical_identity = stable_source_path(&identity);
+        return match durable_lane_position(conn, "codex", &canonical_identity.to_string_lossy()) {
+            Ok(Some(position)) => {
+                !crate::compressed_source::fully_shipped(&compressed, position).unwrap_or(false)
+            }
+            Ok(None) => {
+                crate::compressed_source::content_size(&compressed).map_or(true, |size| size > 0)
+            }
+            Err(_) => true,
+        };
     }
     let Ok(metadata) = std::fs::metadata(path) else {
         return true;

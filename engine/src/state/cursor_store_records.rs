@@ -1636,7 +1636,7 @@ mod tests {
             Some(first)
         );
         crate::state::source_epoch::acknowledge_position(
-            &mut conn,
+            &conn,
             first,
             crate::state::source_epoch::SourceLane::Durable,
             0,

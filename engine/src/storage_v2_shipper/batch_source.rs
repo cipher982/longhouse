@@ -26,7 +26,15 @@ impl Read for Records<'_> {
     fn read(&mut self, mut buf: &mut [u8]) -> std::io::Result<usize> {
         let start = self.position;
         while self.position < self.end && !buf.is_empty() {
-            let record = &self.records[0];
+            let Some(record) = self.records.first().filter(|r| {
+                (r.range_start..r.range_end).contains(&self.position)
+                    && r.range_end - r.range_start == r.bytes.len() as u64
+            }) else {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "noncontiguous captured records",
+                ));
+            };
             let from = (self.position - record.range_start) as usize;
             let to = (self.end.min(record.range_end) - record.range_start) as usize;
             let n = (&record.bytes[from..to]).read(buf)?;
@@ -63,6 +71,8 @@ impl SourceBytes for BatchSource<'_> {
     }
 
     fn len(&self) -> Result<u64> {
+        // Replay sees only the accepted prefix. Never use a future record
+        // to infer the identity or context of an earlier range.
         Ok(self.batch.range_end)
     }
 

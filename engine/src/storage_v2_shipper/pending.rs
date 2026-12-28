@@ -52,29 +52,37 @@ pub(super) fn pending_file(
 pub(super) fn persist_prepared(
     conn: &mut Connection,
     source_path: &str,
+    prepared: PreparedStorageV2Envelope,
+) -> Result<PreparedStorageV2Envelope> {
+    persist_prepared_with(conn, source_path, prepared, |_| Ok(()))
+}
+
+pub(super) fn persist_prepared_with(
+    conn: &mut Connection,
+    source_path: &str,
     mut prepared: PreparedStorageV2Envelope,
+    checkpoint: impl FnOnce(&Connection) -> Result<()>,
 ) -> Result<PreparedStorageV2Envelope> {
     // The one place a launcher's label is read, for every provider and store.
     crate::launch_label::attach(&mut prepared.envelope);
     qa_fault_redact_ingest_marker(&mut prepared);
     let candidate = pending_candidate(source_path, &prepared)?;
-    let persisted = if prepared.media_objects.is_empty() && !candidate.has_more {
-        pending_source_envelope::persist_text_tail(conn, &candidate)?
-    } else {
-        pending_source_envelope::persist_or_load(conn, &candidate)?
-    };
-    // The ID covers raw records only. A competing writer can have the same
-    // ID and a different render, media or scheduling decision.
-    if persisted.request_body_zstd != candidate.request_body_zstd
-        || persisted.media_objects_zstd != candidate.media_objects_zstd
-    {
+    let mut inserted = false;
+    let persisted = pending_source_envelope::persist_with_checkpoint(
+        conn,
+        &candidate,
+        prepared.media_objects.is_empty() && !candidate.has_more,
+        |tx| {
+            inserted = true;
+            checkpoint(tx)
+        },
+    )?;
+    // IDs cover only raw records. A competing writer may have won with a
+    // different render, media or scheduling metadata, even for the same ID.
+    if !inserted {
         return pending_to_prepared(persisted);
     }
     validate_pending_matches_prepared(&persisted, &prepared)?;
-    prepared.has_more = persisted.has_more;
-    prepared.raw_bytes = persisted.raw_bytes;
-    prepared.event_count = persisted.event_count;
-    prepared.has_reply_evidence = persisted.has_reply_evidence;
     Ok(prepared)
 }
 

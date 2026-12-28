@@ -108,152 +108,85 @@ pub(super) fn prepare_file_step(
     session_id_override: Option<&str>,
     maximum_batch_bytes: usize,
 ) -> Result<FileStep> {
-    if provider.eq_ignore_ascii_case("codex") {
-        if crate::compressed_source::is_compressed_transcript(path) {
-            return prepare_compressed_codex_envelope(
-                conn,
-                capabilities,
-                path,
-                session_id_override,
-                maximum_batch_bytes,
-            );
+    let compressed = compressed_codex_path(provider, path);
+    let plain = compressed
+        .as_deref()
+        .map(crate::compressed_source::uncompressed_path);
+    let identity_path = plain.as_deref().unwrap_or(path);
+    let canonical = stable_source_path(identity_path);
+    let id = opaque_source_id(&canonical.to_string_lossy());
+    let mut incarnation = None;
+    let materialized;
+    let read_path = if let Some(archive) = compressed {
+        if identity_path.exists() {
+            // While both names exist only the plain file owns the source.
+            return Ok(FileStep::Current);
         }
-        // Codex compresses a rollout by writing `<path>.zst` and then removing
-        // the plain file. The `.zst` event came while the plain file still owned
-        // the source, so the removal is the moment its tail becomes readable.
-        let compressed = compressed_sibling(path);
-        if !path.exists() && compressed.exists() {
-            return prepare_compressed_codex_envelope(
-                conn,
-                capabilities,
-                &compressed,
-                session_id_override,
-                maximum_batch_bytes,
-            );
+        if let Some(pending) = load_pending_for_source(conn, provider, &id)? {
+            return Ok(FileStep::Ready(Box::new(pending)));
         }
-    }
+        let cache = compressed_source_cache_dir()?;
+        if let Some(epoch) = source_epoch::active_source_epoch(conn, provider, &id)? {
+            let position = source_epoch::lane_position(conn, epoch, SourceLane::Durable)?;
+            if crate::compressed_source::fully_shipped(&archive, position)? {
+                crate::compressed_source::evict(&canonical, &cache);
+                return Ok(FileStep::Current);
+            }
+            // A fresh decompressed copy continues the plain rollout's inode.
+            incarnation = source_epoch::active_source_incarnation(conn, provider, &id)?;
+        }
+        materialized = crate::compressed_source::materialize(&archive, &canonical, &cache)?;
+        &materialized
+    } else {
+        if let Some(pending) = pending_file(conn, provider, path, &id, maximum_batch_bytes)? {
+            return Ok(FileStep::Ready(Box::new(pending)));
+        }
+        if !path.exists() {
+            return Ok(FileStep::Current);
+        }
+        path
+    };
+    let view = FileSourceView {
+        read_path,
+        identity_path,
+        incarnation,
+        stamp: source_stamp(read_path)?,
+    };
     prepare_file_envelope(
         conn,
         capabilities,
-        &FileSourceView::plain(path),
+        &view,
+        &canonical,
+        id,
         provider,
         session_id_override,
         maximum_batch_bytes,
     )
 }
 
-/// Where a file source's bytes are read from, and which source they are. They
-/// differ only for a compressed Codex rollout, whose bytes come from a
-/// decompressed copy while its identity stays the plain rollout it replaced.
-pub(super) struct FileSourceView<'a> {
-    read_path: &'a Path,
-    identity_path: &'a Path,
-    /// The incarnation to record instead of the read file's own: a fresh
-    /// decompressed copy has a new inode but continues the same source.
-    incarnation: Option<String>,
-}
-
-impl<'a> FileSourceView<'a> {
-    pub(super) fn plain(path: &'a Path) -> Self {
-        Self {
-            read_path: path,
-            identity_path: path,
-            incarnation: None,
-        }
+/// The removal of a plain Codex rollout can be the last watcher event after
+/// compression. That event and a direct .zst wake address the same source.
+pub(super) fn compressed_codex_path(provider: &str, path: &Path) -> Option<PathBuf> {
+    if !provider.eq_ignore_ascii_case("codex") {
+        return None;
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn observe_view(
-    conn: &mut Connection,
-    provider: &str,
-    opaque_source_id: &str,
-    view: &FileSourceView<'_>,
-    position: u64,
-    source_revision: Option<&str>,
-    bound_session_id: Option<&str>,
-    change_hint: SourceChangeHint,
-) -> Result<source_epoch::SourceEpochResolution> {
-    match view.incarnation.as_deref() {
-        None => source_epoch::observe_file(
-            conn,
-            provider,
-            opaque_source_id,
-            view.read_path,
-            SourceLane::Durable,
-            position,
-            source_revision,
-            bound_session_id,
-            change_hint,
-        ),
-        Some(incarnation) => source_epoch::observe_source(
-            conn,
-            provider,
-            opaque_source_id,
-            incarnation,
-            std::fs::metadata(view.read_path)?.len(),
-            SourceLane::Durable,
-            position,
-            source_revision,
-            bound_session_id,
-            change_hint,
-        ),
+    if crate::compressed_source::is_compressed_transcript(path) {
+        return Some(path.to_owned());
     }
-}
-
-/// A Codex rollout Codex compressed in place. Already shipped (the usual case:
-/// live capture reads the plain file before Codex compresses it) is decided
-/// from the zstd header without decompressing; otherwise the rollout is
-/// decompressed into a cache and its unshipped bytes go out under the plain
-/// path's source id, continuing that source's epoch. Task 1's content anchor
-/// still guards the join.
-fn prepare_compressed_codex_envelope(
-    conn: &mut Connection,
-    capabilities: &StorageV2Capabilities,
-    path: &Path,
-    session_id_override: Option<&str>,
-    maximum_batch_bytes: usize,
-) -> Result<FileStep> {
-    let identity_path = crate::compressed_source::uncompressed_path(path);
-    if identity_path.exists() {
-        // Mid-compression both exist; the plain file is the source until it goes.
-        return Ok(FileStep::Current);
+    if path.exists() {
+        return None;
     }
-    let canonical_identity = stable_source_path(&identity_path);
-    let opaque_source_id = opaque_source_id(&canonical_identity.to_string_lossy());
-    if let Some(pending) =
-        pending_source_envelope::load_for_source(conn, "codex", &opaque_source_id)?
-    {
-        return Ok(FileStep::Ready(Box::new(pending_to_prepared(pending)?)));
-    }
-    let cache_dir = compressed_source_cache_dir()?;
-    let active = load_active_codex_epoch(conn, &opaque_source_id)?;
-    if let Some((_, position, _)) = &active {
-        if crate::compressed_source::fully_shipped(path, *position)? {
-            crate::compressed_source::evict(&canonical_identity, &cache_dir);
-            return Ok(FileStep::Current);
-        }
-    }
-    let copy = crate::compressed_source::materialize(path, &canonical_identity, &cache_dir)?;
-    let view = FileSourceView {
-        read_path: &copy,
-        identity_path: &identity_path,
-        incarnation: active.map(|(_, _, incarnation)| incarnation),
-    };
-    prepare_file_envelope(
-        conn,
-        capabilities,
-        &view,
-        "codex",
-        session_id_override,
-        maximum_batch_bytes,
-    )
-}
-
-fn compressed_sibling(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(".zst");
-    PathBuf::from(name)
+    let sibling = PathBuf::from(name);
+    sibling.exists().then_some(sibling)
+}
+
+struct FileSourceView<'a> {
+    read_path: &'a Path,
+    identity_path: &'a Path,
+    incarnation: Option<String>,
+    stamp: SourceStamp,
 }
 
 /// Where decompressed copies of compressed rollouts are kept while their tail
@@ -262,55 +195,29 @@ pub(super) fn compressed_source_cache_dir() -> Result<PathBuf> {
     Ok(crate::config::get_agent_dir()?.join("compressed-source-cache"))
 }
 
-fn load_active_codex_epoch(
-    conn: &Connection,
-    opaque_source_id: &str,
-) -> Result<Option<(Uuid, u64, String)>> {
-    let Some(epoch) = source_epoch::active_source_epoch(conn, "codex", opaque_source_id)? else {
-        return Ok(None);
-    };
-    let Some(incarnation) =
-        source_epoch::active_source_incarnation(conn, "codex", opaque_source_id)?
-    else {
-        return Ok(None);
-    };
-    let position = source_epoch::lane_position(conn, epoch, SourceLane::Durable)?;
-    Ok(Some((epoch, position, incarnation)))
-}
-
 fn prepare_file_envelope(
     conn: &mut Connection,
     capabilities: &StorageV2Capabilities,
     view: &FileSourceView<'_>,
+    canonical_path: &Path,
+    opaque_source_id: String,
     provider: &str,
     session_id_override: Option<&str>,
     maximum_batch_bytes: usize,
 ) -> Result<FileStep> {
     use super::file_binding::{resolve_binding, FileBinding};
     let path = view.read_path;
-    let canonical_path = stable_source_path(view.identity_path);
     let path_text = canonical_path.to_string_lossy();
-    let opaque_source_id = opaque_source_id(&path_text);
-
-    if let Some(pending) =
-        pending_file(conn, provider, path, &opaque_source_id, maximum_batch_bytes)?
-    {
-        return Ok(FileStep::Ready(Box::new(pending)));
-    }
-    if !path.exists() {
-        return Ok(FileStep::Current);
-    }
-    let stamp = source_stamp(path)?;
     let (session, thread) = match resolve_binding(
         conn,
-        &canonical_path,
+        canonical_path,
         path,
         provider,
         &opaque_source_id,
         session_id_override,
     )? {
         FileBinding::Resolved { session, thread } => (session, thread),
-        FileBinding::Pending(delay) => return Ok(FileStep::Wait(FileWait::Claim(delay))),
+        FileBinding::Pending(wait) => return Ok(FileStep::Wait(wait)),
     };
     let session_id_override = session.as_deref();
     let legacy_offset = legacy_offset_for_adoption(
@@ -318,7 +225,7 @@ fn prepare_file_envelope(
         provider,
         &opaque_source_id,
         &path_text,
-        &canonical_path,
+        canonical_path,
     )?;
     let framing = if provider.eq_ignore_ascii_case("antigravity")
         && path
@@ -344,18 +251,27 @@ fn prepare_file_envelope(
         } else {
             None
         };
-    let mut resolution = observe_view(
-        conn,
-        provider,
-        &opaque_source_id,
-        view,
-        legacy_offset,
-        source_revision.as_deref(),
-        session_id_override,
-        SourceChangeHint::None,
-    )?;
-    let mut position =
-        source_epoch::lane_position(conn, resolution.source_epoch, SourceLane::Durable)?;
+    let source_len = view.stamp.len;
+    let observe = |conn: &mut Connection, offset, hint| -> Result<_> {
+        let resolution = source_epoch::observe_source(
+            conn,
+            provider,
+            &opaque_source_id,
+            view.incarnation
+                .as_deref()
+                .unwrap_or(&view.stamp.incarnation),
+            source_len,
+            SourceLane::Durable,
+            offset,
+            source_revision.as_deref(),
+            session_id_override,
+            hint,
+        )?;
+        let position =
+            source_epoch::lane_position(conn, resolution.source_epoch, SourceLane::Durable)?;
+        Ok((resolution, position))
+    };
+    let (mut resolution, mut position) = observe(conn, legacy_offset, SourceChangeHint::None)?;
     // Same-length rewrites evade incarnation and length checks, even at EOF.
     if framing == RawSourceFraming::LfDelimited
         && position > 0
@@ -368,22 +284,10 @@ fn prepare_file_envelope(
             position,
             "Source was rewritten under its cursor; shipping it again under a new epoch"
         );
-        resolution = observe_view(
-            conn,
-            provider,
-            &opaque_source_id,
-            view,
-            0,
-            source_revision.as_deref(),
-            session_id_override,
-            SourceChangeHint::Rewrite,
-        )?;
-
-        position = source_epoch::lane_position(conn, resolution.source_epoch, SourceLane::Durable)?;
+        (resolution, position) = observe(conn, 0, SourceChangeHint::Rewrite)?;
     }
-    let source_len = stamp.0;
     if position >= source_len {
-        return Ok(if source_stamp(path)? == stamp {
+        return Ok(if source_stamp(path)? == view.stamp {
             FileStep::Current
         } else {
             FileStep::Wait(FileWait::Changed)
@@ -401,7 +305,7 @@ fn prepare_file_envelope(
     );
     // Provider lookbacks and epoch identity still depend on the file. Even a
     // short read or parse failure during replacement gets a scheduled retry.
-    if source_stamp(path)? != stamp {
+    if source_stamp(path)? != view.stamp {
         return Ok(FileStep::Wait(FileWait::Changed));
     }
     let Some(Capture {
@@ -418,58 +322,6 @@ fn prepare_file_envelope(
         .as_deref()
         .is_some_and(|t| t == parse_result.metadata.session_id);
     captured_witness.managed_binding_is_exact = parse_result.metadata.managed_binding_is_exact;
-    if let Some(skipped) = raw_batch.skipped {
-        if skipped_source_record::record(
-            conn,
-            resolution.source_epoch,
-            provider,
-            &path_text,
-            skipped,
-        )? {
-            tracing::warn!(
-                path = %path.display(),
-                provider,
-                source_epoch = %resolution.source_epoch,
-                range_start = skipped.start,
-                skipped_bytes = skipped.len(),
-                maximum_record_bytes = capabilities.max_raw_record_bytes,
-                "Source record exceeds the host's record limit; shipping a stand-in notice in its place"
-            );
-        }
-    }
-    if let Some(anchor_tail) = anchor_tail {
-        source_epoch::record_content_anchor(
-            conn,
-            resolution.source_epoch,
-            &source_epoch::ContentAnchor::new(raw_batch.range_end, &anchor_tail),
-        )?;
-        source_epoch::record_last_clock(
-            conn,
-            resolution.source_epoch,
-            raw_batch.range_end,
-            parse_result.last_clock.unwrap_or(starting_clock),
-        )?;
-    }
-    for event in parse_result.events.iter().filter(|event| {
-        event.raw_type == parser::UNREADABLE_LINE_TYPE
-            && event.source_offset >= raw_batch.range_start
-            && event.source_offset < raw_batch.range_end
-    }) {
-        if skipped_source_record::record_unreadable_line(
-            conn,
-            resolution.source_epoch,
-            provider,
-            &path_text,
-            event.source_offset,
-        )? {
-            tracing::warn!(
-                path = %path.display(),
-                provider,
-                offset = event.source_offset,
-                "Transcript line is not UTF-8; shipping its raw bytes with a notice in its place"
-            );
-        }
-    }
     let session_id = resolve_session_id(
         provider,
         &parse_result,
@@ -480,12 +332,32 @@ fn prepare_file_envelope(
     );
     let session_uuid =
         Uuid::parse_str(&session_id).context("storage-v2 session id is not a UUID")?;
-    if crate::state::deleted_session::suppresses(
+    let deleted = crate::state::deleted_session::suppresses(
         conn,
         &session_id,
         &crate::state::deleted_session::host_key(&capabilities.tenant_id, &capabilities.machine_id),
-    )? {
-        return acknowledge_skipped(conn, resolution.source_epoch, &raw_batch, source_len);
+    )?;
+    let epoch_id = resolution.source_epoch;
+    let checkpoint = Checkpoint {
+        epoch: epoch_id,
+        range: raw_batch.range_start..raw_batch.range_end,
+        anchor_tail,
+        clock: parse_result.last_clock.unwrap_or(starting_clock),
+        skipped: raw_batch.skipped,
+        unreadable: parse_result
+            .events
+            .iter()
+            .filter(|e| {
+                e.raw_type == parser::UNREADABLE_LINE_TYPE
+                    && (raw_batch.range_start..raw_batch.range_end).contains(&e.source_offset)
+            })
+            .map(|e| e.source_offset)
+            .collect(),
+        head: (!deleted && routes_as_provider_head(&parse_result.metadata))
+            .then(|| native_session_id(&parse_result.metadata).to_owned()),
+    };
+    if deleted {
+        return checkpoint.skip(conn, provider, &path_text, source_len);
     }
     observe_local_session(conn, provider, &session_id, &parse_result);
     if crate::media_redaction::shrinking_imported_images()
@@ -502,8 +374,7 @@ fn prepare_file_envelope(
     }
 
     let provider_session_id = native_session_id(&parse_result.metadata);
-    let routes_as_provider_head = routes_as_provider_head(&parse_result.metadata);
-    let previous_provider_session_id = if position == 0 && routes_as_provider_head {
+    let previous_provider_session_id = if position == 0 && checkpoint.head.is_some() {
         if let Some(managed_session_id) = session_id_override {
             source_epoch::previous_provider_session_id(
                 conn,
@@ -522,14 +393,6 @@ fn prepare_file_envelope(
     } else {
         None
     };
-    if routes_as_provider_head {
-        source_epoch::record_provider_session_id(
-            conn,
-            resolution.source_epoch,
-            provider_session_id,
-        )?;
-    }
-
     captured_witness.previous_provider_session_id =
         previous_provider_session_id.filter(|prior| prior != provider_session_id);
     let has_clock = parse_result.metadata.started_at.is_some();
@@ -569,7 +432,7 @@ fn prepare_file_envelope(
         && media_objects.is_empty()
         && raw_batch_is_claude_startup_metadata(&raw_batch)
     {
-        return acknowledge_skipped(conn, resolution.source_epoch, &raw_batch, source_len);
+        return checkpoint.skip(conn, provider, &path_text, source_len);
     }
     // Cursor store.db owns the render when present. A clockless, empty
     // projection cannot certify an empty transcript even without a store.
@@ -649,29 +512,84 @@ fn prepare_file_envelope(
         media_objects,
     };
 
-    Ok(FileStep::Ready(Box::new(persist_prepared(
-        conn, &path_text, prepared,
+    Ok(FileStep::Ready(Box::new(persist_prepared_with(
+        conn,
+        &path_text,
+        prepared,
+        |tx| checkpoint.record(tx, provider, &path_text),
     )?)))
 }
 
-fn acknowledge_skipped(
-    conn: &mut Connection,
+/// Nothing derived from a speculative range may replace the winning
+/// checkpoint. The same writes accompany a local skip and a durable insert.
+struct Checkpoint {
     epoch: Uuid,
-    batch: &RawRecordBatch,
-    source_len: u64,
-) -> Result<FileStep> {
-    source_epoch::acknowledge_position(
-        conn,
-        epoch,
-        SourceLane::Durable,
-        batch.range_start,
-        batch.range_end,
-    )?;
-    Ok(if batch.range_end < source_len {
-        FileStep::Continue
-    } else {
-        FileStep::Current
-    })
+    range: std::ops::Range<u64>,
+    anchor_tail: Option<Vec<u8>>,
+    clock: DateTime<Utc>,
+    skipped: Option<crate::raw_records::SkippedRecord>,
+    unreadable: Vec<u64>,
+    head: Option<String>,
+}
+
+impl Checkpoint {
+    fn record(&self, conn: &Connection, provider: &str, path: &str) -> Result<()> {
+        let epoch = self.epoch;
+        anyhow::ensure!(
+            source_epoch::active_source_epoch(conn, provider, &opaque_source_id(path))?
+                == Some(epoch)
+                && source_epoch::lane_position(conn, epoch, SourceLane::Durable)?
+                    == self.range.start,
+            "source advanced during preparation"
+        );
+        if let Some(tail) = &self.anchor_tail {
+            let anchor = source_epoch::ContentAnchor::new(self.range.end, tail);
+            source_epoch::record_content_anchor(conn, epoch, &anchor)?;
+            source_epoch::record_last_clock(conn, epoch, self.range.end, self.clock)?;
+        }
+        if let Some(head) = &self.head {
+            source_epoch::record_provider_session_id(conn, epoch, head)?;
+        }
+        if let Some(skipped) = self.skipped {
+            if skipped_source_record::record(conn, epoch, provider, path, skipped)? {
+                tracing::warn!(path, provider, source_epoch = %epoch, range_start = skipped.start,
+                    skipped_bytes = skipped.len(), "Source record exceeds the host's record limit; shipping a stand-in notice in its place");
+            }
+        }
+        for &offset in &self.unreadable {
+            if skipped_source_record::record_unreadable_line(conn, epoch, provider, path, offset)? {
+                tracing::warn!(path, provider, offset, "Transcript line is not UTF-8; shipping its raw bytes with a notice in its place");
+            }
+        }
+        Ok(())
+    }
+
+    fn skip(
+        &self,
+        conn: &mut Connection,
+        provider: &str,
+        path: &str,
+        source_len: u64,
+    ) -> Result<FileStep> {
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if pending_source_envelope::exists_for_epoch(&tx, self.epoch)? {
+            return Ok(FileStep::Continue);
+        }
+        self.record(&tx, provider, path)?;
+        source_epoch::acknowledge_position(
+            &tx,
+            self.epoch,
+            SourceLane::Durable,
+            self.range.start,
+            self.range.end,
+        )?;
+        tx.commit()?;
+        Ok(if self.range.end < source_len {
+            FileStep::Continue
+        } else {
+            FileStep::Current
+        })
+    }
 }
 
 struct Capture {
@@ -1104,4 +1022,65 @@ pub(super) fn witness_fact(at: String, range_start: u64, payload: Value) -> Stor
         source_position: range_start,
         payload,
     }
+}
+
+#[test]
+fn ingest_acceptance_replacement_during_capture_requests_a_retry_without_advancing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir
+        .path()
+        .join("018f0c3a-7b2d-7f10-8a11-123456789abc.jsonl");
+    let mut conn = crate::state::db::open_db(Some(&dir.path().join("state.db"))).unwrap();
+    let caps = super::tests::capabilities();
+    let first = "{\"type\":\"user\",\"message\":{\"content\":\"one\"}}\n";
+    std::fs::write(&path, first).unwrap();
+    let stamp = source_stamp(&path).unwrap();
+    let replacement = dir.path().join("replacement");
+    let next = first.replace("one", "two");
+    std::fs::write(&replacement, &next).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&replacement)
+        .unwrap()
+        .set_modified(stamp.modified.unwrap())
+        .unwrap();
+    std::fs::rename(&replacement, &path).unwrap();
+    let canonical = stable_source_path(&path);
+    let id = opaque_source_id(&canonical.to_string_lossy());
+    let view = FileSourceView {
+        read_path: &path,
+        identity_path: &path,
+        stamp,
+        incarnation: None,
+    };
+    let step = prepare_file_envelope(
+        &mut conn,
+        &caps,
+        &view,
+        &canonical,
+        id.clone(),
+        "claude",
+        None,
+        MAX_RAW_BATCH_BYTES,
+    )
+    .unwrap();
+    assert!(matches!(step, FileStep::Wait(FileWait::Changed)));
+    assert_eq!(pending_source_envelope::count(&conn).unwrap(), 0);
+    let epoch = source_epoch::active_source_epoch(&conn, "claude", &id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        source_epoch::lane_position(&conn, epoch, SourceLane::Durable).unwrap(),
+        0
+    );
+    assert!(source_epoch::content_anchor(&conn, epoch)
+        .unwrap()
+        .is_none());
+    let prepared = prepare_next_envelope(&mut conn, &caps, &path, "claude", None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        prepared.envelope.records[0].bytes().unwrap(),
+        next.as_bytes()
+    );
 }

@@ -560,9 +560,7 @@ pub fn retry_paths(conn: &Connection) -> Result<Vec<PendingSourceRetryPath>> {
     .collect()
 }
 
-/// Persist the first prepared intent for an epoch and return the durable winner.
-/// A concurrent preparer may have inserted a different EOF-bounded range first;
-/// callers must always send the returned row, never their in-memory candidate.
+#[cfg(test)]
 pub fn persist_or_load(
     conn: &mut Connection,
     candidate: &PendingSourceEnvelope,
@@ -570,20 +568,39 @@ pub fn persist_or_load(
     persist_or_load_with_limit(conn, candidate, MAX_PENDING_OUTBOX_BYTES)
 }
 
+#[cfg(test)]
 fn persist_or_load_with_limit(
     conn: &mut Connection,
     candidate: &PendingSourceEnvelope,
     byte_limit: u64,
 ) -> Result<PendingSourceEnvelope> {
-    persist(conn, candidate, byte_limit, false)
+    persist(conn, candidate, byte_limit, false, |_| Ok(()))
 }
 
+#[cfg(test)]
 pub(crate) fn persist_text_tail(
     conn: &mut Connection,
     candidate: &PendingSourceEnvelope,
 ) -> Result<PendingSourceEnvelope> {
-    let inline = candidate_payload_bytes(candidate)? <= MAX_INLINE_ENVELOPE_BYTES;
-    persist(conn, candidate, MAX_PENDING_OUTBOX_BYTES, inline)
+    persist_with_checkpoint(conn, candidate, true, |_| Ok(()))
+}
+
+/// Store the first intent and its source checkpoint in one commit. Only the
+/// winning writer may publish the anchor and clock for this range.
+pub(crate) fn persist_with_checkpoint(
+    conn: &mut Connection,
+    candidate: &PendingSourceEnvelope,
+    text_tail: bool,
+    checkpoint: impl FnOnce(&Connection) -> Result<()>,
+) -> Result<PendingSourceEnvelope> {
+    let inline = text_tail && candidate_payload_bytes(candidate)? <= MAX_INLINE_ENVELOPE_BYTES;
+    persist(
+        conn,
+        candidate,
+        MAX_PENDING_OUTBOX_BYTES,
+        inline,
+        checkpoint,
+    )
 }
 
 fn persist(
@@ -591,6 +608,7 @@ fn persist(
     candidate: &PendingSourceEnvelope,
     byte_limit: u64,
     inline: bool,
+    checkpoint: impl FnOnce(&Connection) -> Result<()>,
 ) -> Result<PendingSourceEnvelope> {
     let started = std::time::Instant::now();
     // Write and fsync both payload files before taking SQLite's writer lock.
@@ -653,7 +671,7 @@ fn persist(
         // Release the writer before sealing any files. The file path checks
         // for an existing row again, including a concurrent winner.
         tx.rollback()?;
-        return persist_or_load_with_limit(conn, candidate, byte_limit);
+        return persist(conn, candidate, byte_limit, false, checkpoint);
     }
     let (request_presealed, media_presealed) = presealed.unwrap_or_default();
     let columns = |bytes: &[u8], sealed| {
@@ -672,7 +690,7 @@ fn persist(
         columns(&candidate.request_body_zstd, request_presealed)?;
     let (media_blob, media_path, media_sha256, media_len) =
         columns(&candidate.media_objects_zstd, media_presealed)?;
-    tx.execute(
+    let inserted = tx.execute(
         "INSERT INTO pending_source_envelope (
             source_epoch, source_path, range_start, range_end, envelope_id,
             request_body_zstd, media_objects_zstd, raw_bytes, event_count,
@@ -703,6 +721,9 @@ fn persist(
             request_len,
         ],
     )?;
+    if inserted == 1 {
+        checkpoint(&tx)?;
+    }
     let persisted = tx
         .query_row(
             "SELECT source_epoch, source_path, range_start, range_end, envelope_id,
@@ -2751,6 +2772,26 @@ mod tests {
     use crate::state::db::open_db;
     use rusqlite::params;
     use uuid::Uuid;
+
+    #[test]
+    fn failed_checkpoint_rolls_back_the_range_and_its_anchor() {
+        use crate::state::source_epoch::{content_anchor, record_content_anchor, ContentAnchor};
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        for inline in [true, false] {
+            let epoch = Uuid::new_v4();
+            register_epoch(&conn, epoch, "claude");
+            let row = candidate(epoch, "/tmp/session.jsonl");
+            let error = super::persist_with_checkpoint(&mut conn, &row, inline, |tx| {
+                record_content_anchor(tx, epoch, &ContentAnchor::new(row.range_end, b"a"))?;
+                anyhow::bail!("injected checkpoint failure")
+            })
+            .unwrap_err();
+            assert_eq!(error.to_string(), "injected checkpoint failure");
+            assert!(!super::exists_for_epoch(&conn, epoch).unwrap());
+            assert!(content_anchor(&conn, epoch).unwrap().is_none());
+        }
+    }
 
     #[test]
     fn pending_outbox_capacity_is_exact_and_overflow_safe() {

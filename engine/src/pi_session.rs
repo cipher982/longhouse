@@ -34,13 +34,7 @@ pub struct PiSessionTarget {
     pub session_file: Option<PathBuf>,
 }
 
-/// Ownership established before the parser is allowed to prepare an envelope.
-#[derive(Debug, PartialEq, Eq)]
-pub enum SourceOwnership {
-    Managed(String),
-    Pending,
-    Unclaimed,
-}
+use crate::state::session_binding::SourceOwnership;
 
 #[derive(Debug)]
 struct NativeOwnershipEvidence {

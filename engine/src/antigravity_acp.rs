@@ -2535,12 +2535,7 @@ fn bind_source_owner(
     binding.bind_for_thread(&path, session_id, "antigravity", Some(provider_session_id))
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum SourceOwnership {
-    Managed(String),
-    Pending,
-    Unclaimed,
-}
+use crate::state::session_binding::SourceOwnership;
 
 /// Resolve exact native identity from durable claims or structured stdout.
 /// Unconfirmed nonterminal launches hold unowned sources until identity arrives;

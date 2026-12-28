@@ -1044,7 +1044,7 @@ pub fn resync_to_host_watermark(
 }
 
 pub fn acknowledge_position(
-    conn: &mut Connection,
+    conn: &Connection,
     source_epoch: Uuid,
     lane: SourceLane,
     expected_start: u64,
@@ -1371,9 +1371,9 @@ mod tests {
         // The point of the rewind is to re-ship the gap; the forward path must
         // still work from the corrected position.
         let dir = tempfile::tempdir().unwrap();
-        let (mut conn, epoch) = epoch_at(dir.path(), 900);
+        let (conn, epoch) = epoch_at(dir.path(), 900);
         resync_to_host_watermark(&conn, epoch, SourceLane::Durable, 500).unwrap();
-        acknowledge_position(&mut conn, epoch, SourceLane::Durable, 500, 900).unwrap();
+        acknowledge_position(&conn, epoch, SourceLane::Durable, 500, 900).unwrap();
         assert_eq!(
             lane_position(&conn, epoch, SourceLane::Durable).unwrap(),
             900
@@ -1534,14 +1534,7 @@ mod tests {
             lane_position(&reopened, archive.source_epoch, SourceLane::Durable).unwrap(),
             4
         );
-        acknowledge_position(
-            &mut reopened,
-            archive.source_epoch,
-            SourceLane::Durable,
-            4,
-            8,
-        )
-        .unwrap();
+        acknowledge_position(&reopened, archive.source_epoch, SourceLane::Durable, 4, 8).unwrap();
         assert_eq!(
             lane_position(&reopened, archive.source_epoch, SourceLane::Durable).unwrap(),
             8
@@ -1889,7 +1882,7 @@ mod tests {
             SourceChangeHint::None,
         )
         .unwrap();
-        acknowledge_position(&mut conn, initial.source_epoch, SourceLane::Durable, 0, 80).unwrap();
+        acknowledge_position(&conn, initial.source_epoch, SourceLane::Durable, 0, 80).unwrap();
 
         let after_reboot = observe_source(
             &mut conn,
@@ -1973,7 +1966,7 @@ mod tests {
             SourceChangeHint::None,
         )
         .unwrap();
-        acknowledge_position(&mut conn, parsed.source_epoch, SourceLane::Durable, 0, 4).unwrap();
+        acknowledge_position(&conn, parsed.source_epoch, SourceLane::Durable, 0, 4).unwrap();
         let managed = observe_file(
             &mut conn,
             "codex",
@@ -2082,7 +2075,7 @@ mod tests {
             &[b"first".to_vec()],
         )
         .unwrap();
-        acknowledge_position(&mut conn, first.source_epoch, SourceLane::Durable, 0, 1).unwrap();
+        acknowledge_position(&conn, first.source_epoch, SourceLane::Durable, 0, 1).unwrap();
         let empty = observe_source(
             &mut conn,
             "cursor",

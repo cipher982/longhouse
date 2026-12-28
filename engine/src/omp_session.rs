@@ -50,13 +50,7 @@ const OMP_PROFILE_ENV: &str = "OMP_PROFILE";
 /// below the provider root from becoming a discovered session.
 const MAX_NESTED_SESSION_DEPTH: usize = 4;
 
-/// Ownership established before the parser is allowed to prepare an envelope.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SourceOwnership {
-    Managed(String),
-    Pending,
-    Unclaimed,
-}
+pub use crate::state::session_binding::SourceOwnership;
 
 fn home_dir() -> PathBuf {
     std::env::var_os("HOME")

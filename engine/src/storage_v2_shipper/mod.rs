@@ -133,7 +133,6 @@ pub(crate) enum ShipNext {
     Shipped(StorageV2ShipOutcome),
     Current,
     WaitingOnClaim,
-    AwaitingWrite,
     /// A quiet file needs a timed wake, or the import budget is spent.
     Held(Duration),
     /// A previous send failed. Keep the durable envelope until its next attempt.
@@ -449,22 +448,25 @@ pub(crate) fn opaque_source_id(path: &str) -> String {
     )
 }
 
-/// Cheap identity for the window between reading raw bytes and parsing them.
-///
-/// Length plus modification time, both from one stat. A rewrite that changes
-/// the file at all moves the timestamp, and nanosecond resolution makes a
-/// collision within the same stamp vanishingly unlikely; hashing the file
-/// instead would cost a full read on every envelope.
-fn source_stamp(path: &Path) -> Result<(u64, i128)> {
-    let metadata =
-        std::fs::metadata(path).with_context(|| format!("stamping source: {}", path.display()))?;
-    let modified = metadata
-        .modified()
-        .ok()
-        .and_then(|value| value.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|value| value.as_nanos() as i128)
-        .unwrap_or(-1);
-    Ok((metadata.len(), modified))
+/// Epoch selection and the post-parse check must refer to the same file,
+/// including when a provider replaces it with one of equal length and mtime.
+#[derive(Debug, PartialEq, Eq)]
+struct SourceStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    incarnation: String,
+}
+
+fn source_stamp(path: &Path) -> Result<SourceStamp> {
+    let metadata = path
+        .metadata()
+        .with_context(|| format!("stamping source: {}", path.display()))?;
+    Ok(SourceStamp {
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+        incarnation: identity_from_metadata(&metadata)
+            .context("source has no stable incarnation")?,
+    })
 }
 
 /// Content hashes of sources that were unchanged when hashed, by path.
@@ -9405,32 +9407,35 @@ mod tests {
     }
 
     #[test]
-    fn a_source_stamp_moves_when_the_file_changes() {
+    fn ingest_acceptance_concurrent_writer_cannot_replace_a_frozen_render() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("source.jsonl");
-        std::fs::write(&path, b"{\"type\":\"session\"}\n").unwrap();
-
-        let first = source_stamp(&path).unwrap();
-        assert_eq!(
-            source_stamp(&path).unwrap(),
-            first,
-            "an untouched file keeps its stamp"
-        );
-
-        std::fs::write(&path, b"{\"type\":\"session\"}\n{\"type\":\"message\"}\n").unwrap();
-        assert_ne!(
-            source_stamp(&path).unwrap(),
-            first,
-            "an append moves the stamp"
-        );
-
-        // Same length, different bytes: the post-read re-check is what catches
-        // a provider rewriting the file between the raw read and the parse.
-        let rewritten = b"{\"type\":\"session\"}\n{\"type\":\"message\"}\n";
-        let mut mutated = rewritten.to_vec();
-        mutated[3] = b'X';
-        std::fs::write(&path, &mutated).unwrap();
-        assert_ne!(source_stamp(&path).unwrap(), first);
+        let path = dir
+            .path()
+            .join("018f0c3a-7b2d-7f10-8a11-123456789abc.jsonl");
+        fs::write(
+            &path,
+            b"{\"type\":\"user\",\"message\":{\"content\":\"one\"}}\n",
+        )
+        .unwrap();
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        let mut contender =
+            prepare_next_envelope(&mut conn, &capabilities(), &path, "claude", None)
+                .unwrap()
+                .unwrap();
+        let frozen = serde_json::to_vec(&contender.envelope).unwrap();
+        assert!(contender.envelope.render.take().is_some());
+        contender.has_more = true;
+        let mut winner =
+            persist_prepared_with(&mut conn, &path.to_string_lossy(), contender, |_| {
+                panic!("a losing preparer must not overwrite the winning checkpoint")
+            })
+            .unwrap();
+        assert_eq!(serde_json::to_vec(&winner.envelope).unwrap(), frozen);
+        assert!(!winner.has_more);
+        // Same payload, conflicting scheduling metadata.
+        winner.has_more = true;
+        let replay = persist_prepared(&mut conn, &path.to_string_lossy(), winner).unwrap();
+        assert!(!replay.has_more);
     }
 
     /// Sources at rest: an epoch parked at EOF, exactly what a source that has
