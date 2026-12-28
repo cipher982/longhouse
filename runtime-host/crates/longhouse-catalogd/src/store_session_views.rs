@@ -264,23 +264,37 @@ fn extend_active_turn_receipts_for_session(
     let target_ts = format_sqlite_naive_utc(target_expires_at);
     let refresh_ts = format_sqlite_naive_utc(refresh_before);
     let obs_ts = format_sqlite_naive_utc(observed_at);
-    let updated = conn
-        .execute(
-            "UPDATE live_session_input_receipts \
-             SET expires_at = ?1, updated_at = ?2 \
-             WHERE session_id = ?3 AND status = 'queued' \
-               AND id NOT IN ( \
-                   SELECT receipt_id FROM live_console_turns \
-                   WHERE session_id = ?3 AND state = 'queued' AND receipt_id IS NOT NULL \
-                     AND thread_id IN ( \
-                         SELECT thread_id FROM live_console_turns \
-                         WHERE session_id = ?3 AND state IN ('starting', 'active', 'draining') \
-                     ) \
-               ) \
-               AND (expires_at IS NULL OR expires_at < ?4)",
-            params![target_ts, obs_ts, session_id, refresh_ts],
-        )
-        .map_err(StoreError::from)?;
+    let mut extend = conn.prepare(
+        "UPDATE live_session_input_receipts \
+         SET expires_at = ?1, updated_at = ?2 \
+         WHERE session_id = ?3 AND status = 'queued' \
+           AND id NOT IN ( \
+               SELECT receipt_id FROM live_console_turns \
+               WHERE session_id = ?3 AND state = 'queued' AND receipt_id IS NOT NULL \
+                 AND thread_id IN ( \
+                     SELECT thread_id FROM live_console_turns \
+                     WHERE session_id = ?3 AND state IN ('starting', 'active', 'draining') \
+                 ) \
+           ) \
+           AND (expires_at IS NULL OR expires_at < ?4) \
+         RETURNING id, owner_id, payload_digest IS NOT NULL",
+    )?;
+    let mut rows = extend.query(params![target_ts, obs_ts, session_id, refresh_ts])?;
+    let mut updated = 0;
+    while let Some(row) = rows.next()? {
+        updated += 1;
+        // A turn can outlast normal blob retention. Never revive an expired image.
+        if row.get::<_, bool>(2)? {
+            let receipt_id: String = row.get(0)?;
+            let owner_id: i64 = row.get(1)?;
+            conn.execute(
+                "UPDATE live_session_input_attachments SET expires_at = ?1 \
+                 WHERE input_receipt_id = ?2 AND owner_id = ?3 AND session_id = ?4 \
+                   AND expires_at > ?5 AND expires_at < ?1",
+                params![target_ts, receipt_id, owner_id, session_id, obs_ts],
+            )?;
+        }
+    }
     Ok(updated)
 }
 
@@ -3000,6 +3014,35 @@ impl CatalogWriteStore {
 mod tests {
     use super::*;
     use rusqlite::StatementStatus;
+
+    #[test]
+    fn a_long_turn_extends_only_live_images_on_its_queued_receipts() {
+        let db = Connection::open_in_memory().unwrap();
+        crate::schema::initialize_catalog_schema_on_conn(&db).unwrap();
+        db.execute_batch(
+            "INSERT INTO live_session_input_receipts
+                (id, owner_id, session_id, provider, intent, status, text, payload_digest)
+             VALUES ('r', 1, 's', 'claude', 'follow_up', 'queued', '', 'digest');
+             WITH images(id, receipt, owner, session, expiry) AS (VALUES
+                ('live','r',1,'s','2026-01-01 00:01:00'),
+                ('expired','r',1,'s','2025-12-31'),
+                ('other','r',2,'s','2026-01-01 00:01:00'),
+                ('another','r',1,'another','2026-01-01 00:01:00'),
+                ('staged','other',1,'s','2026-01-01 00:01:00'),
+                ('longer','r',1,'s','2026-01-02'))
+             INSERT INTO live_session_input_attachments
+                (id, input_receipt_id, owner_id, session_id, mime_type, byte_size, sha256, blob_path, expires_at)
+             SELECT id, receipt, owner, session, 'image/png', 1, 'sha', id, expiry FROM images;"
+        ).unwrap();
+        let now = parse_sqlite_utc("2026-01-01 00:00:00").unwrap();
+        assert_eq!(extend_active_turn_receipts_for_session(&db, "s", now).unwrap(), 1);
+        let extended: String = db.query_row(
+            "SELECT group_concat(id) FROM live_session_input_attachments
+             WHERE expires_at = (SELECT expires_at FROM live_session_input_receipts WHERE id='r')",
+            [], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(extended, "live");
+    }
 
     fn subagent_view(provider: &str, seed: impl FnOnce(&Connection)) -> Value {
         let path = std::env::temp_dir().join(format!("workers-{}.db", uuid::Uuid::new_v4()));

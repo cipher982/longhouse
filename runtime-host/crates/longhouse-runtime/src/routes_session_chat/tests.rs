@@ -1064,6 +1064,7 @@ impl ConsoleBench {
                     "claude.turn_steer",
                     "claude.turn_interrupt",
                     "claude.send",
+                    "claude.steer",
                 ],
             )
             .await;
@@ -1164,12 +1165,7 @@ impl ConsoleBench {
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let receipts: String = self.db().query_row(
-            "SELECT group_concat(status || coalesce(error_json,'')) FROM live_session_input_receipts",
-            [],
-            |r| r.get(0),
-        ).unwrap();
-        panic!("the machine was never sent {kind} ({index}), receipts {receipts}");
+        panic!("the machine was never sent {kind} ({index})");
     }
 
     fn db(&self) -> rusqlite::Connection {
@@ -1225,7 +1221,7 @@ async fn queued_helm_images_reach_the_machine_intact_or_fail_without_sending() {
                                         WHERE input_receipt_id=NEW.id) != 2
         BEGIN SELECT RAISE(ABORT, 'receipt visible before both images'); END;
     "#)).unwrap();
-    let session = load_owned_session(state, &sid, 1).await.unwrap();
+    let mut session = load_owned_session(state, &sid, 1).await.unwrap();
     assert!(
         !session.is_console() && session.capability_available("send"),
         "{:?}",
@@ -1303,6 +1299,27 @@ async fn queued_helm_images_reach_the_machine_intact_or_fail_without_sending() {
     assert_eq!(status, "failed");
     assert_eq!(bench.commands.lock().unwrap().len(), 2);
     drop(db);
+
+    // The turn ends between the steer and the worker's fresh read. Requeue
+    // changes the receipt intent to auto, while the digest still covers steer.
+    session.session_state.activity.state = "thinking".into();
+    req.client_request_id = "steer-photos".into();
+    req.text = " compare both images ".into();
+    req.intent = INPUT_INTENT_STEER.into();
+    let uploads = InputUploads::build(&req.text, &req.intent, files.to_vec());
+    let (reply, refused) = tokio::join!(
+        inputs::handle_unified_session_input(state, &session, 1, &req, Some(&uploads)),
+        bench.answer(MANAGED_CONTROL_COMMAND_STEER_TEXT, 0, steer_error("turn_active"))
+    );
+    assert_eq!(json_response(reply).await.1["outcome"], "queued");
+    let (sent, retry) = tokio::join!(
+        input_drain::wake_next_queued_input(state, &sid),
+        bench.answer(MANAGED_CONTROL_COMMAND_SEND_TEXT, 2, json!({"ok":true}))
+    );
+    assert!(sent);
+    for key in ["text", "client_request_id", "attachments"] {
+        assert_eq!(retry["payload"][key], refused["payload"][key]);
+    }
     bench.close();
 }
 
