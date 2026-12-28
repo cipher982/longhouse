@@ -214,6 +214,28 @@ fn prepare_file_envelope(
         session_id_override,
     )? {
         FileBinding::Resolved { session, thread } => (session, thread),
+        FileBinding::Pending(FileWait::Ownership) => {
+            // One unidentified launch can hold every Antigravity root. Only
+            // poll files with work left, including same-length rewrites.
+            if let Some(epoch) =
+                source_epoch::active_source_epoch(conn, provider, &opaque_source_id)?
+            {
+                let at = source_epoch::lane_position(conn, epoch, SourceLane::Durable)?;
+                if at == view.stamp.len
+                    && source_epoch::active_source_incarnation(conn, provider, &opaque_source_id)?
+                        .as_ref()
+                        == Some(&view.stamp.incarnation)
+                    && source_epoch::content_anchor(conn, epoch, at)?
+                        .map(|(anchor, _)| source_epoch::file_content_anchor_holds(path, &anchor))
+                        .transpose()?
+                        .unwrap_or(true)
+                    && source_stamp(path)? == view.stamp
+                {
+                    return Ok(FileStep::Current);
+                }
+            }
+            return Ok(FileStep::Wait(FileWait::Ownership));
+        }
         FileBinding::Pending(wait) => return Ok(FileStep::Wait(wait)),
     };
     let session_id_override = session.as_deref();
@@ -269,19 +291,20 @@ fn prepare_file_envelope(
         Ok((resolution, position))
     };
     let (mut resolution, mut position) = observe(conn, legacy_offset, SourceChangeHint::None)?;
-    // Same-length rewrites evade incarnation and length checks, even at EOF.
-    if framing == RawSourceFraming::LfDelimited
-        && position > 0
-        && rewritten_under_cursor(conn, path, resolution.source_epoch, position)?
-    {
-        tracing::warn!(
-            path = %path.display(),
-            provider,
-            source_epoch = %resolution.source_epoch,
-            position,
-            "Source was rewritten under its cursor; shipping it again under a new epoch"
-        );
-        (resolution, position) = observe(conn, 0, SourceChangeHint::Rewrite)?;
+    // Check even at EOF. A rewrite can keep the same length and inode.
+    let mut previous_clock = None;
+    if framing == RawSourceFraming::LfDelimited && position > 0 {
+        if let Some((anchor, clock)) =
+            source_epoch::content_anchor(conn, resolution.source_epoch, position)?
+        {
+            if source_epoch::file_content_anchor_holds(path, &anchor)? {
+                previous_clock = clock;
+            } else {
+                tracing::warn!(path = %path.display(), provider, source_epoch = %resolution.source_epoch, position,
+                    "Source was rewritten under its cursor; shipping it under a new epoch");
+                (resolution, position) = observe(conn, 0, SourceChangeHint::Rewrite)?;
+            }
+        }
     }
     if position >= source_len {
         return Ok(if source_stamp(path)? == view.stamp {
@@ -299,6 +322,7 @@ fn prepare_file_envelope(
         position,
         maximum_batch_bytes,
         capabilities.max_raw_record_bytes,
+        previous_clock,
     );
     // Provider lookbacks and epoch identity still depend on the file. Even a
     // short read or parse failure during replacement gets a scheduled retry.
@@ -611,6 +635,7 @@ fn capture_range(
     position: u64,
     maximum_batch_bytes: usize,
     record_limit: u64,
+    previous_clock: Option<DateTime<Utc>>,
 ) -> Result<Option<Capture>> {
     let path = view.read_path;
     let maximum_record_bytes =
@@ -635,12 +660,7 @@ fn capture_range(
     // A record with no clock of its own takes the last clock before it. The
     // range ending here recorded where its parse ended; the first range
     // starts from the epoch's opening.
-    let starting_clock = if position > 0 {
-        source_epoch::last_clock_at(conn, resolution.source_epoch, position)?
-    } else {
-        None
-    }
-    .unwrap_or(epoch_opened_at);
+    let starting_clock = previous_clock.unwrap_or(epoch_opened_at);
     let capturing =
         crate::pipeline::source::CapturingWitness::new(view.identity_path, starting_clock);
     let parse_view = super::batch_source::BatchSource {
@@ -927,26 +947,6 @@ pub(crate) fn durable_lane_age_seconds(
     let parsed = chrono::DateTime::parse_from_rfc3339(&updated_at).ok()?;
     let age = chrono::Utc::now().signed_duration_since(parsed.with_timezone(&chrono::Utc));
     Some(age.num_seconds().max(0))
-}
-
-/// Whether the bytes before `position` differ from the ones anchored when the
-/// range ending there was prepared. No anchor at exactly this position (a
-/// source shipped before anchors existed, or a lane moved by a host resync)
-/// means there is nothing to compare, not a rewrite.
-pub(super) fn rewritten_under_cursor(
-    conn: &Connection,
-    path: &Path,
-    source_epoch: Uuid,
-    position: u64,
-) -> Result<bool> {
-    let Some(anchor) = source_epoch::content_anchor(conn, source_epoch, position)? else {
-        return Ok(false);
-    };
-    if std::fs::metadata(path)?.len() < position {
-        // A shorter file is a truncation, which the epoch registry already ends.
-        return Ok(false);
-    }
-    Ok(!source_epoch::file_content_anchor_holds(path, &anchor)?)
 }
 
 /// The file's bytes just before `position`, up to the anchor size.

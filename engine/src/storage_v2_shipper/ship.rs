@@ -81,11 +81,9 @@ pub(crate) async fn ship_next_envelope_or_hold(
         FileStep::Ready(prepared) => {
             ship_when_due(conn, client, capabilities, *prepared, lane, request_timeout).await
         }
-        // The settled cache watches the file stamp and provider claim generation.
-        // A pending launch can affect every root. Never poll them all on a timer.
-        FileStep::Current | FileStep::Wait(FileWait::Incomplete | FileWait::Ownership) => {
-            Ok(ShipNext::Current)
-        }
+        // The watcher and hot recheck see the next write to an incomplete tail.
+        FileStep::Current | FileStep::Wait(FileWait::Incomplete) => Ok(ShipNext::Current),
+        FileStep::Wait(FileWait::Ownership) => Ok(ShipNext::FileWait(CLAIM_RETRY)),
         FileStep::Continue => Ok(ShipNext::Continue),
         FileStep::Wait(FileWait::Claim(delay)) => Ok(ShipNext::FileWait(delay)),
         FileStep::Wait(FileWait::Changed) => {

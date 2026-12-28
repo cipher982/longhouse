@@ -5065,10 +5065,23 @@ mod tests {
                     MAX_RAW_BATCH_BYTES,
                 )
                 .unwrap();
-                assert!(matches!(
-                    step,
-                    FileStep::Current | FileStep::Wait(FileWait::Ownership)
-                ));
+                assert!(matches!(step, FileStep::Current));
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(prior)
+                    .unwrap()
+                    .write_all(source)
+                    .unwrap();
+                let step = prepare_file_step(
+                    &mut conn,
+                    &capabilities(),
+                    prior,
+                    "antigravity",
+                    None,
+                    MAX_RAW_BATCH_BYTES,
+                )
+                .unwrap();
+                assert!(matches!(step, FileStep::Wait(FileWait::Ownership)));
             }
             // Neither a missing init nor a partial write can age out to Shadow,
             // even after the ordinary five-second hook grace has elapsed.
@@ -9451,20 +9464,17 @@ mod tests {
         };
         let mut conn = open_db(Some(&db)).unwrap();
         let frozen = prepare(&mut conn);
-        // The previous release kept one row per epoch. Upgrade while its
-        // first request is still pending, then replay that request unchanged.
-        conn.execute_batch(
-            "ALTER TABLE source_epoch_content_anchor RENAME TO fixture;
-            CREATE TABLE source_epoch_content_anchor (
-              source_epoch TEXT PRIMARY KEY, position INTEGER NOT NULL, tail_len INTEGER NOT NULL,
-              tail_sha256 TEXT NOT NULL, last_clock TEXT
-            );
-            INSERT INTO source_epoch_content_anchor SELECT * FROM fixture;
-            DROP TABLE fixture;",
-        )
-        .unwrap();
+        // Upgrade with pending work, replay it, then exercise the old writer's
+        // conflict target to verify the local engine can roll back.
+        conn.execute_batch("DROP TABLE source_epoch_previous_anchor")
+            .unwrap();
         drop(conn);
         let mut conn = open_db(Some(&db)).unwrap();
+        conn.execute_batch(
+            "INSERT INTO source_epoch_content_anchor (source_epoch, position, tail_len, tail_sha256)
+             SELECT source_epoch, position, tail_len, tail_sha256 FROM source_epoch_content_anchor WHERE true
+             ON CONFLICT(source_epoch) DO UPDATE SET position=excluded.position;"
+        ).unwrap();
         let retry = prepare(&mut conn);
         assert_eq!(
             serde_json::to_vec(&frozen.envelope).unwrap(),
@@ -9472,9 +9482,12 @@ mod tests {
         );
         acknowledge_prepared(&mut conn, &retry);
         let epoch = retry.source_epoch;
-        let clock = source_epoch::last_clock_at(&conn, epoch, first.len() as u64)
+        let (_, Some(clock)) = source_epoch::content_anchor(&conn, epoch, first.len() as u64)
             .unwrap()
-            .unwrap();
+            .unwrap()
+        else {
+            panic!("missing fallback clock");
+        };
         assert_eq!(clock.to_rfc3339(), "2026-07-12T12:00:00+00:00");
         fs::write(&path, format!("{first}{tail}")).unwrap();
         for _ in 0..3 {
@@ -9492,7 +9505,7 @@ mod tests {
         }
         let rows: u64 = conn
             .query_row(
-                "SELECT count(*) FROM source_epoch_content_anchor",
+                "SELECT (SELECT count(*) FROM source_epoch_content_anchor) + (SELECT count(*) FROM source_epoch_previous_anchor)",
                 [],
                 |row| row.get(0),
             )

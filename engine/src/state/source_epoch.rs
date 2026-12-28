@@ -646,11 +646,14 @@ pub fn record_content_anchor(
 ) -> Result<()> {
     let epoch = source_epoch.to_string();
     conn.execute(
-        "DELETE FROM source_epoch_content_anchor WHERE source_epoch = ?1 AND position <> ?2",
+        "INSERT OR REPLACE INTO source_epoch_previous_anchor
+             (source_epoch, position, tail_len, tail_sha256, last_clock)
+         SELECT source_epoch, position, tail_len, tail_sha256, last_clock
+         FROM source_epoch_content_anchor WHERE source_epoch = ?1 AND position = ?2",
         params![epoch, i64::try_from(start)?],
     )?;
     conn.execute(
-        "INSERT INTO source_epoch_content_anchor
+        "INSERT OR REPLACE INTO source_epoch_content_anchor
          (source_epoch, position, tail_len, tail_sha256, last_clock) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![
             epoch,
@@ -663,45 +666,30 @@ pub fn record_content_anchor(
     Ok(())
 }
 
-/// The clock a parse starting at `position` continues from, if the range
-/// ending there recorded one.
-pub fn last_clock_at(
-    conn: &Connection,
-    source_epoch: Uuid,
-    position: u64,
-) -> Result<Option<DateTime<Utc>>> {
-    let stored: Option<Option<String>> = conn
-        .query_row(
-            "SELECT last_clock FROM source_epoch_content_anchor
-             WHERE source_epoch = ?1 AND position = ?2",
-            params![
-                source_epoch.to_string(),
-                i64::try_from(position).context("anchor position exceeds SQLite INTEGER")?,
-            ],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(stored
-        .flatten()
-        .and_then(|text| DateTime::parse_from_rfc3339(&text).ok())
-        .map(|time| time.with_timezone(&Utc)))
-}
-
+/// The clock and fingerprint must describe the exact same accepted range.
 pub fn content_anchor(
     conn: &Connection,
     source_epoch: Uuid,
     position: u64,
-) -> Result<Option<ContentAnchor>> {
+) -> Result<Option<(ContentAnchor, Option<DateTime<Utc>>)>> {
     conn.query_row(
-        "SELECT position, tail_len, tail_sha256 FROM source_epoch_content_anchor
-         WHERE source_epoch = ?1 AND position = ?2",
+        "SELECT tail_len, tail_sha256, last_clock FROM source_epoch_content_anchor
+         WHERE source_epoch = ?1 AND position = ?2
+         UNION ALL
+         SELECT tail_len, tail_sha256, last_clock FROM source_epoch_previous_anchor
+         WHERE source_epoch = ?1 AND position = ?2 LIMIT 1",
         params![source_epoch.to_string(), i64::try_from(position)?],
         |row| {
-            Ok(ContentAnchor {
-                position: row.get::<_, i64>(0)?.max(0) as u64,
-                tail_len: row.get::<_, i64>(1)?.max(0) as u64,
-                tail_sha256: row.get(2)?,
-            })
+            let anchor = ContentAnchor {
+                position,
+                tail_len: row.get::<_, i64>(0)?.max(0) as u64,
+                tail_sha256: row.get(1)?,
+            };
+            let clock = row
+                .get::<_, Option<String>>(2)?
+                .and_then(|text| DateTime::parse_from_rfc3339(&text).ok())
+                .map(|time| time.with_timezone(&Utc));
+            Ok((anchor, clock))
         },
     )
     .optional()
