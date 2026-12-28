@@ -852,75 +852,6 @@ async fn lookup_owned_session(
     }))
 }
 
-fn project_pause_request_display(pending_interaction: Option<&Value>) -> Value {
-    let Some(interaction) = pending_interaction.filter(|v| v.is_object()) else {
-        return Value::Null;
-    };
-    if str_field(interaction, "status") != Some("pending") {
-        return Value::Null;
-    }
-    let mut proj = interaction
-        .get("projection")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    if !proj.contains_key("id") {
-        if let Some(id) = interaction.get("id") {
-            proj.insert("id".to_string(), id.clone());
-        }
-    }
-    if !proj.contains_key("kind") {
-        if let Some(kind) = interaction.get("kind") {
-            proj.insert("kind".to_string(), kind.clone());
-        }
-    }
-    if !proj.contains_key("provider") {
-        if let Some(provider) = interaction.get("provider") {
-            proj.insert("provider".to_string(), provider.clone());
-        }
-    }
-    proj.insert(
-        "status".to_string(),
-        interaction
-            .get("status")
-            .cloned()
-            .unwrap_or_else(|| json!("pending")),
-    );
-    proj.insert(
-        "can_respond".to_string(),
-        json!(interaction.get("can_respond").and_then(Value::as_bool) == Some(true)),
-    );
-    proj.insert(
-        "occurred_at".to_string(),
-        interaction
-            .get("occurred_at")
-            .cloned()
-            .unwrap_or(Value::Null),
-    );
-    proj.insert(
-        "last_seen_at".to_string(),
-        interaction
-            .get("last_seen_at")
-            .cloned()
-            .unwrap_or(Value::Null),
-    );
-    proj.insert(
-        "resolved_at".to_string(),
-        interaction
-            .get("resolved_at")
-            .cloned()
-            .unwrap_or(Value::Null),
-    );
-    proj.insert(
-        "expires_at".to_string(),
-        interaction
-            .get("expires_at")
-            .cloned()
-            .unwrap_or(Value::Null),
-    );
-    Value::Object(proj)
-}
-
 struct Sha256Writer<'a>(&'a mut Sha256);
 
 impl std::io::Write for Sha256Writer<'_> {
@@ -950,17 +881,11 @@ fn project_owned_session_state_delta_with_sig(snap: &OwnedSessionSnapshot) -> (S
     });
     let legacy_facts = &row["facts"];
     let proj = project_catalog_session_facts(&row, snap.commit_seq, &snap.observed_at);
-    let pause_request = proj
-        .session_state
-        .pending_interaction
-        .as_ref()
-        .map(|_| project_pause_request_display(legacy_facts.get("pending_interaction")));
     let mut session_payload = build_session_delta_json(
         &snap.effective_session_id,
         legacy_facts,
         &proj,
         &snap.observed_at,
-        pause_request.as_ref(),
     );
     let workspace_revision = workspace_revision_for_state(
         &snap.effective_session_id,
@@ -4138,6 +4063,10 @@ mod tests {
         let pending_snap = base_snap(json!({
             "id": pause_id,
             "session_id": sid,
+            "runtime_key": "run-1",
+            "request_key": "internal",
+            "reply_transport": "managed_push",
+            "response_payload": null,
             "provider": "claude",
             "kind": "structured_question",
             "status": "pending",
@@ -4148,6 +4077,7 @@ mod tests {
             "expires_at": null,
             "projection": {
                 "id": pause_id,
+                "request_key": "internal",
                 "kind": "structured_question",
                 "title": "How should I fix the drag feel?",
                 "summary": "Waiting for your answer.",
@@ -4212,18 +4142,36 @@ mod tests {
         assert_eq!(sess["first_user_message"], json!("choose-path-abc123"));
         assert_eq!(sess["timeline_title"], json!("choose-path-abc123"));
         assert_eq!(sess["title_source"], json!("prompt"));
-        assert!(sess["runtime_display"].is_object());
+        let card = crate::routes_workspace::build_timeline_card_from_catalog_row(
+            pending_snap.raw_snapshot.clone(),
+            pending_snap.commit_seq,
+            &pending_snap.observed_at,
+            &HashMap::new(),
+            None,
+        )
+        .expect("projected pending question");
+        let pause = &sess["runtime_display"]["pause_request"];
+        assert_eq!(&card["head"]["runtime_display"]["pause_request"], pause);
         assert_eq!(
-            sess["runtime_display"]["pause_request"]["status"],
-            json!("pending")
+            card["head"]["runtime_display"]["detail"],
+            "Waiting for your answer."
         );
-        assert_eq!(
-            sess["runtime_display"]["pause_request"]["can_respond"],
-            json!(true)
-        );
+        assert_eq!(pause["status"], "pending");
+        assert_eq!(pause["can_respond"], true);
+        assert_eq!(pause["runtime_key"], "run-1");
+        assert_eq!(pause["questions"][0]["options"][0]["label"], "Use dnd-kit");
+        let fields =
+            &schema["components"]["schemas"]["SessionPauseRequestProjectionResponse"]["properties"];
+        for key in pause.as_object().unwrap().keys() {
+            assert!(fields.get(key).is_some(), "internal pause field: {key}");
+        }
+        let flat = project_owned_session_state_delta(&base_snap(pause.clone()));
+        assert_eq!(&flat["session"]["runtime_display"]["pause_request"], pause);
 
         // 2. Resolved interaction clears pause_request
-        let resolved_snap = base_snap(Value::Null);
+        let resolved_snap = base_snap(json!({
+            "id": pause_id, "kind": "structured_question", "status": "resolved"
+        }));
         let resolved_delta = project_owned_session_state_delta(&resolved_snap);
         assert!(resolved_delta["session"]["capabilities"].is_object());
         assert!(resolved_delta["session"]["runtime_display"]["pause_request"].is_null());

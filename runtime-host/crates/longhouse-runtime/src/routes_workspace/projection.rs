@@ -1172,9 +1172,39 @@ pub(crate) fn timeline_card(state: &SessionStateFacts) -> Value {
     })
 }
 
+// Only expose SessionPauseRequestProjectionResponse fields. Even the
+// catalog's bounded projection contains an internal request_key.
+fn project_pause_request_display(interaction: &Value) -> Value {
+    let projection = interaction
+        .get("projection")
+        .filter(|v| v.is_object())
+        .unwrap_or(interaction);
+    let mut out = json!({"can_respond": interaction["can_respond"] == true});
+    for key in [
+        "id",
+        "session_id",
+        "runtime_key",
+        "kind",
+        "provider",
+        "status",
+        "occurred_at",
+        "last_seen_at",
+        "resolved_at",
+        "expires_at",
+    ] {
+        out[key] = interaction.get(key).unwrap_or(&projection[key]).clone();
+    }
+    for key in ["title", "summary", "tool_name", "questions"] {
+        if let Some(value) = projection.get(key) {
+            out[key] = value.clone();
+        }
+    }
+    out
+}
+
 pub(crate) fn build_runtime_display_json(
     state: &SessionStateFacts,
-    pause_request: Option<&Value>,
+    interaction: Option<&Value>,
     now: DateTime<Utc>,
 ) -> Value {
     let primary = state.presentation.primary.as_ref();
@@ -1246,8 +1276,13 @@ pub(crate) fn build_runtime_display_json(
         .as_ref()
         .is_some_and(|p| p.resolved_at.is_none() && p.can_respond);
     let headline = primary.map(|p| p.label.as_str()).unwrap_or("Inactive");
+    let pause_request = state
+        .pending_interaction
+        .as_ref()
+        .and(interaction)
+        .map(project_pause_request_display);
     let detail: Option<String> = pause_request
-        .filter(|v| v.is_object())
+        .as_ref()
         .and_then(|pr| {
             str_field(pr, "summary")
                 .or_else(|| str_field(pr, "title"))
@@ -1296,7 +1331,7 @@ pub(crate) fn build_runtime_display_json(
         "lifecycle": if closed { "closed" } else { "open" },
         "host_state": host_state,
         "terminal_reason": terminal_reason,
-        "pause_request": pause_request.filter(|v| v.is_object()).cloned().unwrap_or(Value::Null),
+        "pause_request": pause_request,
     })
 }
 
@@ -1308,7 +1343,6 @@ struct SessionView<'a> {
     last_activity_at: Option<&'a str>,
     timeline_anchor_at: Option<&'a str>,
     runtime_version: Option<i64>,
-    pause_request: Option<&'a Value>,
     hud: &'a SessionHudProjection,
 }
 
@@ -1345,7 +1379,6 @@ pub(super) fn build_session_response_json(
         last_activity_at: resolved.last_activity_at.as_deref(),
         timeline_anchor_at: resolved.timeline_anchor_at.as_deref(),
         runtime_version: Some(resolved.session_state.commit_seq),
-        pause_request: facts.get("pending_interaction"),
         hud,
     };
     let details = SessionDetails {
@@ -1370,7 +1403,6 @@ pub(crate) fn build_session_delta_json(
     facts: &Value,
     proj: &longhouse_core::state_projector::ProjectedCatalogSession,
     observed_at: &str,
-    pause_request: Option<&Value>,
 ) -> Value {
     let hud = project_session_hud_json(
         facts["provider_facts"]
@@ -1390,7 +1422,6 @@ pub(crate) fn build_session_delta_json(
         timeline_anchor_at: proj.timeline_anchor_at.as_deref(),
         // Signing the global catalog revision would wake this viewer on unrelated writes.
         runtime_version: i64_field(runtime_row(facts), "runtime_version"),
-        pause_request,
         hud: &hud,
     };
     // Live previews travel separately from state changes.
@@ -1413,7 +1444,6 @@ fn build_session_json(view: SessionView<'_>, details: SessionDetails<'_>) -> Val
         last_activity_at,
         timeline_anchor_at,
         runtime_version,
-        pause_request,
         hud,
     } = view;
     let catalog = &facts["catalog"];
@@ -1475,7 +1505,8 @@ fn build_session_json(view: SessionView<'_>, details: SessionDetails<'_>) -> Val
     let observed_now =
         parse_dt(&Value::String(observed_at.to_string()), true).unwrap_or_else(Utc::now);
     let capabilities = build_session_capabilities_json(facts, state);
-    let runtime_display = build_runtime_display_json(state, pause_request, observed_now);
+    let runtime_display =
+        build_runtime_display_json(state, facts.get("pending_interaction"), observed_now);
     let closed = state.disposition.state == "closed";
     let display_state = &runtime_display["state"];
     let status = if closed {
