@@ -133,7 +133,8 @@ pub(crate) enum ShipNext {
     Shipped(StorageV2ShipOutcome),
     Current,
     WaitingOnClaim,
-    /// A quiet file needs a timed wake, or the import budget is spent.
+    /// A short file wait keeps the urgency of writes arriving before its deadline.
+    FileWait(Duration),
     Held(Duration),
     /// A previous send failed. Keep the durable envelope until its next attempt.
     RetryAfter(Duration),

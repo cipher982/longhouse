@@ -27,7 +27,7 @@ pub(crate) async fn ship_next_envelope(
         .await?
         {
             ShipNext::Shipped(outcome) => Some(outcome),
-            ShipNext::Current | ShipNext::Held(_) => None,
+            ShipNext::Current | ShipNext::FileWait(_) | ShipNext::Held(_) => None,
             other => anyhow::bail!("unexpected file ship result: {other:?}"),
         },
     )
@@ -89,9 +89,9 @@ pub(crate) async fn ship_next_envelope_or_hold(
         // Settle only this file stamp. The watcher and hot recheck see growth.
         FileStep::Current | FileStep::Wait(FileWait::Incomplete) => Ok(ShipNext::Current),
         FileStep::Continue => Ok(ShipNext::Continue),
-        FileStep::Wait(FileWait::Claim(delay)) => Ok(ShipNext::Held(delay)),
+        FileStep::Wait(FileWait::Claim(delay)) => Ok(ShipNext::FileWait(delay)),
         FileStep::Wait(FileWait::Changed) => {
-            Ok(ShipNext::Held(crate::daemon::LIVE_LOCAL_RETRY_DELAY))
+            Ok(ShipNext::FileWait(crate::daemon::LIVE_LOCAL_RETRY_DELAY))
         }
     }
 }

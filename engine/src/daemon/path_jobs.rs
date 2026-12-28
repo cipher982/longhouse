@@ -453,7 +453,7 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
             result.local_retry_after = Some(delay);
             return finish_path_task(result, task_started);
         }
-        Ok(ShipNext::Held(delay)) => {
+        Ok(ShipNext::Held(delay) | ShipNext::FileWait(delay)) => {
             // Come back when the claim window or import budget hold closes.
             // OpenCode's DB only returns Held for historical candidates after
             // recent/live ones have been processed, so defer it on Scan rather
