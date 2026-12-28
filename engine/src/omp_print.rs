@@ -2657,7 +2657,7 @@ pub async fn interrupt_omp_print_turn(
     let (abort_result, signal_error) = if start_unacknowledged(&claim) {
         (Ok(()), None)
     } else {
-        let abort_result = crate::console_rpc::abort(&fifo).await;
+        let abort_result = crate::console_rpc::abort_and_wait(&fifo, Path::new(stdout_path)).await;
         let result = unsafe { libc::killpg(pgid, libc::SIGINT) };
         let signal_error = if result != 0 {
             let error = std::io::Error::last_os_error();
@@ -6398,6 +6398,11 @@ for line in sys.stdin:
             "command": "set_thinking_level",
             "success": True,
         })
+    elif kind == "abort":
+        # As stock OMP: the stopped reply is recorded, then the abort answered.
+        time.sleep(0.1)
+        append_native({"id":str(uuid.uuid4()),"role":"assistant","content":[],"stopReason":"aborted","errorMessage":"Interrupted by user"})
+        out({"id":command.get("id"),"type":"response","command":"abort","success":True})
     elif kind == "abort_and_deliver_queue":
         out({"id":command.get("id"),"type":"response","command":kind,"success":True,"data":{"aborted":True}})
         cut = {"role":"assistant","content":[{"type":"toolCall","id":"call-1","name":"bash","arguments":{}}],"stopReason":"aborted","errorMessage":"Interrupted by user"}
@@ -9042,6 +9047,26 @@ for line in sys.stdin:
         )
         .unwrap();
         assert_eq!(filter["messageUpdates"], "delta");
+        restore_test_longhouse_home(previous);
+    }
+
+    /// The signal that ends the process waits for OMP to record the stop.
+    #[tokio::test]
+    async fn stop_lets_omp_record_the_stopped_reply_before_the_signal() {
+        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let previous = set_test_longhouse_home(temp.path().join("longhouse"));
+        let (started, run_id) = start_fake_turn(temp.path(), "scenario=responding", None).await;
+        let started = started.unwrap();
+        wait_for_active_response(&started).await;
+        interrupt_omp_print_turn(&run_id, &started.session_id, &started.thread_id, &run_id)
+            .await
+            .unwrap();
+        let transcript = std::fs::read_to_string(&started.session_file).unwrap();
+        assert!(
+            transcript.contains("\"stopReason\":\"aborted\""),
+            "{transcript}"
+        );
         restore_test_longhouse_home(previous);
     }
 

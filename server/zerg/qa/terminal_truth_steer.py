@@ -32,6 +32,9 @@ Two Console scenarios aim at the edges of a turn, where a person on a phone land
   possibly before the adapter has the turn's control channel. It must enter that turn exactly as ``steer`` does, or,
   when the provider has not called the model yet, ride that first call with the first message (Pi drains its steering
   queue before its first model call): either way the model sees both before it answers, and answers once.
+- ``steer_now`` (OMP): "Stop and send now". The steer is held by the provider while the tool runs; the host offers to
+  hand it over (``live_work.can_deliver_now``), the harness presses that, and the model must read the steer in the same
+  turn well before the tool would have ended.
 - ``follow_up``: the first turn is a plain reply; the next message is sent (``intent: "auto"``, as the composer sends)
   the moment the model has answered, so it lands as the turn ends. It must reach the provider as the next turn of the
   same live session, be answered once, and leave the session free for one more message. On Codex Helm we explicitly queue
@@ -77,11 +80,12 @@ from zerg.qa.terminal_truth_scenarios import run_input_suite
 from zerg.qa.terminal_truth_verdicts import CellSpec
 
 GOAL_SCENARIOS = ("goal_steer", "goal_restart")
-SCENARIOS = ("steer", "steer_early", "follow_up", *GOAL_SCENARIOS)
+SCENARIOS = ("steer", "steer_early", "steer_now", "follow_up", *GOAL_SCENARIOS)
 #: Scenarios that probe a Console turn's edges (module docstring); a Helm turn is typed in its own terminal.
-CONSOLE_EDGE_SCENARIOS = ("steer_early",)
+CONSOLE_EDGE_SCENARIOS = ("steer_early", "steer_now")
 EARLY_GATE_TIMEOUT_S = 25.0  # how long the model holds the first answer of steer_early before answering anyway
 TOOL_SLEEP_S = 10  # how long the first turn's tool runs: the window the steer must land in
+STEER_NOW_WAIT_S = TOOL_SLEEP_S / 2  # press to the model reading it; waiting for the tool instead takes longer
 STEER_ACCEPT_S = 8.0  # the host refuses a steer (409) until it serves the turn as running; it trails the engine by ~0.5 s
 STEERED_WAIT_S = TOOL_SLEEP_S + 45.0  # the steer sent to the steered reply in the model receipt
 SETTLE_S = 3.0  # after the steered reply, how long a late `closed` request still counts against the cell
@@ -139,6 +143,8 @@ def plan_steer_cell(spec: CellSpec) -> SteerPlan:
         return SteerPlan(spec, nonce, [], not_measured="native goal continuation runs on Codex Console")
     if spec.scenario in CONSOLE_EDGE_SCENARIOS and spec.mode != "console":
         return SteerPlan(spec, nonce, [], not_measured=f"{spec.scenario} runs Console cells (a Helm turn is typed in its own terminal)")
+    if spec.scenario == "steer_now" and spec.provider != "omp":
+        return SteerPlan(spec, nonce, [], not_measured="only OMP hands over a held message by cutting its reply")
     if spec.scenario == "follow_up" and spec.mode == "helm" and spec.provider != "codex":
         return SteerPlan(spec, nonce, [], not_measured="the queued Helm image check uses Codex native image input")
     if spec.mode == "console" and spec.provider in NO_CONSOLE_STEER and spec.scenario != "follow_up":
@@ -705,6 +711,19 @@ def run_steer_cell_in(pas: Any, plan: SteerPlan, *, ready_timeout: float, driver
             )
         )
 
+        if spec.scenario == "steer_now":
+
+            def offered() -> bool:
+                activity = (host_view(api, sid).get("session_state") or {}).get("activity") or {}
+                return bool((activity.get("live_work") or {}).get("can_deliver_now"))
+
+            checks.append(("offered", "the host offers to send the held steer now", _wait(offered, STEER_NOW_WAIT_S), ""))
+            pressed = time.monotonic()
+            status, body = api.post_raw(f"/api/sessions/{sid}/turns/current/deliver-queued", {}, browser=True)
+            read = _wait(lambda: served([plan.turn_id("steered")]) >= 1, STEER_NOW_WAIT_S)
+            out["steer_now_s"] = round(time.monotonic() - pressed, 2)
+            detail = f"http={status} after {out['steer_now_s']}s {body[:200] if status >= 300 else ''}"
+            checks.append(("now", "the model reads it without waiting for the tool", read and status == 200, detail))
         steered = _wait(lambda: served([plan.turn_id("steered")]) >= 1, STEERED_WAIT_S)
         time.sleep(SETTLE_S)
         closed = served([plan.turn_id("closed")])

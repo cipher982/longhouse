@@ -113,6 +113,34 @@ pub async fn abort(fifo: &Path) -> Result<()> {
     }
 }
 
+/// `abort`, then wait until the provider answers it, at most `ABORT_ANSWER_WAIT`.
+/// It answers once it has recorded the stopped reply; a signal sent before that
+/// ends the process with nothing in the transcript to say who stopped the turn
+/// (`omp/console:stop` lost this race about every other run, 2026-12-28).
+pub async fn abort_and_wait(fifo: &Path, stdout_path: &Path) -> Result<()> {
+    const ABORT_ANSWER_WAIT: Duration = Duration::from_secs(1);
+    let mut offset = std::fs::metadata(stdout_path).map_or(0, |meta| meta.len());
+    abort(fifo).await?;
+    let mut pending = Vec::new();
+    let deadline = tokio::time::Instant::now() + ABORT_ANSWER_WAIT;
+    while tokio::time::Instant::now() < deadline {
+        // A log that cannot be read holds no answer, and Stop goes on.
+        let Ok(lines) = crate::console_adapter::read_growth(stdout_path, &mut offset, &mut pending)
+        else {
+            break;
+        };
+        let answered = lines
+            .iter()
+            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+            .any(|frame| frame["type"] == "response" && frame["command"] == "abort");
+        if answered {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Ok(())
+}
+
 fn fifo_provider_is_gone(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
         cause.downcast_ref::<std::io::Error>().is_some_and(|error| {

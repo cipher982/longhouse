@@ -104,6 +104,7 @@ TT_SCENARIOS = (
     "steer",
     # A Console turn's edges: a steer before the provider's first token, a message sent as the turn ends.
     "steer_early",
+    "steer_now",
     "follow_up",
     "goal_steer",
     "goal_restart",
