@@ -20,10 +20,10 @@ use uuid::Uuid;
 use crate::http_util::str_field;
 use crate::AppState;
 
-use super::inputs::command_reply;
+use super::attachments::queued_attachment_refs;
+use super::inputs::{command_reply, helm_command};
 use super::{
-    dispatch_managed_control_command, load_owned_session, ANTIGRAVITY_DURABLE_SEND_CLAIM_WAIT_SECS,
-    ANTIGRAVITY_DURABLE_SEND_RPC_TIMEOUT_SECS, CONTROL_COMMAND_TIMEOUT_SECS,
+    dispatch_managed_control_command, load_owned_session,
     INPUT_STATUS_DELIVERED, INPUT_STATUS_FAILED, INPUT_STATUS_QUEUED,
     MANAGED_CONTROL_COMMAND_SEND_TEXT, SESSION_LOCK_TTL_SECS,
 };
@@ -350,16 +350,34 @@ pub(crate) async fn wake_next_queued_input(state: &AppState, session_id: &str) -
         }
     };
 
-    let is_antigravity = session.provider == "antigravity";
-    let mut payload = json!({ "text": str_field(&receipt, "text").unwrap_or("") });
-    if is_antigravity {
-        payload["wait_claimed_secs"] = json!(ANTIGRAVITY_DURABLE_SEND_CLAIM_WAIT_SECS);
-    }
-    let timeout_secs = if is_antigravity {
-        ANTIGRAVITY_DURABLE_SEND_RPC_TIMEOUT_SECS
+    let refs = if receipt["payload_digest"].is_null() {
+        Vec::new()
     } else {
-        CONTROL_COMMAND_TIMEOUT_SECS
+        let dir = state.data_dir.clone();
+        let claimed = receipt.clone();
+        let Ok(Some(refs)) = tokio::task::spawn_blocking(move || {
+            queued_attachment_refs(&dir, &claimed)
+        }).await else {
+            finish_receipt(
+                state,
+                &receipt_id,
+                &holder,
+                INPUT_STATUS_FAILED,
+                Some("Queued attachments are missing or changed. Nothing was sent.".into()),
+            )
+            .await;
+            locks.release(session_id, Some(&holder));
+            return false;
+        };
+        refs
     };
+    let (payload, timeout_secs) = helm_command(
+        &session.provider,
+        receipt["text"].as_str().unwrap_or_default(),
+        receipt["client_request_id"].as_str(),
+        refs,
+        false,
+    );
     // The command id comes from the durable receipt, one per requeue, so a
     // replay of the same attempt is idempotent and a retry is not answered with
     // the engine's remembered refusal of the last one.

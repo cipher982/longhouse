@@ -27,7 +27,7 @@ use longhouse_catalog_core::time::{
 use longhouse_catalog_core::visibility::{evaluate_origin_visibility, SessionVisibilityFacts};
 use longhouse_core::state_contract::SessionStateFacts;
 use longhouse_core::state_projector::project_catalog_session_facts;
-use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
 
 use crate::store::{CatalogReadStore, StoreError};
@@ -233,49 +233,6 @@ fn live_control_session_to_json(s: &LiveControlSessionDtoRow) -> Value {
         "permission_mode": s.permission_mode,
         "primary_thread_id": s.primary_thread_id,
     })
-}
-
-fn input_receipt_row_to_dto(row: &Row<'_>) -> rusqlite::Result<Value> {
-    let origin = crate::store_input_admission::served_origin(row)?;
-    let durable_event_at: Option<String> = row.get("durable_event_at")?;
-    let created_at: Option<String> = row.get("created_at")?;
-    let updated_at: Option<String> = row.get("updated_at")?;
-    Ok(json!({
-        "id": row.get::<_, String>("id")?,
-        "owner_id": row.get::<_, i64>("owner_id")?,
-        "session_id": row.get::<_, String>("session_id")?,
-        "provider": row.get::<_, String>("provider")?,
-        "text": row.get::<_, String>("text")?,
-        "intent": row.get::<_, String>("intent")?,
-        "status": row.get::<_, String>("status")?,
-        "client_request_id": row.get::<_, String>("client_request_id")?,
-        "origin": origin,
-        "payload_digest": row.get::<_, Option<String>>("payload_digest")?,
-        "archive_session_input_id": row.get::<_, Option<i64>>("archive_session_input_id")?,
-        "durable_event_id": row.get::<_, Option<String>>("durable_event_id")?,
-        "durable_event_at": encode_sqlite_dt(durable_event_at.as_deref()),
-        "delivery_request_id": row.get::<_, Option<String>>("delivery_request_id")?,
-        "error_json": row.get::<_, Option<String>>("error_json")?,
-        "command": crate::store_inputs::receipt_command(row)?,
-        "turn": Value::Null,
-        "attachments": [],
-        "created_at": encode_sqlite_dt(created_at.as_deref()),
-        "updated_at": encode_sqlite_dt(updated_at.as_deref()),
-    }))
-}
-
-fn load_input_receipt_dto(conn: &Connection, receipt_id: &str) -> Result<Option<Value>, StoreError> {
-    conn.query_row(
-        "SELECT id, owner_id, session_id, provider, text, intent, status, client_request_id, \
-                origin, payload_digest, archive_session_input_id, durable_event_id, \
-                durable_event_at, delivery_request_id, error_json, command_json, created_at, \
-                updated_at \
-         FROM live_session_input_receipts WHERE id = ?1",
-        params![receipt_id],
-        input_receipt_row_to_dto,
-    )
-    .optional()
-    .map_err(StoreError::from)
 }
 
 fn load_active_console_turn(
@@ -2037,7 +1994,7 @@ impl CatalogWriteStore {
             }
 
             if let Some(rid) = replay_id {
-                let receipt_dto = load_input_receipt_dto(conn, &rid)?.unwrap_or(Value::Null);
+                let receipt_dto = crate::store_inputs::load_claimed_input(conn, &rid, &obs_ts)?;
                 let cseq = Self::current_commit_seq(conn)?;
                 return rollback_and_return(
                     conn,
@@ -2104,7 +2061,7 @@ impl CatalogWriteStore {
                     }),
                 );
             }
-            let receipt_dto = load_input_receipt_dto(conn, &cid)?.unwrap_or(Value::Null);
+            let receipt_dto = crate::store_inputs::load_claimed_input(conn, &cid, &obs_ts)?;
             conn.execute_batch("RELEASE sp_claim_input")
                 .map_err(StoreError::from)?;
             let commit_seq = Self::advance_commit_seq(conn, observed_at)?;

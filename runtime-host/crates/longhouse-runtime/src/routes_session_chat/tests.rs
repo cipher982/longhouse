@@ -1063,6 +1063,7 @@ impl ConsoleBench {
                     "claude.turn_start",
                     "claude.turn_steer",
                     "claude.turn_interrupt",
+                    "claude.send",
                 ],
             )
             .await;
@@ -1138,19 +1139,37 @@ impl ConsoleBench {
 
     /// Answer the first steer the machine is sent.
     async fn answer_steer(&self, reply: Value) {
+        self.answer(CONSOLE_TURN_STEER_COMMAND, 0, reply).await;
+    }
+
+    async fn answer(&self, kind: &str, index: usize, reply: Value) -> Value {
         for _ in 0..500 {
-            if let Some(command_id) = self.steers().first().cloned() {
+            let cmd = self
+                .commands
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| c["command_type"] == kind)
+                .nth(index)
+                .cloned();
+            if let Some(cmd) = cmd {
+                let id = cmd["command_id"].as_str().unwrap();
                 assert!(
                     self.state
                         .control_registry
-                        .resolve_command_result(1, BENCH_DEVICE, &command_id, reply)
+                        .resolve_command_result(1, BENCH_DEVICE, id, reply)
                         .await
                 );
-                return;
+                return cmd;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        panic!("the machine was never sent a steer");
+        let receipts: String = self.db().query_row(
+            "SELECT group_concat(status || coalesce(error_json,'')) FROM live_session_input_receipts",
+            [],
+            |r| r.get(0),
+        ).unwrap();
+        panic!("the machine was never sent {kind} ({index}), receipts {receipts}");
     }
 
     fn db(&self) -> rusqlite::Connection {
@@ -1176,6 +1195,115 @@ impl ConsoleBench {
         drop(self);
         let _ = fs::remove_dir_all(root);
     }
+}
+
+#[tokio::test]
+async fn queued_helm_images_reach_the_machine_intact_or_fail_without_sending() {
+    let bench = ConsoleBench::open("helm-images").await;
+    let state = &bench.state;
+    let (sid, tid) = create_bench_session(state).await;
+    let run = Uuid::new_v4();
+    let now = Utc::now().to_rfc3339();
+    let until = (Utc::now() + chrono::Duration::minutes(1)).to_rfc3339();
+    // A Helm run at a turn boundary with a live send grant.
+    bench.db().execute_batch(&format!(r#"
+        UPDATE live_session_catalog SET origin_kind='managed' WHERE session_id='{sid}';
+        INSERT INTO live_session_runs (id, thread_id, provider, started_at)
+            VALUES ('{run}', '{tid}', 'claude', datetime('now'));
+        INSERT INTO live_session_connections
+            (run_id, adapter_connection_id, lease_generation, control_plane, acquisition_kind,
+             acquired_at, last_health_at, can_send_input, control_observed_at, control_lease_ttl_ms,
+             control_granted_ops_json, control_valid_until)
+            VALUES ('{run}', 'conn', 'gen', 'test', 'spawned_control', datetime('now'),
+                    datetime('now'), 1, datetime('now'), 60000, '["send_input"]', datetime('now','+1 minute'));
+        INSERT INTO live_session_state (session_id, updated_at, activity_run_id, activity_sources_json)
+            VALUES ('{sid}', datetime('now'), '{run}', json_object('claude_hook', json_object(
+                'provider', 'claude', 'kind', 'idle', 'observed_at', '{now}',
+                'valid_until', '{until}', 'received_at', '{now}')));
+        CREATE TRIGGER require_complete_images BEFORE INSERT ON live_session_input_receipts
+        WHEN NEW.session_id='{sid}' AND (SELECT count(*) FROM live_session_input_attachments
+                                        WHERE input_receipt_id=NEW.id) != 2
+        BEGIN SELECT RAISE(ABORT, 'receipt visible before both images'); END;
+    "#)).unwrap();
+    let session = load_owned_session(state, &sid, 1).await.unwrap();
+    assert!(
+        !session.is_console() && session.capability_available("send"),
+        "{:?}",
+        session.session_state
+    );
+    assert_eq!(session.session_state.activity.state, "quiescent", "{:?}", session.session_state);
+    let mut req = bench_request("photo", false);
+    req.intent = INPUT_INTENT_FOLLOW_UP.to_string();
+    req.text.clear();
+    let files = ["one", "two"].map(|name| InputUpload {
+        filename: Some(format!("{name}.png")),
+        mime_type: "image/png".into(),
+        data: [b"\x89PNG\r\n\x1a\n".as_slice(), name.as_bytes()].concat(),
+    });
+    let uploads = InputUploads::build(&req.text, &req.intent, files.to_vec());
+    let submit = || inputs::handle_unified_session_input(state, &session, 1, &req, Some(&uploads));
+    let (a, b) = tokio::join!(submit(), submit());
+    let (_, queued) = json_response(a).await;
+    assert_eq!(queued["outcome"], "queued", "{queued}");
+    let rid = queued["live_input_id"].as_str().unwrap();
+    assert_eq!(json_response(b).await.1["live_input_id"], rid);
+    let db = bench.db();
+    let count: i64 = db
+        .query_row(
+            "SELECT count(*) FROM live_session_input_attachments",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        count, 2,
+        "the duplicate did not leave a second upload group"
+    );
+    let mut previous_id = Value::Null;
+    for i in 0..2 {
+        let (sent, cmd) = tokio::join!(
+            input_drain::wake_next_queued_input(state, &sid),
+            bench.answer(
+                MANAGED_CONTROL_COMMAND_SEND_TEXT,
+                i,
+                steer_error("turn_active")
+            )
+        );
+        assert!(!sent);
+        assert_ne!(previous_id, cmd["command_id"]);
+        previous_id = cmd["command_id"].clone();
+        let payload = &cmd["payload"];
+        assert_eq!(payload["text"], "");
+        assert_eq!(payload["client_request_id"], "photo");
+        let refs = payload["attachments"].as_array().unwrap();
+        assert_eq!(refs.len(), files.len());
+        for (reference, file) in refs.iter().zip(&files) {
+            assert_eq!(reference["sha256"], sha256_hex_bytes(&file.data));
+            let id = reference["id"].as_str().unwrap();
+            assert_eq!(
+                reference["blob_url"],
+                format!("/api/agents/sessions/{sid}/inputs/{rid}/attachments/{id}/blob")
+            );
+        }
+    }
+    // A partial group on a later claim cannot turn into a different prompt.
+    db.execute(
+        "DELETE FROM live_session_input_attachments WHERE original_filename='one.png'",
+        [],
+    )
+    .unwrap();
+    assert!(!input_drain::wake_next_queued_input(state, &sid).await);
+    let status: String = db
+        .query_row(
+            "SELECT status FROM live_session_input_receipts WHERE id=?1",
+            [rid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, "failed");
+    assert_eq!(bench.commands.lock().unwrap().len(), 2);
+    drop(db);
+    bench.close();
 }
 
 fn steer_error(code: &str) -> Value {

@@ -50,6 +50,8 @@ pub struct InputAttachmentInput {
 
 #[derive(Debug, Clone)]
 pub struct InputReceiptUpsertInput {
+    /// When present, the runtime staged the attachments under this id before admission.
+    pub receipt_id: Option<String>,
     pub owner_id: i64,
     pub session_id: String,
     pub provider: String,
@@ -697,7 +699,6 @@ impl CatalogWriteStore {
     pub fn create_input_attachment(
         &mut self,
         attachment: &InputAttachmentInput,
-        allow_unbound: bool,
     ) -> Result<Value, StoreError> {
         let observed_at = Utc::now();
         let obs_ts = format_sqlite_naive_utc(observed_at);
@@ -720,32 +721,6 @@ impl CatalogWriteStore {
                 [&obs_ts],
             )
             .map_err(StoreError::from)?;
-
-            if !allow_unbound {
-                let exists: Option<String> = conn
-                    .query_row(
-                        "SELECT id FROM live_session_input_receipts \
-                         WHERE id = ?1 AND owner_id = ?2 AND session_id = ?3 LIMIT 1",
-                        params![
-                            attachment.input_receipt_id,
-                            attachment.owner_id,
-                            attachment.session_id
-                        ],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(StoreError::from)?;
-                if exists.is_none() {
-                    let cseq = Self::current_commit_seq(conn)?;
-                    return Ok(json!({
-                        "created": false,
-                        "attachment": Value::Null,
-                        "reason": "input_receipt_not_found",
-                        "pruned_blob_paths": pruned_blob_paths,
-                        "commit_seq": cseq.to_string(),
-                    }));
-                }
-            }
 
             let sel = format!(
                 "SELECT {ATTACHMENT_COLS} FROM live_session_input_attachments WHERE id = ?1 LIMIT 1"
@@ -1411,7 +1386,7 @@ impl CatalogWriteStore {
                 }
             }
 
-            let receipt_id = Uuid::new_v4().to_string();
+            let receipt_id = input.receipt_id.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
             conn.execute(
                 "INSERT INTO live_session_input_receipts (\
                     id, owner_id, session_id, thread_id, provider, device_id, origin, \
@@ -1715,6 +1690,46 @@ pub(crate) fn link_input_receipts_in_tx(
     }
 }
 
+fn input_attachments(
+    conn: &Connection,
+    owner_id: i64,
+    session_id: &str,
+    receipt_id: &str,
+    obs_ts: &str,
+) -> Result<Vec<Value>, StoreError> {
+    let q = format!(
+        "SELECT {ATTACHMENT_COLS} FROM live_session_input_attachments \
+         WHERE input_receipt_id = ?1 AND owner_id = ?2 AND session_id = ?3 \
+           AND expires_at > ?4 \
+         ORDER BY created_at ASC, id ASC"
+    );
+    let mut stmt = conn.prepare(&q)?;
+    let rows = stmt.query_map(
+        params![receipt_id, owner_id, session_id, obs_ts],
+        attachment_dto,
+    )?;
+    rows.collect::<rusqlite::Result<_>>()
+        .map_err(StoreError::from)
+}
+
+pub(crate) fn load_claimed_input(
+    conn: &Connection,
+    receipt_id: &str,
+    obs_ts: &str,
+) -> Result<Value, StoreError> {
+    let Some(mut dto) = load_receipt_dto_by_id(conn, receipt_id)? else {
+        return Ok(Value::Null);
+    };
+    if !dto["payload_digest"].is_null() {
+        let owner_id = dto["owner_id"].as_i64().unwrap_or_default();
+        let session_id = dto["session_id"].as_str().unwrap_or_default();
+        dto["attachments"] = Value::Array(input_attachments(
+            conn, owner_id, session_id, receipt_id, obs_ts,
+        )?);
+    }
+    Ok(dto)
+}
+
 impl CatalogReadStore {
     pub fn list_input_attachments(
         &self,
@@ -1725,22 +1740,7 @@ impl CatalogReadStore {
     ) -> Result<Value, StoreError> {
         let obs_ts = format_sqlite_naive_utc(Utc::now());
         self.with_snapshot(deadline_mono_ns, |conn| {
-            let q = format!(
-                "SELECT {ATTACHMENT_COLS} FROM live_session_input_attachments \
-                 WHERE input_receipt_id = ?1 AND owner_id = ?2 AND session_id = ?3 \
-                   AND expires_at > ?4 \
-                 ORDER BY created_at ASC, id ASC"
-            );
-            let mut out = Vec::new();
-            {
-                let mut stmt = conn.prepare(&q).map_err(StoreError::from)?;
-                let rows = stmt
-                    .query_map(params![input_receipt_id, owner_id, session_id, obs_ts], attachment_dto)
-                    .map_err(StoreError::from)?;
-                for r in rows {
-                    out.push(r.map_err(StoreError::from)?);
-                }
-            }
+            let out = input_attachments(conn, owner_id, session_id, input_receipt_id, &obs_ts)?;
             let cseq = Self::current_commit_seq(conn)?;
             Ok(json!({
                 "attachments": out,

@@ -143,10 +143,8 @@ pub(super) const NATIVE_STATE_EXPORT_TIMEOUT_SECS: u64 = 60;
 // withdraw-or-claim answer arrives before the dispatcher gives up. The earlier
 // shape had the HTTP deadline (15 s) cancel a send 227 ms before the engine's
 // matching 15 s claim wait ended, leaving the receipt `delivering` (2026-11-16).
-pub(super) const ANTIGRAVITY_DURABLE_SEND_CLAIM_WAIT_SECS: f64 = 12.0;
-pub(super) const ANTIGRAVITY_DURABLE_SEND_RPC_TIMEOUT_SECS: u64 = 25;
-pub(super) const ANTIGRAVITY_STEER_CLAIM_WAIT_SECS: f64 = 12.0;
-pub(super) const ANTIGRAVITY_STEER_RPC_TIMEOUT_SECS: u64 = 25;
+pub(super) const ANTIGRAVITY_INPUT_CLAIM_WAIT_SECS: f64 = 12.0;
+pub(super) const ANTIGRAVITY_INPUT_RPC_TIMEOUT_SECS: u64 = 25;
 
 pub(super) const INPUT_INTENT_AUTO: &str = "auto";
 pub(super) const INPUT_INTENT_STEER: &str = "steer";

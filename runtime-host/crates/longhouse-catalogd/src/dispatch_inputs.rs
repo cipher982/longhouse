@@ -78,20 +78,11 @@ async fn handle_create_input_attachment(
     let id = request.id.clone();
     let params = match require_exact_keys(
         &request.params,
-        &["allow_unbound", "attachment"],
+        &["attachment"],
         "session.input.attachment.create.v2 has invalid parameters",
     ) {
         Ok(p) => p,
         Err(e) => return error_response(id, "invalid_request", e.message, false, None),
-    };
-    let Some(allow_unbound) = params["allow_unbound"].as_bool() else {
-        return error_response(
-            id,
-            "invalid_request",
-            "allow_unbound must be a boolean",
-            false,
-            None,
-        );
     };
     let att_obj = match require_exact_keys(
         &params["attachment"],
@@ -225,7 +216,7 @@ async fn handle_create_input_attachment(
             "create_input_attachment",
             WriterLane::Primary,
             deadline_mono_ns,
-            move |store| store.create_input_attachment(&input, allow_unbound),
+            move |store| store.create_input_attachment(&input),
         )
         .await
     {
@@ -748,6 +739,13 @@ async fn handle_upsert_input_receipt(
     };
     // Allow optional/legacy fields to be omitted cleanly.
     let mut rec_map = raw_obj.clone();
+    let receipt_id = match rec_map.remove("receipt_id") {
+        None | Some(Value::Null) => None,
+        Some(v) => match require_uuid(&v, "receipt.receipt_id") {
+            Ok(rid) => Some(rid),
+            Err(m) => return error_response(id, "invalid_request", m, false, None),
+        },
+    };
     rec_map.entry("payload_digest".to_string()).or_insert(Value::Null);
     rec_map
         .entry("archive_session_input_id".to_string())
@@ -972,6 +970,7 @@ async fn handle_upsert_input_receipt(
     };
 
     let input = InputReceiptUpsertInput {
+        receipt_id,
         owner_id,
         session_id,
         provider: provider_s.to_string(),

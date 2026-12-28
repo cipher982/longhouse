@@ -115,17 +115,14 @@ pub struct InputUploads {
 
 impl InputUploads {
     /// Exact byte-for-byte parity with `zerg.services.session_input_uploads.InputUploads.build`.
-    pub fn build(text: &str, intent: &str, files: Vec<InputUpload>) -> Self {
+    fn digest(text: &str, intent: &str, files: &[InputUpload]) -> String {
         let mut payload = Sha256::new();
         payload.update(b"longhouse-input-payload-v1\0");
         payload.update(text.as_bytes());
         payload.update(b"\0");
         payload.update(intent.as_bytes());
 
-        let mut console = Sha256::new();
-        console.update(b"longhouse-console-attachments-v1\0");
-
-        for upload in &files {
+        for upload in files {
             let fname = upload.filename.as_deref().unwrap_or("");
             let len_str = upload.data.len().to_string();
             for comp in [fname, upload.mime_type.as_str(), len_str.as_str()] {
@@ -133,7 +130,14 @@ impl InputUploads {
                 payload.update(b"\0");
             }
             payload.update(&upload.data);
+        }
+        format!("{:x}", payload.finalize())
+    }
 
+    pub fn build(text: &str, intent: &str, files: Vec<InputUpload>) -> Self {
+        let mut console = Sha256::new();
+        console.update(b"longhouse-console-attachments-v1\0");
+        for upload in &files {
             console.update(upload.mime_type.as_bytes());
             console.update(b"\0");
             console.update(sha256_hex_bytes(&upload.data).as_bytes());
@@ -141,8 +145,8 @@ impl InputUploads {
         }
 
         Self {
+            payload_digest: Self::digest(text, intent, &files),
             files,
-            payload_digest: format!("{:x}", payload.finalize()),
             console_digest: format!("{:x}", console.finalize()),
         }
     }
@@ -531,14 +535,64 @@ pub(super) fn prune_attachment_paths(data_dir: &Path, raw_paths: &[Value]) {
     }
 }
 
+fn attachment_ref(session_id: &str, receipt_id: &str, id: &str, mime: &str, digest: &str) -> Value {
+    json!({
+        "id": id,
+        "mime_type": mime,
+        "sha256": digest,
+        "blob_url": format!("/api/agents/sessions/{session_id}/inputs/{receipt_id}/attachments/{id}/blob"),
+    })
+}
+
+/// Verify the entire submitted set, including order. An expired row or missing
+/// blob must never turn a multipart input into a different prompt.
+pub(super) fn queued_attachment_refs(data_dir: &Path, receipt: &Value) -> Option<Vec<Value>> {
+    let session_id = receipt["session_id"].as_str()?;
+    let receipt_id = receipt["id"].as_str()?;
+    let rows = receipt["attachments"].as_array()?;
+    if rows.is_empty() || rows.len() > MAX_ATTACHMENTS_PER_INPUT {
+        return None;
+    }
+    let mut files = Vec::with_capacity(rows.len());
+    let mut refs = Vec::with_capacity(rows.len());
+    for row in rows {
+        let path = find_existing_attachment_blob(data_dir, row["blob_path"].as_str()?)?;
+        if fs::metadata(&path).ok()?.len() > MAX_ATTACHMENT_BYTES as u64 {
+            return None;
+        }
+        let data = fs::read(path).ok()?;
+        let digest = sha256_hex_bytes(&data);
+        if row["sha256"] != digest {
+            return None;
+        }
+        let mime = row["mime_type"].as_str()?;
+        refs.push(attachment_ref(
+            session_id,
+            receipt_id,
+            row["id"].as_str()?,
+            mime,
+            &digest,
+        ));
+        files.push(InputUpload {
+            filename: row["original_filename"].as_str().map(str::to_owned),
+            mime_type: mime.to_string(),
+            data,
+        });
+    }
+    let text = receipt["text"].as_str()?;
+    let intent = receipt["intent"].as_str()?;
+    let matches = |intent| receipt["payload_digest"] == InputUploads::digest(text, intent, &files);
+    // Requeuing a refused steer changes its receipt intent to auto.
+    (matches(intent) || (intent == "auto" && matches("steer"))).then_some(refs)
+}
+
 pub(super) async fn store_uploads_for_receipt(
     state: &AppState,
     uploads: &InputUploads,
     owner_id: i64,
     session_id: &str,
     receipt_id: &str,
-    allow_unbound: bool,
-) -> Result<Vec<Value>, Response> {
+) -> Option<Vec<Value>> {
     let mut refs = Vec::with_capacity(uploads.files.len());
     let expires_at = (Utc::now() + ChronoDuration::seconds(BLOB_RETENTION_SECS)).to_rfc3339();
 
@@ -552,25 +606,14 @@ pub(super) async fn store_uploads_for_receipt(
             write_private_attachment_blob(&data_dir, owner_id, &sid, &aid, &bytes)
         })
         .await
-        .map_err(|_| {
-            json_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "attachment writer task failed",
-            )
-        })?
-        .map_err(|err| {
-            json_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("failed to write attachment blob: {err}"),
-            )
-        })?;
+        .ok()?
+        .ok()?;
 
         let rpc_res = state
             .catalog
             .call(
                 "session.input.attachment.create.v2",
                 json!({
-                    "allow_unbound": allow_unbound,
                     "attachment": {
                         "id": attach_id,
                         "input_receipt_id": receipt_id,
@@ -588,39 +631,25 @@ pub(super) async fn store_uploads_for_receipt(
             )
             .await;
 
-        match rpc_res {
-            Ok(val) => {
-                if let Some(pruned) = val.get("pruned_blob_paths").and_then(Value::as_array) {
-                    prune_attachment_paths(&state.data_dir, pruned);
-                }
-                if val.get("attachment").is_none_or(Value::is_null) {
-                    let _ = fs::remove_file(&abs_path);
-                    let _ =
-                        delete_uploads_for_receipt(state, owner_id, session_id, receipt_id).await;
-                    return Err(json_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "catalog attachment was not persisted",
-                    ));
-                }
-                refs.push(json!({
-                    "id": attach_id,
-                    "mime_type": upload.mime_type,
-                    "sha256": digest,
-                    "blob_url": format!("/api/agents/sessions/{session_id}/inputs/{receipt_id}/attachments/{attach_id}/blob"),
-                }));
+        if let Ok(val) = rpc_res {
+            if let Some(pruned) = val.get("pruned_blob_paths").and_then(Value::as_array) {
+                prune_attachment_paths(&state.data_dir, pruned);
             }
-            Err(_) => {
-                let _ = fs::remove_file(&abs_path);
-                let _ = delete_uploads_for_receipt(state, owner_id, session_id, receipt_id).await;
-                return Err(json_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "failed to persist attachment metadata",
+            if val["attachment"].is_object() {
+                refs.push(attachment_ref(
+                    session_id,
+                    receipt_id,
+                    &attach_id,
+                    &upload.mime_type,
+                    &digest,
                 ));
+                continue;
             }
         }
+        let _ = fs::remove_file(abs_path);
+        return None;
     }
-
-    Ok(refs)
+    Some(refs)
 }
 
 pub(super) async fn delete_uploads_for_receipt(

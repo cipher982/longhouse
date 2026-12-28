@@ -35,9 +35,8 @@ use super::{
     provider_supports_steer, ptr_str, require_agent_session_open_for_input,
     resolve_automated_input_source, resolve_console_effort, slash_command_runs_mid_turn,
     stamp_owner_input_soon, validate_session_input_utf8_size, verify_device_agents_caller,
-    wrap_automated_input_text, LoadedSession, ANTIGRAVITY_DURABLE_SEND_CLAIM_WAIT_SECS,
-    ANTIGRAVITY_DURABLE_SEND_RPC_TIMEOUT_SECS, ANTIGRAVITY_STEER_CLAIM_WAIT_SECS,
-    ANTIGRAVITY_STEER_RPC_TIMEOUT_SECS, CONSOLE_STEER_ATTACHMENTS_CAPABILITY,
+    wrap_automated_input_text, LoadedSession, ANTIGRAVITY_INPUT_CLAIM_WAIT_SECS,
+    ANTIGRAVITY_INPUT_RPC_TIMEOUT_SECS, CONSOLE_STEER_ATTACHMENTS_CAPABILITY,
     CONSOLE_STEER_REPLY_TIMEOUT_SECS, CONSOLE_TURN_STEER_COMMAND, CONTROL_COMMAND_TIMEOUT_SECS,
     INPUT_FAILED_STATUS, INPUT_INTENT_AUTO, INPUT_INTENT_FOLLOW_UP, INPUT_INTENT_STEER,
     INPUT_OUTCOME_UNKNOWN_STATUS, INPUT_STATUS_CANCELLED, INPUT_STATUS_DELIVERED,
@@ -100,43 +99,6 @@ fn unknown_input_err(
         status,
         input_error_detail(code, msg, "unknown", None, Some(crid), receipt_id, None),
     )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn receipt_upsert_payload(
-    owner_id: i64,
-    session: &LoadedSession,
-    provider: &str,
-    device_id: Option<&str>,
-    text: &str,
-    intent: &str,
-    status: &str,
-    crid: &str,
-    payload_digest: Option<&str>,
-    control_command_id: Option<&str>,
-    delivery_request_id: Option<&str>,
-    expires_at: Option<&str>,
-    automated: bool,
-) -> Value {
-    json!({
-        "receipt": {
-            "automated": automated,
-            "owner_id": owner_id,
-            "session_id": session.id,
-            "provider": provider,
-            "text": text,
-            "intent": intent,
-            "status": status,
-            "client_request_id": crid,
-            "payload_digest": payload_digest,
-            "device_id": device_id,
-            "thread_id": session.primary_thread_id,
-            "control_command_id": control_command_id,
-            "delivery_request_id": delivery_request_id,
-            "error": Value::Null,
-            "expires_at": expires_at,
-        }
-    })
 }
 
 fn admission_blocked_err(blocked: &Value, crid: &str) -> Response {
@@ -254,17 +216,75 @@ fn replay_receipt_response(
         .into_response()
 }
 
-/// Insert this input's receipt. `Ok` hands the caller the only right to deliver
-/// it. `Err` is the answer to return: another request with the same id got
-/// there first, the session refuses automated input, or the catalog could not say.
+/// Stage the whole group before publishing a claimable receipt. Concurrent
+/// submissions of the same client request must never share a staging id.
+async fn stage_uploads(
+    state: &AppState,
+    session_id: &str,
+    owner_id: i64,
+    crid: &str,
+    uploads: &InputUploads,
+) -> Result<(String, Vec<Value>), Response> {
+    let id = Uuid::new_v4().to_string();
+    match store_uploads_for_receipt(state, uploads, owner_id, session_id, &id).await {
+        Some(refs) => Ok((id, refs)),
+        None => {
+            delete_uploads_for_receipt(state, owner_id, session_id, &id).await;
+            Err(rejected_input_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "attachment_store_failed",
+                "failed to store attachments",
+                crid,
+            ))
+        }
+    }
+}
+
+/// Only the request that creates the receipt may deliver it. Without a
+/// delivery attempt the receipt enters the queue for the next turn boundary.
+#[allow(clippy::too_many_arguments)]
 async fn admit_receipt(
     state: &AppState,
     owner_id: i64,
+    session: &LoadedSession,
     req: &NormalizedInputRequest,
-    payload_digest: Option<&str>,
-    payload: Value,
-) -> Result<Value, Response> {
+    uploads: Option<&InputUploads>,
+    provider: &str,
+    device_id: Option<&str>,
+    intent: &str,
+    delivery: Option<(&str, &str)>,
+) -> Result<(Value, Vec<Value>), Response> {
     let crid = &req.client_request_id;
+    let (group_id, refs) = match uploads {
+        Some(up) => {
+            let (id, refs) = stage_uploads(state, &session.id, owner_id, crid, up).await?;
+            (Some(id), refs)
+        }
+        None => (None, Vec::new()),
+    };
+    let payload_digest = uploads.map(|u| u.payload_digest.as_str());
+    let payload = json!({
+        "receipt": {
+            "receipt_id": group_id,
+            "automated": req.automated,
+            "owner_id": owner_id,
+            "session_id": session.id,
+            "provider": provider,
+            "text": req.text,
+            "intent": intent,
+            "status": if delivery.is_some() { INPUT_STATUS_DELIVERING } else { INPUT_STATUS_QUEUED },
+            "client_request_id": crid,
+            "payload_digest": payload_digest,
+            "device_id": device_id,
+            "thread_id": session.primary_thread_id,
+            "control_command_id": delivery.map(|(command, _)| command),
+            "delivery_request_id": delivery.map(|(_, request)| request),
+            "error": Value::Null,
+            "expires_at": delivery.is_none().then(|| {
+                (Utc::now() + ChronoDuration::seconds(MAX_DELIVERY_AGE_SECS)).to_rfc3339()
+            }),
+        }
+    });
     let Ok(admitted) = state
         .catalog
         .call("session.input.receipt.upsert.v2", payload)
@@ -278,11 +298,20 @@ async fn admit_receipt(
             None,
         ));
     };
+    // A lost RPC response may hide a successful commit. Only remove a group
+    // when the catalog definitely declined it or chose another receipt.
+    if let Some(id) = group_id {
+        if admitted["blocked"].is_object()
+            || ptr_str(&admitted, "/receipt/id").is_some_and(|rid| rid != id)
+        {
+            delete_uploads_for_receipt(state, owner_id, &session.id, &id).await;
+        }
+    }
     if let Some(blocked) = admitted.get("blocked").filter(|b| b.is_object()) {
         return Err(admission_blocked_err(blocked, crid));
     }
     match admitted.get("receipt").filter(|r| r.is_object()) {
-        Some(_) if admitted.get("created").and_then(Value::as_bool) == Some(true) => Ok(admitted),
+        Some(_) if admitted["created"] == true => Ok((admitted, refs)),
         Some(existing) => Err(replay_receipt_response(
             state,
             owner_id,
@@ -404,26 +433,12 @@ pub(super) async fn enqueue_console_turn_input(
             Err(resp) => return resp,
         };
         if existing.is_none() {
-            let gid = Uuid::new_v4().hyphenated().to_string();
-            match store_uploads_for_receipt(state, up, owner_id, &session.id, &gid, true).await {
-                Ok(refs) => {
-                    group_id = Some(gid);
+            match stage_uploads(state, &session.id, owner_id, crid, up).await {
+                Ok((id, refs)) => {
+                    group_id = Some(id);
                     stored_refs = refs;
                 }
-                Err(_) => {
-                    return json_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        input_error_detail(
-                            "attachment_store_failed",
-                            "failed to store attachments",
-                            "rejected",
-                            None,
-                            Some(crid),
-                            None,
-                            None,
-                        ),
-                    );
-                }
+                Err(resp) => return resp,
             }
         }
     }
@@ -835,63 +850,23 @@ pub(super) async fn steer_console_session_input(
     // Persist delivering receipt before sending command.
     let delivery_request_id = Uuid::new_v4().simple().to_string();
     let command_id = console_steer_command_id(run_id, crid);
-    let payload_digest = uploads.map(|u| u.payload_digest.as_str());
-    let receipt_res = match admit_receipt(
+    let (receipt_res, att_refs) = match admit_receipt(
         state,
         owner_id,
+        session,
         req,
-        payload_digest,
-        receipt_upsert_payload(
-            owner_id,
-            session,
-            provider,
-            Some(device_id),
-            &req.text,
-            applied_intent,
-            INPUT_STATUS_DELIVERING,
-            crid,
-            payload_digest,
-            Some(&command_id),
-            Some(&delivery_request_id),
-            None,
-            req.automated,
-        ),
+        uploads,
+        provider,
+        Some(device_id),
+        applied_intent,
+        Some((&command_id, &delivery_request_id)),
     )
     .await
     {
         Ok(v) => v,
         Err(resp) => return resp,
     };
-
-    let receipt_id = ptr_str(&receipt_res, "/receipt/id")
-        .unwrap_or("")
-        .to_string();
-
-    let mut att_refs: Vec<Value> = Vec::new();
-    if let Some(up) = uploads {
-        if !receipt_id.is_empty() {
-            match store_uploads_for_receipt(state, up, owner_id, &session.id, &receipt_id, false)
-                .await
-            {
-                Ok(r) => att_refs = r,
-                Err(_) => {
-                    withdraw_receipt(state, &session.id, &receipt_id, &delivery_request_id).await;
-                    return json_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        input_error_detail(
-                            "attachment_store_failed",
-                            "failed to store attachments",
-                            "rejected",
-                            None,
-                            Some(crid),
-                            Some(&receipt_id),
-                            None,
-                        ),
-                    );
-                }
-            }
-        }
-    }
+    let receipt_id = ptr_str(&receipt_res, "/receipt/id").unwrap_or("").to_string();
 
     let mut payload = json!({
         "provider": provider,
@@ -1079,6 +1054,29 @@ async fn queue_refused_steer(
     )
     .await;
     resp
+}
+
+pub(super) fn helm_command(
+    provider: &str,
+    text: &str,
+    crid: Option<&str>,
+    att_refs: Vec<Value>,
+    steer: bool,
+) -> (Value, u64) {
+    let mut payload = json!({ "text": text, "client_request_id": crid });
+    if steer {
+        payload["intent"] = json!(INPUT_INTENT_STEER);
+    }
+    if !att_refs.is_empty() {
+        payload["attachments"] = Value::Array(att_refs);
+    }
+    let timeout_secs = if provider == "antigravity" {
+        payload["wait_claimed_secs"] = json!(ANTIGRAVITY_INPUT_CLAIM_WAIT_SECS);
+        ANTIGRAVITY_INPUT_RPC_TIMEOUT_SECS
+    } else {
+        CONTROL_COMMAND_TIMEOUT_SECS
+    };
+    (payload, timeout_secs)
 }
 
 /// Admit one input to a session and deliver or queue it.
@@ -1323,59 +1321,37 @@ pub(super) async fn handle_unified_session_input(
         && (effective_intent == INPUT_INTENT_FOLLOW_UP
             || (effective_intent == INPUT_INTENT_AUTO && !send_can_dispatch));
 
+    let cmd_type = if effective_intent == INPUT_INTENT_STEER {
+        MANAGED_CONTROL_COMMAND_STEER_TEXT
+    } else {
+        MANAGED_CONTROL_COMMAND_SEND_TEXT
+    };
+    let control_command_id =
+        managed_control_command_id(&session.id, cmd_type, &delivery_request_id);
+    let admission = admit_receipt(
+        state,
+        owner_id,
+        session,
+        req,
+        uploads,
+        &session.provider,
+        session.device_id.as_deref(),
+        &effective_intent,
+        (!park_for_boundary).then_some((&control_command_id, &delivery_request_id)),
+    )
+    .await;
+    if send_lock_held && (park_for_boundary || admission.is_err()) {
+        state
+            .session_chat
+            .locks
+            .release(&session.id, Some(&delivery_request_id));
+    }
+    let (rec_res, att_refs) = match admission {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let receipt_id = ptr_str(&rec_res, "/receipt/id").unwrap_or("").to_string();
     if park_for_boundary {
-        if send_lock_held {
-            state
-                .session_chat
-                .locks
-                .release(&session.id, Some(&delivery_request_id));
-        }
-        let expires_at = (Utc::now() + ChronoDuration::seconds(MAX_DELIVERY_AGE_SECS)).to_rfc3339();
-        let rec_res = match admit_receipt(
-            state,
-            owner_id,
-            req,
-            payload_digest,
-            receipt_upsert_payload(
-                owner_id,
-                session,
-                &session.provider,
-                session.device_id.as_deref(),
-                &req.text,
-                &effective_intent,
-                INPUT_STATUS_QUEUED,
-                crid,
-                payload_digest,
-                None,
-                None,
-                Some(&expires_at),
-                req.automated,
-            ),
-        )
-        .await
-        {
-            Ok(v) => v,
-            Err(resp) => return resp,
-        };
-        let receipt_id = ptr_str(&rec_res, "/receipt/id").unwrap_or("").to_string();
-        if let Some(up) = uploads {
-            if !receipt_id.is_empty() {
-                if let Err(resp) =
-                    store_uploads_for_receipt(state, up, owner_id, &session.id, &receipt_id, false)
-                        .await
-                {
-                    // Never send the text without the image it refers to.
-                    let _ = state
-                        .catalog
-                        .call(
-                            "session.input.cancel.v2",
-                            json!({ "session_id": session.id, "receipt_id": receipt_id }),
-                        )
-                        .await;
-                    return resp;
-                }
-            }
-        }
         let queued_rows = list_recent_input_summaries(state, &session.id, owner_id)
             .await
             .unwrap_or_default();
@@ -1401,111 +1377,13 @@ pub(super) async fn handle_unified_session_input(
             .into_response();
     }
 
-    // Immediate Helm dispatch (either steer or send_text)
-    let cmd_type = if effective_intent == INPUT_INTENT_STEER {
-        MANAGED_CONTROL_COMMAND_STEER_TEXT
-    } else {
-        MANAGED_CONTROL_COMMAND_SEND_TEXT
-    };
-    let control_command_id =
-        managed_control_command_id(&session.id, cmd_type, &delivery_request_id);
-
-    let rec_res = match admit_receipt(
-        state,
-        owner_id,
-        req,
-        payload_digest,
-        receipt_upsert_payload(
-            owner_id,
-            session,
-            &session.provider,
-            session.device_id.as_deref(),
-            &req.text,
-            &effective_intent,
-            INPUT_STATUS_DELIVERING,
-            crid,
-            payload_digest,
-            Some(&control_command_id),
-            Some(&delivery_request_id),
-            None,
-            req.automated,
-        ),
-    )
-    .await
-    {
-        Ok(v) => v,
-        Err(resp) => {
-            if send_lock_held {
-                state
-                    .session_chat
-                    .locks
-                    .release(&session.id, Some(&delivery_request_id));
-            }
-            return resp;
-        }
-    };
-
-    let receipt_id = ptr_str(&rec_res, "/receipt/id").unwrap_or("").to_string();
-
-    let mut att_refs: Vec<Value> = Vec::new();
-    if let Some(up) = uploads {
-        if !receipt_id.is_empty() {
-            match store_uploads_for_receipt(state, up, owner_id, &session.id, &receipt_id, false)
-                .await
-            {
-                Ok(r) => att_refs = r,
-                Err(_) => {
-                    if send_lock_held {
-                        state
-                            .session_chat
-                            .locks
-                            .release(&session.id, Some(&delivery_request_id));
-                    }
-                    withdraw_receipt(state, &session.id, &receipt_id, &delivery_request_id).await;
-                    return json_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        input_error_detail(
-                            "attachment_store_failed",
-                            "failed to store attachments",
-                            "rejected",
-                            None,
-                            Some(crid),
-                            Some(&receipt_id),
-                            None,
-                        ),
-                    );
-                }
-            }
-        }
-    }
-
-    let is_antigravity = session.provider == "antigravity";
-    let mut cmd_payload = json!({
-        "text": req.text,
-        "client_request_id": crid,
-    });
-    if effective_intent == INPUT_INTENT_STEER {
-        cmd_payload["intent"] = json!("steer");
-        if is_antigravity {
-            cmd_payload["wait_claimed_secs"] = json!(ANTIGRAVITY_STEER_CLAIM_WAIT_SECS);
-        }
-    } else if is_antigravity {
-        cmd_payload["wait_claimed_secs"] = json!(ANTIGRAVITY_DURABLE_SEND_CLAIM_WAIT_SECS);
-    }
-    if !att_refs.is_empty() {
-        cmd_payload["attachments"] = json!(att_refs);
-    }
-
-    let timeout_secs = if is_antigravity {
-        if effective_intent == INPUT_INTENT_STEER {
-            ANTIGRAVITY_STEER_RPC_TIMEOUT_SECS
-        } else {
-            ANTIGRAVITY_DURABLE_SEND_RPC_TIMEOUT_SECS
-        }
-    } else {
-        CONTROL_COMMAND_TIMEOUT_SECS
-    };
-
+    let (cmd_payload, timeout_secs) = helm_command(
+        &session.provider,
+        &req.text,
+        Some(crid),
+        att_refs,
+        effective_intent == INPUT_INTENT_STEER,
+    );
     let dispatched_at = Utc::now();
     let result = dispatch_managed_control_command(
         state,
@@ -2429,23 +2307,20 @@ pub(super) async fn send_live_impl(
         };
         let command_id =
             managed_control_command_id(&session.id, MANAGED_CONTROL_COMMAND_SEND_TEXT, &request_id);
-        let payload = receipt_upsert_payload(
+        match admit_receipt(
+            state,
             owner_id,
             session,
+            &req,
+            None,
             &session.provider,
             session.device_id.as_deref(),
-            &req.text,
             INPUT_INTENT_AUTO,
-            INPUT_STATUS_DELIVERING,
-            &req.client_request_id,
-            None,
-            Some(&command_id),
-            Some(&request_id),
-            None,
-            true,
-        );
-        match admit_receipt(state, owner_id, &req, None, payload).await {
-            Ok(admitted) => receipt_id = ptr_str(&admitted, "/receipt/id").map(String::from),
+            Some((&command_id, &request_id)),
+        )
+        .await
+        {
+            Ok((admitted, _)) => receipt_id = ptr_str(&admitted, "/receipt/id").map(String::from),
             Err(resp) => {
                 state
                     .session_chat

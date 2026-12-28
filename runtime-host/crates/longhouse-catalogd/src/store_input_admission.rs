@@ -331,6 +331,7 @@ mod tests {
 
         fn receipt(&self, client_request_id: &str, delivery: &str) -> InputReceiptUpsertInput {
             InputReceiptUpsertInput {
+                receipt_id: None,
                 owner_id: OWNER,
                 session_id: self.session.clone(),
                 provider: "claude".to_string(),
