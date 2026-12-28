@@ -345,6 +345,8 @@ pub(crate) fn build_router(state: AppState, enforce_local_host: bool) -> Router 
             enforce_local_host,
             host_guard::host_guard,
         ))
+        // Outermost, so it covers a rejection from any layer or handler.
+        .layer(axum::middleware::from_fn(http_util::close_when_body_unread))
 }
 
 #[tokio::main]

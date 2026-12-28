@@ -4,12 +4,19 @@
 #![allow(dead_code)]
 
 use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::task::{Context, Poll};
 
-use axum::extract::ConnectInfo;
-use axum::http::header::{HeaderValue, RETRY_AFTER};
-use axum::http::{Extensions, StatusCode};
+use axum::body::{Body, Bytes, HttpBody};
+use axum::extract::{ConnectInfo, Request};
+use axum::http::header::{HeaderValue, CONNECTION, RETRY_AFTER};
+use axum::http::{Extensions, StatusCode, Version};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use http_body::{Frame, SizeHint};
 use serde_json::{json, Value};
 
 use crate::catalog_backend::CatalogBackendError;
@@ -245,10 +252,99 @@ pub fn peer_from_extensions(ext: &Extensions) -> Option<SocketAddr> {
     ext.get::<ConnectInfo<SocketAddr>>().map(|ci| ci.0)
 }
 
+/// A request body that records whether it was read to its end.
+struct TrackedBody {
+    inner: Body,
+    drained: Arc<AtomicBool>,
+}
+
+impl HttpBody for TrackedBody {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+        let frame = Pin::new(&mut self.inner).poll_frame(cx);
+        if matches!(frame, Poll::Ready(None)) || self.inner.is_end_stream() {
+            self.drained.store(true, Ordering::Release);
+        }
+        frame
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+/// An HTTP/1 error sent with the request body unread says `Connection: close`.
+/// Auth, admission and size limits reject from the headers alone, and hyper then
+/// closes the socket if the body has not arrived. Unannounced, the client pools
+/// that socket and its next request dies with no response. HTTP/2 has no such
+/// header and resets only the one stream.
+pub async fn close_when_body_unread(req: Request, next: Next) -> Response {
+    if req.version() > Version::HTTP_11 || req.body().is_end_stream() {
+        return next.run(req).await;
+    }
+    let drained = Arc::new(AtomicBool::new(false));
+    let flag = drained.clone();
+    let req = req.map(|inner| {
+        Body::new(TrackedBody {
+            inner,
+            drained: flag,
+        })
+    });
+    let mut resp = next.run(req).await;
+    let failed = resp.status().is_client_error() || resp.status().is_server_error();
+    if failed && !drained.load(Ordering::Acquire) {
+        resp.headers_mut()
+            .insert(CONNECTION, HeaderValue::from_static("close"));
+    }
+    resp
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use axum::body::to_bytes;
+
+    #[tokio::test]
+    async fn an_error_sent_with_the_request_body_unread_announces_the_close() {
+        use axum::routing::post;
+        use tower::ServiceExt;
+
+        let router = axum::Router::new()
+            .route("/reject", post(|| async { StatusCode::UNAUTHORIZED }))
+            .route(
+                "/read-then-reject",
+                post(|_body: Bytes| async { StatusCode::UNAUTHORIZED }),
+            )
+            .route("/ignore", post(|| async { StatusCode::OK }))
+            .layer(axum::middleware::from_fn(close_when_body_unread));
+        for (path, body, version, closes) in [
+            ("/reject", "{}", Version::HTTP_11, true),
+            ("/reject", "", Version::HTTP_11, false),
+            ("/reject", "{}", Version::HTTP_2, false),
+            ("/read-then-reject", "{}", Version::HTTP_11, false),
+            ("/ignore", "{}", Version::HTTP_11, false),
+        ] {
+            let request = Request::post(path)
+                .version(version)
+                .body(Body::from(body))
+                .unwrap();
+            let response = router.clone().oneshot(request).await.unwrap();
+            assert_eq!(
+                response.headers().contains_key(CONNECTION),
+                closes,
+                "{path} body={body:?} {version:?}"
+            );
+        }
+    }
 
     #[test]
     fn a_session_bound_by_alias_still_has_its_provider_id() {

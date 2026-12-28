@@ -1224,6 +1224,7 @@ dependencies = [
  "clap",
  "flate2",
  "futures-util",
+ "http-body",
  "libc",
  "longhouse-catalog-core",
  "longhouse-catalogd",
