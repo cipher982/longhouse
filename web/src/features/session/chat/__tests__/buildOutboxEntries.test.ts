@@ -295,7 +295,7 @@ describe("a steer to a provider that reads it only when its reply ends", () => {
     let sent = 0;
     const handlers = { current: { deliverNow: async () => void (sent += 1) } as OutboxActionHandlers };
     const [entry] = build([steer], [], { liveWork: held, outboxActionsRef: handlers });
-    expect(entry).toMatchObject({ state: "steering", label: "Read when this reply ends" });
+    expect(entry).toMatchObject({ state: "steering", label: "Will be read when this reply ends" });
     expect(entry.actions?.map((action) => action.label)).toEqual(["Stop and send now"]);
     entry.actions?.[0].onClick();
     expect(sent).toBe(1);
@@ -304,7 +304,7 @@ describe("a steer to a provider that reads it only when its reply ends", () => {
   it("does the same for this page's own send", () => {
     const pending = pendingSend({ intent: "steer", phase: "delivered" });
     const [entry] = build([steer], [pending], { liveWork: held });
-    expect(entry).toMatchObject({ state: "steering", label: "Read when this reply ends" });
+    expect(entry).toMatchObject({ state: "steering", label: "Will be read when this reply ends" });
     expect(entry.actions).toHaveLength(1);
   });
 

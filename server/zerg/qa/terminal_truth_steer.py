@@ -687,7 +687,7 @@ def run_steer_cell_in(pas: Any, plan: SteerPlan, *, ready_timeout: float, driver
         if early:
             # The model holds its first answer: the steer goes out the moment the host serves the turn as running.
             if spec.scenario == "steer_now":
-                _wait(lambda: pas.model.received_requests([plan.turn_id("first")]) >= 1, REPLY_WAIT_S)
+                _wait(lambda: any(plan.first in body for body in _request_bodies(dump)), REPLY_WAIT_S)
             steer = send_steer(api, sid, plan.steer)
             sends.append(steer)
             answered_before = served([plan.turn_id("first")])

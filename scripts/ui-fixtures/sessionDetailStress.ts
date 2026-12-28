@@ -2571,6 +2571,86 @@ export function buildSessionSendGoalReplyFixture(): SessionDetailFixture {
   return fixture;
 }
 
+/**
+ * OMP on a model that runs its tools inside one long reply: the stream dropped
+ * and came back, two calls finished, one runs, and a steer waits for the reply
+ * to end. Invented content.
+ */
+export function buildSessionHeldSteerFixture(): SessionDetailFixture {
+  const fixture = buildSessionSendGoalReplyFixture();
+  const sessionId = fixture.session.id;
+  const at = (time: string) => `2026-04-15T${time}Z`;
+  fixture.session.provider = "omp";
+  fixture.session.selected_model = null;
+  fixture.session.summary_title = "Compare three sort benchmarks";
+  fixture.session.timeline_title = "Compare three sort benchmarks";
+  const state = fixture.session.session_state as JsonObject;
+  fixture.session.session_state = {
+    ...state,
+    activity: {
+      ...(state.activity as JsonObject),
+      tool: "bash",
+      source: "omp_print",
+      live_work: {
+        open_calls: ["held-3"],
+        retry: null,
+        unread_inputs: 1,
+        steer_point: "reply_end",
+        can_deliver_now: true,
+      },
+    },
+  };
+  const call = (id: number, time: string, callId: string, command: string, running = false) =>
+    makeEvent(id, "assistant", at(time), {
+      tool_name: "bash",
+      tool_input_json: { command },
+      tool_call_id: callId,
+      tool_call_state: running ? "running" : "completed",
+    });
+  const events: AgentEvent[] = [
+    makeEvent(8951, "user", at("16:00:10"), { content_text: "Run the three sort benchmarks and compare them." }),
+    makeEvent(8952, "assistant", at("16:00:20"), { content_text: "I'll build once, then run the three benchmarks one after another." }),
+    call(8953, "16:00:30", "held-1", "make bench-build"),
+    makeEvent(8954, "system", at("16:01:40"), {
+      content_text: "Reconnected: stream closed",
+      interaction_kind: "provider_notification",
+      api_error: { stop_reason: "error", error: "stream closed", terminal: false, headline: "Reconnected" },
+    }),
+    call(8955, "16:01:45", "held-2", "./bench merge --size 1e7"),
+    call(8956, "16:02:50", "held-3", "./bench radix --size 1e7", true),
+  ];
+  const items = [
+    ...events.map((event) => projectionEvent(event, sessionId)),
+    {
+      kind: "input",
+      session_id: sessionId,
+      timestamp: at("16:03:00"),
+      placement: "tail",
+      input: SESSION_HELD_STEER_RECEIPTS[0],
+    },
+  ] as typeof fixture.projection.items;
+  fixture.projection = { ...fixture.projection, items, total: items.length };
+  fixture.workspace = { ...fixture.workspace, session: fixture.session, projection: fixture.projection };
+  return fixture;
+}
+
+export const SESSION_HELD_STEER_RECEIPTS = [
+  {
+    id: 9401,
+    live_input_id: "held-steer",
+    client_request_id: "ios-held-steer",
+    text: "Add the memory use of each one too.",
+    origin: "user",
+    intent: "steer",
+    status: "delivered",
+    delivery_status: "delivered",
+    delivery: "waiting_for_agent",
+    attachments: [],
+    turn: null,
+    created_at: "2026-04-15T16:03:00Z",
+  },
+];
+
 export const SESSION_SEND_GOAL_REPLY_RECEIPTS = [
   {
     id: 9301,

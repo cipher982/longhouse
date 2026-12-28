@@ -103,7 +103,9 @@ import {
   buildSessionOmpGoalFixture,
   buildSessionUnrecordedInputsFixture,
   buildSessionSendReceiptsFixture,
+  buildSessionHeldSteerFixture,
   buildSessionSendGoalReplyFixture,
+  SESSION_HELD_STEER_RECEIPTS,
   buildRailSessionsFixture,
   buildSessionQuestionFixture,
   buildSessionAttentionFixture,
@@ -223,6 +225,7 @@ const SCENES = [
   "session-send-starting",
   "session-send-offline",
   "session-send-goal-reply",
+  "session-held-steer",
   "session-question",
   "session-attention",
   "session-resume",
@@ -355,6 +358,7 @@ const SESSION_DETAIL_SCENES: readonly SceneName[] = [
   "session-send-starting",
   "session-send-offline",
   "session-send-goal-reply",
+  "session-held-steer",
   "session-question",
   "session-attention",
   "session-resume",
@@ -575,6 +579,7 @@ function sceneUsesMockApi(scene: SceneName): boolean {
     scene === "session-send-starting" ||
     scene === "session-send-offline" ||
     scene === "session-send-goal-reply" ||
+    scene === "session-held-steer" ||
     scene === "session-question" ||
     scene === "session-attention" ||
     scene === "session-resume" ||
@@ -789,6 +794,8 @@ export async function installSceneMocks(
           ? buildSessionUnrecordedInputsFixture()
         : scene === "session-send-starting" || scene === "session-send-offline"
           ? buildSessionSendReceiptsFixture()
+        : scene === "session-held-steer"
+          ? buildSessionHeldSteerFixture()
         : scene === "session-send-goal-reply"
           ? buildSessionSendGoalReplyFixture()
         : scene === "session-question"
@@ -1072,6 +1079,14 @@ export async function installSceneMocks(
           status: 200,
           contentType: "application/json",
           body: JSON.stringify(SESSION_SEND_GOAL_REPLY_RECEIPTS),
+        });
+        return;
+      }
+      if (pathname === `/api/sessions/${fixture.session.id}/inputs` && scene === "session-held-steer") {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify(SESSION_HELD_STEER_RECEIPTS),
         });
         return;
       }

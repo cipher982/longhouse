@@ -281,7 +281,7 @@ extension WebTranscriptView {
                 kind: "submitted",
                 role: "user",
                 subtitle: input.awaitsAgent && steer.readAfterReply
-                    ? "Read when this reply ends"
+                    ? "Will be read when this reply ends"
                     : submittedStatus(input),
                 receipt: submittedReceipt(input),
                 body: input.text,

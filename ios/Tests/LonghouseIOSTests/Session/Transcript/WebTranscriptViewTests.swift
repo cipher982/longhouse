@@ -273,7 +273,7 @@ final class WebTranscriptViewTests: XCTestCase {
             )
         }
         let held = WebTranscriptView.SteerDelivery(readAfterReply: true, canDeliverNow: true)
-        XCTAssertEqual(try row("waiting_for_agent", held).subtitle, "Read when this reply ends")
+        XCTAssertEqual(try row("waiting_for_agent", held).subtitle, "Will be read when this reply ends")
         XCTAssertEqual(try row("waiting_for_agent", held).canDeliverNow, true)
         XCTAssertNil(try row("sending", held).canDeliverNow)
         XCTAssertNil(try row("waiting_for_agent", .init()).canDeliverNow)
