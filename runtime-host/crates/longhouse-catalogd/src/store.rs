@@ -12,8 +12,8 @@ use longhouse_catalog_core::health::{
     UNSERVED_RENDER_AFTER_SECS,
 };
 use longhouse_catalog_core::paging::{
-    page_rebuild_rows, select_rebuild_render_rows,
-    RebuildRenderCandidateRow, MAX_REBUILD_PAGE_ROWS, REBUILD_INPUT_SECTIONS,
+    page_rebuild_rows, select_rebuild_render_rows, RebuildRenderCandidateRow,
+    MAX_REBUILD_PAGE_ROWS, REBUILD_INPUT_SECTIONS,
 };
 use longhouse_catalog_core::schema_fence::ObservedCatalogMeta;
 use longhouse_catalog_core::time::{
@@ -1368,7 +1368,7 @@ impl CatalogReadStore {
                         |row| Ok((row.get(0)?, row.get(1)?)),
                     )?;
                 let mut stmt = conn.prepare_cached(&format!(
-                    "SELECT {columns} {SNAPSHOT} AND (?4 IS NULL OR object_id > ?4) \
+                    "SELECT {columns} {SNAPSHOT} AND object_id > ?4 \
                      ORDER BY object_id ASC LIMIT ?5"
                 ))?;
                 let rows = stmt.query_map(
@@ -1376,7 +1376,8 @@ impl CatalogReadStore {
                         page.session_id,
                         generation,
                         page.snapshot_revision,
-                        page.after_object_id,
+                        // The empty string sorts before every SHA-256 ID.
+                        page.after_object_id.unwrap_or(""),
                         page.limit + 1
                     ],
                     |row| {

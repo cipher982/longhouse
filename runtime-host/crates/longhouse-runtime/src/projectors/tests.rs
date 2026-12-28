@@ -3136,9 +3136,7 @@ async fn projector_id_pages_match_manifests_at_the_claimed_revision() {
     let db = rusqlite::Connection::open(dir.path.join("paging/live.db")).unwrap();
     // Known IDs in a different order from commit order leave gaps for absent cursors.
     let id = |n| format!("{n:064x}");
-    let mut end = 0;
-    let mut revisions = vec![];
-    for n in [3, 5, 1, 7] {
+    let commit = async |n, end| {
         let (rev, next) =
             commit_claude_render_object(&state, session, epoch, generation, end, "test").await;
         db.execute(
@@ -3146,16 +3144,8 @@ async fn projector_id_pages_match_manifests_at_the_claimed_revision() {
             rusqlite::params![id(n), n, rev],
         )
         .unwrap();
-        revisions.push(rev);
-        end = next;
-    }
-    let (before, after) = (revisions[2], revisions[3]);
-    db.execute(
-        "UPDATE render_objects SET retirement_revision=?1 WHERE object_id=?2",
-        rusqlite::params![after, id(3)],
-    )
-    .unwrap();
-
+        (rev, next)
+    };
     let call = |method: &'static str, rev: i64, cursor: Option<String>, limit: i64| {
         let params = json!({
             "session_id": session.to_string(), "generation_id": null, "snapshot_revision": rev,
@@ -3163,22 +3153,14 @@ async fn projector_id_pages_match_manifests_at_the_claimed_revision() {
         });
         state.catalog.call(method, params)
     };
-    for (rev, cursor, expected, more, events) in [
-        (before, None, vec![1, 3], true, 9),
-        (before, Some(1), vec![3, 5], false, 9),
-        (before, Some(2), vec![3, 5], false, 9),
-        (after, Some(3), vec![5, 7], false, 13),
-        (after, Some(7), vec![], false, 13),
-    ] {
-        let ids = call(IDS, rev, cursor.map(id), 2).await.unwrap();
-        let list = call(LIST, rev, cursor.map(id), 2).await.unwrap();
-        let expected: Vec<_> = expected.into_iter().map(id).collect();
-        assert_eq!(ids["object_ids"], json!(expected));
+    let page = async |rev, cursor: Option<String>, more: bool, events: i64| {
+        let ids = call(IDS, rev, cursor.clone(), 2).await.unwrap();
+        let list = call(LIST, rev, cursor, 2).await.unwrap();
         let manifest: Vec<_> = list["objects"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|m| &m["object_id"])
+            .map(|m| m["object_id"].as_str().unwrap().to_owned())
             .collect();
         assert_eq!(ids["object_ids"], json!(manifest));
         for page in [ids, list] {
@@ -3186,7 +3168,28 @@ async fn projector_id_pages_match_manifests_at_the_claimed_revision() {
             assert_eq!(page["snapshot_object_count"], 3);
             assert_eq!(page["snapshot_event_count"], events);
         }
-    }
+        manifest
+    };
+
+    let (_, end) = commit(3, 0).await;
+    let (_, end) = commit(5, end).await;
+    let (before, end) = commit(1, end).await;
+    let mut ids = page(before, None, true, 9).await;
+    assert_eq!(ids, [1, 3].map(id));
+
+    // Replace the unread object between requests. The old snapshot must still return it.
+    let (after, _) = commit(7, end).await;
+    db.execute(
+        "UPDATE render_objects SET retirement_revision=?1 WHERE object_id=?2",
+        rusqlite::params![after, id(5)],
+    )
+    .unwrap();
+    ids.extend(page(before, ids.last().cloned(), false, 9).await);
+    assert_eq!(ids, [1, 3, 5].map(id));
+    assert_eq!(page(before, Some(id(2)), false, 9).await, [id(3), id(5)]);
+    assert_eq!(page(after, Some(id(3)), false, 11).await, [id(7)]);
+    assert!(page(after, Some(id(7)), false, 11).await.is_empty());
+
     db.execute_batch(
         "UPDATE render_generations SET state='superseded';
          UPDATE sessions SET render_state='retired';",
