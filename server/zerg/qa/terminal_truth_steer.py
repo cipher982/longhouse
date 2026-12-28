@@ -39,6 +39,7 @@ Two Console scenarios aim at the edges of a turn, where a person on a phone land
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import json
 import os
@@ -53,6 +54,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+import httpx
 
 from zerg.qa.pty_session import ProviderPtySession
 from zerg.qa.terminal_truth_command import CASE_WAIT_S
@@ -80,7 +83,7 @@ from zerg.qa.terminal_truth_verdicts import CellSpec
 GOAL_SCENARIOS = ("goal_steer", "goal_restart")
 SCENARIOS = ("steer", "steer_early", "follow_up", *GOAL_SCENARIOS)
 #: Scenarios that probe a Console turn's edges (module docstring); a Helm turn is typed in its own terminal.
-CONSOLE_EDGE_SCENARIOS = ("steer_early", "follow_up")
+CONSOLE_EDGE_SCENARIOS = ("steer_early",)
 EARLY_GATE_TIMEOUT_S = 25.0  # how long the model holds the first answer of steer_early before answering anyway
 TOOL_SLEEP_S = 10  # how long the first turn's tool runs: the window the steer must land in
 STEER_ACCEPT_S = 8.0  # the host refuses a steer (409) until it serves the turn as running; it trails the engine by ~0.5 s
@@ -140,6 +143,8 @@ def plan_steer_cell(spec: CellSpec) -> SteerPlan:
         return SteerPlan(spec, nonce, [], not_measured="native goal continuation runs on Codex Console")
     if spec.scenario in CONSOLE_EDGE_SCENARIOS and spec.mode != "console":
         return SteerPlan(spec, nonce, [], not_measured=f"{spec.scenario} runs Console cells (a Helm turn is typed in its own terminal)")
+    if spec.scenario == "follow_up" and spec.mode == "helm" and spec.provider != "codex":
+        return SteerPlan(spec, nonce, [], not_measured="the queued Helm image check uses Codex native image input")
     if spec.mode == "console" and spec.provider in NO_CONSOLE_STEER and spec.scenario != "follow_up":
         return SteerPlan(spec, nonce, [], not_measured=NO_CONSOLE_STEER[spec.provider])
     if spec.mode not in ("helm", "console"):
@@ -189,13 +194,22 @@ def plan_steer_cell(spec: CellSpec) -> SteerPlan:
     return plan
 
 
-def send(api: RuntimeApi, sid: str, text: str, *, intent: str) -> dict[str, Any]:
+def send(api: RuntimeApi, sid: str, text: str, *, intent: str, png: bytes | None = None) -> dict[str, Any]:
     """Send ``text`` through the app's input route and follow its receipt to delivered or failed."""
 
     request_id = f"tt-{secrets.token_hex(5)}"
-    status, body = api.post_raw(
-        f"/api/sessions/{sid}/input", {"text": text, "intent": intent, "client_request_id": request_id}, browser=True
-    )
+    fields = {"text": text, "intent": intent, "client_request_id": request_id}
+    if png is None:
+        status, body = api.post_raw(f"/api/sessions/{sid}/input", fields, browser=True)
+    else:
+        response = httpx.post(
+            f"http://{api.host}:{api.port}/api/sessions/{sid}/inputs-multipart",
+            headers=api._headers(browser=True),
+            data=fields,
+            files={"attachments": ("pixel.png", png, "image/png")},
+            timeout=30,
+        )
+        status, body = response.status_code, response.text
     out: dict[str, Any] = {"text": text, "intent": intent, "http_status": status, "response": body[:600]}
     if status >= 300:
         out["status"] = "rejected"
@@ -400,7 +414,14 @@ def _follow_up(
     checks.append(("first_turn", "the first message reaches the model and is answered", answered, sends[-1].get("status", "")))
     if not answered:
         raise RuntimeError("the model never answered the first message")
-    follow = send(api, sid, plan.follow, intent="auto")
+    if plan.spec.mode == "helm":
+        # Explicit follow-up always uses the queue, even if the first turn has already ended.
+        pixel = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        follow = send(api, sid, plan.follow, intent="follow_up", png=pixel)
+        queued = follow["http_status"] < 300 and '"queued"' in follow["response"]
+        checks.append(("queued", "the host queues the image follow-up", queued, follow["response"][:180]))
+    else:
+        follow = send(api, sid, plan.follow, intent="auto")
     sends.append(follow)
     detail = f"status={follow.get('status')} http={follow['http_status']}"
     if follow.get("status") != "delivered":
@@ -410,6 +431,17 @@ def _follow_up(
     )
     received = _wait(lambda: served([plan.turn_id("follow")]) >= 1, REPLY_WAIT_S)
     checks.append(("follow_received", "the model receives it", received, f"follow={served([plan.turn_id('follow')])}"))
+    if plan.spec.mode == "helm":
+        images = [
+            part
+            for raw in _request_bodies()
+            if plan.follow in raw
+            for message in json.loads(raw).get("input", [])
+            if message.get("role") == "user"
+            for part in message.get("content", [])
+            if isinstance(part, dict) and part.get("type") == "input_image" and part.get("image_url", "").startswith("data:image/")
+        ]
+        checks.append(("image", "Codex sends the queued image to the model", bool(images), f"images={len(images)}"))
     rows: list[dict[str, Any]] = []
 
     def shown() -> bool:
