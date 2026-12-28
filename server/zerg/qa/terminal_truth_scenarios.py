@@ -192,12 +192,12 @@ def pass_host(root: Path, host_environment: dict[str, str] | None) -> ScratchRun
     return ScratchRuntimeHost(root, host_environment)
 
 
-def _stop_shipper(shipper: Any) -> None:
-    # Keep the completed verdicts even if the engine fails to shut down. stop_pass also sweeps for leaks.
+def _close_services(services: contextlib.ExitStack) -> None:
+    # ExitStack tries every stop. Keep the original setup error or verdicts even if one service fails to close.
     try:
-        shipper.stop()
+        services.close()
     except Exception as exc:  # noqa: BLE001
-        print(f"terminal truth: engine shutdown failed: {exc}", file=sys.stderr, flush=True)
+        print(f"terminal truth: service shutdown failed: {exc}", file=sys.stderr, flush=True)
 
 
 def build_pass(
@@ -219,7 +219,7 @@ def build_pass(
     with contextlib.ExitStack() as rollback:
         rollback.callback(shutil.rmtree, root, ignore_errors=True)
         services = contextlib.ExitStack()
-        rollback.callback(services.close)
+        rollback.callback(_close_services, services)
         home = root / "h"
         home.mkdir()
         turns = [turn for spec in specs for turn in plans[spec.key].turns]
@@ -289,7 +289,7 @@ def build_pass(
         shipper = toolkit.start_transcript_shipper(
             "claude" if "claude" in providers else providers[0], args, home=home, environment=environment, evidence_root=root / "evidence"
         )
-        services.callback(_stop_shipper, shipper)
+        services.callback(shipper.stop)
         engine_s = time.monotonic() - t0
         timing = {"boot_host_s": host_s, "boot_engine_s": engine_s, "setup_s": time.monotonic() - started}
         # start_transcript_shipper adds LONGHOUSE_HOME to `environment` (the Helm launcher finds the engine through it)
@@ -356,14 +356,12 @@ def stop_pass(pas: Pass, keep: bool) -> float:
     owners = Path(pas.environment["LONGHOUSE_HOME"]) / "managed-local/conversation-locks/owners"
     while time.monotonic() - t0 < 6 and any(owners.glob("*/*.json")):
         time.sleep(0.1)
-    try:
-        pas.services.close()
-    finally:
-        leaked = leaked_processes(pas.root)
-        if leaked:
-            print(f"terminal truth: {len(leaked)} process(es) outlived the pass and were killed:\n  " + "\n  ".join(leaked), flush=True)
-        if not keep:
-            shutil.rmtree(pas.root, ignore_errors=True)
+    _close_services(pas.services)
+    leaked = leaked_processes(pas.root)
+    if leaked:
+        print(f"terminal truth: {len(leaked)} process(es) outlived the pass and were killed:\n  " + "\n  ".join(leaked), flush=True)
+    if not keep:
+        shutil.rmtree(pas.root, ignore_errors=True)
     return time.monotonic() - t0
 
 

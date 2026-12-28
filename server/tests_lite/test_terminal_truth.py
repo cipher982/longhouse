@@ -94,7 +94,7 @@ def test_the_file_watcher_reads_only_where_it_was_pointed_and_follows_a_linked_f
     assert missing.first_path == {}
 
 
-def test_pass_stops_the_machine_agent_after_the_last_console_owner_releases(tmp_path, monkeypatch) -> None:
+def test_pass_stops_the_machine_agent_after_the_last_console_owner_releases(tmp_path, monkeypatch, capsys) -> None:
     from types import SimpleNamespace
     from unittest.mock import Mock
 
@@ -114,14 +114,18 @@ def test_pass_stops_the_machine_agent_after_the_last_console_owner_releases(tmp_
     pas = Mock(root=tmp_path, environment={"LONGHOUSE_HOME": str(tmp_path)})
     pas.services = scenarios.contextlib.ExitStack()
     pas.shipper.stop.side_effect = lambda: calls.append("stop")
-    pas.services.callback(scenarios._stop_shipper, pas.shipper)
+    pas.services.callback(pas.shipper.stop)
     scenarios.stop_pass(pas, keep=True)
     assert calls == ["release", "stop"]
 
-    pas.shipper.stop.side_effect = TimeoutError("engine did not exit")
-    pas.services.callback(scenarios._stop_shipper, pas.shipper)
+    pas.services.callback(pas.model.stop)
+    pas.services.callback(pas.host.stop)
+    pas.services.callback(pas.shipper.stop)
+    pas.host.stop.side_effect = OSError("log volume full")
     scenarios.stop_pass(pas, keep=True)
+    assert "log volume full" in capsys.readouterr().err
     assert pas.shipper.stop.call_count == 2
+    pas.model.stop.assert_called_once()
 
 
 def test_a_process_left_behind_is_found_by_the_real_path_of_a_scratch_directory_reached_through_a_link(tmp_path) -> None:
