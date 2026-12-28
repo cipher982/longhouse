@@ -13,7 +13,7 @@ import { ApiError } from "@/shared/api/base";
 import { describe, expect, it, beforeEach, vi } from "vitest";
 import { SessionChat, type SessionChatTarget } from "../SessionChat";
 import { clearComposerDrafts } from "../composerDraft";
-import { persistInputOutbox, setInputWaitingForHostUpdate } from "../inputOutboxStorage";
+import * as inputStorage from "../inputOutboxStorage";
 import type { QueuedInputSummary, SessionLockInfo } from "@/shared/api/index";
 import type { InputRow } from "@/shared/session/model/inputRows";
 import type { TimelineItem } from "@/shared/session/model";
@@ -1391,10 +1391,11 @@ describe("SessionChat", () => {
     );
   });
 
-  it("replays a reloaded image send once with the original ID and settings across host wakeups", async () => {
+  it("replays both a restored image and a send queued during recovery once across host wakeups", async () => {
+    const user = userEvent.setup();
     const clientRequestId = "resume-image";
     const blob = new Blob([new Uint8Array([7, 8, 9])], { type: "image/png" });
-    await persistInputOutbox("sess-1", {
+    await inputStorage.persistInputOutbox("sess-1", {
       text: "review image",
       intent: "auto",
       clientRequestId,
@@ -1402,31 +1403,49 @@ describe("SessionChat", () => {
       effort: "high",
       attachments: [{ blob, filename: "note.png" }],
     });
-    setInputWaitingForHostUpdate("sess-1", clientRequestId, true);
+    inputStorage.setInputWaitingForHostUpdate("sess-1", clientRequestId, true);
+    const stored = await inputStorage.loadInputOutboxes("sess-1");
+    const recovery = Promise.withResolvers<typeof stored>();
     hostLinkStore.observeLifecycle({ state: "updating", runtime_epoch: "old" });
 
     const posts: FormData[] = [];
+    const textPosts: string[] = [];
     requestMock.mockImplementation((path: string, init?: RequestInit) => {
       if (path.endsWith("/lock")) return Promise.resolve({ locked: false });
       if (path.includes("/inputs?client_request_id=")) return Promise.resolve([]);
+      if (path.endsWith("/input") && init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        textPosts.push(body.text);
+        return Promise.resolve({ outcome: "sent", client_request_id: body.client_request_id, queued: [] });
+      }
       if (path.endsWith("/inputs-multipart") && init?.method === "POST") {
         posts.push(init.body as FormData);
         return Promise.resolve({ outcome: "sent", client_request_id: clientRequestId, queued: [] });
       }
       return Promise.reject(new Error(`Unexpected request: ${path}`));
     });
+    const load = vi.spyOn(inputStorage, "loadInputOutboxes").mockReturnValueOnce(recovery.promise);
     const view = renderSessionChat({
       chatMode: "managed_local",
       session: makeSession({ provider: "codex", selected_model: "new-model", selected_effort: "low" }),
     });
+    load.mockRestore();
+    await user.type(screen.getByRole("textbox"), "queued during recovery");
+    await user.click(screen.getByRole("button", { name: /send/i }));
     await screen.findByTestId("session-chat-update-queued");
+    await act(async () => recovery.resolve(stored));
+    expect(view.outbox()).toHaveLength(2);
+    expect(textPosts).toHaveLength(0);
     expect(posts).toHaveLength(0);
 
     act(() => {
       hostLinkStore.observeLifecycle({ state: "serving", runtime_epoch: "new" });
       hostLinkStore.observeLifecycle({ state: "serving", runtime_epoch: "new" });
     });
-    await waitFor(() => expect(view.outbox()).toMatchObject([{ state: "delivered" }]));
+    await waitFor(() =>
+      expect(view.outbox()).toMatchObject([{ state: "delivered" }, { state: "delivered" }]),
+    );
+    expect(textPosts).toEqual(["queued during recovery"]);
     expect(posts).toHaveLength(1);
     expect(Object.fromEntries(posts[0].entries())).toMatchObject({
       client_request_id: clientRequestId,

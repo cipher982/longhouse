@@ -1163,6 +1163,7 @@ test.describe("Session Detail Page", () => {
             origin_label: "test-machine",
           };
           const managedCapabilities = {
+            attach_images: true,
             live_control_available: true,
             cloud_branch_available: false,
             host_reattach_available: true,
@@ -1302,13 +1303,24 @@ test.describe("Session Detail Page", () => {
       expect(chatRequests).toBe(1);
     });
 
-    test("replays one queued send with the same request ID after restart and reload", async ({ page }) => {
-      const posts: { client_request_id: string; text: string; intent: string }[] = [];
+    test("replays one image send with the same bytes and request ID after restart and reload", async ({ page }) => {
+      const posts: { client_request_id: string; image: Buffer; filename: string; text: string; intent: string }[] = [];
       await page.route("**/api/health", (route) =>
         route.fulfill({ json: { runtime: { epoch: "old", admission: "draining" } } }),
       );
-      await page.route(`**/api/sessions/${sessionId}/input`, async (route) => {
-        const body = route.request().postDataJSON();
+      await page.route(`**/api/sessions/${sessionId}/inputs-multipart`, async (route) => {
+        const request = route.request();
+        const form = await new Response(request.postDataBuffer(), { headers: request.headers() }).formData();
+        expect(form.getAll("attachments")).toHaveLength(1);
+        const image = form.get("attachments") as File;
+        expect(image.type).toMatch(/^image\//);
+        const body = {
+          client_request_id: String(form.get("client_request_id")),
+          text: String(form.get("text")),
+          intent: String(form.get("intent")),
+          filename: image.name,
+          image: Buffer.from(await image.arrayBuffer()),
+        };
         posts.push(body);
         if (posts.length === 1) {
           await route.fulfill({
@@ -1329,14 +1341,28 @@ test.describe("Session Detail Page", () => {
       });
 
       const text = "Continue after restart";
-      await page.locator(".session-chat-composer textarea").fill(text);
+      const composer = page.locator(".session-chat-composer textarea");
+      await composer.fill(text);
+      await page.locator('input[type="file"]').setInputFiles({
+        name: "note.png",
+        mimeType: "image/png",
+        buffer: await composer.screenshot(),
+      });
+      await expect(page.getByTestId("attachment-tray-open")).toBeVisible();
       await page.getByRole("button", { name: "Send" }).click();
       const queued = page.getByTestId("session-chat-update-queued");
       await expect(queued).toBeVisible();
-      expect(posts).toEqual([{ text, intent: "auto", client_request_id: expect.any(String) }]);
+      expect(posts).toMatchObject([
+        { text, intent: "auto", client_request_id: expect.stringMatching(/^web-/), filename: "note.png" },
+      ]);
+      expect(posts[0].image.length).toBeGreaterThan(0);
 
-      await page.unroute("**/api/health");
+      // A live SSE connection also signals readiness. Only health should wake this send.
+      await page.route(/\/api\/timeline\/sessions\/.*stream(\?|$)/, (route) => route.fulfill({ status: 204 }));
       await page.reload({ waitUntil: "domcontentloaded" });
+      await expect(queued).toBeVisible();
+      expect(posts).toHaveLength(1);
+      await page.unroute("**/api/health");
       const key = `longhouse:session-input:${sessionId}:${posts[0].client_request_id}`;
       await expect
         .poll(() => page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? "{}").deliveryConfirmed, key))

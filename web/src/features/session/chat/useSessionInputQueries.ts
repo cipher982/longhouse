@@ -121,7 +121,11 @@ export function useSessionInputQueries({
             pending.attachments.map((attachment) => attachment.blob),
           );
         }
-        setPendingManagedLocalInputs(recovered);
+        // IndexedDB can finish after a new send has already queued or changed phase.
+        setPendingManagedLocalInputs((current) => {
+          const liveIds = new Set(current.map((row) => row.clientRequestId));
+          return [...recovered.filter((row) => !liveIds.has(row.clientRequestId)), ...current];
+        });
       })
       .catch((storageError) => {
         if (mounted) {
@@ -362,7 +366,10 @@ export function useSessionInputQueries({
             pendingManagedLocalInputs[index]?.deliveryStatus,
       )
     ) {
-      setPendingManagedLocalInputs(nextInputs);
+      // A newer render will reconcile its own receipts. Never overwrite a later send.
+      setPendingManagedLocalInputs((current) =>
+        current === pendingManagedLocalInputs ? nextInputs : current,
+      );
     }
   }, [
     autoRetryTimersRef,
