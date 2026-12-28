@@ -1446,7 +1446,7 @@ export async function fetchSessionTranscript(
       body: JSON.stringify(ask),
       cache: "no-store",
       signal: withReadDeadline(signal),
-    }),
+    }, { readOnly: true }),
   );
 }
 

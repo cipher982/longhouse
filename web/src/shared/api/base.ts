@@ -196,7 +196,13 @@ async function fetchRidingOutRestart(url: string, init: RequestInit): Promise<Re
   }
 }
 
-export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function request<T>(
+  path: string,
+  init?: RequestInit,
+  // A read sent as a POST. A draining host still answers reads, so its success
+  // is no evidence that the host takes writes and must not wake queued sends.
+  { readOnly = false }: { readOnly?: boolean } = {},
+): Promise<T> {
   const url = buildUrl(path);
   const headers = new Headers(init?.headers);
 
@@ -246,7 +252,7 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
 
   const method = (init?.method ?? "GET").toUpperCase();
-  if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+  if (!readOnly && method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
     observeHostLinkSuccessfulWrite();
   }
 

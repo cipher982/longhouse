@@ -127,6 +127,16 @@ describe("host-link API observations", () => {
   });
 });
 
+describe("reads sent as POST", () => {
+  it("leave a draining host draining, because it still answers reads", async () => {
+    fetchWithAuthMock.mockReset();
+    hostLinkStore.observeLifecycle({ state: "updating", runtime_epoch: "runtime-draining" });
+    fetchWithAuthMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await request("/timeline/sessions/session-1/transcript", { method: "POST" }, { readOnly: true });
+    expect(hostLinkStore.getSnapshot().state).not.toBe("serving");
+  });
+});
+
 describe("request across a tenant restart", () => {
   beforeEach(() => fetchWithAuthMock.mockReset());
   afterEach(() => {
