@@ -59,38 +59,6 @@ where
     })
 }
 
-/// Mirrors `list_storage_session_render_object_ids` slice + `bisect_right` cursor logic.
-pub struct RenderObjectIdPage {
-    pub snapshot_object_count: usize,
-    pub snapshot_event_count: i64,
-    pub object_ids: Vec<String>,
-    pub has_more: bool,
-}
-
-pub fn slice_render_object_ids(
-    snapshot: &[(String, i64)],
-    after_object_id: Option<&str>,
-    limit: usize,
-) -> RenderObjectIdPage {
-    let snapshot_object_count = snapshot.len();
-    let snapshot_event_count: i64 = snapshot.iter().map(|(_, count)| *count).sum();
-    let start = match after_object_id {
-        Some(cursor) => snapshot.partition_point(|(id, _)| id.as_str() <= cursor),
-        None => 0,
-    };
-    let end = (start + limit).min(snapshot_object_count);
-    let object_ids = snapshot[start..end]
-        .iter()
-        .map(|(id, _)| id.clone())
-        .collect();
-    RenderObjectIdPage {
-        snapshot_object_count,
-        snapshot_event_count,
-        object_ids,
-        has_more: start + limit < snapshot_object_count,
-    }
-}
-
 /// Input row for `_rebuild_render_rows` selection.
 #[derive(Debug, Clone)]
 pub struct RebuildRenderCandidateRow {
@@ -246,24 +214,6 @@ pub fn select_turn_index_objects(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn slice_render_object_ids_matches_bisect_right() {
-        let snap = vec![
-            ("aaa".to_string(), 2),
-            ("bbb".to_string(), 3),
-            ("ccc".to_string(), 5),
-        ];
-        let p1 = slice_render_object_ids(&snap, None, 2);
-        assert_eq!(p1.snapshot_object_count, 3);
-        assert_eq!(p1.snapshot_event_count, 10);
-        assert_eq!(p1.object_ids, vec!["aaa", "bbb"]);
-        assert!(p1.has_more);
-
-        let p2 = slice_render_object_ids(&snap, Some("bbb"), 2);
-        assert_eq!(p2.object_ids, vec!["ccc"]);
-        assert!(!p2.has_more);
-    }
 
     #[test]
     fn page_rebuild_rows_respects_limit_and_next_key() {

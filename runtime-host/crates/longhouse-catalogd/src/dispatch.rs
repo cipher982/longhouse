@@ -15,7 +15,7 @@ use longhouse_core::catalog_rpc::{
 };
 use serde_json::{json, Value};
 
-use crate::store::{CatalogReadStore, StoreError};
+use crate::store::{CatalogReadStore, RenderObjectPage, StoreError};
 use crate::store_control::SourceResumeTarget;
 use crate::store_input_anchors::InputAnchorRequest;
 
@@ -48,6 +48,50 @@ fn parse_input_anchor_requests(
         .map(parse)
         .collect::<Option<Vec<_>>>()
         .ok_or("input_anchor_requests must be {at} objects with UTC times")
+}
+
+fn parse_render_object_page<'a>(
+    method: &str,
+    params: &'a Value,
+) -> Result<RenderObjectPage<'a>, ValidationError> {
+    let map = require_exact_keys(
+        params,
+        &[
+            "after_object_id",
+            "generation_id",
+            "limit",
+            "session_id",
+            "snapshot_revision",
+        ],
+        &format!("{method} has invalid parameters"),
+    )?;
+    let ids_only = method == "storage.session.render_objects.ids.v2";
+    let max = if ids_only {
+        RENDER_OBJECT_ID_PAGE_LIMIT
+    } else {
+        1_000
+    };
+    Ok(RenderObjectPage {
+        session_id: canonical_uuid(&map["session_id"], "session_id")?,
+        generation_id: optional_canonical_uuid(&map["generation_id"], "generation_id", false)?,
+        snapshot_revision: revision_i64(&map["snapshot_revision"], "snapshot_revision")?,
+        after_object_id: match &map["after_object_id"] {
+            Value::Null => None,
+            Value::String(id) if is_lower_sha256(id) => Some(id),
+            _ => {
+                return Err(ValidationError::invalid_request(
+                    "after_object_id must be lowercase SHA-256 hex or null",
+                ))
+            }
+        },
+        limit: bounded_int(
+            &map["limit"],
+            1,
+            max,
+            &format!("limit must be an integer from 1 through {max}"),
+        )?,
+        ids_only,
+    })
 }
 
 pub fn ok_response(id: String, result: Value) -> CatalogRpcResponse {
@@ -387,132 +431,12 @@ pub fn dispatch_reader_request(
             )
         }
 
-        "storage.session.render_objects.list.v2" => {
-            let map = match require_exact_keys(
-                &request.params,
-                &[
-                    "after_object_id",
-                    "generation_id",
-                    "limit",
-                    "session_id",
-                    "snapshot_revision",
-                ],
-                "storage.session.render_objects.list.v2 has invalid parameters",
-            ) {
-                Ok(m) => m,
+        "storage.session.render_objects.list.v2" | "storage.session.render_objects.ids.v2" => {
+            let page = match parse_render_object_page(method, &request.params) {
+                Ok(page) => page,
                 Err(e) => return map_validation_err(request.id.clone(), e),
             };
-            let session_id = match canonical_uuid(&map["session_id"], "session_id") {
-                Ok(v) => v,
-                Err(e) => return map_validation_err(request.id.clone(), e),
-            };
-            let generation_id =
-                match optional_canonical_uuid(&map["generation_id"], "generation_id", false) {
-                    Ok(v) => v,
-                    Err(e) => return map_validation_err(request.id.clone(), e),
-                };
-            let snapshot_revision =
-                match revision_i64(&map["snapshot_revision"], "snapshot_revision") {
-                    Ok(v) => v,
-                    Err(e) => return map_validation_err(request.id.clone(), e),
-                };
-            let after_object_id = if map["after_object_id"].is_null() {
-                None
-            } else {
-                match map["after_object_id"].as_str() {
-                    Some(s) if is_lower_sha256(s) => Some(s),
-                    _ => {
-                        return error_response(
-                            request.id.clone(),
-                            "invalid_request",
-                            "after_object_id must be lowercase SHA-256 hex or null",
-                            false,
-                            None,
-                        );
-                    }
-                }
-            };
-            let limit = match bounded_int(
-                &map["limit"],
-                1,
-                1_000,
-                "limit must be an integer from 1 through 1000",
-            ) {
-                Ok(v) => v,
-                Err(e) => return map_validation_err(request.id.clone(), e),
-            };
-            store.list_storage_session_render_objects(
-                &session_id,
-                generation_id.as_deref(),
-                snapshot_revision,
-                after_object_id,
-                limit,
-                deadline_mono_ns,
-            )
-        }
-
-        "storage.session.render_objects.ids.v2" => {
-            let map = match require_exact_keys(
-                &request.params,
-                &[
-                    "after_object_id",
-                    "generation_id",
-                    "limit",
-                    "session_id",
-                    "snapshot_revision",
-                ],
-                "storage.session.render_objects.ids.v2 has invalid parameters",
-            ) {
-                Ok(m) => m,
-                Err(e) => return map_validation_err(request.id.clone(), e),
-            };
-            let session_id = match canonical_uuid(&map["session_id"], "session_id") {
-                Ok(v) => v,
-                Err(e) => return map_validation_err(request.id.clone(), e),
-            };
-            let generation_id =
-                match optional_canonical_uuid(&map["generation_id"], "generation_id", false) {
-                    Ok(v) => v,
-                    Err(e) => return map_validation_err(request.id.clone(), e),
-                };
-            let snapshot_revision =
-                match revision_i64(&map["snapshot_revision"], "snapshot_revision") {
-                    Ok(v) => v,
-                    Err(e) => return map_validation_err(request.id.clone(), e),
-                };
-            let after_object_id = if map["after_object_id"].is_null() {
-                None
-            } else {
-                match map["after_object_id"].as_str() {
-                    Some(s) if is_lower_sha256(s) => Some(s),
-                    _ => {
-                        return error_response(
-                            request.id.clone(),
-                            "invalid_request",
-                            "after_object_id must be lowercase SHA-256 hex or null",
-                            false,
-                            None,
-                        );
-                    }
-                }
-            };
-            let limit = match bounded_int(
-                &map["limit"],
-                1,
-                RENDER_OBJECT_ID_PAGE_LIMIT,
-                &format!("limit must be an integer from 1 through {RENDER_OBJECT_ID_PAGE_LIMIT}"),
-            ) {
-                Ok(v) => v,
-                Err(e) => return map_validation_err(request.id.clone(), e),
-            };
-            store.list_storage_session_render_object_ids(
-                &session_id,
-                generation_id.as_deref(),
-                snapshot_revision,
-                after_object_id,
-                limit,
-                deadline_mono_ns,
-            )
+            store.list_storage_session_render_objects(page, deadline_mono_ns)
         }
 
         "storage.session.render_objects.read.v2" => {

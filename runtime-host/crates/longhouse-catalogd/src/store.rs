@@ -12,7 +12,7 @@ use longhouse_catalog_core::health::{
     UNSERVED_RENDER_AFTER_SECS,
 };
 use longhouse_catalog_core::paging::{
-    page_rebuild_rows, select_rebuild_render_rows, slice_render_object_ids,
+    page_rebuild_rows, select_rebuild_render_rows,
     RebuildRenderCandidateRow, MAX_REBUILD_PAGE_ROWS, REBUILD_INPUT_SECTIONS,
 };
 use longhouse_catalog_core::schema_fence::ObservedCatalogMeta;
@@ -85,6 +85,15 @@ const MAX_IDLE_READ_CONNS: usize = 16;
 struct ReadPoolState {
     idle: Vec<Connection>,
     active: usize,
+}
+
+pub(crate) struct RenderObjectPage<'a> {
+    pub session_id: String,
+    pub generation_id: Option<String>,
+    pub snapshot_revision: i64,
+    pub after_object_id: Option<&'a str>,
+    pub limit: i64,
+    pub ids_only: bool,
 }
 
 pub struct CatalogReadStore {
@@ -1325,138 +1334,73 @@ impl CatalogReadStore {
     }
 
     // -------------------------------------------------------------------------
-    // 10. storage.session.render_objects.list.v2
-    // -------------------------------------------------------------------------
-    pub fn list_storage_session_render_objects(
+    // 10–11. storage.session.render_objects.{list,ids}.v2
+    pub(crate) fn list_storage_session_render_objects(
         &self,
-        session_id: &str,
-        generation_id: Option<&str>,
-        snapshot_revision: i64,
-        after_object_id: Option<&str>,
-        limit: i64,
+        page: RenderObjectPage<'_>,
         deadline: Option<u128>,
     ) -> Result<Value, StoreError> {
+        // Both totals cover the whole snapshot, including rows before the cursor.
+        const SNAPSHOT: &str = "FROM render_objects \
+            WHERE session_id = ?1 AND generation_id = ?2 AND commit_seq <= ?3 \
+              AND (retirement_revision IS NULL OR retirement_revision > ?3)";
+        let (field, columns) = if page.ids_only {
+            ("object_ids", "object_id")
+        } else {
+            ("objects", RENDER_OBJECT_SELECT_COLS)
+        };
         let observed_at_iso = format_python_utc_iso(Utc::now());
         self.with_snapshot(deadline, |conn| {
-            let (mut header, active_gen) =
-                Self::render_snapshot_header(conn, session_id, generation_id, snapshot_revision)?;
-            let mut snapshot_object_count: i64 = 0;
-            let mut snapshot_event_count: i64 = 0;
-            let mut objects: Vec<Value> = Vec::new();
-            if let Some(sel_gen) = active_gen {
-                let (cnt, evs): (i64, i64) = conn.query_row(
-                    "SELECT COUNT(*), COALESCE(SUM(event_count), 0) \
-                     FROM render_objects \
-                     WHERE session_id = ?1 AND generation_id = ?2 \
-                       AND commit_seq <= ?3 \
-                       AND (retirement_revision IS NULL OR retirement_revision > ?3)",
-                    params![session_id, sel_gen, snapshot_revision],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+            let (mut header, active_gen) = Self::render_snapshot_header(
+                conn,
+                &page.session_id,
+                page.generation_id.as_deref(),
+                page.snapshot_revision,
+            )?;
+            let mut objects = Vec::new();
+            let (count, events): (i64, i64) = if let Some(generation) = active_gen {
+                let totals = conn
+                    .prepare_cached(&format!(
+                        "SELECT COUNT(*), COALESCE(SUM(event_count), 0) {SNAPSHOT}"
+                    ))?
+                    .query_row(
+                        params![page.session_id, generation, page.snapshot_revision],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )?;
+                let mut stmt = conn.prepare_cached(&format!(
+                    "SELECT {columns} {SNAPSHOT} AND (?4 IS NULL OR object_id > ?4) \
+                     ORDER BY object_id ASC LIMIT ?5"
+                ))?;
+                let rows = stmt.query_map(
+                    params![
+                        page.session_id,
+                        generation,
+                        page.snapshot_revision,
+                        page.after_object_id,
+                        page.limit + 1
+                    ],
+                    |row| {
+                        if page.ids_only {
+                            row.get(0).map(Value::String)
+                        } else {
+                            render_object_manifest_dto(row)
+                        }
+                    },
                 )?;
-                snapshot_object_count = cnt;
-                snapshot_event_count = evs;
-
-                let fetch_limit = limit + 1;
-                if let Some(after_id) = after_object_id {
-                    let sql = format!(
-                        "SELECT {RENDER_OBJECT_SELECT_COLS} FROM render_objects \
-                         WHERE session_id = ?1 AND generation_id = ?2 \
-                           AND commit_seq <= ?3 \
-                           AND (retirement_revision IS NULL OR retirement_revision > ?3) \
-                           AND object_id > ?4 \
-                         ORDER BY object_id ASC LIMIT ?5"
-                    );
-                    let mut stmt = conn.prepare(&sql)?;
-                    let mapped = stmt.query_map(
-                        params![
-                            session_id,
-                            sel_gen,
-                            snapshot_revision,
-                            after_id,
-                            fetch_limit
-                        ],
-                        render_object_manifest_dto,
-                    )?;
-                    for item in mapped {
-                        objects.push(item?);
-                    }
-                } else {
-                    let sql = format!(
-                        "SELECT {RENDER_OBJECT_SELECT_COLS} FROM render_objects \
-                         WHERE session_id = ?1 AND generation_id = ?2 \
-                           AND commit_seq <= ?3 \
-                           AND (retirement_revision IS NULL OR retirement_revision > ?3) \
-                         ORDER BY object_id ASC LIMIT ?4"
-                    );
-                    let mut stmt = conn.prepare(&sql)?;
-                    let mapped = stmt.query_map(
-                        params![session_id, sel_gen, snapshot_revision, fetch_limit],
-                        render_object_manifest_dto,
-                    )?;
-                    for item in mapped {
-                        objects.push(item?);
-                    }
+                for row in rows {
+                    objects.push(row?);
                 }
-            }
-            let has_more = objects.len() > limit as usize;
-            objects.truncate(limit as usize);
+                totals
+            } else {
+                (0, 0)
+            };
+            let has_more = objects.len() > page.limit as usize;
+            objects.truncate(page.limit as usize);
             let commit_seq = Self::current_commit_seq(conn)?;
-            header.insert("snapshot_object_count".into(), json!(snapshot_object_count));
-            header.insert("snapshot_event_count".into(), json!(snapshot_event_count));
-            header.insert("objects".into(), Value::Array(objects));
+            header.insert("snapshot_object_count".into(), json!(count));
+            header.insert("snapshot_event_count".into(), json!(events));
+            header.insert(field.into(), Value::Array(objects));
             header.insert("has_more".into(), json!(has_more));
-            header.insert("commit_seq".into(), json!(commit_seq.to_string()));
-            header.insert("observed_at".into(), json!(observed_at_iso));
-            Ok(Value::Object(header))
-        })
-    }
-
-    // -------------------------------------------------------------------------
-    // 11. storage.session.render_objects.ids.v2
-    // -------------------------------------------------------------------------
-    pub fn list_storage_session_render_object_ids(
-        &self,
-        session_id: &str,
-        generation_id: Option<&str>,
-        snapshot_revision: i64,
-        after_object_id: Option<&str>,
-        limit: i64,
-        deadline: Option<u128>,
-    ) -> Result<Value, StoreError> {
-        let observed_at_iso = format_python_utc_iso(Utc::now());
-        self.with_snapshot(deadline, |conn| {
-            let (mut header, active_gen) =
-                Self::render_snapshot_header(conn, session_id, generation_id, snapshot_revision)?;
-            let mut snapshot: Vec<(String, i64)> = Vec::new();
-            if let Some(sel_gen) = active_gen {
-                let mut stmt = conn.prepare_cached(
-                    "SELECT object_id, event_count \
-                     FROM render_objects \
-                     WHERE session_id = ?1 AND generation_id = ?2 \
-                       AND commit_seq <= ?3 \
-                       AND (retirement_revision IS NULL OR retirement_revision > ?3) \
-                     ORDER BY object_id ASC",
-                )?;
-                let mapped = stmt
-                    .query_map(params![session_id, sel_gen, snapshot_revision], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-                    })?;
-                for item in mapped {
-                    snapshot.push(item?);
-                }
-            }
-            let page = slice_render_object_ids(&snapshot, after_object_id, limit as usize);
-            let commit_seq = Self::current_commit_seq(conn)?;
-            header.insert(
-                "snapshot_object_count".into(),
-                json!(page.snapshot_object_count),
-            );
-            header.insert(
-                "snapshot_event_count".into(),
-                json!(page.snapshot_event_count),
-            );
-            header.insert("object_ids".into(), json!(page.object_ids));
-            header.insert("has_more".into(), json!(page.has_more));
             header.insert("commit_seq".into(), json!(commit_seq.to_string()));
             header.insert("observed_at".into(), json!(observed_at_iso));
             Ok(Value::Object(header))

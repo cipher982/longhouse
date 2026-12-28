@@ -3122,3 +3122,112 @@ async fn a_session_of_many_small_objects_is_read_to_both_ends() {
     }
     state.lifecycle.cancel.cancel();
 }
+
+#[tokio::test]
+async fn projector_id_pages_match_manifests_at_the_claimed_revision() {
+    const IDS: &str = "storage.session.render_objects.ids.v2";
+    const LIST: &str = "storage.session.render_objects.list.v2";
+    let dir = TempDir::new("projector-paging");
+    let host = Arc::new(HostContext::from_env().unwrap());
+    let tenant = open_test_tenant(host, &dir.path, "paging");
+    let state = tenant.app_state();
+    let session = Uuid::new_v4();
+    let (epoch, generation) = (Uuid::new_v4(), Uuid::new_v4());
+    let db = rusqlite::Connection::open(dir.path.join("paging/live.db")).unwrap();
+    // Known IDs in a different order from commit order leave gaps for absent cursors.
+    let id = |n| format!("{n:064x}");
+    let mut end = 0;
+    let mut revisions = vec![];
+    for n in [3, 5, 1, 7] {
+        let (rev, next) =
+            commit_claude_render_object(&state, session, epoch, generation, end, "test").await;
+        db.execute(
+            "UPDATE render_objects SET object_id=?1, event_count=?2 WHERE commit_seq=?3",
+            rusqlite::params![id(n), n, rev],
+        )
+        .unwrap();
+        revisions.push(rev);
+        end = next;
+    }
+    let (before, after) = (revisions[2], revisions[3]);
+    db.execute(
+        "UPDATE render_objects SET retirement_revision=?1 WHERE object_id=?2",
+        rusqlite::params![after, id(3)],
+    )
+    .unwrap();
+
+    let call = |method: &'static str, rev: i64, cursor: Option<String>, limit: i64| {
+        let params = json!({
+            "session_id": session.to_string(), "generation_id": null, "snapshot_revision": rev,
+            "after_object_id": cursor, "limit": limit
+        });
+        state.catalog.call(method, params)
+    };
+    for (rev, cursor, expected, more, events) in [
+        (before, None, vec![1, 3], true, 9),
+        (before, Some(1), vec![3, 5], false, 9),
+        (before, Some(2), vec![3, 5], false, 9),
+        (after, Some(3), vec![5, 7], false, 13),
+        (after, Some(7), vec![], false, 13),
+    ] {
+        let ids = call(IDS, rev, cursor.map(id), 2).await.unwrap();
+        let list = call(LIST, rev, cursor.map(id), 2).await.unwrap();
+        let expected: Vec<_> = expected.into_iter().map(id).collect();
+        assert_eq!(ids["object_ids"], json!(expected));
+        let manifest: Vec<_> = list["objects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| &m["object_id"])
+            .collect();
+        assert_eq!(ids["object_ids"], json!(manifest));
+        for page in [ids, list] {
+            assert_eq!(page["has_more"], more);
+            assert_eq!(page["snapshot_object_count"], 3);
+            assert_eq!(page["snapshot_event_count"], events);
+        }
+    }
+    db.execute_batch(
+        "UPDATE render_generations SET state='superseded';
+         UPDATE sessions SET render_state='retired';",
+    )
+    .unwrap();
+    db.execute("UPDATE render_objects SET retirement_revision=?1", [after])
+        .unwrap();
+    for method in [IDS, LIST] {
+        let historical = call(method, before, Some(id(1)), 1).await.unwrap();
+        assert_eq!(historical["retired"], true);
+        assert_eq!(historical["snapshot_object_count"], 3);
+        assert_eq!(historical["has_more"], true);
+        let current = call(method, after, None, 1).await.unwrap();
+        assert_eq!(current["snapshot_object_count"], 0);
+        assert_eq!(current["has_more"], false);
+    }
+    db.execute(
+        "INSERT INTO session_tombstones(session_id,deletion_revision,deleted_at,commit_seq)
+                VALUES (?1,?2,CURRENT_TIMESTAMP,?2)",
+        rusqlite::params![session.to_string(), after],
+    )
+    .unwrap();
+    for (method, field, max) in [(IDS, "object_ids", 20_000), (LIST, "objects", 1_000)] {
+        let page = call(method, before, None, max).await.unwrap();
+        assert_eq!(page["deleted"], true);
+        assert_eq!(page[field], json!([]));
+        assert_eq!(page["snapshot_event_count"], 0);
+        let error = call(method, after, None, max + 1).await.unwrap_err();
+        assert_eq!(error.code, "invalid_request");
+        assert_eq!(
+            error.message,
+            format!("limit must be an integer from 1 through {max}")
+        );
+        let error = call(method, after, Some("bad".into()), 1)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "invalid_request");
+        assert_eq!(
+            error.message,
+            "after_object_id must be lowercase SHA-256 hex or null"
+        );
+    }
+    tenant.shutdown();
+}
