@@ -85,6 +85,7 @@ from zerg.qa.terminal_truth_providers import CODEX_HELM_FLAGS
 from zerg.qa.terminal_truth_providers import CURSOR_HELM_USER_ARGS
 from zerg.qa.terminal_truth_providers import ProviderDriver
 from zerg.qa.terminal_truth_providers import _version
+from zerg.qa.terminal_truth_providers import preinstall_opencode_plugin
 from zerg.qa.terminal_truth_providers import real_cursor_home
 from zerg.qa.terminal_truth_pty import COLUMNS
 from zerg.qa.terminal_truth_pty import ROWS
@@ -1046,6 +1047,9 @@ def run_command_cell_in(pas: Any, plan: CommandPlan, *, ready_timeout: float, dr
     sid: str | None = None
     try:
         driver = drivers[provider]
+        if provider == "opencode":
+            # The custom command adds a second config root. A first-run install here blocks the control channel.
+            preinstall_opencode_plugin(binary, workspace / ".opencode")
         if console:
             sid = str(_create_console_session(api, provider, pas.shipper.machine_name, workspace)["session_id"])
             api.pinned_sessions = [sid]
