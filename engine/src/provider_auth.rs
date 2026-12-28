@@ -15,16 +15,6 @@ const AUTH_FAILURE_REASONS: &[&str] = &[
     AUTH_HELPER_FAILED,
 ];
 
-pub fn auth_failure_reason(reason: &str) -> Option<&'static str> {
-    match reason {
-        AUTH_REQUIRED => Some(AUTH_REQUIRED),
-        AUTH_MISSING => Some(AUTH_MISSING),
-        AUTH_INVALID => Some(AUTH_INVALID),
-        AUTH_HELPER_FAILED => Some(AUTH_HELPER_FAILED),
-        _ => None,
-    }
-}
-
 pub fn is_auth_failure_reason(reason: &str) -> bool {
     AUTH_FAILURE_REASONS.contains(&reason)
 }
@@ -75,12 +65,12 @@ pub fn record_sign_in(provider: &str) {
 
 /// Latest typed auth refusal per provider from the durable Console turn claims.
 /// A later completed turn or sign-in answers it; unrelated failures do not.
-pub fn latest_auth_failures() -> HashMap<String, &'static str> {
+pub fn latest_auth_failures() -> Vec<String> {
     let Ok(registry) = crate::turn_claims::default_registry() else {
-        return HashMap::new();
+        return Vec::new();
     };
     let Ok(claims) = registry.list_all_shared() else {
-        return HashMap::new();
+        return Vec::new();
     };
     let signed_in = signed_in_at().lock().expect("sign-in times lock").clone();
     let mut history: HashMap<String, AuthHistory> = signed_in
@@ -122,62 +112,50 @@ pub fn latest_auth_failures() -> HashMap<String, &'static str> {
                 }
             }
             Some("run_failed") => {
-                let Some(reason) = payload.get("terminal_reason").and_then(Value::as_str) else {
-                    continue;
-                };
-                let Some(reason) = auth_failure_reason(reason) else {
-                    continue;
-                };
-                if item
-                    .failure_at
-                    .as_deref()
-                    .is_some_and(|previous| occurred_at <= previous)
+                let reason = payload.get("terminal_reason").and_then(Value::as_str);
+                if reason.is_some_and(is_auth_failure_reason)
+                    && item
+                        .failure_at
+                        .as_deref()
+                        .is_none_or(|previous| occurred_at > previous)
                 {
-                    continue;
+                    item.failure_at = Some(occurred_at.to_string());
                 }
-                item.failure_at = Some(occurred_at.to_string());
-                item.failure_reason = Some(reason);
             }
             _ => {}
         }
     }
     history
         .into_iter()
-        .filter_map(|(provider, item)| {
-            let failure_at = item.failure_at?;
-            if item
-                .success_at
-                .as_deref()
-                .is_some_and(|success_at| success_at >= failure_at.as_str())
-            {
-                return None;
-            }
-            Some((provider, item.failure_reason?))
-        })
+        .filter(|(_, item)| item.failure_at > item.success_at)
+        .map(|(provider, _)| provider)
         .collect()
 }
 
 #[derive(Default)]
 struct AuthHistory {
     failure_at: Option<String>,
-    failure_reason: Option<&'static str>,
     success_at: Option<String>,
 }
 
 /// Mark an agent whose last Console turn was refused for its login. The CLI
-/// still says it is signed in, so only the refusal shows this.
-pub fn apply_auth_failure_overrides(readiness: &mut Value) {
-    for (provider, reason) in latest_auth_failures() {
-        let entry = &mut readiness[&provider];
-        if !matches!(entry["state"].as_str(), Some("ready" | "unknown")) {
+/// still says it is signed in, so only the refusal shows this. Only an agent
+/// with one login of its own (`sign_in`): OMP, Pi and OpenCode hold a key per
+/// model provider, and a missing one says nothing about the next session.
+pub fn apply_auth_failure_overrides(readiness: &mut Value, contracts: &[Value]) {
+    let refused = latest_auth_failures();
+    for contract in contracts {
+        let provider = contract["provider"].as_str().unwrap_or_default();
+        if !refused.iter().any(|name| name == provider)
+            || crate::sign_in::declared_sign_in(contract).is_none()
+        {
             continue;
         }
-        entry["state"] = "auth_failed".into();
-        entry["remediation"] = if reason == AUTH_HELPER_FAILED {
-            "The credential helper on this machine failed last time".into()
-        } else {
-            "Login refused last time".into()
-        };
+        let entry = &mut readiness[provider];
+        if matches!(entry["state"].as_str(), Some("ready" | "unknown")) {
+            entry["state"] = "auth_failed".into();
+            entry["remediation"] = "Login refused last time".into();
+        }
     }
 }
 
@@ -265,8 +243,14 @@ mod tests {
                 )
                 .unwrap();
 
+            let one_login = [serde_json::json!({
+                "provider": "codex", "sign_in": {"disposition": "implemented"}
+            })];
+            let keys_per_model = [serde_json::json!({"provider": "codex"})];
             let mut readiness = serde_json::json!({"codex": {"state": "ready"}});
-            apply_auth_failure_overrides(&mut readiness);
+            apply_auth_failure_overrides(&mut readiness, &keys_per_model);
+            assert_eq!(readiness["codex"]["state"], "ready");
+            apply_auth_failure_overrides(&mut readiness, &one_login);
             assert_eq!(readiness["codex"]["state"], "auth_failed");
 
             record_sign_in("codex");
@@ -291,7 +275,7 @@ mod tests {
                 )
                 .unwrap();
             let mut readiness = serde_json::json!({"codex": {"state": "ready"}});
-            apply_auth_failure_overrides(&mut readiness);
+            apply_auth_failure_overrides(&mut readiness, &one_login);
             assert_eq!(readiness["codex"]["state"], "ready");
         });
     }

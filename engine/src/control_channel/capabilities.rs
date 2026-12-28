@@ -348,7 +348,10 @@ pub(super) async fn provider_readiness_snapshot() -> Value {
     });
     let mut readiness =
         crate::provider_readiness::readiness_map(futures_util::future::join_all(pending).await);
-    crate::provider_auth::apply_auth_failure_overrides(&mut readiness);
+    crate::provider_auth::apply_auth_failure_overrides(
+        &mut readiness,
+        managed_provider_contract_items(),
+    );
     readiness
 }
 
