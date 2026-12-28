@@ -7786,6 +7786,165 @@ mod tests {
     const ANCHOR_LONGER: &[u8] = b"{\"type\":\"user\",\"uuid\":\"u1\",\"timestamp\":\"2026-07-12T12:00:00Z\",\"message\":{\"content\":\"hello, migrated\"}}\n";
     const ANCHOR_SECOND: &[u8] = b"{\"type\":\"user\",\"uuid\":\"u2\",\"timestamp\":\"2026-07-12T12:01:00Z\",\"message\":{\"content\":\"world\"}}\n";
 
+    #[tokio::test]
+    async fn ingest_acceptance_deleted_session_yields_between_batches() {
+        use crate::state::deleted_session;
+        let dir = tempfile::tempdir().unwrap();
+        let id = "018f0c3a-7b2d-7f10-8a11-123456789abc";
+        let path = dir.path().join(format!("{id}.jsonl"));
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        let caps = capabilities();
+        let host = deleted_session::host_key(&caps.tenant_id, &caps.machine_id);
+        deleted_session::record(&conn, id, &host, "deleted").unwrap();
+        let client = ShipperClient::with_compression(
+            &ShipperConfig {
+                api_url: "http://127.0.0.1:9".into(),
+                ..ShipperConfig::default()
+            },
+            CompressionAlgo::Gzip,
+        )
+        .unwrap();
+
+        // Hit the record cap with small rows. Start with two batches so even a
+        // recursive regression fails an assertion before seeing the long file.
+        let mut batch = b"{}\n".repeat(crate::raw_records::MAX_RAW_BATCH_RECORDS - 1);
+        batch.extend_from_slice(ANCHOR_FIRST);
+        fs::write(&path, batch.repeat(2)).unwrap();
+        let canonical = stable_source_path(&path);
+        for step in 1..=32 {
+            let next = ship_next_envelope_or_hold(
+                &mut conn,
+                &client,
+                &caps,
+                &path,
+                "claude",
+                Some(id),
+                "live",
+                Duration::from_secs(1),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                durable_lane_position(&conn, "claude", &canonical.to_string_lossy()).unwrap(),
+                Some((batch.len() * step) as u64)
+            );
+            assert_eq!(pending_source_envelope::count(&conn).unwrap(), 0);
+            if step == 32 {
+                assert!(matches!(next, ShipNext::Current));
+            } else {
+                assert!(matches!(next, ShipNext::Continue));
+            }
+            if step == 1 {
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(&path)
+                    .unwrap()
+                    .write_all(&batch.repeat(30))
+                    .unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn ingest_acceptance_lost_ack_keeps_metadata_and_partial_append_contiguous() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join("018f0c3a-7b2d-7f10-8a11-123456789abc.jsonl");
+        let db = dir.path().join("state.db");
+        let meta = b"{\"type\":\"mode\",\"mode\":\"normal\",\"sessionId\":\"018f0c3a-7b2d-7f10-8a11-123456789abc\"}\n".repeat(2);
+        let prepare = |conn: &mut Connection| {
+            prepare_next_envelope_with_limit(
+                conn,
+                &capabilities(),
+                &path,
+                "claude",
+                None,
+                meta.len(),
+            )
+            .unwrap()
+        };
+        fs::write(&path, [meta.as_slice(), ANCHOR_FIRST].concat()).unwrap();
+        let mut conn = open_db(Some(&db)).unwrap();
+        let first = prepare(&mut conn).unwrap();
+        assert_eq!(first.range_start, meta.len() as u64);
+        assert_eq!(
+            first.range_end,
+            first.range_start + ANCHOR_FIRST.len() as u64
+        );
+        assert_eq!(first.event_count, 1);
+        pending_source_envelope::mark_attempt(&conn, first.source_epoch).unwrap();
+        let frozen = |conn: &Connection| {
+            pending_source_envelope::load_for_epoch(conn, first.source_epoch)
+                .unwrap()
+                .unwrap()
+                .request_body_zstd
+        };
+        let body = frozen(&conn);
+        drop(conn);
+
+        let mut writer = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writer.write_all(&meta).unwrap();
+        let (head, tail) = ANCHOR_SECOND.split_at(30);
+        writer.write_all(head).unwrap();
+        let mut conn = open_db(Some(&db)).unwrap();
+        let retry = prepare(&mut conn).unwrap();
+        assert_eq!(
+            retry.envelope.expected_envelope_id,
+            first.envelope.expected_envelope_id
+        );
+        assert_eq!(frozen(&conn), body);
+        acknowledge_prepared(&mut conn, &retry);
+
+        let late = prepare(&mut conn).unwrap();
+        assert_eq!(late.source_epoch, first.source_epoch);
+        assert_eq!(late.range_start, first.range_end);
+        assert_eq!(late.range_end, first.range_end + meta.len() as u64);
+        assert_eq!(late.event_count, 0);
+        acknowledge_prepared(&mut conn, &late);
+        assert!(prepare(&mut conn).is_none());
+        writer.write_all(tail).unwrap();
+        let last = prepare(&mut conn).unwrap();
+        assert_eq!(last.source_epoch, first.source_epoch);
+        assert_eq!(last.range_start, late.range_end);
+        assert_eq!(last.range_end, late.range_end + ANCHOR_SECOND.len() as u64);
+        assert_eq!(last.event_count, 1);
+        acknowledge_prepared(&mut conn, &last);
+        assert!(prepare(&mut conn).is_none());
+    }
+
+    #[test]
+    fn ingest_acceptance_pending_retry_precedes_same_length_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join("018f0c3a-7b2d-7f10-8a11-123456789abc.jsonl");
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        let prepare = |conn: &mut Connection| {
+            prepare_next_envelope(conn, &capabilities(), &path, "claude", None)
+                .unwrap()
+                .unwrap()
+        };
+        fs::write(&path, ANCHOR_FIRST).unwrap();
+        let first = prepare(&mut conn);
+        pending_source_envelope::mark_attempt(&conn, first.source_epoch).unwrap();
+        fs::write(&path, ANCHOR_SAME_LENGTH).unwrap();
+        let retry = prepare(&mut conn);
+        assert_eq!(
+            retry.envelope.expected_envelope_id,
+            first.envelope.expected_envelope_id
+        );
+        acknowledge_prepared(&mut conn, &retry);
+        let replacement = prepare(&mut conn);
+        assert_ne!(replacement.source_epoch, first.source_epoch);
+        assert_eq!(replacement.range_start, 0);
+        assert_eq!(replacement.range_end, ANCHOR_SAME_LENGTH.len() as u64);
+        assert_eq!(
+            replacement.envelope.predecessor_source_epoch,
+            Some(first.source_epoch.to_string())
+        );
+    }
+
     /// Ship `ANCHOR_FIRST` through a fully acknowledged envelope and return the
     /// connection, the source path and the epoch it shipped under.
     fn shipped_anchor_source(dir: &tempfile::TempDir) -> (Connection, PathBuf, Uuid) {
