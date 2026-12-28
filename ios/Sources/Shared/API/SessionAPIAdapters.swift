@@ -757,19 +757,12 @@ extension APIQueuedInputSummary {
         guard let requestId = clientRequestId ?? fallbackClientRequestId, !requestId.isEmpty else {
             return nil
         }
-        let resolvedDisposition: SessionInputReceiptDisposition = {
-            switch disposition?.lowercased() {
-            case "rejected": return .rejected
-            case "unknown": return .unknown
-            default: return .accepted
-            }
-        }()
         return SessionInputReceiptState(
             clientRequestId: requestId,
             intent: intent,
             status: status,
-            disposition: resolvedDisposition,
-            deliveryStatus: deliveryStatus ?? status,
+            disposition: .init(receiptValue: disposition),
+            deliveryStatus: deliveryStatus,
             inputId: id,
             liveInputId: liveInputId,
             turn: turn,
@@ -788,6 +781,10 @@ extension APIQueuedInputSummary {
 
 extension APISessionInputResponse {
     var sessionInputResponse: SessionInputResponse {
+        sessionInputResponse(fallbackDeliveryStatus: nil)
+    }
+
+    func sessionInputResponse(fallbackDeliveryStatus: String?) -> SessionInputResponse {
         let resolvedOutcome = SessionInputOutcome(rawValue: outcome) ?? .unknown
         let resolvedDisposition = disposition
             .flatMap { SessionInputDisposition(rawValue: $0.lowercased()) }
@@ -796,7 +793,7 @@ extension APISessionInputResponse {
         return SessionInputResponse(
             outcome: resolvedOutcome,
             disposition: resolvedDisposition,
-            deliveryStatus: resolvedReceipt?.deliveryStatus,
+            deliveryStatus: resolvedReceipt?.deliveryStatus ?? fallbackDeliveryStatus,
             inputId: inputId,
             liveInputId: liveInputId,
             clientRequestId: clientRequestId,

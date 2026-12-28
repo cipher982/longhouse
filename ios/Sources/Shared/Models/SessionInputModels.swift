@@ -7,6 +7,11 @@ enum SessionInputDisposition: String, Codable, Sendable {
     case accepted
     case rejected
     case unknown
+
+    // A durable receipt proves server ownership even when delivery failed.
+    init(receiptValue: String?) {
+        self = receiptValue.flatMap { Self(rawValue: $0.lowercased()) } ?? .accepted
+    }
 }
 
 /// Outcome returned from POST /api/sessions/{id}/input.
@@ -436,19 +441,13 @@ enum QueuedInputIndicator {
     }
 }
 
-enum SessionInputReceiptDisposition: String, Codable, Sendable {
-    case accepted
-    case rejected
-    case unknown
-}
-
 /// Structured input errors carry the same operation authority as success
 /// responses so the client can distinguish rejection from unknown delivery.
 struct SessionInputReceiptState: Codable, Sendable, Equatable {
     let clientRequestId: String
     let intent: String?
     let status: String?
-    let disposition: SessionInputReceiptDisposition
+    let disposition: SessionInputDisposition
     let deliveryStatus: String?
     let inputId: Int?
     let liveInputId: String?
@@ -480,7 +479,7 @@ struct SessionInputReceiptState: Codable, Sendable, Equatable {
         clientRequestId: String,
         intent: String? = nil,
         status: String? = nil,
-        disposition: SessionInputReceiptDisposition,
+        disposition: SessionInputDisposition,
         deliveryStatus: String? = nil,
         inputId: Int? = nil,
         liveInputId: String? = nil,
@@ -500,7 +499,7 @@ struct SessionInputReceiptState: Codable, Sendable, Equatable {
         self.intent = intent
         self.status = status
         self.disposition = disposition
-        self.deliveryStatus = deliveryStatus
+        self.deliveryStatus = deliveryStatus ?? status
         self.inputId = inputId
         self.liveInputId = liveInputId
         self.turn = turn
@@ -513,48 +512,26 @@ struct SessionInputReceiptState: Codable, Sendable, Equatable {
         self.errorMessage = errorMessage
         self.command = command
     }
-    private enum CodingKeys: String, CodingKey {
-        case clientRequestId
-        case intent
-        case status
-        case disposition
-        case deliveryStatus
-        case inputId
-        case liveInputId
-        case turn
-        case eventId
-        case eventAt
-        case createdAt
-        case error
-        case errorCode
-        case retryable
-        case errorMessage
-        case command
-        case delivery
-    }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let status = try container.decodeIfPresent(String.self, forKey: .status)
-        let error = try container.decodeIfPresent(String.self, forKey: .error)
         self.init(
             clientRequestId: try container.decode(String.self, forKey: .clientRequestId),
             intent: try container.decodeIfPresent(String.self, forKey: .intent),
-            status: status,
+            status: try container.decodeIfPresent(String.self, forKey: .status),
             // Legacy receipt rows predate explicit disposition. Their
             // existence proves server-record ownership; status is only the
             // terminal/working delivery state.
-            disposition: try container.decodeIfPresent(SessionInputReceiptDisposition.self, forKey: .disposition)
+            disposition: try container.decodeIfPresent(SessionInputDisposition.self, forKey: .disposition)
                 ?? .accepted,
-            deliveryStatus: try container.decodeIfPresent(String.self, forKey: .deliveryStatus)
-                ?? status,
+            deliveryStatus: try container.decodeIfPresent(String.self, forKey: .deliveryStatus),
             inputId: try container.decodeIfPresent(Int.self, forKey: .inputId),
             liveInputId: try container.decodeIfPresent(String.self, forKey: .liveInputId),
             turn: try container.decodeIfPresent(ConsoleTurnReceipt.self, forKey: .turn),
             eventId: try container.decodeIfPresent(String.self, forKey: .eventId),
             eventAt: try container.decodeIfPresent(String.self, forKey: .eventAt),
             createdAt: try container.decodeIfPresent(String.self, forKey: .createdAt),
-            error: error,
+            error: try container.decodeIfPresent(String.self, forKey: .error),
             errorCode: try container.decodeIfPresent(String.self, forKey: .errorCode),
             retryable: try container.decodeIfPresent(Bool.self, forKey: .retryable) ?? false,
             errorMessage: try container.decodeIfPresent(String.self, forKey: .errorMessage),

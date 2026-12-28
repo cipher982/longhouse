@@ -315,103 +315,103 @@ struct LonghouseAPI: Sendable {
             }
             throw LonghouseAPIError.from(statusCode: response.statusCode)
         }
-        return Self.decodeInputReceiptState(data, clientRequestId: clientRequestId)
+        // A miss can offer Retry. An unreadable answer is never evidence of a miss.
+        guard let lookup = try? JSONDecoder.snakeCase.decode(InputReceiptLookup.self, from: data) else {
+            throw LonghouseAPIError.requestFailed
+        }
+        let match = lookup.rows.lazy.compactMap(\.receipt).first { $0.clientRequestId == clientRequestId }
+        if match == nil, lookup.rows.contains(where: { $0.receipt == nil }) {
+            throw LonghouseAPIError.requestFailed
+        }
+        return match
     }
-    private static func decodeInputReceiptState(
-        _ data: Data,
-        clientRequestId: String
-    ) -> SessionInputReceiptState? {
-        guard let json = try? JSONSerialization.jsonObject(with: data) else { return nil }
-        let records: [[String: Any]]
-        if let record = json as? [String: Any] {
-            let collection = (record["inputs"] as? [[String: Any]])
-                ?? (record["receipts"] as? [[String: Any]])
-                ?? (record["items"] as? [[String: Any]])
-            records = collection ?? [record]
-        } else {
-            records = (json as? [[String: Any]]) ?? []
+
+    private struct InputReceiptLookup: Decodable {
+        let rows: [Row]
+
+        private enum Key: String, CodingKey { case inputs, receipts, items }
+
+        init(from decoder: Decoder) throws {
+            guard let object = try? decoder.container(keyedBy: Key.self) else {
+                rows = try [Row](from: decoder)
+                return
+            }
+            if let key = [Key.inputs, .receipts, .items].first(where: object.contains) {
+                rows = try object.decode([Row].self, forKey: key)
+            } else {
+                rows = [try Row(from: decoder)]
+            }
         }
-        let record = records.first { value in
-            let candidate = (value["client_request_id"] as? String)
-                ?? (value["clientRequestId"] as? String)
-            return candidate == clientRequestId
+
+        struct Row: Decodable {
+            let receipt: SessionInputReceiptState?
+
+            private enum Key: String, CodingKey {
+                case clientRequestId, intent, status, deliveryStatus, outcome, disposition, delivery
+                case inputId, id, liveInputId, turn, eventId, durableEventId, eventAt, createdAt
+                case error, lastError, message, lastErrorCode, lastErrorRetryable, lastErrorMessage, command
+                case turnId, state, isFresh, origin, receiptId, runId, startedAt, transcriptStartedAt
+                case name, ran, turnStarted
+            }
+
+            init(from decoder: Decoder) throws {
+                let row = try decoder.container(keyedBy: Key.self)
+                func string(_ key: Key) -> String? { try? row.decode(String.self, forKey: key) }
+                guard let id = string(.clientRequestId), !id.isEmpty else {
+                    receipt = nil
+                    return
+                }
+                // Use the send adapter for current receipts. Older rows may lack
+                // text, intent or status and may use alternate field names.
+                if !row.contains(.inputId), !row.contains(.eventId), !row.contains(.error), !row.contains(.message),
+                   let summary = try? APIQueuedInputSummary(from: decoder) {
+                    receipt = summary.receiptState()
+                    return
+                }
+                // A malformed optional timestamp cannot erase a running turn.
+                func turn() -> ConsoleTurnReceipt? {
+                    guard let fields = try? row.nestedContainer(keyedBy: Key.self, forKey: .turn),
+                          let id = try? fields.decode(String.self, forKey: .turnId),
+                          let state = try? fields.decode(String.self, forKey: .state) else { return nil }
+                    return ConsoleTurnReceipt(
+                        isFresh: try? fields.decode(Bool.self, forKey: .isFresh),
+                        origin: try? fields.decode(String.self, forKey: .origin),
+                        receiptId: try? fields.decode(String.self, forKey: .receiptId),
+                        runId: try? fields.decode(String.self, forKey: .runId),
+                        startedAt: try? fields.decode(String.self, forKey: .startedAt),
+                        state: state,
+                        transcriptStartedAt: try? fields.decode(String.self, forKey: .transcriptStartedAt),
+                        turnId: id
+                    )
+                }
+                func command() -> InputCommandReply? {
+                    guard let fields = try? row.nestedContainer(keyedBy: Key.self, forKey: .command),
+                          let name = try? fields.decode(String.self, forKey: .name),
+                          let ran = try? fields.decode(Bool.self, forKey: .ran) else { return nil }
+                    let started = try? fields.decode(Bool.self, forKey: .turnStarted)
+                    return InputCommandReply(name: name, ran: ran, turnStarted: started)
+                }
+                receipt = SessionInputReceiptState(
+                    clientRequestId: id,
+                    intent: string(.intent),
+                    status: string(.status) ?? string(.deliveryStatus) ?? string(.outcome),
+                    disposition: .init(receiptValue: string(.disposition)),
+                    deliveryStatus: string(.deliveryStatus),
+                    inputId: (try? row.decode(Int.self, forKey: .inputId)) ?? (try? row.decode(Int.self, forKey: .id)),
+                    liveInputId: string(.liveInputId),
+                    turn: turn(),
+                    eventId: string(.eventId) ?? string(.durableEventId),
+                    eventAt: string(.eventAt),
+                    createdAt: string(.createdAt),
+                    error: string(.error) ?? string(.lastError) ?? string(.message),
+                    errorCode: string(.lastErrorCode),
+                    retryable: (try? row.decode(Bool.self, forKey: .lastErrorRetryable)) ?? false,
+                    errorMessage: string(.lastErrorMessage),
+                    command: command(),
+                    delivery: string(.delivery)
+                )
+            }
         }
-        guard let record else { return nil }
-        let deliveryStatus = (record["delivery_status"] as? String)
-            ?? (record["status"] as? String)
-            ?? (record["outcome"] as? String)
-        let rawDisposition = (record["disposition"] as? String)?.lowercased()
-        let intent = (record["intent"] as? String)
-        let error = (record["error"] as? String)
-            ?? (record["last_error"] as? String)
-            ?? (record["message"] as? String)
-        let errorCode = record["last_error_code"] as? String
-        let retryable = (record["last_error_retryable"] as? Bool) ?? false
-        let errorMessage = record["last_error_message"] as? String
-        let inputId = (record["input_id"] as? Int)
-            ?? (record["id"] as? Int)
-        let liveInputId = (record["live_input_id"] as? String)
-            ?? (record["liveInputId"] as? String)
-        let turn: ConsoleTurnReceipt? = {
-            guard let raw = record["turn"] as? [String: Any],
-                  let turnId = (raw["turn_id"] as? String) ?? (raw["turnId"] as? String),
-                  let state = raw["state"] as? String
-            else { return nil }
-            return ConsoleTurnReceipt(
-                isFresh: (raw["is_fresh"] as? Bool) ?? (raw["isFresh"] as? Bool),
-                origin: raw["origin"] as? String,
-                receiptId: (raw["receipt_id"] as? String) ?? (raw["receiptId"] as? String),
-                runId: (raw["run_id"] as? String) ?? (raw["runId"] as? String),
-                startedAt: (raw["started_at"] as? String) ?? (raw["startedAt"] as? String),
-                state: state,
-                transcriptStartedAt: (raw["transcript_started_at"] as? String)
-                    ?? (raw["transcriptStartedAt"] as? String),
-                turnId: turnId
-            )
-        }()
-        let disposition: SessionInputReceiptDisposition = {
-            if rawDisposition == "rejected" { return .rejected }
-            if rawDisposition == "unknown" { return .unknown }
-            // A durable receipt proves server ownership. Its status describes
-            // delivery, not whether the operation was accepted.
-            return .accepted
-        }()
-        let eventId = (record["event_id"] as? String)
-            ?? (record["durable_event_id"] as? String)
-        let createdAt = (record["created_at"] as? String)
-            ?? (record["createdAt"] as? String)
-        let eventAt = (record["event_at"] as? String)
-            ?? (record["eventAt"] as? String)
-        let command: InputCommandReply? = {
-            guard let raw = record["command"] as? [String: Any],
-                  let name = raw["name"] as? String,
-                  let ran = raw["ran"] as? Bool
-            else { return nil }
-            return InputCommandReply(
-                name: name,
-                ran: ran,
-                turnStarted: (raw["turn_started"] as? Bool) ?? (raw["turnStarted"] as? Bool)
-            )
-        }()
-        return SessionInputReceiptState(
-            clientRequestId: clientRequestId,
-            intent: intent,
-            status: deliveryStatus,
-            disposition: disposition,
-            deliveryStatus: deliveryStatus,
-            inputId: inputId,
-            liveInputId: liveInputId,
-            turn: turn,
-            eventId: eventId,
-            eventAt: eventAt,
-            createdAt: createdAt,
-            error: error,
-            errorCode: errorCode,
-            retryable: retryable,
-            errorMessage: errorMessage,
-            command: command,
-            delivery: record["delivery"] as? String
-        )
     }
 
     func sessionTranscript(id: String, ask: TranscriptAsk, speculative: Bool) async throws -> TranscriptAnswer {
@@ -1064,24 +1064,7 @@ struct LonghouseAPI: Sendable {
     static func decodeSessionInputResponse(_ data: Data) throws -> SessionInputResponse {
         do {
             let decoded = try JSONDecoder.snakeCase.decode(DecodedSessionInputResponse.self, from: data)
-            let base = decoded.api.sessionInputResponse
-            let deliveryStatus = base.deliveryStatus ?? decoded.deliveryStatus ?? decoded.status
-            guard deliveryStatus != base.deliveryStatus else {
-                return base
-            }
-            return SessionInputResponse(
-                outcome: base.outcome,
-                disposition: base.disposition,
-                deliveryStatus: deliveryStatus,
-                inputId: base.inputId,
-                liveInputId: base.liveInputId,
-                clientRequestId: base.clientRequestId,
-                turn: base.turn,
-                intent: base.intent,
-                queued: base.queued,
-                command: base.command,
-                receipt: base.receipt
-            )
+            return decoded.api.sessionInputResponse(fallbackDeliveryStatus: decoded.deliveryStatus ?? decoded.status)
         } catch {
             throw LonghouseAPIError.unexpectedResponse(
                 "Longhouse returned an unexpected send response. Refreshing to check whether it landed."

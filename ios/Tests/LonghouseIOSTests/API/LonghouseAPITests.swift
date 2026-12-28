@@ -515,27 +515,11 @@ struct LonghouseAPITests {
         }
     }
 
-    @Test
-    func exactReceiptLookupTreatsLegacyCancelledRowAsAcceptedOwnership() async throws {
+    private func lookupReceipt(_ id: String, in payload: String) async throws -> SessionInputReceiptState? {
         APIRequestMockURLProtocol.handler = { request in
-            let payload = """
-            [{
-              "client_request_id": "legacy-request-1",
-              "intent": "auto",
-              "status": "cancelled",
-              "last_error": "cancelled before delivery"
-            }]
-            """
-            let response = HTTPURLResponse(
-                url: request.url!,
-                statusCode: 200,
-                httpVersion: nil,
-                headerFields: ["Content-Type": "application/json"]
-            )!
-            return (response, Data(payload.utf8))
+            (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(payload.utf8))
         }
         defer { APIRequestMockURLProtocol.handler = nil }
-
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [APIRequestMockURLProtocol.self]
         let api = LonghouseAPI(
@@ -543,79 +527,115 @@ struct LonghouseAPITests {
             readOnly: true,
             urlSession: URLSession(configuration: configuration)
         )
-        let receipt = try #require(
-            try await api.sessionInputReceipt(id: "session-1", clientRequestId: "legacy-request-1")
-        )
+        return try await api.sessionInputReceipt(id: "session-1", clientRequestId: id)
+    }
+
+    @Test
+    func lookupMatchesSendWhenFailureWasRecordedBeforeDelivery() async throws {
+        let row = """
+        {"client_request_id":"mine","id":7,"live_input_id":"live","text":"hello","intent":"auto",
+         "status":"failed","delivery_status":"delivered","disposition":"accepted","delivery":"delivered",
+         "durable_event_id":"event","event_at":"2026-12-01T00:00:01Z","created_at":"2026-12-01T00:00:00Z",
+         "turn":{"turn_id":"turn","state":"failed","is_fresh":true},"last_error_retryable":false}
+        """
+        let sent = try LonghouseAPI.decodeSessionInputResponse(Data("""
+        {"intent":"auto","outcome":"sent","receipt":\(row)}
+        """.utf8))
+        let payload = """
+        [{"client_request_id":"other","status":"queued"},\(row),{"client_request_id":"mine","status":"queued"}]
+        """
+        let found = try #require(try await lookupReceipt("mine", in: payload))
+        #expect(found == sent.receipt)
+        let sparse = row.replacingOccurrences(of: #""text":"hello","#, with: "")
+        #expect(try await lookupReceipt("mine", in: sparse) == sent.receipt)
+        #expect(found.status == "failed")
+        #expect(found.deliveryStatus == "delivered")
+        #expect(await SessionViewModel.submittedPhase(for: found) == .sent)
+        #expect(found.eventId == "event")
+        #expect(!found.retryable)
+        #expect(try await lookupReceipt("missing", in: payload) == nil)
+    }
+
+    @Test
+    func lookupKeepsUnknownOwnershipAndSparseReceiptAliases() async throws {
+        let found = try #require(try await lookupReceipt("sparse", in: """
+        {"receipts":[{"clientRequestId":"sparse","outcome":"sending","disposition":"UNKNOWN",
+          "input_id":7,"event_id":"event","turn":{"turnId":"turn","state":"active","started_at":7},
+          "command":{"name":"goal","ran":false,"turnStarted":false}}]}
+        """))
+        #expect(found.disposition == .unknown)
+        #expect(found.deliveryStatus == "sending")
+        #expect(found.intent == nil)
+        #expect(found.inputId == 7)
+        #expect(found.eventId == "event")
+        #expect(found.turn?.turnId == "turn")
+        #expect(found.turn?.startedAt == nil)
+        #expect(await SessionViewModel.submittedPhase(for: found) == .working)
+        #expect(found.command?.turnStarted == false)
+        #expect(!found.retryable)
+    }
+
+    @Test
+    func lookupKeepsOwnershipWhenOptionalMetadataIsIncomplete() async throws {
+        let receipt = try #require(try await lookupReceipt("owned", in: """
+        {"items":[{},{"client_request_id":"owned","delivery_status":"unconfirmed","retryable":true,
+          "turn":{"state":"failed"},"command":{"name":"goal","ran":false,"turn_started":"invalid"}}]}
+        """))
+        #expect(receipt.disposition == .accepted)
+        #expect(receipt.deliveryStatus == "unconfirmed")
+        #expect(!receipt.retryable)
+        #expect(receipt.turn == nil)
+        #expect(receipt.command == InputCommandReply(name: "goal", ran: false, turnStarted: nil))
+    }
+
+    @Test
+    func unreadableLookupCannotAuthorizeRetry() async throws {
+        for payload in ["<html>offline</html>", #"{"inputs":false}"#, #"{"error":"offline"}"#] {
+            await #expect(throws: LonghouseAPIError.self) {
+                try await lookupReceipt("mine", in: payload)
+            }
+        }
+        #expect(try await lookupReceipt("mine", in: #"{"inputs":[]}"#) == nil)
+    }
+
+    @Test
+    func exactReceiptLookupTreatsLegacyCancelledRowAsAcceptedOwnership() async throws {
+        let receipt = try #require(try await lookupReceipt("legacy-request-1", in: """
+        [{
+          "client_request_id": "legacy-request-1",
+          "intent": "auto",
+          "status": "cancelled",
+          "last_error": "cancelled before delivery"
+        }]
+        """))
         #expect(receipt.disposition == .accepted)
         #expect(receipt.deliveryStatus == "cancelled")
     }
 
     @Test
     func exactReceiptLookupCarriesTheProvidersCommandAnswer() async throws {
-        APIRequestMockURLProtocol.handler = { request in
-            let payload = """
-            [{
-              "client_request_id": "command-request-1",
-              "intent": "auto",
-              "status": "delivered",
-              "command": {"name": "goal", "ran": true, "turn_started": false}
-            }]
-            """
-            let response = HTTPURLResponse(
-                url: request.url!,
-                statusCode: 200,
-                httpVersion: nil,
-                headerFields: ["Content-Type": "application/json"]
-            )!
-            return (response, Data(payload.utf8))
-        }
-        defer { APIRequestMockURLProtocol.handler = nil }
-
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [APIRequestMockURLProtocol.self]
-        let api = LonghouseAPI(
-            baseURL: try #require(URL(string: "https://demo.longhouse.ai")),
-            readOnly: true,
-            urlSession: URLSession(configuration: configuration)
-        )
-        let receipt = try #require(
-            try await api.sessionInputReceipt(id: "session-1", clientRequestId: "command-request-1")
-        )
+        let receipt = try #require(try await lookupReceipt("command-request-1", in: """
+        [{
+          "client_request_id": "command-request-1",
+          "intent": "auto",
+          "status": "delivered",
+          "command": {"name": "goal", "ran": true, "turn_started": false}
+        }]
+        """))
         #expect(receipt.command == InputCommandReply(name: "goal", ran: true, turnStarted: false))
     }
 
     @Test
     func exactReceiptLookupPreservesDeliveryUnknownError() async throws {
         let error = "delivery_unknown: provider response not confirmed"
-        APIRequestMockURLProtocol.handler = { request in
-            let payload = """
-            [{
-              "client_request_id": "unknown-request-1",
-              "intent": "auto",
-              "status": "failed",
-              "last_error": "\(error)"
-            }]
-            """
-            let response = HTTPURLResponse(
-                url: request.url!,
-                statusCode: 200,
-                httpVersion: nil,
-                headerFields: ["Content-Type": "application/json"]
-            )!
-            return (response, Data(payload.utf8))
-        }
-        defer { APIRequestMockURLProtocol.handler = nil }
-
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [APIRequestMockURLProtocol.self]
-        let api = LonghouseAPI(
-            baseURL: try #require(URL(string: "https://demo.longhouse.ai")),
-            readOnly: true,
-            urlSession: URLSession(configuration: configuration)
-        )
-        let receipt = try #require(
-            try await api.sessionInputReceipt(id: "session-1", clientRequestId: "unknown-request-1")
-        )
+        let receipt = try #require(try await lookupReceipt("unknown-request-1", in: """
+        [{
+          "client_request_id": "unknown-request-1",
+          "intent": "auto",
+          "status": "failed",
+          "last_error": "\(error)"
+        }]
+        """))
 
         #expect(receipt.disposition == .accepted)
         #expect(receipt.deliveryStatus == "failed")
@@ -626,38 +646,17 @@ struct LonghouseAPITests {
     func exactReceiptLookupShowsTheServerSentenceNotTheStoredCode() async throws {
         let stored = "steer_failed: Codex Console turn 5677f350 did not take the steer: app-server closed"
         let sentence = "Codex did not take this message. Send it again; if it keeps failing, check the session on its machine."
-        APIRequestMockURLProtocol.handler = { request in
-            let payload = """
-            [{
-              "client_request_id": "plain-request-1",
-              "intent": "steer",
-              "status": "failed",
-              "last_error": "\(stored)",
-              "last_error_code": "steer_failed",
-              "last_error_retryable": true,
-              "last_error_message": "\(sentence)"
-            }]
-            """
-            let response = HTTPURLResponse(
-                url: request.url!,
-                statusCode: 200,
-                httpVersion: nil,
-                headerFields: ["Content-Type": "application/json"]
-            )!
-            return (response, Data(payload.utf8))
-        }
-        defer { APIRequestMockURLProtocol.handler = nil }
-
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [APIRequestMockURLProtocol.self]
-        let api = LonghouseAPI(
-            baseURL: try #require(URL(string: "https://demo.longhouse.ai")),
-            readOnly: true,
-            urlSession: URLSession(configuration: configuration)
-        )
-        let receipt = try #require(
-            try await api.sessionInputReceipt(id: "session-1", clientRequestId: "plain-request-1")
-        )
+        let receipt = try #require(try await lookupReceipt("plain-request-1", in: """
+        [{
+          "client_request_id": "plain-request-1",
+          "intent": "steer",
+          "status": "failed",
+          "last_error": "\(stored)",
+          "last_error_code": "steer_failed",
+          "last_error_retryable": true,
+          "last_error_message": "\(sentence)"
+        }]
+        """))
 
         #expect(receipt.error == stored)
         #expect(receipt.errorCode == "steer_failed")
