@@ -634,44 +634,30 @@ fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(bytes))
 }
 
+/// In the same transaction as the outbox insert or local advance, keep
+/// only the durable start and the candidate end. Discarding a candidate
+/// leaves both the clock and rewrite check at the start usable.
 pub fn record_content_anchor(
     conn: &Connection,
     source_epoch: Uuid,
+    start: u64,
     anchor: &ContentAnchor,
-) -> Result<()> {
-    conn.execute(
-        "INSERT INTO source_epoch_content_anchor (source_epoch, position, tail_len, tail_sha256)
-         VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT(source_epoch) DO UPDATE SET
-             position = excluded.position,
-             tail_len = excluded.tail_len,
-             tail_sha256 = excluded.tail_sha256",
-        params![
-            source_epoch.to_string(),
-            i64::try_from(anchor.position).context("anchor position exceeds SQLite INTEGER")?,
-            i64::try_from(anchor.tail_len).context("anchor length exceeds SQLite INTEGER")?,
-            anchor.tail_sha256,
-        ],
-    )?;
-    Ok(())
-}
-
-/// Remember the clock the parse of the range ending at `position` ended on.
-/// Written after the anchor for the same position; a row anchored elsewhere
-/// is left alone.
-pub fn record_last_clock(
-    conn: &Connection,
-    source_epoch: Uuid,
-    position: u64,
     clock: DateTime<Utc>,
 ) -> Result<()> {
+    let epoch = source_epoch.to_string();
     conn.execute(
-        "UPDATE source_epoch_content_anchor SET last_clock = ?3
-         WHERE source_epoch = ?1 AND position = ?2",
+        "DELETE FROM source_epoch_content_anchor WHERE source_epoch = ?1 AND position <> ?2",
+        params![epoch, i64::try_from(start)?],
+    )?;
+    conn.execute(
+        "INSERT INTO source_epoch_content_anchor
+         (source_epoch, position, tail_len, tail_sha256, last_clock) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![
-            source_epoch.to_string(),
-            i64::try_from(position).context("anchor position exceeds SQLite INTEGER")?,
-            clock.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+            epoch,
+            i64::try_from(anchor.position)?,
+            i64::try_from(anchor.tail_len)?,
+            anchor.tail_sha256,
+            clock.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
         ],
     )?;
     Ok(())
@@ -701,11 +687,15 @@ pub fn last_clock_at(
         .map(|time| time.with_timezone(&Utc)))
 }
 
-pub fn content_anchor(conn: &Connection, source_epoch: Uuid) -> Result<Option<ContentAnchor>> {
+pub fn content_anchor(
+    conn: &Connection,
+    source_epoch: Uuid,
+    position: u64,
+) -> Result<Option<ContentAnchor>> {
     conn.query_row(
         "SELECT position, tail_len, tail_sha256 FROM source_epoch_content_anchor
-         WHERE source_epoch = ?1",
-        [source_epoch.to_string()],
+         WHERE source_epoch = ?1 AND position = ?2",
+        params![source_epoch.to_string(), i64::try_from(position)?],
         |row| {
             Ok(ContentAnchor {
                 position: row.get::<_, i64>(0)?.max(0) as u64,

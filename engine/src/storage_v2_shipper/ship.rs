@@ -63,11 +63,7 @@ pub(crate) async fn ship_next_envelope_or_hold(
     // migration, wiped state): continue its epoch instead of replaying the file.
     adopt_host_epoch_if_unshipped(conn, client, capabilities, path, provider, request_timeout)
         .await?;
-    let maximum_batch_bytes = if lane == "live" {
-        live_catch_up_batch_bytes(live_lag_bytes(conn, provider, path))
-    } else {
-        BACKLOG_TARGET_BATCH_BYTES
-    };
+    let maximum_batch_bytes = file_batch_limit(conn, provider, path, lane);
     let step = {
         // Images in imported history are shrunk here, once, before they are
         // hashed, stored in the outbox or uploaded. No `.await` in this scope.
@@ -85,9 +81,11 @@ pub(crate) async fn ship_next_envelope_or_hold(
         FileStep::Ready(prepared) => {
             ship_when_due(conn, client, capabilities, *prepared, lane, request_timeout).await
         }
-        // A stable partial tail has no complete work until the next write.
-        // Settle only this file stamp. The watcher and hot recheck see growth.
-        FileStep::Current | FileStep::Wait(FileWait::Incomplete) => Ok(ShipNext::Current),
+        // The settled cache watches the file stamp and provider claim generation.
+        // A pending launch can affect every root. Never poll them all on a timer.
+        FileStep::Current | FileStep::Wait(FileWait::Incomplete | FileWait::Ownership) => {
+            Ok(ShipNext::Current)
+        }
         FileStep::Continue => Ok(ShipNext::Continue),
         FileStep::Wait(FileWait::Claim(delay)) => Ok(ShipNext::FileWait(delay)),
         FileStep::Wait(FileWait::Changed) => {

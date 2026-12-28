@@ -57,7 +57,7 @@ pub(super) fn resolve_binding(
                 let Some(owner) =
                     session_id_override.filter(|_| pi || status != SourceOwnership::Pending)
                 else {
-                    return Ok(FileBinding::Pending(FileWait::Claim(CLAIM_RETRY)));
+                    return Ok(FileBinding::Pending(FileWait::Ownership));
                 };
                 let bind = if pi {
                     crate::pi_session::bind_source_for_thread
@@ -161,9 +161,7 @@ pub(super) fn resolve_binding(
             SourceOwnership::Managed(session_id) => {
                 durable_session_id = Some(session_id);
             }
-            SourceOwnership::Pending => {
-                return Ok(FileBinding::Pending(FileWait::Claim(CLAIM_RETRY)))
-            }
+            SourceOwnership::Pending => return Ok(FileBinding::Pending(FileWait::Ownership)),
             SourceOwnership::Unclaimed => {}
         }
     }

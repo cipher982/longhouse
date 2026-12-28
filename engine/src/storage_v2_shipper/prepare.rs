@@ -3,19 +3,8 @@
 
 use super::*;
 
-/// Open a replacement epoch for a file source so its next ship re-parses it
-/// whole.
-///
-/// Rewinding the local lane alone is not enough: the host tracks
-/// `accepted_through` per source epoch and ignores a range it has already
-/// accepted, so a rewound client re-sends bytes that land nowhere. Minting a
-/// replacement epoch is what the Cursor path does when its render revision
-/// changes, and it is what makes the host treat the same bytes as new
-/// material. The host retires the old epoch's envelopes and render objects
-/// when the new one commits, so history is replaced rather than duplicated.
-///
-/// Returns the new epoch, or `None` when the source was never shipped and a
-/// normal ship will pick it up anyway.
+/// The host deduplicates accepted ranges by epoch. A full replay must
+/// replace the epoch, so the host retires its previous render on commit.
 pub(crate) fn replay_file_source(
     conn: &mut Connection,
     path: &Path,
@@ -96,6 +85,7 @@ pub(super) enum FileStep {
 
 pub(super) enum FileWait {
     Claim(Duration),
+    Ownership,
     Changed,
     Incomplete,
 }
@@ -152,7 +142,7 @@ pub(super) fn prepare_file_step(
         incarnation,
         stamp: source_stamp(read_path)?,
     };
-    prepare_file_envelope(
+    match prepare_file_envelope(
         conn,
         capabilities,
         &view,
@@ -161,8 +151,15 @@ pub(super) fn prepare_file_step(
         provider,
         session_id_override,
         maximum_batch_bytes,
-    )
+    ) {
+        Err(e) if e.is::<SourceAdvanced>() => Ok(FileStep::Continue),
+        result => result,
+    }
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("another preparer advanced the source")]
+struct SourceAdvanced;
 
 /// The removal of a plain Codex rollout can be the last watcher event after
 /// compression. That event and a direct .zst wake address the same source.
@@ -540,12 +537,17 @@ impl Checkpoint {
                 == Some(epoch)
                 && source_epoch::lane_position(conn, epoch, SourceLane::Durable)?
                     == self.range.start,
-            "source advanced during preparation"
+            SourceAdvanced
         );
         if let Some(tail) = &self.anchor_tail {
             let anchor = source_epoch::ContentAnchor::new(self.range.end, tail);
-            source_epoch::record_content_anchor(conn, epoch, &anchor)?;
-            source_epoch::record_last_clock(conn, epoch, self.range.end, self.clock)?;
+            source_epoch::record_content_anchor(
+                conn,
+                epoch,
+                self.range.start,
+                &anchor,
+                self.clock,
+            )?;
         }
         if let Some(head) = &self.head {
             source_epoch::record_provider_session_id(conn, epoch, head)?;
@@ -712,30 +714,16 @@ fn observe_local_session(
     {
         tracing::warn!(session_id, error = %error, "Unable to persist local prompt title");
     }
-    // The hook is the authority on interactions and it can miss. The transcript
-    // carries the same outcome, so the wait a question opened is closed here too
-    // — a backstop for an Esc, a dropped write, a killed process, or a machine
-    // that never registered the hook. Resolution only: nothing here opens a wait.
+    // Close waits even if the hook missed an interaction's resolution.
     if provider.eq_ignore_ascii_case("claude") {
         for event in crate::claude_lifecycle_hook::transcript_resolutions_for_events(
             session_id,
             &parse_result.events,
         ) {
-            match crate::config::get_agent_runtime_events_outbox_dir() {
-                Ok(dir) => {
-                    if let Err(error) = crate::outbox::enqueue_runtime_event(&dir, &event) {
-                        tracing::warn!(
-                            session_id,
-                            error = %error,
-                            "Unable to queue a transcript-derived interaction resolution"
-                        );
-                    }
-                }
-                Err(error) => tracing::warn!(
-                    session_id,
-                    error = %error,
-                    "No runtime-events outbox for a transcript-derived interaction resolution"
-                ),
+            if let Err(error) = crate::config::get_agent_runtime_events_outbox_dir()
+                .and_then(|dir| crate::outbox::enqueue_runtime_event(&dir, &event))
+            {
+                tracing::warn!(session_id, %error, "Unable to queue a transcript-derived interaction resolution");
             }
         }
     }
@@ -851,11 +839,7 @@ pub(crate) fn prepare_next_envelope_body_for_lane(
     if lane != "live" && lane != "repair" {
         anyhow::bail!("storage-v2 lane must be live or repair");
     }
-    let maximum_batch_bytes = if lane == "live" {
-        live_catch_up_batch_bytes(live_lag_bytes(conn, provider, path))
-    } else {
-        BACKLOG_TARGET_BATCH_BYTES
-    };
+    let maximum_batch_bytes = file_batch_limit(conn, provider, path, lane);
     let Some(prepared) = preparation_result(prepare_next_envelope_with_limit(
         conn,
         capabilities,
@@ -874,15 +858,21 @@ pub(crate) fn prepare_next_envelope_body_for_lane(
     Ok(Some((body, prepared)))
 }
 
-/// Live shipping is tuned for latency: a small batch keeps the newest content
-/// close to the client. That tuning becomes a trap once a path has fallen
-/// behind, because every scheduled turn then moves at most one live batch. On
-/// 2026-09-13 a live managed transcript drained at one 64 KiB batch per
-/// scheduled turn while its lane sat 117 minutes behind its own file, on an
-/// idle uplink.
-///
-/// A live lane that is behind may therefore use the backlog batch size and
-/// catch up in one pass.
+pub(super) fn file_batch_limit(
+    conn: &Connection,
+    provider: &str,
+    path: &Path,
+    lane: &str,
+) -> usize {
+    if lane == "live" {
+        live_catch_up_batch_bytes(live_lag_bytes(conn, provider, path))
+    } else {
+        BACKLOG_TARGET_BATCH_BYTES
+    }
+}
+
+/// Use backlog sizing when a live path is behind. A small fixed batch once
+/// left a busy managed session 117 minutes behind on an idle uplink.
 pub(super) fn live_catch_up_batch_bytes(lag_bytes: u64) -> usize {
     if lag_bytes > LIVE_TARGET_BATCH_BYTES as u64 {
         BACKLOG_TARGET_BATCH_BYTES
@@ -949,12 +939,9 @@ pub(super) fn rewritten_under_cursor(
     source_epoch: Uuid,
     position: u64,
 ) -> Result<bool> {
-    let Some(anchor) = source_epoch::content_anchor(conn, source_epoch)? else {
+    let Some(anchor) = source_epoch::content_anchor(conn, source_epoch, position)? else {
         return Ok(false);
     };
-    if anchor.position != position {
-        return Ok(false);
-    }
     if std::fs::metadata(path)?.len() < position {
         // A shorter file is a truncation, which the epoch registry already ends.
         return Ok(false);
@@ -1073,9 +1060,11 @@ fn ingest_acceptance_replacement_during_capture_requests_a_retry_without_advanci
         source_epoch::lane_position(&conn, epoch, SourceLane::Durable).unwrap(),
         0
     );
-    assert!(source_epoch::content_anchor(&conn, epoch)
-        .unwrap()
-        .is_none());
+    assert!(
+        source_epoch::content_anchor(&conn, epoch, next.len() as u64)
+            .unwrap()
+            .is_none()
+    );
     let prepared = prepare_next_envelope(&mut conn, &caps, &path, "claude", None)
         .unwrap()
         .unwrap();

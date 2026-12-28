@@ -374,16 +374,6 @@ pub fn open_db(db_path: Option<&Path>) -> Result<Connection> {
             FOREIGN KEY (source_epoch) REFERENCES source_epoch_registry(source_epoch)
         );
 
-        -- The bytes just before the end of the last prepared range, as a hash,
-        -- so a source rewritten in place under the cursor is noticed
-        -- (source_epoch::content_anchor_holds). Losing a row only skips one check.
-        CREATE TABLE IF NOT EXISTS source_epoch_content_anchor (
-            source_epoch TEXT PRIMARY KEY,
-            position INTEGER NOT NULL,
-            tail_len INTEGER NOT NULL,
-            tail_sha256 TEXT NOT NULL
-        );
-
         CREATE TABLE IF NOT EXISTS pending_source_envelope (
             source_epoch TEXT PRIMARY KEY,
             source_path TEXT NOT NULL,
@@ -521,16 +511,35 @@ pub fn open_db(db_path: Option<&Path>) -> Result<Connection> {
         .prepare("PRAGMA table_info(file_state)")?
         .query_map([], |row| row.get::<_, String>(1))?
         .collect::<std::result::Result<_, _>>()?;
-    // The clock the parse of the range ending at `position` ended on. The next
-    // range's parse starts from it, so a record with no clock of its own that
-    // opens an envelope sorts beside its neighbours, and the host, given the
-    // same value in the capture witness, renders it identically.
-    let anchor_columns: std::collections::HashSet<String> = conn
+    // A pending batch can be discarded. Its anchor must coexist with the
+    // last acknowledged one until the durable cursor chooses between them.
+    const ANCHORS: &str = "CREATE TABLE IF NOT EXISTS source_epoch_content_anchor (
+        source_epoch TEXT NOT NULL, position INTEGER NOT NULL, tail_len INTEGER NOT NULL,
+        tail_sha256 TEXT NOT NULL, last_clock TEXT, PRIMARY KEY (source_epoch, position)
+    );";
+    let columns = conn
         .prepare("PRAGMA table_info(source_epoch_content_anchor)")?
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<std::result::Result<_, _>>()?;
-    if !anchor_columns.contains("last_clock") {
-        conn.execute_batch("ALTER TABLE source_epoch_content_anchor ADD COLUMN last_clock TEXT;")?;
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(1)?, row.get::<_, i64>(5)?))
+        })?
+        .collect::<std::result::Result<std::collections::HashMap<_, _>, _>>()?;
+    if columns.is_empty() {
+        conn.execute_batch(ANCHORS)?;
+    } else if columns.get("position") == Some(&0) {
+        let clock = if columns.contains_key("last_clock") {
+            "last_clock"
+        } else {
+            "NULL"
+        };
+        conn.execute_batch(&format!(
+            "BEGIN IMMEDIATE;
+             ALTER TABLE source_epoch_content_anchor RENAME TO old_source_anchors;
+             {ANCHORS}
+             INSERT INTO source_epoch_content_anchor
+                 SELECT source_epoch, position, tail_len, tail_sha256, {clock} FROM old_source_anchors;
+             DROP TABLE old_source_anchors;
+             COMMIT;"
+        ))?;
     }
     if !file_state_columns.contains("file_identity") {
         conn.execute_batch("ALTER TABLE file_state ADD COLUMN file_identity TEXT;")?;

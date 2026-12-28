@@ -4972,16 +4972,6 @@ mod tests {
         let run_id = Uuid::new_v4().to_string();
         let native_id = Uuid::new_v4().to_string();
         let shadow_id = Uuid::new_v4().to_string();
-        registry
-            .claim(
-                &run_id,
-                &session_id,
-                &Uuid::new_v4().to_string(),
-                None,
-                None,
-                "antigravity",
-            )
-            .unwrap();
         let run_dir = agent_dir
             .join("antigravity-console")
             .join(&session_id)
@@ -5043,6 +5033,43 @@ mod tests {
         let shadow = transcript(&shadow_id);
         temp_env::with_var("LONGHOUSE_HOME", Some(&home), || {
             let mut conn = open_db(Some(&dir.path().join("first.db"))).unwrap();
+            let idle = [
+                transcript(&Uuid::new_v4().to_string()),
+                transcript(&Uuid::new_v4().to_string()),
+            ];
+            for prior in &idle {
+                let prepared =
+                    prepare_next_envelope(&mut conn, &capabilities(), prior, "antigravity", None)
+                        .unwrap()
+                        .unwrap();
+                acknowledge_prepared(&mut conn, &prepared);
+            }
+            registry
+                .claim(
+                    &run_id,
+                    &session_id,
+                    &Uuid::new_v4().to_string(),
+                    None,
+                    None,
+                    "antigravity",
+                )
+                .unwrap();
+            // An unidentified launch must not create a polling timer per unrelated source.
+            for prior in &idle {
+                let step = prepare_file_step(
+                    &mut conn,
+                    &capabilities(),
+                    prior,
+                    "antigravity",
+                    None,
+                    MAX_RAW_BATCH_BYTES,
+                )
+                .unwrap();
+                assert!(matches!(
+                    step,
+                    FileStep::Current | FileStep::Wait(FileWait::Ownership)
+                ));
+            }
             // Neither a missing init nor a partial write can age out to Shadow,
             // even after the ordinary five-second hook grace has elapsed.
             assert!(
@@ -9405,6 +9432,76 @@ mod tests {
         );
         assert!(prepared.envelope.session.is_subagent);
         assert!(prepared.envelope.session.hidden_from_default_timeline);
+    }
+
+    #[test]
+    fn ingest_acceptance_upgrade_and_discard_preserve_the_acknowledged_clock_and_anchor() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join("018f0c3a-7b2d-7f10-8a11-123456789abc.jsonl");
+        let db = dir.path().join("state.db");
+        let first = "{\"type\":\"user\",\"timestamp\":\"2026-07-12T12:00:00Z\",\"message\":{\"content\":\"one\"}}\n";
+        let tail = "{\"type\":\"user\",\"message\":{\"content\":\"two\"}}\n";
+        fs::write(&path, first).unwrap();
+        let prepare = |conn: &mut Connection| {
+            prepare_next_envelope(conn, &capabilities(), &path, "claude", None)
+                .unwrap()
+                .unwrap()
+        };
+        let mut conn = open_db(Some(&db)).unwrap();
+        let frozen = prepare(&mut conn);
+        // The previous release kept one row per epoch. Upgrade while its
+        // first request is still pending, then replay that request unchanged.
+        conn.execute_batch(
+            "ALTER TABLE source_epoch_content_anchor RENAME TO fixture;
+            CREATE TABLE source_epoch_content_anchor (
+              source_epoch TEXT PRIMARY KEY, position INTEGER NOT NULL, tail_len INTEGER NOT NULL,
+              tail_sha256 TEXT NOT NULL, last_clock TEXT
+            );
+            INSERT INTO source_epoch_content_anchor SELECT * FROM fixture;
+            DROP TABLE fixture;",
+        )
+        .unwrap();
+        drop(conn);
+        let mut conn = open_db(Some(&db)).unwrap();
+        let retry = prepare(&mut conn);
+        assert_eq!(
+            serde_json::to_vec(&frozen.envelope).unwrap(),
+            serde_json::to_vec(&retry.envelope).unwrap()
+        );
+        acknowledge_prepared(&mut conn, &retry);
+        let epoch = retry.source_epoch;
+        let clock = source_epoch::last_clock_at(&conn, epoch, first.len() as u64)
+            .unwrap()
+            .unwrap();
+        assert_eq!(clock.to_rfc3339(), "2026-07-12T12:00:00+00:00");
+        fs::write(&path, format!("{first}{tail}")).unwrap();
+        for _ in 0..3 {
+            let next = prepare(&mut conn);
+            assert_eq!(next.source_epoch, epoch);
+            let witness =
+                crate::normalize::rebuild::envelope_witness(&next.envelope, |_| None).unwrap();
+            assert_eq!(witness.fallback_time, clock);
+            assert!(pending_source_envelope::discard_unattempted(
+                &conn,
+                epoch,
+                &next.envelope.expected_envelope_id
+            )
+            .unwrap());
+        }
+        let rows: u64 = conn
+            .query_row(
+                "SELECT count(*) FROM source_epoch_content_anchor",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 2);
+        fs::write(&path, format!("{}{tail}", first.replace("one", "six"))).unwrap();
+        let replacement = prepare(&mut conn);
+        assert_ne!(replacement.source_epoch, epoch);
+        assert_eq!(replacement.range_start, 0);
     }
 
     #[test]

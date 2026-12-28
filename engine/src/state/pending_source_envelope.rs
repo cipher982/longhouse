@@ -2783,13 +2783,21 @@ mod tests {
             register_epoch(&conn, epoch, "claude");
             let row = candidate(epoch, "/tmp/session.jsonl");
             let error = super::persist_with_checkpoint(&mut conn, &row, inline, |tx| {
-                record_content_anchor(tx, epoch, &ContentAnchor::new(row.range_end, b"a"))?;
+                record_content_anchor(
+                    tx,
+                    epoch,
+                    row.range_start,
+                    &ContentAnchor::new(row.range_end, b"a"),
+                    chrono::Utc::now(),
+                )?;
                 anyhow::bail!("injected checkpoint failure")
             })
             .unwrap_err();
             assert_eq!(error.to_string(), "injected checkpoint failure");
             assert!(!super::exists_for_epoch(&conn, epoch).unwrap());
-            assert!(content_anchor(&conn, epoch).unwrap().is_none());
+            assert!(content_anchor(&conn, epoch, row.range_end)
+                .unwrap()
+                .is_none());
         }
     }
 
