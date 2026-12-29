@@ -519,6 +519,25 @@ mod tests {
     }
 
     #[test]
+    fn an_image_only_send_links_to_its_placeholder_row() {
+        let t0 = Utc.with_ymd_and_hms(2026, 12, 29, 17, 44, 44).unwrap();
+        let receipts = [TextLinkReceipt {
+            receipt_id: "r1".into(),
+            client_request_id: Some("c1".into()),
+            text: String::new(),
+            created_at: Some(t0),
+        }];
+        let candidates = [TextLinkCandidate {
+            event_id: "e1".into(),
+            timestamp: t0,
+            text: "[image attached: image/webp]\n[image attached: image/png]".into(),
+        }];
+        let links = resolve_unambiguous_text_links(&receipts, &candidates);
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].durable_event_id, "e1");
+    }
+
+    #[test]
     fn resolve_unambiguous_links_skips_ties_and_cascades() {
         let t0 = Utc.with_ymd_and_hms(2026, 12, 1, 12, 0, 0).unwrap();
         let t1 = t0 + Duration::seconds(2);

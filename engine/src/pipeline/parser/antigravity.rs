@@ -278,6 +278,27 @@ pub(super) fn antigravity_line_media(
     }
 }
 
+/// The placeholder for a user record that holds images and no words, one line
+/// an image, spelled as Pi and OMP rows spell it: receipt matching and every
+/// client already read it as "no words".
+fn antigravity_image_placeholders(raw_line: &str) -> Option<String> {
+    let line = serde_json::from_str::<Value>(raw_line).ok()?;
+    let placeholders: Vec<String> = line
+        .get("media")?
+        .as_array()?
+        .iter()
+        .map(|entry| {
+            let mime = entry
+                .get("mime_type")
+                .and_then(Value::as_str)
+                .filter(|mime| !mime.trim().is_empty())
+                .unwrap_or("image");
+            format!("[image attached: {mime}]")
+        })
+        .collect();
+    (!placeholders.is_empty()).then(|| placeholders.join("\n"))
+}
+
 pub(super) fn is_antigravity_line(obj: &RawLine) -> bool {
     obj.step_index.is_some() && obj.source.is_some() && obj.created_at.is_some()
 }
@@ -418,6 +439,8 @@ pub(super) fn antigravity_goal_end(text: &str) -> Option<GoalEnd> {
     })
 }
 
+/// The user's words. Empty when the provider's wrapper holds none, as for a
+/// send of images alone.
 pub(super) fn antigravity_user_text(content: &str) -> String {
     let start_tag = "<USER_REQUEST>";
     let end_tag = "</USER_REQUEST>";
@@ -442,10 +465,7 @@ pub(super) fn antigravity_user_text(content: &str) -> String {
                 };
                 trailer = rest;
             }
-            let body = body.trim();
-            if !body.is_empty() {
-                return body.to_string();
-            }
+            return body.trim().to_string();
         }
     }
     // A quoted tag is not a provider wrapper. Preserve unproven text.
@@ -1156,7 +1176,14 @@ fn extract_antigravity_record(
         // Interleaving non-result record: a pending call had no adjacent result.
         *pending = AntigravityPending::default();
         if let Some(content) = obj.content.as_ref().and_then(Value::as_str) {
-            let text = antigravity_user_text(content);
+            let mut text = antigravity_user_text(content);
+            if text.is_empty() {
+                // Never the raw wrapper beside an image: it shows the provider's
+                // metadata as the user's words, and it matches no Longhouse
+                // receipt, so the send would stay on screen a second time.
+                text = antigravity_image_placeholders(raw_line)
+                    .unwrap_or_else(|| content.trim().to_string());
+            }
             if !text.is_empty() {
                 let command = antigravity_user_command(content, &text);
                 if let Some(command) = command

@@ -1952,6 +1952,35 @@ describe("TimelinePane outbox", () => {
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
+  it("shows a send of images alone without calling it empty", () => {
+    render(
+      <TimelinePane
+        items={[]}
+        totalEntries={0}
+        loadedEntries={0}
+        abandonedEvents={0}
+        showAbandonedBranches={false}
+        onShowAbandonedBranchesChange={vi.fn()}
+        hasPreviousPage={false}
+        isFetchingPreviousPage={false}
+        onFetchPreviousPage={vi.fn()}
+        selectedKey={null}
+        onSelectKey={vi.fn()}
+        outbox={[
+          {
+            key: "a",
+            text: "",
+            state: "delivered",
+            attachments: [{ filename: "shot.webp", mimeType: "image/webp", previewUrl: "blob:shot" }],
+          },
+        ]}
+      />,
+    );
+    const row = screen.getByTestId("session-outbox-row");
+    expect(row.querySelectorAll("img[src='blob:shot']")).toHaveLength(1);
+    expect(row).not.toHaveTextContent("(empty message)");
+  });
+
   it("renders wake receipts as provider notices rather than user outbox bubbles", () => {
     render(
       <TimelinePane

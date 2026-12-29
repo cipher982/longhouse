@@ -73,7 +73,9 @@ pub(crate) mod render;
 // message whose last part shipped before its error, and the plugin note Claude
 // Code records for the Longhouse mod's marker. OpenCode, Pi and OMP turn ends
 // are `turn.end` facts, which is what a host serves them from.
-pub(crate) const PARSER_REVISION: &str = "engine-parser-v22";
+// v23: an Antigravity message of images alone is `[image attached: <mime>]`,
+// not the provider's empty `<USER_REQUEST>` wrapper and its metadata.
+pub(crate) const PARSER_REVISION: &str = "engine-parser-v23";
 pub(crate) const ORDERING_REVISION: &str = "semantic-order-v2";
 // v7: failed/aborted managed prose remains inspectable as abandoned output,
 // without authorizing it as a committed head reply. Replay historical sources.

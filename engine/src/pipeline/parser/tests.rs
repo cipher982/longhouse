@@ -4400,6 +4400,12 @@ fn test_antigravity_user_request_wrapper_is_fail_open() {
         antigravity_user_text("<USER_REQUEST>quote </USER_REQUEST> literally</USER_REQUEST><ADDITIONAL_METADATA>clock</ADDITIONAL_METADATA>"),
         "quote </USER_REQUEST> literally"
     );
+    assert_eq!(
+        antigravity_user_text(
+            "<USER_REQUEST>\n\n</USER_REQUEST>\n<ADDITIONAL_METADATA>clock</ADDITIONAL_METADATA>"
+        ),
+        ""
+    );
     for unproven in [
         "<USER_REQUEST>fix it</USER_REQUEST> ordinary trailing prose",
         "<USER_REQUEST>fix it</USER_REQUEST><ADDITIONAL_METADATA>unfinished",
@@ -5586,6 +5592,41 @@ fn antigravity_image_that_cannot_be_read_leaves_a_note_not_a_failure() {
             "{note}"
         );
     }
+}
+
+#[test]
+fn antigravity_image_only_message_shows_no_provider_wrapper() {
+    let temp = tempfile::tempdir().unwrap();
+    let (transcript, conversation) = antigravity_media_fixture(&temp, &[]);
+    let uri = write_media(&conversation, "uploaded_media_1.jpg", FAKE_JPEG);
+    let line = |media: &str| {
+        format!(
+            r#"{{"step_index":1262,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-29T17:44:44Z","content":"<USER_REQUEST>\n\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe user has uploaded 1 image(s):\n- /x/uploaded_media_1.jpg\n</ADDITIONAL_METADATA>"{media}}}"#
+        ) + "\n"
+    };
+    std::fs::write(
+        &transcript,
+        line(&format!(
+            r#","media":[{{"mime_type":"image/jpeg","uri":"{uri}"}}]"#
+        )),
+    )
+    .unwrap();
+    let result = parse_session_file(&transcript, 0).unwrap();
+    assert_eq!(result.events.len(), 1);
+    assert_eq!(
+        result.events[0].content_text.as_deref(),
+        Some("[image attached: image/jpeg]")
+    );
+    assert_eq!(result.media_objects.len(), 1);
+
+    // With no image to stand for it, the record is kept as written.
+    std::fs::write(&transcript, line("")).unwrap();
+    let bare = parse_session_file(&transcript, 0).unwrap();
+    assert!(bare.events[0]
+        .content_text
+        .as_deref()
+        .unwrap()
+        .starts_with("<USER_REQUEST>"));
 }
 
 #[test]

@@ -86,7 +86,8 @@ export const MessageRow = memo(function MessageRow({
       ? localAttachmentUrls.slice(0, servedAttachmentUrls.length)
       : servedAttachmentUrls;
   // A send of images alone has no words of its own to show.
-  const basePreview = imageCount > 0 ? (event.content_text ?? "").trim() : getTimelineMessagePreview(event);
+  const hasImages = imageCount > 0 || Boolean(send?.attachments?.length);
+  const basePreview = hasImages ? (event.content_text ?? "").trim() : getTimelineMessagePreview(event);
   const showsImages = mediaRefs.length > 0 || attachmentUrls.length > 0;
   const preview = isUser && showsImages ? withoutImageTokenLines(basePreview) : basePreview;
   const automated = isUser ? parseAutomatedEnvelope(preview) : null;
