@@ -288,7 +288,7 @@ function holdTail(root: HTMLElement, before: TailLayout | null, replaced: Readon
   }
   // The line's node may be a kept one that still carries the space held before.
   const tops = new Map([...before.tops].map(([row, top]) => [replaced.get(row) ?? row, top]));
-  const held = heldSpace({ ...before, tops }, tailLayout(root, line, 0), { pinned: isStickingToBottom() });
+  const held = heldSpace({ ...before, tops }, tailLayout(root, line, 0), { pinned: isStickingToBottom(), view: window.innerHeight });
   line.style.marginTop = held > 0 ? `${held}px` : "";
 }
 

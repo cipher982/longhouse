@@ -177,6 +177,33 @@ function steerMidReply(b: Builder, steerSaved: "before its answer" | "while its 
   b.say(answer).end();
 }
 
+/**
+ * A long turn with a send above it that has no transcript row of its own. The page loses the send's place twice, so
+ * its row goes to the end and back.
+ */
+function sendChangesPlace(): { before: Item[]; build: (b: Builder) => void } {
+  const long = (what: string) => Array.from({ length: 9 }, (_, i) => `${what}, part ${i + 1}: the fares, the dates and the seats all match what the search showed.`).join("\n\n");
+  const before = [0, 1, 2].flatMap((i) => [
+    row("user", -90_000 + i * 20_000, { content_text: `Earlier question ${i}` }),
+    row("assistant", -80_000 + i * 20_000, { content_text: long(`Earlier answer ${i}`) }),
+  ]);
+  const turn = [row("user", -20_000, { content_text: "Check this one too" }), row("assistant", -10_000, { content_text: long("The check") })];
+  const send = (placement: "anchored" | "tail"): Item => ({
+    kind: "input", session_id: SESSION_ID, timestamp: ts(-21_000), placement,
+    input: { id: null, live_input_id: "lost", client_request_id: "lost", durable_event_id: null, origin: "user", text: "A send with no row of its own", intent: "auto", status: "delivered", disposition: "accepted", delivery_status: "delivered", last_error: null, created_at: ts(-21_000), attachments: [], turn: null },
+  } as unknown as Item);
+  return {
+    before: [...before, send("anchored"), ...turn],
+    build: (b) => {
+      for (let i = 0; i < 2; i++) {
+        b.push({ kind: "workspace_snapshot", items: [...before, ...turn, send("tail")] }, 700);
+        b.push({ kind: "workspace_snapshot", items: [...before, send("anchored"), ...turn] }, 700);
+      }
+      b.push({ kind: "workspace_snapshot", items: [...before, ...turn, send("tail")] }, 700).end();
+    },
+  };
+}
+
 function tape(name: string, about: string, build: (b: Builder) => void, over: Partial<Tape> = {}): Tape {
   const b = new Builder();
   build(b);
@@ -308,6 +335,10 @@ export function stateTapes(): Tape[] {
         b.push({ kind: "draft", text: "" }, 300);
         b.say(FINAL).end();
       }, { reader: "away", dockMayGrow: true, viewport: { width, height: 900 } })),
+    (() => {
+      const { before, build } = sendChangesPlace();
+      return tape("send_changes_place", "A send goes from above a long reply to the end and back, twice. Its row moves; the page never goes blank to hold the rows it passed.", build, { before, rowsMove: true });
+    })(),
     tape("reader_away", "The reader is up in the history while the agent works.", (b) => {
       for (let i = 0; i < 8; i++) b.think(`Thought ${i} about the layout.`).call(i % 2 ? edit(i) : bash(i));
       b.say(FINAL).end();

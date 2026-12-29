@@ -81,6 +81,8 @@ export interface Tape {
   sends?: string;
   /** The send enters the running turn: the host keeps its input row at the tail until the transcript has it. */
   steers?: boolean;
+  /** Rows change places in this tape, so one going down the page is not text pushed down. */
+  rowsMove?: boolean;
   /** The host opens the transcript with this many rows; unset opens it whole. */
   pageSize?: number;
   /** How long the host takes to answer a read; unset is the player's. */

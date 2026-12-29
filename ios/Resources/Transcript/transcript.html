@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-hQmZ/gl+vBZVd6T6UFco/3e10kNtnu0wip2Y13Sej7A='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-j7J55/HcUrrzXuYemq+nNzKL1GLjUvmPiV7MkdKGRfE='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -12992,6 +12992,12 @@ summary:has(> .run-dot) {
 	* live line, and rows that arrive below fill it.
 	*/
 	var TAIL_ROWS = 12;
+	/**
+	* The most of the view the space may take. Past it the rows move instead: a
+	* jump can be read through, and a blank page cannot (2026-12-29: 965 px held in
+	* a 963 px view left no row on screen, and each later move added to it).
+	*/
+	var MOST_OF_VIEW = 1 / 3;
 	/** `line` closes the rows, and only rows sent while the agent worked stand below it. */
 	function tailLayout(rows, line, held) {
 		const tops = /* @__PURE__ */ new Map();
@@ -13007,25 +13013,44 @@ summary:has(> .run-dot) {
 		};
 	}
 	/**
+	* The rows that kept their order through an update: the longest run of them
+	* still in sequence. The others moved past these on their own, so where they
+	* stand now is their place, not a push. On a tie the rows that stood higher
+	* stayed, as when a sent message at the end goes in above the reply.
+	*/
+	function rowsThatStayed(before, after) {
+		const rows = [...before.tops].flatMap(([row, top]) => {
+			const now = after.tops.get(row);
+			return now === void 0 ? [] : [[top, now]];
+		}).sort((a, b) => a[0] - b[0]);
+		const runs = [];
+		let longest = [];
+		rows.forEach((row, i) => {
+			let run = [];
+			for (let j = 0; j < i; j++) if (rows[j][1] <= row[1] && runs[j].length > run.length) run = runs[j];
+			runs.push([...run, row]);
+			if (runs[i].length > longest.length) longest = runs[i];
+		});
+		return longest;
+	}
+	/**
 	* The space to hold after an update, so that no row drawn before it stands
 	* lower on screen. Space starts for a row that something moved above, and for
 	* `freed`, what the caller holds for; nothing else that gets shorter starts it
 	* (a send cancelled, a plan closed). Once there is some, any drop is held. A
 	* reader away from the bottom has their own place kept, so space is then only
-	* used up.
+	* used up. `view` is the height of the scroller, and space never fills it.
 	*/
-	function heldSpace(before, after, { pinned, freed = 0 }) {
+	function heldSpace(before, after, { pinned, view, freed = 0 }) {
 		const grown = after.bottom - before.bottom;
 		let dropped = 0;
 		let overtaken = 0;
-		for (const [row, top] of before.tops) {
-			const now = after.tops.get(row);
-			if (now === void 0) continue;
+		for (const [top, now] of rowsThatStayed(before, after)) {
 			dropped = Math.max(dropped, now - top - grown + before.held);
 			overtaken = Math.max(overtaken, now - top);
 		}
 		const most = !pinned ? before.held : before.held > 0 ? 1e400 : freed + overtaken;
-		const space = Math.min(dropped, most);
+		const space = Math.min(dropped, most, view * MOST_OF_VIEW);
 		return space < .5 ? 0 : space;
 	}
 	// src/embeds/ios-transcript/liteBodies.ts
@@ -13247,7 +13272,10 @@ summary:has(> .run-dot) {
 		const held = heldSpace({
 			...before,
 			tops
-		}, tailLayout(root, line, 0), { pinned: isStickingToBottom() });
+		}, tailLayout(root, line, 0), {
+			pinned: isStickingToBottom(),
+			view: window.innerHeight
+		});
 		line.style.marginTop = held > 0 ? `${held}px` : "";
 	}
 	function readingPlace() {

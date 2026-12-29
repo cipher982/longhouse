@@ -142,7 +142,18 @@ export function judge(tape: Tape, { frames, truth, reads, fetchMs }: Played): Ch
       if (d > moved) { moved = d; where = `${Math.round(frames[i].t)} ms: "${squash(r.text).slice(0, 50)}"`; }
     }
   }
-  add(tape.reader === "away" ? "reader's row moved" : "text pushed down", moved, 1, "px", where);
+  if (!tape.rowsMove) add(tape.reader === "away" ? "reader's row moved" : "text pushed down", moved, 1, "px", where);
+
+  // 3b. Space held above the live line (heldSpace.ts) leaves most of the view to the transcript.
+  let blank = 0;
+  let blankAt: string | undefined;
+  for (const f of frames) {
+    const at = f.rows.findIndex(isLine);
+    if (at < 1) continue;
+    const gap = f.rows[at].top - f.rows[at - 1].top - f.rows[at - 1].height;
+    if (gap > blank) { blank = gap; blankAt = `${Math.round(f.t)} ms`; }
+  }
+  add("blank above the live line", blank, (tape.viewport?.height ?? 900) / 3 + 20, "px", blankAt);
 
   // 4. The dock keeps its height.
   const heights = frames.map((f) => f.dock);

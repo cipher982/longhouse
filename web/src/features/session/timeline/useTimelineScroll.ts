@@ -490,7 +490,11 @@ export function useTimelineScroll({
     if (before && !before.flat && !flat) {
       // The work window leaves when a reply follows its work or a failure takes its place, and both are usually shorter.
       const left = box ? null : before.box;
-      layout.held = heldSpace(left?.settled ?? before.layout, layout, { pinned, freed: left?.space });
+      layout.held = heldSpace(left?.settled ?? before.layout, layout, {
+        pinned,
+        freed: left?.space,
+        view: scrollContainerRef.current?.clientHeight ?? 0,
+      });
     }
     const margin = layout.held > 0 ? `${layout.held}px` : "";
     if (line) line.style.marginTop = margin;
