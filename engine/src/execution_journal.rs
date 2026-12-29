@@ -315,7 +315,7 @@ const LEASE_MS: i64 = 15_000;
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The first unsent event of each session. `ready` covers the whole search.
-const HEADS_SQL: &str = "SELECT seq,session,attempts FROM events WHERE seq IN
+const HEADS_SQL: &str = "SELECT seq,session,attempts,coalesce(detail,'') LIKE '%:deferred' FROM events WHERE seq IN
     (SELECT min(seq) FROM events WHERE state='pending' AND (?1 IS NULL OR session=?1) GROUP BY session)
     AND retry<=?2 ORDER BY seq LIMIT ?3";
 /// Parked events, which no longer hold their session. SQLite does not see that
@@ -325,42 +325,44 @@ const PARKED_SQL: &str = "SELECT seq,body FROM events WHERE state IN ('deferred'
     AND state='deferred' AND (?1 IS NULL OR session=?1) AND retry<=?2 ORDER BY retry LIMIT ?3";
 
 pub fn pending(root: &Path, session: Option<&str>) -> Result<Pending> {
-    access(root, |s| {
-        let (count, oldest): (usize, Option<i64>) = s.db.query_row(
-            "SELECT count(*),min(created) FROM events WHERE state='pending'",
+    let mut id = String::new();
+    let mut raw: Vec<Vec<(i64, Vec<u8>)>> = Vec::new();
+    let mut found = access(root, |s| {
+        let (count, first): (usize, Option<i64>) = s.db.query_row(
+            "SELECT count(*),min(seq) FROM events WHERE state='pending'",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
+        let oldest: Option<i64> =
+            s.db.query_row("SELECT created FROM events WHERE seq=?1", [first], |r| {
+                r.get(0)
+            })
+            .optional()?;
         let (deferred,rejected):(usize,usize)=s.db.query_row("SELECT count(*) FILTER (WHERE state='deferred'), count(*) FILTER (WHERE state='rejected') FROM events WHERE state IN ('deferred','rejected')",[],|r| Ok((r.get(0)?,r.get(1)?)))?;
-        let mut batches = Vec::new();
         if count > 0 || deferred > 0 {
-            let id: String = s.db.query_row("SELECT id FROM meta", [], |r| r.get(0))?;
-            let record = |seq: i64, body: &[u8]| -> Result<Record> {
-                Ok(Record {
-                    root: root.into(),
-                    id: id.clone(),
-                    seq,
-                    event: serde_json::from_slice(body)?,
-                })
-            };
+            id = s.db.query_row("SELECT id FROM meta", [], |r| r.get(0))?;
             let now = Utc::now().timestamp_millis();
             let limit = PASS_SESSIONS as i64;
-            let heads: Vec<(i64, String, u32)> =
+            let heads: Vec<(i64, String, u32, bool)> =
                 s.db.prepare_cached(HEADS_SQL)?
                     .query_map(params![session, now, limit], |r| {
-                        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
                     })?
                     .collect::<rusqlite::Result<_>>()?;
             let mut next = s.db.prepare_cached(
                 "SELECT seq,body FROM events WHERE state='pending' AND session=?1 AND seq>=?2
                  ORDER BY seq LIMIT ?3",
             )?;
-            for (head, session, attempts) in heads {
+            for (head, session, attempts, deferred) in heads {
                 // Every event of a failed batch counts the attempt, and the
                 // next batch is a quarter as long. A batch the link or the host
                 // cannot finish in time gets small enough, and an event that
                 // fails its whole request is alone after four attempts (7.5 s).
-                let events = (BATCH_EVENTS >> (2 * attempts.min(8))).max(1);
+                // The host stops at an event it defers, so that one goes alone.
+                let events = match deferred {
+                    true => 1,
+                    false => (BATCH_EVENTS >> (2 * attempts.min(8))).max(1),
+                };
                 let mut rows = next.query(params![session, head, events as i64])?;
                 let mut batch = Vec::new();
                 let mut bytes = 0;
@@ -370,24 +372,37 @@ pub fn pending(root: &Path, session: Option<&str>) -> Result<Pending> {
                     if !batch.is_empty() && bytes > BATCH_BYTES {
                         break;
                     }
-                    batch.push(record(row.get(0)?, body)?);
+                    batch.push((row.get(0)?, body.to_vec()));
                 }
-                batches.push(batch);
+                raw.push(batch);
             }
             let mut parked = s.db.prepare_cached(PARKED_SQL)?;
             let mut rows = parked.query(params![session, now, limit])?;
             while let Some(row) = rows.next()? {
-                batches.push(vec![record(row.get(0)?, row.get_ref(1)?.as_blob()?)?]);
+                raw.push(vec![(row.get(0)?, row.get(1)?)]);
             }
         }
         Ok(Pending {
-            batches,
+            batches: Vec::new(),
             count,
             deferred,
             rejected,
             oldest: oldest.and_then(chrono::DateTime::from_timestamp_millis),
         })
-    })
+    })?;
+    // Parsed after the lock: a finishing turn needs the journal too.
+    for batch in raw {
+        let records = batch.into_iter().map(|(seq, body)| {
+            Ok(Record {
+                root: root.into(),
+                id: id.clone(),
+                seq,
+                event: serde_json::from_slice(&body)?,
+            })
+        });
+        found.batches.push(records.collect::<Result<_>>()?);
+    }
+    Ok(found)
 }
 
 /// Record what became of some of a batch's events, all or none.
@@ -563,14 +578,23 @@ pub fn prune_settled(inbox: &Path, now: chrono::DateTime<Utc>) -> Result<usize> 
     let root = &root(inbox);
     // A file still in the inbox may be of an event delivered since it was
     // written, so nothing delivered after the oldest one goes.
-    let oldest_file = std::fs::read_dir(inbox)
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| entry.ok()?.metadata().ok())
-        .filter(|file| file.is_file())
-        .filter_map(|file| file.modified().ok())
-        .min()
-        .map_or(now, chrono::DateTime::<Utc>::from);
+    // An inbox that cannot be read may hold any.
+    let mut oldest_file = now;
+    let files = match std::fs::read_dir(inbox) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        files => Some(files?),
+    };
+    for file in files.into_iter().flatten() {
+        match file?.metadata() {
+            // Delivered and unlinked since it was listed.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+            Ok(file) if file.is_file() => {
+                oldest_file = oldest_file.min(file.modified()?.into());
+            }
+            Ok(_) => {}
+        }
+    }
     // `retry` is the settlement time plus a backoff of at most a minute.
     let before = oldest_file.min(now - SETTLED_RETENTION).timestamp_millis();
     let mut removed = 0;
@@ -939,8 +963,29 @@ mod tests {
             settle(&batch, "pending", "id:1:deferred");
         }
         assert_eq!(states(root), ["pending"]);
+        fill(root, "a", 9, 1);
+        access(root, |s| {
+            Ok(s.db.execute("UPDATE events SET retry=0", [])?)
+        })
+        .unwrap();
+        let alone = pending(root, None).unwrap().batches;
+        assert_eq!(alone[0].len(), 1, "nothing behind it would be reached");
         settle(&batch, "pending", "id:1:deferred");
-        assert_eq!(states(root), ["deferred"]);
+        assert_eq!(states(root)[0], "deferred");
+    }
+
+    #[tokio::test]
+    async fn two_senders_of_one_batch_send_it_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fill(root, "a", 5, 1);
+        let (client, sent) =
+            scripted_host(|id, seqs, _| (200, String::new(), receipts(id, seqs, "applied"))).await;
+        let both = [(); 2].map(|_| pending(root, None).unwrap().batches);
+        let [pump, daemon] = both.map(|batches| send(&client, batches));
+        let (pump, daemon) = tokio::join!(pump, daemon);
+        assert_eq!(pump + daemon, 5);
+        assert_eq!(sent.lock().unwrap().len(), 1);
     }
 
     #[test]

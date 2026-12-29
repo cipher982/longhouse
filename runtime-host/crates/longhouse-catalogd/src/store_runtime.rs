@@ -3807,6 +3807,36 @@ mod tests {
         assert_eq!(state, "completed");
     }
 
+    /// The writer rolls back a failed request, so an event that fails in the
+    /// middle leaves no receipt for the ones before it either.
+    #[test]
+    fn a_store_error_in_a_journal_batch_leaves_nothing_to_replay() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::schema::initialize_catalog_schema_on_conn(&conn).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_two BEFORE INSERT ON execution_receipts WHEN NEW.seq = 2
+             BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+        )
+        .unwrap();
+        let events: Vec<_> = ["one", "two", "three"]
+            .map(|key| {
+                let mut ev = runtime_event("run-1", "2026-05-03T01:02:03Z", key);
+                ev.kind = "delegation_signal".into();
+                ev
+            })
+            .into();
+        let rows = [(1, "one"), (2, "two"), (3, "three")];
+        let id = Uuid::new_v4();
+        let tx = conn.transaction().unwrap();
+        assert!(apply_batch(&tx, &events, id, &rows).is_err());
+        tx.rollback().unwrap();
+        conn.execute_batch("DROP TRIGGER fail_two").unwrap();
+        let sent = apply_batch(&conn, &events, id, &rows).unwrap();
+        assert_eq!(sent["duplicates"], 0);
+        let receipts = json!([[1, "applied"], [2, "applied"], [3, "applied"]]);
+        assert_eq!(sent["journal"]["receipts"], receipts);
+    }
+
     /// The catalog's writer serves one request at a time, so a full batch may
     /// not hold it long.
     #[test]
