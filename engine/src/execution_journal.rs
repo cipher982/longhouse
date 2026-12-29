@@ -417,9 +417,9 @@ fn finish<'a>(
         let tx =
             s.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = Utc::now().timestamp_millis();
-        // An event the host defers parks after six deferrals in a row. Failures
-        // on the way there say nothing about its turn, so the first deferral
-        // starts the count again.
+        // An event the host defers parks on a later deferral, after six attempts. Failures
+        // before the first say nothing about its turn, so that one starts the
+        // count again. Failures after it do not take the deferral back.
         let mut update = tx.prepare_cached(
             "UPDATE events SET
                 state=CASE WHEN ?1='pending' AND (state='deferred' OR (?2 LIKE '%:deferred'
@@ -427,7 +427,7 @@ fn finish<'a>(
                 attempts=CASE WHEN ?2 LIKE '%:deferred' AND coalesce(detail,'') NOT LIKE '%:deferred'
                     THEN 1 ELSE attempts+1 END,
                 retry=?3+min(60000,500*(1<<min(attempts,7))),
-                detail=?2
+                detail=CASE WHEN ?1='pending' AND detail LIKE '%:deferred' THEN detail ELSE ?2 END
              WHERE seq=?4 AND state IN ('pending','deferred') AND EXISTS(SELECT 1 FROM meta WHERE id=?5)",
         )?;
         for (seq, state, detail) in outcomes {
@@ -959,17 +959,24 @@ mod tests {
         for _ in 0..20 {
             settle(&batch, "pending", "offline");
         }
-        for _ in 0..5 {
-            settle(&batch, "pending", "id:1:deferred");
-        }
-        assert_eq!(states(root), ["pending"]);
         fill(root, "a", 9, 1);
-        access(root, |s| {
-            Ok(s.db.execute("UPDATE events SET retry=0", [])?)
-        })
-        .unwrap();
-        let alone = pending(root, None).unwrap().batches;
-        assert_eq!(alone[0].len(), 1, "nothing behind it would be reached");
+        // The link drops every other request, and the host defers the rest.
+        for round in 0..3 {
+            for detail in ["id:1:deferred", "timed out"] {
+                settle(&batch, "pending", detail);
+                access(root, |s| {
+                    Ok(s.db.execute("UPDATE events SET retry=0", [])?)
+                })
+                .unwrap();
+                let next = pending(root, None).unwrap().batches;
+                assert_eq!(
+                    next[0].len(),
+                    1,
+                    "round {round}: nothing behind it is reached"
+                );
+            }
+        }
+        assert_eq!(states(root)[0], "pending");
         settle(&batch, "pending", "id:1:deferred");
         assert_eq!(states(root)[0], "deferred");
     }
