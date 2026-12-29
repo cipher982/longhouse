@@ -1145,13 +1145,14 @@
   "model_usage": {
    "classification": "provider_drift:unknown_record",
    "first_seen_version": "18.18.7",
-   "last_seen_version": "19.4.2",
+   "last_seen_version": "19.8.16",
    "entrypoints": [],
    "keys": [
     "activeLeafId",
     "api",
     "cacheRefresh",
     "completion",
+    "conversationReadAt",
     "duration",
     "errorMessage",
     "id",
