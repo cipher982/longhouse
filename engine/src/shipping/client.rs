@@ -417,6 +417,10 @@ pub struct ShipperClient {
     /// `runtime_clock_ms()` of the last refused zstd batch; 0 when none was.
     /// Shared by every clone, since they all talk to the same Runtime Host.
     runtime_batch_zstd_refused_at: Arc<AtomicU64>,
+    /// Whether the last journal reply came from a host that reads batches. One
+    /// from before them refuses every batch, and finding that out again costs
+    /// eight refused requests per event.
+    journal_batches: Arc<AtomicBool>,
     /// Whether the Runtime Host explicitly advertised gzip for heartbeat requests.
     heartbeat_gzip_negotiated: Arc<AtomicBool>,
     /// A gzip 400, 413 or 415 permanently disables heartbeat gzip for this process.
@@ -482,6 +486,7 @@ impl ShipperClient {
             ingest_url,
             runtime_batch_zstd: matches!(compression, CompressionAlgo::Zstd),
             runtime_batch_zstd_refused_at: Arc::new(AtomicU64::new(0)),
+            journal_batches: Arc::new(AtomicBool::new(true)),
             heartbeat_gzip_negotiated: Arc::new(AtomicBool::new(false)),
             heartbeat_gzip_disabled: Arc::new(AtomicBool::new(false)),
             host_link: HostLink::new(),
@@ -1042,7 +1047,21 @@ impl ShipperClient {
                 Some(timeout),
             )
             .await?;
-        let header = |name: &str| reply.headers.get(name).and_then(|v| v.to_str().ok());
+        let headers = reply.headers;
+        let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+        let mut body: serde_json::Value = reply.response.json().await.map_err(|error| {
+            JsonPostError::Transport(describe_transport_error(&error, Some(timeout)))
+        })?;
+        let journal = body["journal"].take();
+        self.journal_batches
+            .store(!journal.is_null(), Ordering::Relaxed);
+        if !journal.is_null() {
+            return Ok(JournalReply::Receipts {
+                id: journal["id"].as_str().unwrap_or_default().to_owned(),
+                receipts: serde_json::from_value(journal["receipts"].clone()).unwrap_or_default(),
+            });
+        }
+        // A host from before batches answers its one event in a header.
         if let Some(receipt) = header("x-longhouse-journal-receipt") {
             let mut parts = receipt.splitn(3, ':');
             let one = (|| {
@@ -1053,21 +1072,17 @@ impl ShipperClient {
             let (id, receipts) = one.unwrap_or_default();
             return Ok(JournalReply::Receipts { id, receipts });
         }
-        let commit = header("x-catalog-commit-seq").and_then(|v| v.parse::<u64>().ok());
-        let reply: serde_json::Value = reply.response.json().await.map_err(|error| {
-            JsonPostError::Transport(describe_transport_error(&error, Some(timeout)))
-        })?;
-        match (reply.get("journal"), commit) {
-            (None, Some(commit)) => Ok(JournalReply::LegacyCommit(commit)),
-            (journal, _) => {
-                let journal = journal.cloned().unwrap_or_default();
-                Ok(JournalReply::Receipts {
-                    id: journal["id"].as_str().unwrap_or_default().to_owned(),
-                    receipts: serde_json::from_value(journal["receipts"].clone())
-                        .unwrap_or_default(),
-                })
-            }
+        match header("x-catalog-commit-seq").and_then(|v| v.parse::<u64>().ok()) {
+            Some(commit) => Ok(JournalReply::LegacyCommit(commit)),
+            None => Ok(JournalReply::Receipts {
+                id: String::new(),
+                receipts: Vec::new(),
+            }),
         }
+    }
+
+    pub(crate) fn sends_journal_batches(&self) -> bool {
+        self.journal_batches.load(Ordering::Relaxed)
     }
 
     /// POST JSON and decode a JSON response with an optional request timeout.

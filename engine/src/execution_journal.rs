@@ -401,11 +401,24 @@ fn finish<'a>(
     access(&first.root, |s| {
         let tx =
             s.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = Utc::now().timestamp_millis();
+        // An event the host defers parks after six deferrals in a row. Failures
+        // on the way there say nothing about its turn, so the first deferral
+        // starts the count again.
+        let mut update = tx.prepare_cached(
+            "UPDATE events SET
+                state=CASE WHEN ?1='pending' AND (state='deferred' OR (?2 LIKE '%:deferred'
+                    AND detail LIKE '%:deferred' AND attempts>=5)) THEN 'deferred' ELSE ?1 END,
+                attempts=CASE WHEN ?2 LIKE '%:deferred' AND coalesce(detail,'') NOT LIKE '%:deferred'
+                    THEN 1 ELSE attempts+1 END,
+                retry=?3+min(60000,500*(1<<min(attempts,7))),
+                detail=?2
+             WHERE seq=?4 AND state IN ('pending','deferred') AND EXISTS(SELECT 1 FROM meta WHERE id=?5)",
+        )?;
         for (seq, state, detail) in outcomes {
-            tx.prepare_cached("UPDATE events SET state=CASE WHEN ?1='pending' AND (state='deferred' OR (?2 LIKE '%:deferred' AND attempts>=5)) THEN 'deferred' ELSE ?1 END,detail=?2, attempts=attempts+1,
-                retry=?3+min(60000,500*(1<<min(attempts,7))) WHERE seq=?4 AND state IN ('pending','deferred') AND EXISTS(SELECT 1 FROM meta WHERE id=?5)")?
-                .execute(params![state, detail, Utc::now().timestamp_millis(), seq, first.id])?;
+            update.execute(params![state, detail, now, seq, first.id])?;
         }
+        drop(update);
         tx.commit()?;
         Ok(())
     })
@@ -431,6 +444,9 @@ pub async fn replicate(
     let journal = head.id.clone();
     if !tokio::task::spawn_blocking(move || lease(&head)).await?? {
         return Ok(0);
+    }
+    if !client.sends_journal_batches() {
+        batch.truncate(1);
     }
     for row in &mut batch {
         if row.event.is_object()
@@ -539,13 +555,24 @@ fn refused(
 
 /// How long a delivered event stays. It holds the identity that keeps a crash
 /// between journaling an event and unlinking its inbox file from journaling it
-/// again, which matters until the next start.
+/// again.
 const SETTLED_RETENTION: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// Delete events the host confirmed. Refused, parked and unconfirmed ones stay.
-pub fn prune_settled(root: &Path, now: chrono::DateTime<Utc>) -> Result<usize> {
+pub fn prune_settled(inbox: &Path, now: chrono::DateTime<Utc>) -> Result<usize> {
+    let root = &root(inbox);
+    // A file still in the inbox may be of an event delivered since it was
+    // written, so nothing delivered after the oldest one goes.
+    let oldest_file = std::fs::read_dir(inbox)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok()?.metadata().ok())
+        .filter(|file| file.is_file())
+        .filter_map(|file| file.modified().ok())
+        .min()
+        .map_or(now, chrono::DateTime::<Utc>::from);
     // `retry` is the settlement time plus a backoff of at most a minute.
-    let before = now.timestamp_millis() - SETTLED_RETENTION.as_millis() as i64;
+    let before = oldest_file.min(now - SETTLED_RETENTION).timestamp_millis();
     let mut removed = 0;
     loop {
         // In steps, so a finishing turn never waits for the whole sweep.
@@ -692,22 +719,230 @@ mod tests {
         assert!(requests < 20, "{requests}");
     }
 
+    /// A Runtime Host whose answer to each request the test decides: status,
+    /// extra header line, body. Returns the client and the sequences it was sent.
+    async fn scripted_host(
+        answer: impl Fn(&str, &[i64], &Value) -> (u16, String, Value) + Send + 'static,
+    ) -> (
+        crate::shipping::client::ShipperClient,
+        Arc<Mutex<Vec<Vec<i64>>>>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = crate::config::ShipperConfig {
+            api_url: format!("http://{}", listener.local_addr().unwrap()),
+            api_token: Some("token".into()),
+            machine_name: "local".into(),
+            ..Default::default()
+        };
+        let client = crate::shipping::client::ShipperClient::with_compression(
+            &config,
+            crate::pipeline::compressor::CompressionAlgo::Zstd,
+        )
+        .unwrap();
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let log = sent.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut bytes = Vec::new();
+                let request: Value = loop {
+                    let mut chunk = [0u8; 65536];
+                    let read = socket.read(&mut chunk).await.unwrap();
+                    assert!(read > 0, "request ended early");
+                    bytes.extend_from_slice(&chunk[..read]);
+                    let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        continue;
+                    };
+                    let body = &bytes[end + 4..];
+                    let head = String::from_utf8_lossy(&bytes[..end]).to_ascii_lowercase();
+                    let length = head
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length: "))
+                        .unwrap()
+                        .parse::<usize>()
+                        .unwrap();
+                    if body.len() < length {
+                        continue;
+                    }
+                    break if head.contains("content-encoding: zstd") {
+                        serde_json::from_slice(&zstd::stream::decode_all(body).unwrap()).unwrap()
+                    } else {
+                        serde_json::from_slice(body).unwrap()
+                    };
+                };
+                let seq = &request["journal"]["seq"];
+                let seqs: Vec<i64> = match seq.as_array() {
+                    Some(many) => many.iter().map(|s| s.as_i64().unwrap()).collect(),
+                    None => vec![seq.as_i64().unwrap()],
+                };
+                log.lock().unwrap().push(seqs.clone());
+                let id = request["journal"]["id"].as_str().unwrap();
+                let (status, header, body) = answer(id, &seqs, &request);
+                let body = body.to_string();
+                let reply = format!(
+                    "HTTP/1.1 {status} X\r\n{header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        (client, sent)
+    }
+
+    fn receipts(id: &str, seqs: &[i64], status: &str) -> Value {
+        let receipts: Vec<Value> = seqs.iter().map(|seq| json!([seq, status])).collect();
+        json!({"journal":{"id":id,"receipts":receipts}})
+    }
+
+    async fn drain(client: &crate::shipping::client::ShipperClient, root: &Path) {
+        for _ in 0..500 {
+            access(root, |s| {
+                Ok(s.db.execute("UPDATE events SET retry=0", [])?)
+            })
+            .unwrap();
+            let next = pending(root, None).unwrap();
+            if next.count == 0 {
+                return;
+            }
+            send(client, next.batches).await;
+        }
+        panic!("the journal never drained");
+    }
+
+    fn states(root: &Path) -> Vec<String> {
+        access(root, |s| {
+            let mut stmt = s.db.prepare("SELECT state FROM events ORDER BY seq")?;
+            let states = stmt.query_map([], |r| r.get(0))?;
+            Ok(states.collect::<rusqlite::Result<_>>()?)
+        })
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn only_the_events_the_host_answered_for_leave_the_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fill(root, "a", 5, 1);
+        // The host stops behind the third, then takes the rest.
+        let (client, sent) = scripted_host(|id, seqs, _| {
+            let mut reply = receipts(id, seqs, "applied");
+            if seqs[0] == 1 {
+                let reached = reply["journal"]["receipts"].as_array_mut().unwrap();
+                reached.truncate(3);
+                reached[2][1] = json!("deferred");
+            }
+            (200, String::new(), reply)
+        })
+        .await;
+        let first = pending(root, None).unwrap().batches;
+        assert_eq!(send(&client, first).await, 2);
+        assert_eq!(
+            states(root),
+            ["applied", "applied", "pending", "pending", "pending"]
+        );
+        assert!(
+            pending(root, None).unwrap().batches.is_empty(),
+            "nothing goes around the event that waits"
+        );
+        drain(&client, root).await;
+        assert_eq!(states(root), ["applied"; 5]);
+        assert_eq!(sent.lock().unwrap().concat(), [1, 2, 3, 4, 5, 3, 4, 5]);
+    }
+
+    #[tokio::test]
+    async fn one_bad_event_is_found_and_the_rest_is_delivered() {
+        for (status, expected) in [(422, "rejected"), (503, "pending")] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            fill(root, "a", 200, 100);
+            let (client, sent) = scripted_host(move |id, seqs, _| {
+                if seqs.contains(&100) {
+                    return (status, String::new(), json!({}));
+                }
+                (200, String::new(), receipts(id, seqs, "applied"))
+            })
+            .await;
+            for _ in 0..60 {
+                access(root, |s| {
+                    Ok(s.db.execute("UPDATE events SET retry=0", [])?)
+                })
+                .unwrap();
+                send(&client, pending(root, None).unwrap().batches).await;
+            }
+            let states = states(root);
+            assert_eq!(states[..99], ["applied"; 99], "{status}");
+            assert_eq!(states[99], expected, "{status}");
+            if status == 422 {
+                assert_eq!(states[100..], ["applied"; 100]);
+                assert!(sent.lock().unwrap().len() < 60);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_host_from_before_batches_gets_one_event_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fill(root, "a", 40, 1);
+        let (client, sent) = scripted_host(|id, seqs, request| {
+            if !request["journal"]["seq"].is_i64() {
+                return (422, String::new(), json!({}));
+            }
+            let header = format!("x-longhouse-journal-receipt: {id}:{}:applied\r\n", seqs[0]);
+            (200, header, json!({"accepted": 1}))
+        })
+        .await;
+        drain(&client, root).await;
+        assert_eq!(states(root), ["applied"; 40]);
+        let sent = sent.lock().unwrap().len();
+        assert!(
+            sent <= 40 + 6,
+            "asked for a batch once, not per event: {sent}"
+        );
+    }
+
     #[test]
     fn pruning_removes_only_old_confirmed_events() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
+        let inbox = dir.path().join("runtime-events-outbox");
+        std::fs::create_dir_all(&inbox).unwrap();
+        let root = &root(&inbox);
         for state in ["applied", "superseded", "rejected", "legacy", "pending"] {
             fill(root, state, 1, 1);
             let batch = pending(root, Some(state)).unwrap().batches.remove(0);
             settle(&batch, state, "");
         }
         let now = Utc::now();
-        assert_eq!(prune_settled(root, now).unwrap(), 0);
+        assert_eq!(prune_settled(&inbox, now).unwrap(), 0);
         let later = now + chrono::Duration::days(8);
-        assert_eq!(prune_settled(root, later).unwrap(), 2);
+        // An undeleted file would journal its delivered event again.
+        let file = std::fs::File::create(inbox.join("stuck.json")).unwrap();
+        file.set_modified((now - chrono::Duration::minutes(1)).into())
+            .unwrap();
+        assert_eq!(prune_settled(&inbox, later).unwrap(), 0);
+        std::fs::remove_file(inbox.join("stuck.json")).unwrap();
+        assert_eq!(prune_settled(&inbox, later).unwrap(), 2);
         let left: Vec<Value> = all(root).iter().map(|e| e["session_id"].clone()).collect();
         assert_eq!(left, ["rejected", "legacy", "pending"]);
     }
+
+    #[test]
+    fn failures_on_the_way_do_not_count_as_deferrals() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fill(root, "a", 1, 1);
+        let batch = pending(root, None).unwrap().batches.remove(0);
+        for _ in 0..20 {
+            settle(&batch, "pending", "offline");
+        }
+        for _ in 0..5 {
+            settle(&batch, "pending", "id:1:deferred");
+        }
+        assert_eq!(states(root), ["pending"]);
+        settle(&batch, "pending", "id:1:deferred");
+        assert_eq!(states(root), ["deferred"]);
+    }
+
     #[test]
     fn a_failed_close_rolls_back_the_cleared_delegation_and_can_be_retried() {
         let dir = tempfile::tempdir().unwrap();

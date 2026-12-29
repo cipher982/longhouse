@@ -1740,9 +1740,9 @@ def test_a_journal_backlog_reaches_the_host_in_order_and_in_few_requests(server,
         seqs = [row["seq"] for row in receipts]
         assert seqs == sorted(set(seqs)), "the host applied each event once, in the order it was recorded"
         with sqlite3.connect(journal_path, timeout=10) as journal:
-            # One transaction records a request's receipts, so their times agree.
-            requests_sent = journal.execute("SELECT count(DISTINCT retry / 50) FROM events").fetchone()[0]
-        assert requests_sent < 30, f"{count} events took about {requests_sent} requests"
+            # A request's receipts are recorded together, with one time.
+            requests_sent = journal.execute("SELECT count(DISTINCT retry) FROM events").fetchone()[0]
+        assert requests_sent < 10, f"{count} events took {requests_sent} requests"
     except Exception as exc:
         daemon_output = _terminate_process(proc)
         raise AssertionError(
