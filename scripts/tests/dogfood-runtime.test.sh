@@ -76,9 +76,9 @@ printf 'garbage\n' >"$AUTO_DIR/status"
 auto_should_try aaaa 1001 || { echo "an unreadable status never blocks" >&2; exit 1; }
 rm "$status_dir/status" && rmdir "$status_dir"
 
-# The LaunchAgent plist is valid XML, escapes its values and runs auto-run from its own worktree.
+# The LaunchAgent plist is valid XML, escapes its values and runs the bootstrap file.
 AUTO_DIR="/tmp/a&b dir"
-plist="$(auto_plist "/Users/x/git/zerg/longhouse" "/opt/bin:/usr/bin")"
+plist="$(auto_plist "/opt/bin:/usr/bin")"
 python3 - "$plist" <<'PY'
 import plistlib, sys
 p = plistlib.loads(sys.argv[1].encode())
@@ -86,24 +86,74 @@ assert p["Label"] == "ai.longhouse.dogfood-autorefresh", p
 assert p["StartInterval"] == 60 and p["RunAtLoad"] is True, p
 assert p["EnvironmentVariables"]["PATH"] == "/opt/bin:/usr/bin", p
 assert p["StandardOutPath"] == "/tmp/a&b dir/autorefresh.log", p
-boot = p["ProgramArguments"][2]
-assert "checkout --quiet --detach --force origin/main" in boot, boot
-assert boot.rstrip().endswith('dogfood-runtime.sh" auto-run'), boot
-assert "root=/Users/x/git/zerg/longhouse" in boot and "a\\&b\\ dir/checkout" in boot, boot
-# Health first: a commit already handled costs one GET, no git.
-assert boot.index('"$url/api/health"') < boot.index("fetch --quiet origin main"), boot
-assert "2>/dev/null" in boot and "gt;" not in boot, boot
+assert p["ProgramArguments"] == ["/bin/bash", "/tmp/a&b dir/bootstrap.sh"], p
 PY
 
-# The Linux timer's bootstrap is the same script, kept in a file so systemd reads none of its $ or quotes.
 unit_root="$(mktemp -d)"
-AUTO_DIR="$unit_root/auto" AUTO_UNIT_DIR="$unit_root/units"
+AUTO_DIR="$unit_root/auto dir" AUTO_UNIT_DIR="$unit_root/units"
 mkdir -p "$AUTO_DIR" "$AUTO_UNIT_DIR"
-auto_systemd_units "/Users/x/git/zerg/longhouse" "/opt/bin:/usr/bin"
+auto_systemd_units "/opt/bin:/usr/bin"
 grep -Fxq "ExecStart=/bin/bash $AUTO_DIR/bootstrap.sh" "$AUTO_UNIT_DIR/$AUTO_UNIT.service" || { echo "the unit runs the bootstrap file" >&2; exit 1; }
 grep -Fxq "OnUnitInactiveSec=60" "$AUTO_UNIT_DIR/$AUTO_UNIT.timer" || { echo "the timer ticks every minute" >&2; exit 1; }
-bash -n "$AUTO_DIR/bootstrap.sh" || { echo "the bootstrap file is valid bash" >&2; exit 1; }
-[[ "$(cat "$AUTO_DIR/bootstrap.sh")" == "$(auto_bootstrap "/Users/x/git/zerg/longhouse")" ]] || { echo "both platforms run one bootstrap" >&2; exit 1; }
+
+# The bootstrap names the clone's primary checkout, even when written from a worktree.
+auto_write_bootstrap
+primary="$(dirname "$(git -C "$ROOT_DIR" rev-parse --path-format=absolute --git-common-dir)")"
+grep -Fq "root=$(printf %q "$primary"); " "$AUTO_DIR/bootstrap.sh" || { echo "the bootstrap names the primary checkout" >&2; exit 1; }
+
+# A tick runs git only when the host serves another commit or the last look is AUTO_LOOK_MINS old.
+mkdir -p "$unit_root/bin" "$unit_root/lh/machine"
+echo '{"runtime_url": "https://runtime.test"}' >"$unit_root/lh/machine/state.json"
+printf '#!/bin/bash\necho "{\\"build\\": {\\"commit\\": \\"$SERVED\\"}}"\n' >"$unit_root/bin/curl"
+printf '#!/bin/bash\necho looked >>"$TICK_LOG"\nexit 1\n' >"$unit_root/bin/git"
+chmod +x "$unit_root/bin/curl" "$unit_root/bin/git"
+LONGHOUSE_HOME="$unit_root/lh" auto_bootstrap /nowhere >"$AUTO_DIR/bootstrap.sh"
+tick_looks() {
+  rm -f "$unit_root/ticks"
+  SERVED="$1" TICK_LOG="$unit_root/ticks" PATH="$unit_root/bin:$PATH" /bin/bash "$AUTO_DIR/bootstrap.sh" || true
+  [[ -f "$unit_root/ticks" ]]
+}
+tick_looks aaaa || { echo "a first tick looks" >&2; exit 1; }
+echo "aaaa bbbb" >"$AUTO_DIR/looked"
+if tick_looks aaaa; then echo "a tick just after a look must cost no git" >&2; exit 1; fi
+tick_looks cccc || { echo "a newly served commit is looked at at once" >&2; exit 1; }
+touch -t 202601010000 "$AUTO_DIR/looked"
+tick_looks aaaa || { echo "an old look is repeated, so main's new commits are found" >&2; exit 1; }
+rm "$AUTO_DIR/looked"
+
+# auto-run: install the target when it moves, once.
+(
+  on_ac_power() { return 0; }
+  resolve_url() { echo https://runtime.test; }
+  served_commit() { echo "$host_serves"; }
+  follow_target() { echo "$1 ${2:-none}" >>"$unit_root/asked"; echo "$target"; }
+  auto_write_bootstrap() { :; }
+  installed_mismatch() { echo "something else is installed"; }
+  auto_nothing_ships() { return 1; }
+  caffeinate() { shift; "$@"; }
+  bash() { echo "$*" >>"$unit_root/installs"; return "$install_status"; }
+  installs() { [[ ! -f "$unit_root/installs" ]] || grep -o -- '--sha [a-z0-9]*' "$unit_root/installs" | cut -d' ' -f2 | xargs; }
+  expect() { [[ "$2" == "$3" ]] || { echo "$1: expected '$3', got '$2'" >&2; exit 1; }; }
+  host_serves=s1 target=s1 install_status=0
+  run_auto >/dev/null
+  run_auto >/dev/null
+  expect "one install per target" "$(installs)" "s1"
+  target=e1
+  run_auto >/dev/null
+  expect "an engine-only commit is installed while the host stays put" "$(installs)" "s1 e1"
+  expect "the look is on record" "$(cat "$AUTO_DIR/looked")" "s1 e1"
+  target=e2 install_status=1
+  run_auto >/dev/null || true
+  run_auto >/dev/null
+  expect "a failed install waits before its retry" "$(installs)" "s1 e1 e2"
+  expect "a failed target is not handled" "$(cat "$AUTO_DIR/handled")" "e1"
+  host_serves=s2 target=s2 install_status=0
+  run_auto >/dev/null
+  expect "a newly served commit is installed" "$(installs)" "s1 e1 e2 s2"
+  expect "only the same host carries the earlier choice over" "$(tr '\n' ',' <"$unit_root/asked")" "s1 none,s1 s1,s1 s1,s1 e1,s1 e2,s2 none,"
+) || exit 1
+rm -f "$AUTO_DIR"/{looked,handled,status}
+
 # The desktop LaunchAgent must use the native CLI even after its Python
 # service module is gone. Record launchctl invocations without running it.
 (
@@ -153,6 +203,7 @@ PYTHON
 # The timer can handle a release without installing anything.
 echo 1234567890abcdef >"$AUTO_DIR/handled"
 echo "1710000000 ok abcdef123456" >"$AUTO_DIR/status"
+echo "aaaaaaaaaaaa bbbbbbbbbbbb" >"$AUTO_DIR/looked"
 output="$(
   uname() { echo Linux; }
   systemctl() { return 0; }
@@ -160,6 +211,7 @@ output="$(
   auto_status
 )"
 require_line "autorefresh paused on battery"
+require_line "follows: bbbbbbbbbb (the server runs aaaaaaaaaa)"
 require_line "last handled: 1234567890"
 require_line "last attempt: ok abcdef1234"
 rm -rf "$unit_root"

@@ -174,10 +174,25 @@ echo '{{"build":{{"commit":"{sha}"}}}}'
         self.assertIn("not " + self.first[:8], result.output)
         self.assert_cleaned_up()
 
-    def test_by_default_it_installs_the_commit_its_runtime_host_serves_not_the_tip(self):
+    def test_by_default_it_installs_the_commit_dogfood_target_picks_for_the_served_one(self):
+        self.write_runtime_url()
+        ops = self.repo / "scripts" / "ops"
+        ops.mkdir()
+        (ops / "dogfood_target.py").write_text(f"""import sys
+assert sys.argv[1:3] == ["--served", "{self.first}"], sys.argv
+print("{self.second}")
+""")
+        result = self.refresh("--skip-engine", "--no-menubar", FIXTURE_SERVED_SHA=self.first)
+        self.assertEqual(result.returncode, 0, result.output)
+        self.assertEqual(self.inner()["head"], self.second)
+
+    def write_runtime_url(self):
         machine = self.home / ".longhouse" / "machine"
         machine.mkdir(parents=True)
         (machine / "state.json").write_text('{"runtime_url": "https://runtime.test"}')
+
+    def test_when_no_target_can_be_picked_it_installs_the_served_commit_not_the_tip(self):
+        self.write_runtime_url()
         # The served commit is not re-checked against CI: Release deployed it.
         result = self.refresh("--skip-engine", "--no-menubar", FIXTURE_SERVED_SHA=self.first, FIXTURE_CI_STATE="failure")
         self.assertEqual(result.returncode, 0, result.output)

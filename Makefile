@@ -771,13 +771,13 @@ build-clean: ## Remove the managed Rust build output after validating its owners
 
 dogfood: dogfood-refresh ## Refresh the real local runtime (see dogfood-refresh)
 
-dogfood-refresh: ## Reinstall this Mac's Longhouse runtime from one exact commit (SHA=<rev>, default the commit this Mac's Runtime Host serves), built in a disposable checkout; no-op if already installed; FORCE=1 reinstalls or takes a SHA whose CI did not pass; HERE=1 builds this working tree as it is
+dogfood-refresh: ## Reinstall this Mac's Longhouse runtime from one exact commit (SHA=<rev>, default the newest green commit with the same server as this Mac's Runtime Host serves), built in a disposable checkout; no-op if already installed; FORCE=1 reinstalls or takes a SHA whose CI did not pass; HERE=1 builds this working tree as it is
 	@./scripts/dev/dogfood-runtime.sh refresh $(if $(SHA),--sha $(SHA),) $(if $(HERE),--here,) $(if $(FORCE),--force,)
 
 dogfood-check: ## Show installed local runtime status + local health
 	@./scripts/dev/dogfood-runtime.sh check
 
-dogfood-autorefresh: ## Refresh this machine by itself: a LaunchAgent (macOS) or systemd user timer (Linux) follows the commit the Runtime Host serves every minute, on AC power (OFF=1 removes it, STATUS=1 shows it)
+dogfood-autorefresh: ## Refresh this machine by itself: a LaunchAgent (macOS) or systemd user timer (Linux) follows the Runtime Host, plus newer green commits with the same server, on AC power (OFF=1 removes it, STATUS=1 shows it)
 	@./scripts/dev/dogfood-runtime.sh autorefresh $(if $(OFF),off,$(if $(STATUS),status,on))
 
 # ---------------------------------------------------------------------------
@@ -944,6 +944,7 @@ validate-ship-register: ## @internal make ship pushes, registers the watch ref, 
 validate-dogfood-runtime: ## @internal Dogfood runtime helper regression tests
 	@bash scripts/tests/dogfood-runtime.test.sh
 	@python3 scripts/tests/dogfood-refresh-exact.test.py
+	@python3 scripts/tests/dogfood-target.test.py
 	@python3 scripts/tests/dogfood-server-cli-install.test.py
 	@python3 scripts/tests/ci-receipts.test.py
 	@python3 scripts/tests/terminal-truth-cover.test.py

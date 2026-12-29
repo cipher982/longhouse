@@ -14,7 +14,7 @@ procedure is [RELEASE.md](../../../RELEASE.md).
 | Change touches | What ships it |
 |---|---|
 | `server/`, `web/`, `engine/`, `config/`, runtime Dockerfile | The push. Release deploys the `canary` server and David's `dogfood` server. |
-| CLI, hooks, installer, engine, Desktop App | Development machines follow dogfood (`make dogfood-autorefresh STATUS=1`), or `make dogfood-refresh`. Packages come from the nightly Cut Release. |
+| CLI, hooks, installer, engine, Desktop App | Development machines follow dogfood, plus newer green commits that leave the server unchanged (`make dogfood-autorefresh STATUS=1`), or `make dogfood-refresh`. Packages come from the nightly Cut Release. |
 | `ios/`, including the generated `transcript.html` | `make ios-ship SHA=<full sha>` after landing |
 | Public site | `make public-site` |
 | Control plane | `~/git/zerg/control-plane` README |

@@ -37,8 +37,12 @@ FORWARD_ARGS=()
 
 # Unattended refresh (autorefresh on|off|status): a LaunchAgent (macOS) or a
 # systemd user timer (Linux) runs `auto-run` every AUTO_INTERVAL_SECS from its
-# own worktree of origin/main. A run that finds the served commit installed
-# costs one health GET after the first successful check.
+# own worktree of origin/main. Most runs cost one health GET: a run does more only
+# when the host serves another commit, or every AUTO_LOOK_MINS to see whether main
+# has a newer tested commit for the same host (scripts/ops/dogfood_target.py).
+#   $AUTO_DIR/looked   "<served> <target>", rewritten or touched at every look
+#   $AUTO_DIR/handled  the last target installed, or found to need no install
+#   $AUTO_DIR/status   "<epoch> <ok|failed> <sha>" of the last install attempt
 AUTO_DIR="${LONGHOUSE_DOGFOOD_AUTO_DIR:-$HOME/.longhouse/dogfood-autorefresh}"
 AUTO_LABEL=ai.longhouse.dogfood-autorefresh
 AUTO_PLIST="$HOME/Library/LaunchAgents/$AUTO_LABEL.plist"
@@ -46,7 +50,9 @@ AUTO_UNIT=longhouse-dogfood-autorefresh
 AUTO_UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 AUTO_INTERVAL_SECS="${LONGHOUSE_DOGFOOD_AUTO_INTERVAL_SECS:-60}"
 AUTO_RETRY_SECS="${LONGHOUSE_DOGFOOD_AUTO_RETRY_SECS:-7200}"
-AUTO_TOOLS=(git uv cargo bun curl python3)
+# CI takes longer than this, and each look can spend a request of the GitHub budget every agent shares.
+AUTO_LOOK_MINS=5
+AUTO_TOOLS=(git uv cargo bun curl python3 gh)
 [[ "$(uname -s)" != "Darwin" ]] || AUTO_TOOLS+=(swift)
 
 cleanup_dogfood_scratch() {
@@ -81,7 +87,8 @@ Usage:
 
 Purpose:
   Refresh installs the real local Longhouse runtime from one exact commit: the
-  one this machine's Runtime Host serves (/api/health build.commit), unless
+  newest main commit that passed CI and has the same server as the one this
+  machine's Runtime Host serves (/api/health build.commit), unless
   --sha names another. An explicit SHA needs green CI. Refresh skips an
   installed commit. Use --force to override both checks. It builds from a disposable worktree
   of that commit under /tmp/agents, removed on exit, under the machine-wide
@@ -94,8 +101,9 @@ Purpose:
   Check shows the installed runtime state and local health.
   Autorefresh on installs a LaunchAgent (macOS) or a systemd user timer (Linux)
   that refreshes this machine by itself: every minute it reads the commit the
-  Runtime Host serves. It runs the refresh script from origin/main but
-  installs the served commit. It skips builds on battery and when the
+  Runtime Host serves, and every 5 minutes it also looks for a newer tested
+  commit with that same server, such as an engine-only fix. It runs the refresh
+  script from origin/main. It skips builds on battery and when the
   installed commit already covers the local build inputs. It retries a
   failed commit once per 2 h. Each attempt is logged to $AUTO_DIR/autorefresh.log and its
   outcome to $AUTO_DIR/status. Off removes the timer or LaunchAgent.
@@ -377,11 +385,15 @@ installed_mismatch() {
   return 0
 }
 
-# The commit the Runtime Host serves: green by construction (Release deploys only
-# green CI), and a local engine never runs ahead of the server it reports to.
+# The commit the Runtime Host serves. Release may deploy it before its CI finishes.
 served_commit() {
   curl -fsS -m 15 "$1/api/health" 2>/dev/null \
     | python3 -c 'import json, sys; print(((json.load(sys.stdin).get("build") or {}).get("commit") or "").strip())' 2>/dev/null
+}
+
+# follow_target SERVED [CURRENT]: the commit this machine should run (scripts/ops/dogfood_target.py).
+follow_target() {
+  python3 "$TOOLS_DIR/scripts/ops/dogfood_target.py" --served "$1" --current "${2:-}" || printf '%s\n' "${2:-$1}"
 }
 
 ci_verdict() {
@@ -395,13 +407,14 @@ run_refresh_exact() {
   . "$ROOT_DIR/scripts/lib/exact-checkout.sh"
   # shellcheck source=../lib/heavy-build-lock.sh
   . "$ROOT_DIR/scripts/lib/heavy-build-lock.sh"
-  local rev="$SHA_REQUEST" sha verdict url common owner mismatch status=0
+  local rev="$SHA_REQUEST" served sha verdict url common owner mismatch status=0
   git -C "$ROOT_DIR" fetch --quiet origin main || log "WARN: could not fetch origin main"
   if [[ -z "$rev" ]]; then
     url="$(resolve_url)"
-    rev="$(served_commit "$url")" || true
-    [[ -n "$rev" ]] || fail "Could not read the build commit from $url/api/health. Pass --sha <rev>."
-    log "==> $url serves ${rev:0:10} (origin/main is $(git -C "$ROOT_DIR" rev-parse --short=10 origin/main))"
+    served="$(served_commit "$url")" || true
+    [[ -n "$served" ]] || fail "Could not read the build commit from $url/api/health. Pass --sha <rev>."
+    rev="$(follow_target "$served")"
+    log "==> $url serves ${served:0:10}; the newest tested commit with that server is ${rev:0:10} (origin/main is $(git -C "$ROOT_DIR" rev-parse --short=10 origin/main))"
   fi
   sha="$(git -C "$ROOT_DIR" rev-parse --verify --quiet "${rev}^{commit}")" || fail "$rev is not a commit in $ROOT_DIR (fetch it first)."
   if [[ -n "$SHA_REQUEST" ]] && (( FORCE == 0 )); then
@@ -571,14 +584,25 @@ PY
 }
 
 run_auto() {
-  local url sha now rc=0 stamp
+  local url served sha now rc=0 stamp last_served="" current=""
   mkdir -p "$AUTO_DIR"
   auto_trim_log
+  auto_write_bootstrap
   stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  on_ac_power || { log "$stamp on battery; not building"; return 0; }
+  if ! on_ac_power; then
+    log "$stamp on battery; not building"
+    [[ ! -f "$AUTO_DIR/looked" ]] || touch "$AUTO_DIR/looked"
+    return 0
+  fi
   url="$(resolve_url)"
-  sha="$(served_commit "$url")" || true
-  [[ -n "$sha" ]] || fail "$stamp could not read the build commit from $url/api/health"
+  served="$(served_commit "$url")" || true
+  [[ -n "$served" ]] || fail "$stamp could not read the build commit from $url/api/health"
+  [[ ! -f "$AUTO_DIR/looked" ]] || read -r last_served current <"$AUTO_DIR/looked" || true
+  [[ "$last_served" == "$served" ]] || current=""
+  sha="$(follow_target "$served" "$current")"
+  printf '%s %s\n' "$served" "$sha" >"$AUTO_DIR/looked"
+  # Act only when the target moves, so a commit someone installed by hand stays until then.
+  [[ ! -f "$AUTO_DIR/handled" || "$(cat "$AUTO_DIR/handled")" != "$sha" ]] || return 0
   if [[ -z "$(installed_mismatch "$sha" app)" ]] || auto_nothing_ships "$sha"; then
     printf '%s\n' "$sha" >"$AUTO_DIR/handled"
     return 0
@@ -588,9 +612,8 @@ run_auto() {
     log "$stamp ${sha:0:10} failed less than $((AUTO_RETRY_SECS / 60)) min ago; waiting"
     return 0
   fi
-  log "$stamp $url serves ${sha:0:10}; refreshing"
-  # --force skips the gh CI lookup (no gh credentials needed under launchd): the
-  # default refresh follows the served commit even while CI is running.
+  log "$stamp $url serves ${served:0:10}; refreshing to ${sha:0:10}"
+  # --force skips the CI check: the target passed it, or is the served commit, which is followed whatever CI says.
   local awake=()
   ! command -v caffeinate >/dev/null 2>&1 || awake=(caffeinate -is)
   LONGHOUSE_DOGFOOD_DETACHED=1 ${awake[@]+"${awake[@]}"} bash "$ROOT_DIR/scripts/dev/dogfood-runtime.sh" refresh --sha "$sha" --force \
@@ -614,16 +637,16 @@ xml_escape() {
 # What the LaunchAgent or timer runs: a fresh origin/main worktree each run, so
 # the script that runs is never the primary checkout's, which may be days behind
 # or mid-edit.
-# Health first: a tick whose served commit was already handled ($AUTO_DIR/handled) costs one GET and no git.
+# Health first: a tick that finds the commit it last looked at, less than AUTO_LOOK_MINS ago, costs one GET and no git.
 auto_bootstrap() {
   local root="$1"
   printf '%s' "set -eu
-root=$(printf %q "$root"); wt=$(printf %q "$AUTO_DIR/checkout"); handled=$(printf %q "$AUTO_DIR/handled")
+root=$(printf %q "$root"); wt=$(printf %q "$AUTO_DIR/checkout"); looked=$(printf %q "$AUTO_DIR/looked")
 state=$(printf %q "${LONGHOUSE_HOME:-$HOME/.longhouse}/machine/state.json")
 url=\$(python3 -c 'import json,sys; print((json.load(open(sys.argv[1])).get(\"runtime_url\") or \"\").strip())' \"\$state\" 2>/dev/null || true)
-if [ -n \"\$url\" ] && [ -f \"\$handled\" ]; then
+if [ -n \"\$url\" ] && [ -n \"\$(find \"\$looked\" -mmin -$AUTO_LOOK_MINS 2>/dev/null)\" ]; then
   served=\$(curl -fsS -m 15 \"\$url/api/health\" 2>/dev/null | python3 -c 'import json,sys; print(((json.load(sys.stdin).get(\"build\") or {}).get(\"commit\") or \"\").strip())' 2>/dev/null || true)
-  [ -z \"\$served\" ] || [ \"\$served\" != \"\$(cat \"\$handled\")\" ] || exit 0
+  [ -z \"\$served\" ] || [ \"\$served\" != \"\$(cut -d' ' -f1 \"\$looked\")\" ] || exit 0
 fi
 git -C \"\$root\" fetch --quiet origin main
 [ -e \"\$wt/.git\" ] || git -C \"\$root\" worktree add --quiet --detach \"\$wt\" origin/main
@@ -631,9 +654,17 @@ git -C \"\$wt\" checkout --quiet --detach --force origin/main
 exec /bin/bash \"\$wt/scripts/dev/dogfood-runtime.sh\" auto-run"
 }
 
+# The bootstrap lives in a file, so launchd and systemd read none of its $ or quotes and every auto-run can bring it
+# up to date with main. It names the primary checkout: the worktree this runs from may not last.
+auto_write_bootstrap() {
+  local root
+  root="$(dirname "$(git -C "$ROOT_DIR" rev-parse --path-format=absolute --git-common-dir)")"
+  auto_bootstrap "$root" >"$AUTO_DIR/bootstrap.sh.new"
+  mv "$AUTO_DIR/bootstrap.sh.new" "$AUTO_DIR/bootstrap.sh"
+}
+
 auto_plist() {
-  local root="$1" path="$2" bootstrap
-  bootstrap="$(auto_bootstrap "$root")"
+  local path="$1"
   cat <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -643,8 +674,7 @@ auto_plist() {
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string>
-    <string>-c</string>
-    <string>$(xml_escape "$bootstrap")</string>
+    <string>$(xml_escape "$AUTO_DIR/bootstrap.sh")</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict><key>PATH</key><string>$(xml_escape "$path")</string></dict>
@@ -658,16 +688,13 @@ auto_plist() {
 PLIST
 }
 
-# The bootstrap goes in a file: systemd would expand its \$ variables and
-# reinterpret its quotes if it sat inline in ExecStart.
 auto_systemd_units() {
-  local root="$1" path="$2"
+  local path="$1"
   [[ "$path$AUTO_DIR" != *"%"* && "$path" != *"'"* ]] \
     || fail "PATH or $AUTO_DIR holds a quote or %, which a systemd unit cannot carry"
-  auto_bootstrap "$root" >"$AUTO_DIR/bootstrap.sh"
   cat >"$AUTO_UNIT_DIR/$AUTO_UNIT.service" <<UNIT
 [Unit]
-Description=Follow the Longhouse commit the Runtime Host serves (dogfood autorefresh)
+Description=Run the newest tested Longhouse commit for this machine's Runtime Host (dogfood autorefresh)
 
 [Service]
 Type=oneshot
@@ -698,7 +725,8 @@ run_autorefresh_systemd() {
       (( ${#missing[@]} == 0 )) || fail "Not on PATH, and the timer copies this PATH: ${missing[*]}. Run from a login shell."
       resolve_url >/dev/null
       mkdir -p "$AUTO_DIR" "$AUTO_UNIT_DIR"
-      auto_systemd_units "$ROOT_DIR" "$PATH"
+      auto_write_bootstrap
+      auto_systemd_units "$PATH"
       systemctl --user daemon-reload
       systemctl --user enable --now "$AUTO_UNIT.timer" >/dev/null
       log "==> Autorefresh on: every $AUTO_INTERVAL_SECS s ($AUTO_UNIT_DIR/$AUTO_UNIT.timer). Log: $AUTO_DIR/autorefresh.log"
@@ -731,7 +759,8 @@ run_autorefresh() {
       (( ${#missing[@]} == 0 )) || fail "Not on PATH, and the LaunchAgent copies this PATH: ${missing[*]}. Run from a login shell."
       resolve_url >/dev/null
       mkdir -p "$AUTO_DIR" "$(dirname "$AUTO_PLIST")"
-      auto_plist "$ROOT_DIR" "$PATH" >"$AUTO_PLIST"
+      auto_write_bootstrap
+      auto_plist "$PATH" >"$AUTO_PLIST"
       plutil -lint -s "$AUTO_PLIST" || fail "Generated an invalid plist: $AUTO_PLIST"
       reload_launch_agent "$domain" "$AUTO_LABEL" "$AUTO_PLIST"
       log "==> Autorefresh on: every $((AUTO_INTERVAL_SECS / 60)) min ($AUTO_PLIST). Log: $AUTO_DIR/autorefresh.log"
@@ -751,7 +780,7 @@ run_autorefresh() {
 }
 
 auto_status() {
-  local at="" outcome="" sha="" handled="" active=0
+  local at="" outcome="" sha="" handled="" served="" active=0
   local date_flag=-d
   if [[ "$(uname -s)" == "Darwin" ]]; then
     date_flag=-r
@@ -770,6 +799,9 @@ auto_status() {
     on_ac_power || log "autorefresh paused on battery"
   else
     log "autorefresh: off (make dogfood-autorefresh turns it on)"
+  fi
+  if [[ -f "$AUTO_DIR/looked" ]] && read -r served sha <"$AUTO_DIR/looked"; then
+    log "autorefresh follows: ${sha:0:10} (the server runs ${served:0:10})"
   fi
   if [[ -f "$AUTO_DIR/handled" ]] && read -r handled <"$AUTO_DIR/handled"; then
     log "autorefresh last handled: ${handled:0:10} (includes skipped builds)"
