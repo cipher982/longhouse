@@ -885,42 +885,49 @@ export const scenarios: Scenario[] = [
     },
   },
   {
-    name: "return_two_unseen_turns_lands_on_first",
+    name: "return_after_sending_elsewhere",
     about:
-      "When two complete turns arrive while away, returning opens at the first unseen turn instead of skipping ahead to the second turn's answer.",
+      "The reader left this phone on an old turn, then sent more messages from another device. Reopening draws the cached rows, then the fresh ones, and must land on the last message they sent, whether they left at the tail or partway up. Until 2026-12-30 it landed on the turn they had left weeks before.",
     async run(h) {
-      const ev = (id: number, role: string, sec: number, extra: Record<string, unknown> = {}) => ({
-        kind: "event",
-        session_id: "s-multi",
-        timestamp: new Date(Date.parse("2026-12-21T22:00:00Z") + sec * 1000).toISOString(),
-        event: {
-          id,
-          role,
-          timestamp: new Date(Date.parse("2026-12-21T22:00:00Z") + sec * 1000).toISOString(),
-          in_active_context: true,
-          content_text: null,
-          tool_input_json: null,
-          tool_output_text: null,
-          tool_call_id: null,
-          ...extra,
-        },
-      });
-      const base = ev(1, "user", 1, { content_text: "base" });
-      const m1 = await h.renderProjection([base], true, { sessionKey: "s-multi", reset: true, memory: null, initialUnread: false, activityState: "quiescent", activeCallCount: 0 });
-      const all = [
-        base,
-        ev(2, "user", 10, { content_text: "FIRST_UNSEEN_PROMPT" }),
-        ev(3, "assistant", 15, { content_text: Array.from({ length: 16 }, (_, i) => `Turn 1 line ${i + 1}.`).join("\n\n") }),
-        ev(4, "user", 30, { content_text: "SECOND_UNSEEN_PROMPT" }),
-        ev(5, "assistant", 40, { content_text: Array.from({ length: 16 }, (_, i) => `Turn 2 line ${i + 1}.`).join("\n\n"), message_phase: "final_answer" }),
-      ];
-      await h.renderProjection(all, true, { sessionKey: "s-multi", reset: true, memory: m1.reading_memory, initialUnread: false, activityState: "quiescent", activeCallCount: 0 });
-      await h.settle(3);
-      const top = await h.page.evaluate(() => {
-        const el = [...document.querySelectorAll(".row.message.user")].find((n) => n.textContent?.includes("FIRST_UNSEEN_PROMPT"));
-        return el ? el.getBoundingClientRect().top : null;
-      });
-      return [le("first unseen turn offset from top", top === null ? 9999 : Math.abs(top - 12), 2, "pt")];
+      const start = Date.parse("2026-12-21T22:00:00Z");
+      const ev = (id: number, role: string, content_text: string) => {
+        const timestamp = new Date(start + id * 60_000).toISOString();
+        return {
+          kind: "event",
+          session_id: "s-elsewhere",
+          timestamp,
+          event: { id, role, timestamp, in_active_context: true, content_text, tool_input_json: null, tool_output_text: null, tool_call_id: null },
+        };
+      };
+      // Taller than the screen, so the last message can reach the top of it.
+      const lines = (n: number) => Array.from({ length: 28 }, (_, i) => `Turn ${n} line ${i + 1}.`).join("\n\n");
+      const turn = (n: number) => [ev(n * 2, "user", `PROMPT_${n}_TOKEN`), ev(n * 2 + 1, "assistant", lines(n))];
+      const cached = [1, 2, 3].flatMap(turn);
+      const fresh = [...cached, ...[4, 5, 6, 7, 8].flatMap(turn)];
+      const topOf = (token: string) =>
+        h.page.evaluate((t) => {
+          const el = [...document.querySelectorAll(".row.message.user")].find((n) => n.textContent?.includes(t));
+          return el ? el.getBoundingClientRect().top : null;
+        }, token);
+      const open = { sessionKey: "s-elsewhere", reset: true, initialUnread: false, activityState: "quiescent", activeCallCount: 0 };
+      const checks: Check[] = [];
+      for (const left of ["at the tail", "partway up"]) {
+        await h.renderProjection(cached, true, { ...open, memory: null });
+        if (left === "partway up") await h.scrollAway(700);
+        const memory = await h.page.evaluate(() => (window as any).readingMemory());
+        const old = await h.renderProjection(cached, true, { ...open, memory });
+        await h.settle(2);
+        await h.renderProjection(fresh, old.stick_to_bottom, { sessionKey: "s-elsewhere", settled: true, initialUnread: false });
+        await h.settle(3);
+        const top = await topOf("PROMPT_8_TOKEN");
+        checks.push(le(`last sent message offset, left ${left}`, top === null ? 9999 : Math.abs(top - 12), 2, "pt"));
+        // Landed: a later update of a settled page leaves the reader there.
+        await h.renderProjection([...fresh, ev(18, "assistant", "A late note.")], false);
+        await h.settle(2);
+        const after = await topOf("PROMPT_8_TOKEN");
+        checks.push(le(`moved by a later update, left ${left}`, top === null || after === null ? 9999 : Math.abs(after - top), 2, "pt"));
+      }
+      return checks;
     },
   },
   {

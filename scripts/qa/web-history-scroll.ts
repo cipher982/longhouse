@@ -34,6 +34,11 @@
  *   return_nothing_new     the reader leaves scrolled up mid-history and
  *                          comes back with nothing new: the same row is at
  *                          the same place.
+ *   return_after_sending_elsewhere
+ *                          the reader leaves scrolled up mid-history, sends
+ *                          more messages from another device, and comes back:
+ *                          they land on the last message they sent, not on
+ *                          the old row.
  *   return_long_turn       the reader leaves at the bottom of a long running
  *                          turn; a tool call folded into the already-read
  *                          update plus a long closing reply land while away.
@@ -593,6 +598,42 @@ const scenarios: Scenario[] = [
         await h.shot("return_nothing_new");
         const drift = before && after !== null ? Math.abs(after - before.top) : 9999;
         return { checks: [le("reading row drift", drift, 4, "px")], notes: { before, after } };
+      } finally {
+        await h.close();
+      }
+    },
+  },
+  {
+    name: "return_after_sending_elsewhere",
+    async run(browser) {
+      const h = new Harness();
+      nextId = 1;
+      const a = longSession("00000000-0000-4000-8000-0000000000a1", proseTurn, 60);
+      const b = longSession(OTHER_SESSION_ID, proseTurn, 4);
+      h.add(a);
+      h.add(b);
+      try {
+        await h.open(browser, a.id);
+        const g = await h.geometry();
+        await h.page.mouse.move(700, g.top + g.clientHeight / 2);
+        for (let i = 0; i < 10; i += 1) {
+          await h.page.mouse.wheel(0, -300);
+          await sleep(30);
+        }
+        await sleep(400);
+        await h.navigate(b.id);
+        for (let n = 100; n < 106; n += 1) a.items.push(...proseTurn(a.id, n));
+        const sent = eventItem(a.id, "user", { content_text: "Sent from the phone. SENT_TOKEN" });
+        a.items.push(sent, eventItem(a.id, "assistant", { content_text: Array.from({ length: 40 }, (_, i) => `Reply paragraph ${i + 1}.`).join("\n\n") }));
+        a.revision += 1;
+        await h.back();
+        await sleep(2500);
+        const top = await h.rowTop(Number(sent.event!.id));
+        await h.shot("return_after_sending_elsewhere");
+        return {
+          checks: [le("last sent message offset from top", top === null ? 9999 : Math.abs(top), 48, "px")],
+          notes: { top, ...(await h.geometry()) },
+        };
       } finally {
         await h.close();
       }

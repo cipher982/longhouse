@@ -128,6 +128,11 @@ interface ReturnState {
   memory: ReadingMemory | null;
   initialUnread: boolean;
   isRunning: boolean;
+  /**
+   * The list moved to where the reader left, maybe on cached rows. Until the
+   * window ends, a message they sent since can still move it there.
+   */
+  placed: boolean;
   until: number;
 }
 
@@ -216,6 +221,7 @@ export function useTimelineScroll({
             memory: saved ?? null,
             initialUnread: coldUnread,
             isRunning: sessionRunning,
+            placed: false,
             until: Date.now() + RETURN_WINDOW_MS,
           }
         : null;
@@ -233,6 +239,7 @@ export function useTimelineScroll({
         memory: null,
         initialUnread: true,
         isRunning: false,
+        placed: false,
         until: Date.now() + RETURN_WINDOW_MS,
       };
     }
@@ -322,7 +329,7 @@ export function useTimelineScroll({
   /** Writes where the reader is now, for the next visit. */
   const rememberPlace = useCallback(
     (container: HTMLDivElement) => {
-      if (!readingKey || returnRef.current) return;
+      if (!readingKey || (returnRef.current && !returnRef.current.placed)) return;
       if (wasAtBottomRef.current) {
         seenThroughRef.current = newestSavedItemTime(itemsRef.current) ?? seenThroughRef.current;
       }
@@ -342,8 +349,8 @@ export function useTimelineScroll({
 
   /**
    * Places a returning or cold-opening unread reader using the shared landing
-   * rule. True when it moved the list; false leaves the caller's placement,
-   * and the return stays armed only while it waits for catch-up rows to draw.
+   * rule. True when it moved the list; false leaves the caller's placement.
+   * The return stays armed while catch-up rows may still draw.
    */
   const placeReturningReader = useCallback((container: HTMLDivElement): boolean => {
     const state = returnRef.current;
@@ -359,21 +366,33 @@ export function useTimelineScroll({
       const box = node.getBoundingClientRect();
       return box.height > 0 ? box.top - viewTop : null;
     };
+    const expired = Date.now() > state.until;
     const placement = resolveReturnPlacement({
       memory: state.memory,
-      expired: Date.now() > state.until,
+      expired,
       initialUnread: state.initialUnread,
       isRunning: state.isRunning,
       rows: buildReadingRows(itemsRef.current, rowIdByItemRef.current),
       measureTop,
       viewportHeight: container.clientHeight,
     });
+    if (state.placed && (expired || placement.kind !== "place" || placement.target.reason === "restore")) {
+      if (expired) returnRef.current = null;
+      return false;
+    }
     if (placement.kind === "wait") return false;
     returnRef.current = null;
     if (placement.kind === "none") return false;
-    const targetTop = measureTop(placement.target.key);
+    const { key, gap } = placement.target;
+    const targetTop = measureTop(key);
     if (targetTop === null) return false;
-    container.scrollTop += targetTop - placement.target.gap;
+    container.scrollTop += targetTop - gap;
+    seenThroughRef.current = newestSavedItemTime(itemsRef.current) ?? seenThroughRef.current;
+    returnRef.current = {
+      ...state,
+      placed: true,
+      memory: { atBottom: false, seenThrough: seenThroughRef.current, rowId: key, rowOffset: gap },
+    };
     wasAtBottomRef.current = container.scrollHeight - container.scrollTop - container.clientHeight < STICK_THRESHOLD;
     scrollingToBottomRef.current = false;
     setIsScrolledAway(!wasAtBottomRef.current && container.scrollHeight - container.scrollTop - container.clientHeight > 240);
@@ -762,6 +781,7 @@ export function useTimelineScroll({
   const handleJumpToBottom = useCallback(() => {
     const container = scrollContainerRef.current;
     if (!container) return;
+    returnRef.current = null;
     jumpToBottomSmooth(container);
   }, [jumpToBottomSmooth]);
 

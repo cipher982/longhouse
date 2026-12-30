@@ -13,6 +13,7 @@ import {
   RETURN_TOP_GAP,
   TURN_CONTEXT_VIEWPORT_FRACTION,
   unseenRange,
+  type ReadingMemory,
   type ReadingRow,
 } from "../readingMemory";
 
@@ -85,7 +86,7 @@ describe("readingMemory", () => {
     expect(unseenRange(rows, ms(1))).toEqual({ first: 1, turnStart: 0, answer: 2 });
   });
 
-  it("stops answer search at the next turn prompt and ignores undated live previews", () => {
+  it("reads the last turn of several unseen ones and ignores undated live previews", () => {
     const multiTurn = [
       row("u0", 1, { isPrompt: true }),
       row("u1", 2, { isPrompt: true }),
@@ -93,7 +94,7 @@ describe("readingMemory", () => {
       row("u2", 4, { isPrompt: true }),
       row("a2", 5, { isReply: true, phase: "final_answer" }),
     ];
-    expect(unseenRange(multiTurn, ms(1))).toEqual({ first: 1, turnStart: 1, answer: 2 });
+    expect(unseenRange(multiTurn, ms(1))).toEqual({ first: 3, turnStart: 3, answer: 4 });
 
     const withLive = [
       row("u1", 1, { isPrompt: true }),
@@ -221,6 +222,50 @@ describe("readingMemory", () => {
         viewportHeight: 600,
       }),
     ).toEqual({ kind: "place", target: { key: "a1", gap: -40, reason: "restore" } });
+  });
+
+  describe("a message sent since ends an older place", () => {
+    // The phone was left on turn 1; turns 2 and 3 were sent from another device.
+    const rows = [
+      row("u1", 1, { isPrompt: true }),
+      row("a1", 2, { isReply: true }),
+      row("u2", 3, { isPrompt: true }),
+      row("a2", 4, { isReply: true }),
+      row("u3", 5, { isPrompt: true }),
+      row("a3", 6, { isReply: true }),
+    ];
+    const tops: Record<string, number> = { u1: 0, a1: 200, u2: 1000, a2: 1200, u3: 2000, a3: 2200 };
+    const land = (memory: ReadingMemory, drawn = rows, expired = false) =>
+      resolveReturnPlacement({
+        memory,
+        expired,
+        initialUnread: false,
+        isRunning: false,
+        rows: drawn,
+        measureTop: (key) => (drawn.some((r) => r.key === key) ? tops[key] : null),
+        viewportHeight: 600,
+      });
+    const lastSent = { kind: "place", target: { key: "u3", gap: RETURN_TOP_GAP, reason: "turn_start" } };
+    const restored = (key: string) => ({ kind: "place", target: { key, gap: -40, reason: "restore" } });
+
+    it("whether the reader left at the tail or partway up", () => {
+      expect(land({ atBottom: true, seenThrough: ms(1), rowId: null, rowOffset: 0 })).toEqual(lastSent);
+      expect(land({ atBottom: false, seenThrough: ms(2), rowId: "a1", rowOffset: -40 })).toEqual(lastSent);
+      expect(land({ atBottom: false, seenThrough: null, rowId: "a1", rowOffset: -40 })).toEqual(lastSent);
+    });
+
+    it("even when the remembered row is no longer loaded", () => {
+      expect(land({ atBottom: false, seenThrough: ms(2), rowId: "a1", rowOffset: -40 }, rows.slice(2))).toEqual(lastSent);
+      expect(land({ atBottom: false, seenThrough: ms(2), rowId: "a1", rowOffset: -40 }, rows.slice(2), true)).toEqual({ kind: "none" });
+    });
+
+    it("but a reader who scrolled up past a message they had seen keeps their place", () => {
+      expect(land({ atBottom: false, seenThrough: ms(6), rowId: "a1", rowOffset: -40 })).toEqual(restored("a1"));
+    });
+
+    it("and so does one partway through the reply to it", () => {
+      expect(land({ atBottom: false, seenThrough: ms(2), rowId: "a3", rowOffset: -40 })).toEqual(restored("a3"));
+    });
   });
 
   it("opens a cold unread finished turn at its prompt or final answer, never a running session", () => {

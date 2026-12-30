@@ -51,7 +51,9 @@ let sendSides = new Map<string, boolean>();
 let heldLive: { sessionId: string; held: ReturnType<typeof holdLive> } | null = null;
 let stepLayout: StepLayout | null = null;
 let activeSessionKey: string | null = null;
-let returnState: { memory: ReadingMemory | null; initialUnread: boolean; isRunning: boolean; settled: boolean; until: number } | null = null;
+/// `placed`: the page moved to where the reader left, on cached rows. Until the
+/// fresh rows are drawn, a message they sent since can still move it there.
+let returnState: { memory: ReadingMemory | null; initialUnread: boolean; isRunning: boolean; settled: boolean; placed: boolean; until: number } | null = null;
 let returnExpiryTimer: ReturnType<typeof setTimeout> | null = null;
 let hasAppliedColdUnread = false;
 let currentRowTimes: ReadonlyMap<string, number> = new Map();
@@ -67,8 +69,11 @@ function clearReturnExpiryTimer(): void {
   }
 }
 
+const isAwaitingPlacement = () => returnState !== null && !returnState.placed;
+const isAwaitingRestore = () => isAwaitingPlacement() && returnState?.memory?.atBottom === false;
+
 function finalizeReturnWithoutPlacement(): void {
-  const wasAwaitingRestore = Boolean(returnState?.memory && !returnState.memory.atBottom);
+  const wasAwaitingRestore = isAwaitingRestore();
   returnState = null;
   clearReturnExpiryTimer();
   if (wasAwaitingRestore && !isStickingToBottom()) {
@@ -364,7 +369,7 @@ export function disarmReturn(): void {
 /// return placement is still waiting for catch-up rows so the saved place is
 /// never overwritten by a partial snapshot.
 export function readingMemory(): ReadingMemory | null {
-  if (returnState) return null;
+  if (isAwaitingPlacement()) return null;
   if (isStickingToBottom()) {
     if (latestSavedRowTime !== null) seenThrough = latestSavedRowTime;
     return { atBottom: true, seenThrough, rowId: null, rowOffset: 0 };
@@ -391,13 +396,21 @@ function runPendingReturnPlacement(): void {
     },
     viewportHeight: window.innerHeight,
   });
-  if (placement.kind === "place") {
-    returnState = null;
-    clearReturnExpiryTimer();
-    const targetNode = nodeForKey(placement.target.key);
+  if (returnState.placed && (placement.kind !== "place" || placement.target.reason === "restore")) {
+    if (returnState.settled) disarmReturn();
+  } else if (placement.kind === "place") {
+    const { key, gap } = placement.target;
+    const targetNode = nodeForKey(key);
     if (targetNode) {
-      showRowAt(targetNode, placement.target.gap);
+      showRowAt(targetNode, gap);
       setStickToBottom(distanceFromBottom() < RETURN_STICK_THRESHOLD);
+    }
+    seenThrough = latestSavedRowTime ?? seenThrough;
+    if (returnState.settled) {
+      disarmReturn();
+    } else {
+      returnState = { ...returnState, placed: true, memory: { atBottom: false, seenThrough, rowId: key, rowOffset: gap } };
+      scheduleReturnExpiry();
     }
   } else if (placement.kind === "none") {
     finalizeReturnWithoutPlacement();
@@ -429,6 +442,7 @@ export function applyReturnContext(returnContext: ReturnContext | null | undefin
       initialUnread: true,
       isRunning: false,
       settled: Boolean(returnContext.settled),
+      placed: false,
       until: Date.now() + RETURN_WINDOW_MS,
     };
     runPendingReturnPlacement();
@@ -498,6 +512,7 @@ export function renderTranscript(
             initialUnread: coldUnread,
             isRunning,
             settled: Boolean(returnContext?.settled),
+            placed: false,
             until: Date.now() + RETURN_WINDOW_MS,
           }
         : null;
@@ -520,6 +535,7 @@ export function renderTranscript(
         initialUnread: true,
         isRunning: false,
         settled: Boolean(returnContext.settled),
+        placed: false,
         until: Date.now() + RETURN_WINDOW_MS,
       };
     }
@@ -527,10 +543,9 @@ export function renderTranscript(
 
   // While a mid-read restore is armed, never flash to the tail before the
   // remembered row can be placed.
-  const awaitingRestore = Boolean(returnState?.memory && !returnState.memory.atBottom);
   // Native owns this decision otherwise. Re-reading geometry here is what let
   // a stale opinion override a deliberate scroll away from the bottom.
-  setStickToBottom(awaitingRestore ? false : shouldStickToBottom);
+  setStickToBottom(isAwaitingRestore() ? false : shouldStickToBottom);
   const presentStartedAt = performance.now();
   document.body.dataset.previewSession = nextSessionKey ?? "";
   const clock = payload.projection ? readerClock(payload.projection) : {};
@@ -557,7 +572,7 @@ export function renderTranscript(
   } else if (returnState) {
     runPendingReturnPlacement();
   }
-  if (isStickingToBottom() && !returnState && latestSavedRowTime !== null) {
+  if (isStickingToBottom() && !isAwaitingPlacement() && latestSavedRowTime !== null) {
     seenThrough = latestSavedRowTime;
   }
   const rafStartedAt = performance.now();
@@ -581,6 +596,6 @@ export function renderTranscript(
     dom_ms: result.dom_ms,
     stick_to_bottom: isStickingToBottom(),
     // Never overwrite a saved place while a return is still waiting for rows.
-    reading_memory: returnState ? null : readingMemory(),
+    reading_memory: readingMemory(),
   };
 }

@@ -6,21 +6,24 @@ import type { TimelineItem } from "./types";
  *
  * Where the reader left a session:
  * - `atBottom`: they were following the tail when they left.
- * - `seenThrough`: newest saved row time (ms) they saw while following the
- *   tail. Rows after it arrived while they were away. Live previews never
- *   advance it, so returning after a streaming turn ends still lands at the
- *   start of the reply.
+ * - `seenThrough`: newest saved row time (ms) drawn when they were last at the
+ *   tail or a return last placed them. Rows after it arrived while they were
+ *   away. Live previews never advance it, so returning after a streaming turn
+ *   ends still lands at the start of the reply.
  * - `rowId`/`rowOffset`: row identity (DOM id on web, reconciler key on iOS)
  *   and its distance from the viewport top while scrolled away from the tail.
  *
  * One module owns both the state contract and the landing picker so web and
  * iOS cannot drift:
+ * - A message the reader sent ends every older place. This memory belongs to
+ *   one device, and they read and send from several, so a return never lands
+ *   above the last message they sent since: they were past all of it.
  * - Left scrolled away from the tail: restore that exact row and offset.
- * - Left at the tail and newer rows arrived: land on the user prompt that
- *   opened the turn when the start of the answer (or first unseen work row)
- *   still fits comfortably below it; otherwise land at the start of the
- *   answer (preferring `final_answer` over `commentary`), or the first unseen
- *   row when no prose reply arrived yet.
+ * - Left at the tail and newer rows arrived: land on the last user prompt when
+ *   the start of its answer (or the first unseen work row) still fits
+ *   comfortably below it; otherwise land at the start of the answer
+ *   (preferring `final_answer` over `commentary`), or the first unseen row when
+ *   no prose reply arrived yet.
  * - Cold open (no memory) on a finished, unread turn: apply the same
  *   prompt-vs-answer rule to the last turn instead of jumping to its sign-off.
  * - Nothing new arrived while at the tail: stay at the tail.
@@ -195,17 +198,15 @@ export function newestItemTime(items: readonly TimelineItem[]): number | null {
 }
 
 /**
- * Pick the best saved reply row starting at `fromIndex`, preferring
- * `final_answer` over `commentary` and stopping at the next turn prompt so
- * multiple unseen turns open on the first unseen turn rather than skipping
- * ahead to a later turn's answer. Undated/live preview rows are ignored.
+ * Pick the best saved reply row of the last turn, starting at `fromIndex` and
+ * preferring `final_answer` over `commentary`. Undated/live preview rows are
+ * ignored.
  */
 function findAnswerIndex(rows: readonly ReadingRow[], fromIndex: number): number | null {
   let firstReply: number | null = null;
   let firstCommentary: number | null = null;
   for (let i = fromIndex; i < rows.length; i += 1) {
     const row = rows[i];
-    if (i > fromIndex && row.isPrompt) break;
     if (!row.isReply || row.timestampMs === null) continue;
     if (row.phase === "final_answer") return i;
     if (row.phase === "commentary") {
@@ -217,17 +218,36 @@ function findAnswerIndex(rows: readonly ReadingRow[], fromIndex: number): number
   return firstReply ?? firstCommentary;
 }
 
-function findTurnStartBefore(rows: readonly ReadingRow[], index: number): number | null {
-  for (let j = index; j >= 0; j -= 1) {
-    if (rows[j].isPrompt) return j;
+function lastPromptIndex(rows: readonly ReadingRow[]): number | null {
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    if (rows[i].isPrompt) return i;
   }
   return null;
 }
 
 /**
- * What arrived after `seenThrough`: the first newer row, the user prompt that
- * opened its turn, and the assistant reply to start reading from (preferring
- * `final_answer` when tagged).
+ * True when the reader sent a message below the remembered row after they left
+ * it, from this device or another one.
+ */
+function hasSentSince(
+  rows: readonly ReadingRow[],
+  memory: ReadingMemory,
+  measureTop: (key: string) => number | null,
+): boolean {
+  const index = lastPromptIndex(rows);
+  if (index === null) return false;
+  const prompt = rows[index];
+  if (prompt.timestampMs === null) return false;
+  if (memory.seenThrough !== null && prompt.timestampMs <= memory.seenThrough) return false;
+  const placeTop = memory.rowId ? measureTop(memory.rowId) : null;
+  const promptTop = measureTop(prompt.key);
+  return placeTop === null || promptTop === null || promptTop > placeTop;
+}
+
+/**
+ * What to read of the rows after `seenThrough`: the first newer row that is not
+ * above the last user prompt, that prompt, and the assistant reply to start
+ * reading from (preferring `final_answer` when tagged).
  */
 export function unseenRange(
   rows: readonly ReadingRow[],
@@ -242,19 +262,20 @@ export function unseenRange(
     else break;
   }
   if (first < 0) return null;
-  const turnStart = findTurnStartBefore(rows, first);
+  const turnStart = lastPromptIndex(rows);
+  if (turnStart !== null) first = Math.max(first, turnStart);
   const answer = findAnswerIndex(rows, first);
   return { first, turnStart, answer };
 }
 
 /**
- * The latest turn for a cold open of an unread finished session: the last user
- * prompt and the reply that follows it (or the trailing reply if no prompt is
- * in the loaded window).
+ * The latest turn, for a cold open of an unread finished session or a place the
+ * reader has since sent a message below: the last user prompt and the reply
+ * that follows it (or the trailing reply if no prompt is in the loaded window).
  */
 export function lastTurnRange(rows: readonly ReadingRow[]): ReturnRange | null {
   if (rows.length === 0) return null;
-  const turnStart = findTurnStartBefore(rows, rows.length - 1);
+  const turnStart = lastPromptIndex(rows);
   const searchFrom = turnStart !== null ? turnStart + 1 : 0;
   const answer = findAnswerIndex(rows, searchFrom);
   if (turnStart === null && answer === null) return null;
@@ -315,6 +336,11 @@ export function resolveReturnPlacement(options: {
   const { memory, expired, settled = false, initialUnread, isRunning, rows, measureTop, viewportHeight } = options;
 
   if (memory && !memory.atBottom) {
+    if (hasSentSince(rows, memory, measureTop)) {
+      const range = lastTurnRange(rows);
+      if (expired || !range) return { kind: "none" };
+      return pickAnchorFromRange(rows, range, measureTop, viewportHeight);
+    }
     if (!memory.rowId) return { kind: "none" };
     if (measureTop(memory.rowId) !== null) {
       return {

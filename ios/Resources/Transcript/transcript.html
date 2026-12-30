@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-IDdeOfGjfi2Z4gpGMvXbeT6YU1d7gqT/vTTy3cSu0O8='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-h+DXnLbtTu/KFNtUZwxyzhi7lny6IUrNcdnNGocEz0c='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -12749,17 +12749,15 @@ summary:has(> .run-dot) {
 		return newest;
 	}
 	/**
-	* Pick the best saved reply row starting at `fromIndex`, preferring
-	* `final_answer` over `commentary` and stopping at the next turn prompt so
-	* multiple unseen turns open on the first unseen turn rather than skipping
-	* ahead to a later turn's answer. Undated/live preview rows are ignored.
+	* Pick the best saved reply row of the last turn, starting at `fromIndex` and
+	* preferring `final_answer` over `commentary`. Undated/live preview rows are
+	* ignored.
 	*/
 	function findAnswerIndex(rows, fromIndex) {
 		let firstReply = null;
 		let firstCommentary = null;
 		for (let i = fromIndex; i < rows.length; i += 1) {
 			const row = rows[i];
-			if (i > fromIndex && row.isPrompt) break;
 			if (!row.isReply || row.timestampMs === null) continue;
 			if (row.phase === "final_answer") return i;
 			if (row.phase === "commentary") {
@@ -12768,14 +12766,28 @@ summary:has(> .run-dot) {
 		}
 		return firstReply ?? firstCommentary;
 	}
-	function findTurnStartBefore(rows, index) {
-		for (let j = index; j >= 0; j -= 1) if (rows[j].isPrompt) return j;
+	function lastPromptIndex(rows) {
+		for (let i = rows.length - 1; i >= 0; i -= 1) if (rows[i].isPrompt) return i;
 		return null;
 	}
 	/**
-	* What arrived after `seenThrough`: the first newer row, the user prompt that
-	* opened its turn, and the assistant reply to start reading from (preferring
-	* `final_answer` when tagged).
+	* True when the reader sent a message below the remembered row after they left
+	* it, from this device or another one.
+	*/
+	function hasSentSince(rows, memory, measureTop) {
+		const index = lastPromptIndex(rows);
+		if (index === null) return false;
+		const prompt = rows[index];
+		if (prompt.timestampMs === null) return false;
+		if (memory.seenThrough !== null && prompt.timestampMs <= memory.seenThrough) return false;
+		const placeTop = memory.rowId ? measureTop(memory.rowId) : null;
+		const promptTop = measureTop(prompt.key);
+		return placeTop === null || promptTop === null || promptTop > placeTop;
+	}
+	/**
+	* What to read of the rows after `seenThrough`: the first newer row that is not
+	* above the last user prompt, that prompt, and the assistant reply to start
+	* reading from (preferring `final_answer` when tagged).
 	*/
 	function unseenRange(rows, seenThrough) {
 		if (seenThrough === null) return null;
@@ -12787,7 +12799,8 @@ summary:has(> .run-dot) {
 			else break;
 		}
 		if (first < 0) return null;
-		const turnStart = findTurnStartBefore(rows, first);
+		const turnStart = lastPromptIndex(rows);
+		if (turnStart !== null) first = Math.max(first, turnStart);
 		const answer = findAnswerIndex(rows, first);
 		return {
 			first,
@@ -12796,13 +12809,13 @@ summary:has(> .run-dot) {
 		};
 	}
 	/**
-	* The latest turn for a cold open of an unread finished session: the last user
-	* prompt and the reply that follows it (or the trailing reply if no prompt is
-	* in the loaded window).
+	* The latest turn, for a cold open of an unread finished session or a place the
+	* reader has since sent a message below: the last user prompt and the reply
+	* that follows it (or the trailing reply if no prompt is in the loaded window).
 	*/
 	function lastTurnRange(rows) {
 		if (rows.length === 0) return null;
-		const turnStart = findTurnStartBefore(rows, rows.length - 1);
+		const turnStart = lastPromptIndex(rows);
 		const answer = findAnswerIndex(rows, turnStart !== null ? turnStart + 1 : 0);
 		if (turnStart === null && answer === null) return null;
 		return {
@@ -12851,6 +12864,11 @@ summary:has(> .run-dot) {
 	function resolveReturnPlacement(options) {
 		const { memory, expired, settled = false, initialUnread, isRunning, rows, measureTop, viewportHeight } = options;
 		if (memory && !memory.atBottom) {
+			if (hasSentSince(rows, memory, measureTop)) {
+				const range = lastTurnRange(rows);
+				if (expired || !range) return { kind: "none" };
+				return pickAnchorFromRange(rows, range, measureTop, viewportHeight);
+			}
 			if (!memory.rowId) return { kind: "none" };
 			if (measureTop(memory.rowId) !== null) return {
 				kind: "place",
@@ -13863,8 +13881,10 @@ summary:has(> .run-dot) {
 			returnExpiryTimer = null;
 		}
 	}
+	var isAwaitingPlacement = () => returnState !== null && !returnState.placed;
+	var isAwaitingRestore = () => isAwaitingPlacement() && returnState?.memory?.atBottom === false;
 	function finalizeReturnWithoutPlacement() {
-		const wasAwaitingRestore = Boolean(returnState?.memory && !returnState.memory.atBottom);
+		const wasAwaitingRestore = isAwaitingRestore();
 		returnState = null;
 		clearReturnExpiryTimer();
 		if (wasAwaitingRestore && !isStickingToBottom()) {
@@ -14119,7 +14139,7 @@ summary:has(> .run-dot) {
 		clearReturnExpiryTimer();
 	}
 	function readingMemory() {
-		if (returnState) return null;
+		if (isAwaitingPlacement()) return null;
 		if (isStickingToBottom()) {
 			if (latestSavedRowTime !== null) seenThrough = latestSavedRowTime;
 			return {
@@ -14155,13 +14175,29 @@ summary:has(> .run-dot) {
 			},
 			viewportHeight: window.innerHeight
 		});
-		if (placement.kind === "place") {
-			returnState = null;
-			clearReturnExpiryTimer();
-			const targetNode = nodeForKey(placement.target.key);
+		if (returnState.placed && (placement.kind !== "place" || placement.target.reason === "restore")) {
+			if (returnState.settled) disarmReturn();
+		} else if (placement.kind === "place") {
+			const { key, gap } = placement.target;
+			const targetNode = nodeForKey(key);
 			if (targetNode) {
-				showRowAt(targetNode, placement.target.gap);
+				showRowAt(targetNode, gap);
 				setStickToBottom(distanceFromBottom() < RETURN_STICK_THRESHOLD);
+			}
+			seenThrough = latestSavedRowTime ?? seenThrough;
+			if (returnState.settled) disarmReturn();
+			else {
+				returnState = {
+					...returnState,
+					placed: true,
+					memory: {
+						atBottom: false,
+						seenThrough,
+						rowId: key,
+						rowOffset: gap
+					}
+				};
+				scheduleReturnExpiry();
 			}
 		} else if (placement.kind === "none") finalizeReturnWithoutPlacement();
 		else scheduleReturnExpiry();
@@ -14177,6 +14213,7 @@ summary:has(> .run-dot) {
 				initialUnread: true,
 				isRunning: false,
 				settled: Boolean(returnContext.settled),
+				placed: false,
 				until: Date.now() + RETURN_WINDOW_MS
 			};
 			runPendingReturnPlacement();
@@ -14221,6 +14258,7 @@ summary:has(> .run-dot) {
 				initialUnread: coldUnread,
 				isRunning,
 				settled: Boolean(returnContext?.settled),
+				placed: false,
 				until: Date.now() + RETURN_WINDOW_MS
 			} : null;
 		} else if (returnContext) {
@@ -14234,11 +14272,12 @@ summary:has(> .run-dot) {
 					initialUnread: true,
 					isRunning: false,
 					settled: Boolean(returnContext.settled),
+					placed: false,
 					until: Date.now() + RETURN_WINDOW_MS
 				};
 			}
 		}
-		setStickToBottom(Boolean(returnState?.memory && !returnState.memory.atBottom) ? false : shouldStickToBottom);
+		setStickToBottom(isAwaitingRestore() ? false : shouldStickToBottom);
 		const presentStartedAt = performance.now();
 		document.body.dataset.previewSession = nextSessionKey ?? "";
 		const clock = payload.projection ? readerClock(payload.projection) : {};
@@ -14261,7 +14300,7 @@ summary:has(> .run-dot) {
 			clearReturnExpiryTimer();
 			showRowAt(placed, place.top);
 		} else if (returnState) runPendingReturnPlacement();
-		if (isStickingToBottom() && !returnState && latestSavedRowTime !== null) seenThrough = latestSavedRowTime;
+		if (isStickingToBottom() && !isAwaitingPlacement() && latestSavedRowTime !== null) seenThrough = latestSavedRowTime;
 		const rafStartedAt = performance.now();
 		const frame = new Promise((resolve) => {
 			requestAnimationFrame(() => {
@@ -14281,7 +14320,7 @@ summary:has(> .run-dot) {
 			html_ms: result.html_ms,
 			dom_ms: result.dom_ms,
 			stick_to_bottom: isStickingToBottom(),
-			reading_memory: returnState ? null : readingMemory()
+			reading_memory: readingMemory()
 		};
 	}
 	// src/embeds/ios-transcript/main.ts
