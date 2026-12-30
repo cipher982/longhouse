@@ -1,3 +1,4 @@
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router";
 import { LonghouseLogo } from "@/shared/ui/LonghouseLogo";
 import { usePublicPageScroll } from "../usePublicPageScroll";
@@ -32,6 +33,38 @@ const NAV_SECTIONS = [
 export default function DocsLayout() {
   const location = useLocation();
   usePublicPageScroll();
+  const sidebarRef = useRef<HTMLElement | null>(null);
+  const [navScroll, setNavScroll] = useState({ left: false, right: false });
+
+  const updateNavScroll = useCallback(() => {
+    const el = sidebarRef.current;
+    if (!el) return;
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    const left = maxScroll > 2 && el.scrollLeft > 2;
+    const right = maxScroll > 2 && el.scrollLeft < maxScroll - 2;
+    setNavScroll((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  }, []);
+
+  useEffect(() => {
+    const el = sidebarRef.current;
+    if (!el) return;
+    const activeLink = el.querySelector<HTMLElement>(".docs-sidebar-link.active");
+    if (activeLink && el.scrollWidth > el.clientWidth) {
+      const targetLeft =
+        activeLink.offsetLeft - Math.max(0, (el.clientWidth - activeLink.offsetWidth) / 2);
+      el.scrollLeft = Math.max(0, targetLeft);
+    }
+    updateNavScroll();
+  }, [location.pathname, updateNavScroll]);
+
+  useEffect(() => {
+    const el = sidebarRef.current;
+    if (!el) return;
+    updateNavScroll();
+    const observer = new ResizeObserver(updateNavScroll);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [updateNavScroll]);
 
   return (
     <div className="docs-page">
@@ -68,25 +101,36 @@ export default function DocsLayout() {
       </header>
 
       <div className="docs-body">
-        <nav className="docs-sidebar">
-          {NAV_SECTIONS.map((section) => (
-            <div key={section.label} className="docs-sidebar-group">
-              <h4 className="docs-sidebar-label">{section.label}</h4>
-              {section.items.map((item) => (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  end={item.exact}
-                  className={({ isActive }) =>
-                    `docs-sidebar-link ${isActive ? "active" : ""}`
-                  }
-                >
-                  {item.label}
-                </NavLink>
-              ))}
-            </div>
-          ))}
-        </nav>
+        <div
+          className="docs-sidebar-wrap"
+          data-scroll-left={navScroll.left ? "true" : undefined}
+          data-scroll-right={navScroll.right ? "true" : undefined}
+        >
+          <nav
+            ref={sidebarRef}
+            className="docs-sidebar"
+            aria-label="Documentation"
+            onScroll={updateNavScroll}
+          >
+            {NAV_SECTIONS.map((section) => (
+              <div key={section.label} className="docs-sidebar-group">
+                <h4 className="docs-sidebar-label">{section.label}</h4>
+                {section.items.map((item) => (
+                  <NavLink
+                    key={item.to}
+                    to={item.to}
+                    end={item.exact}
+                    className={({ isActive }) =>
+                      `docs-sidebar-link ${isActive ? "active" : ""}`
+                    }
+                  >
+                    {item.label}
+                  </NavLink>
+                ))}
+              </div>
+            ))}
+          </nav>
+        </div>
 
         <main className="docs-content">
           <Outlet />

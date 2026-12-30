@@ -1693,6 +1693,10 @@
       "classification": "extension:message",
       "keys": []
      },
+     "async-notify": {
+      "classification": "extension:message (background job output notification)",
+      "keys": []
+     },
      "async-result": {
       "classification": "extension:message (background job result)",
       "keys": []

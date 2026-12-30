@@ -142,18 +142,48 @@
    Changelog Page Specific
    -------------------------------------------------------- */
 
-  .changelog-empty-state {
-    text-align: center;
-    padding: var(--space-16) 0;
+  .changelog-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-10);
   }
 
-  .changelog-empty-text {
-    font-size: var(--font-size-lg);
-    color: var(--color-text-secondary);
+  .changelog-entry {
+    padding-bottom: var(--space-8);
+    border-bottom: 1px solid var(--color-border-subtle);
   }
 
-  .changelog-empty-links {
-    margin-top: var(--space-6);
+  .changelog-entry:last-child {
+    border-bottom: none;
+    padding-bottom: 0;
+  }
+
+  .changelog-entry-meta {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    margin-bottom: var(--space-2);
+  }
+
+  .changelog-version {
+    font-family: var(--font-family-mono);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-semibold);
+    color: var(--color-brand-primary);
+    background: color-mix(in srgb, var(--color-brand-primary) 12%, transparent);
+    padding: 0.2em 0.6em;
+    border-radius: var(--radius-sm);
+  }
+
+  .changelog-date {
+    font-size: var(--font-size-sm);
+    color: var(--color-text-muted);
+  }
+
+  .legal-content .changelog-entry h2 {
+    margin: 0 0 var(--space-3);
+    border-bottom: none;
+    padding-bottom: 0;
   }
 
   /* --------------------------------------------------------

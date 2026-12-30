@@ -489,7 +489,7 @@
   .product-showcase-tabs { display: flex; gap: 24px; }
   .product-showcase-tabs .active { color: #ffd381; text-decoration: underline; text-underline-offset: 6px; }
   .product-showcase .product-showcase-description { margin: 18px 0; }
-  .app-screenshot-frame { background: #100f0d; border-radius: 7px; overflow: hidden; }
+  .app-screenshot-frame { background: #100f0d; border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 7px; overflow: hidden; }
   .app-screenshot-chrome, .app-screenshot-skeleton { display: none; }
   .app-screenshot-content { position: relative; aspect-ratio: 16 / 9; }
   .app-screenshot-content img { display: block; width: 100%; height: auto; }

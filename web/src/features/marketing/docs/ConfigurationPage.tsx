@@ -1,6 +1,7 @@
 import { Link } from "react-router";
 import { usePageMeta } from "@/shared/hooks/usePageMeta";
 import { CodeBlock } from "./CodeBlock";
+import { DocsTable } from "./DocsTable";
 
 export default function ConfigurationPage() {
   usePageMeta({
@@ -95,6 +96,7 @@ DATABASE_URL=sqlite:////srv/longhouse/longhouse.db longhouse-server serve`}
       </p>
 
       <h2>Environment variables</h2>
+      <DocsTable variant="cards">
       <table>
         <thead>
           <tr>
@@ -106,85 +108,85 @@ DATABASE_URL=sqlite:////srv/longhouse/longhouse.db longhouse-server serve`}
         <tbody>
           <tr>
             <td><code>LONGHOUSE_PASSWORD</code></td>
-            <td>(none)</td>
-            <td>Plaintext password for browser auth</td>
+            <td data-label="Default">(none)</td>
+            <td data-label="Description">Plaintext password for browser auth</td>
           </tr>
           <tr>
             <td><code>LONGHOUSE_PASSWORD_HASH</code></td>
-            <td>(none)</td>
-            <td>
+            <td data-label="Default">(none)</td>
+            <td data-label="Description">
               Pre-hashed password. <code>hash-password</code> emits
               pbkdf2_sha256
             </td>
           </tr>
           <tr>
             <td><code>LONGHOUSE_DATA_DIR</code></td>
-            <td>wrapper: <code>~/.longhouse/data</code></td>
-            <td>Persistent data directory</td>
+            <td data-label="Default">wrapper: <code>~/.longhouse/data</code></td>
+            <td data-label="Description">Persistent data directory</td>
           </tr>
           <tr>
             <td><code>LONGHOUSE_CATALOG_DATABASE</code></td>
-            <td><code>&lt;data-dir&gt;/longhouse.db</code></td>
-            <td>SQLite catalog path</td>
+            <td data-label="Default"><code>&lt;data-dir&gt;/longhouse.db</code></td>
+            <td data-label="Description">SQLite catalog path</td>
           </tr>
           <tr>
             <td><code>DATABASE_URL</code></td>
-            <td>(none)</td>
-            <td>SQLite database URL, <code>sqlite:///...</code></td>
+            <td data-label="Default">(none)</td>
+            <td data-label="Description">SQLite database URL, <code>sqlite:///...</code></td>
           </tr>
           <tr>
             <td><code>AUTH_DISABLED</code></td>
-            <td>(unset)</td>
-            <td>
+            <td data-label="Default">(unset)</td>
+            <td data-label="Description">
               Turns auth off. <code>serve --demo</code> sets it only for a
-              loopback demo; a public bind is refused without
+              loopback demo; a public bind is refused without{" "}
               <code>--allow-public-no-auth</code>
             </td>
           </tr>
           <tr>
             <td><code>LONGHOUSE_SERVER_HOST</code> / <code>LONGHOUSE_RUNTIME_PORT</code></td>
-            <td><code>127.0.0.1</code> / <code>8080</code></td>
-            <td>Bind address and port; <code>--bind</code> overrides both</td>
+            <td data-label="Default"><code>127.0.0.1</code> / <code>8080</code></td>
+            <td data-label="Description">Bind address and port; <code>--bind</code> overrides both</td>
           </tr>
           <tr>
             <td><code>MODELS_CONFIG_PATH</code></td>
-            <td><code>&lt;archive&gt;/config/models.json</code></td>
-            <td>Model catalog read by the Runtime Host</td>
+            <td data-label="Default"><code>&lt;archive&gt;/config/models.json</code></td>
+            <td data-label="Description">Model catalog read by the Runtime Host</td>
           </tr>
           <tr>
             <td><code>LONGHOUSE_EMBEDDINGS_ENABLED</code></td>
-            <td><code>0</code></td>
-            <td>Set to <code>1</code> to index and search conversations by meaning</td>
+            <td data-label="Default"><code>0</code></td>
+            <td data-label="Description">Set to <code>1</code> to index and search conversations by meaning</td>
           </tr>
           <tr>
             <td><code>LONGHOUSE_EMBED_MODEL_DIR</code></td>
-            <td>(none)</td>
-            <td>Directory holding <code>model_fp16.onnx</code> and <code>tokenizer.json</code></td>
+            <td data-label="Default">(none)</td>
+            <td data-label="Description">Directory holding <code>model_fp16.onnx</code> and <code>tokenizer.json</code></td>
           </tr>
           <tr>
             <td><code>ORT_DYLIB_PATH</code></td>
-            <td>(system loader)</td>
-            <td>ONNX Runtime shared library for dense recall</td>
+            <td data-label="Default">(system loader)</td>
+            <td data-label="Description">ONNX Runtime shared library for dense recall</td>
           </tr>
           <tr>
             <td><code>FRONTEND_DIST_DIR</code></td>
-            <td><code>&lt;archive&gt;/web/dist</code></td>
-            <td>Built web UI served by the Runtime Host</td>
+            <td data-label="Default"><code>&lt;archive&gt;/web/dist</code></td>
+            <td data-label="Description">Built web UI served by the Runtime Host</td>
           </tr>
           <tr>
             <td><code>LONGHOUSE_URL</code></td>
-            <td>(none)</td>
-            <td>Runtime Host address the installer stores for <code>longhouse auth</code></td>
+            <td data-label="Default">(none)</td>
+            <td data-label="Description">Runtime Host address the installer stores for <code>longhouse auth</code></td>
           </tr>
           <tr>
             <td><code>LONGHOUSE_DEVICE_TOKEN</code></td>
-            <td>(none)</td>
-            <td>Device token read by <code>longhouse auth</code></td>
+            <td data-label="Default">(none)</td>
+            <td data-label="Description">Device token read by <code>longhouse auth</code></td>
           </tr>
           <tr>
             <td><code>LONGHOUSE_IMPORT_SCOPE</code></td>
-            <td>(asks)</td>
-            <td>
+            <td data-label="Default">(asks)</td>
+            <td data-label="Description">
               Read by the installer: <code>now</code>, <code>all</code>, or a
               date such as <code>2026-09-01</code> answers what history to
               import without a prompt
@@ -192,22 +194,23 @@ DATABASE_URL=sqlite:////srv/longhouse/longhouse.db longhouse-server serve`}
           </tr>
           <tr>
             <td><code>LONGHOUSE_ALLOW_INSECURE_HTTP</code></td>
-            <td>(unset)</td>
-            <td>
+            <td data-label="Default">(unset)</td>
+            <td data-label="Description">
               Set to <code>1</code> to let native clients use plain http to a
               LAN address. Tailscale and loopback never need it
             </td>
           </tr>
           <tr>
             <td><code>LONGHOUSE_COOKIE_SECURE</code></td>
-            <td>(unset)</td>
-            <td>
+            <td data-label="Default">(unset)</td>
+            <td data-label="Description">
               Set to <code>1</code> to force <code>Secure</code> auth cookies
               when a TLS proxy reports every request as https
             </td>
           </tr>
         </tbody>
       </table>
+      </DocsTable>
 
       <h2>Machine name</h2>
       <p>

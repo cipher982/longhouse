@@ -1,4 +1,4 @@
-import { IOS_TESTFLIGHT_URL, MAC_DOWNLOAD_URL, SELF_HOST_GUIDE_PATH, SIGNUP_URL } from "./links";
+import { BETA_CODE, IOS_TESTFLIGHT_URL, MAC_DOWNLOAD_URL, SELF_HOST_GUIDE_PATH, SIGNUP_URL } from "./links";
 import { trackAcquisitionEvent } from "../analytics";
 
 export function MachineSurfaceSection() {
@@ -46,8 +46,9 @@ export function MachineSurfaceSection() {
           <p>
             <a href={SIGNUP_URL} onClick={() => trackAcquisitionEvent("hosted_signup_click", {
               surface: "landing", placement: "setup", plan: "hosted_starter",
-            })}>Sign up for Hosted</a>, verify your email and subscribe for $20/month.
-            We’ll email setup instructions for your computer.
+            })}>Sign up for Hosted</a>, verify your email and choose your address. Hosted is $20/month,
+            or free for beta testers while seats last with code <strong>{BETA_CODE}</strong> at checkout
+            (no card required). We’ll email setup instructions for your computer.
           </p>
           <p>
             Install the{" "}

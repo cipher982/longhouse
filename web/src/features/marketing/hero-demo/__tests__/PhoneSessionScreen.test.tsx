@@ -110,4 +110,18 @@ describe("PhoneSessionScreen", () => {
     expect(screen.getByRole("textbox", { name: "Message to live session" })).toHaveValue("");
     expect(screen.getByRole("button", { name: "Message sent" })).toBeDisabled();
   });
+
+  it("omits decorative header and attachment buttons when no handlers are wired", () => {
+    render(
+      <PhoneSessionScreen
+        {...baseProps}
+        transcript={{ items: [] }}
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: "Back" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Notifications" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add attachment" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
+  });
 });

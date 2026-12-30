@@ -2,6 +2,7 @@ import { Link } from "react-router";
 import { usePageMeta } from "@/shared/hooks/usePageMeta";
 import { getLaunchProviderSupportList } from "@/shared/lib/providers";
 import { CodeBlock } from "./CodeBlock";
+import { DocsTable } from "./DocsTable";
 
 const LAUNCH_PROVIDERS = getLaunchProviderSupportList();
 
@@ -56,6 +57,7 @@ longhouse antigravity`}
         that also drives the runtime, so it cannot quietly disagree with the
         product.
       </p>
+      <DocsTable variant="matrix">
       <table>
         <thead>
           <tr>
@@ -86,6 +88,7 @@ longhouse antigravity`}
           ))}
         </tbody>
       </table>
+      </DocsTable>
       <p>
         Bare <code>claude</code>, <code>codex</code>, <code>cursor-agent</code>,{" "}
         <code>opencode</code>, <code>pi</code>, <code>omp</code>,{" "}
@@ -330,6 +333,7 @@ longhouse-server storage-migrate status --json`}
       </CodeBlock>
 
       <h2>Common flags</h2>
+      <DocsTable variant="cards">
       <table>
         <thead>
           <tr>
@@ -341,36 +345,37 @@ longhouse-server storage-migrate status --json`}
         <tbody>
           <tr>
             <td><code>--json</code></td>
-            <td>Runtime Host inspection commands</td>
-            <td>Machine-readable JSON instead of formatted output</td>
+            <td data-label="Where">Runtime Host inspection commands</td>
+            <td data-label="Description">Machine-readable JSON instead of formatted output</td>
           </tr>
           <tr>
             <td><code>--data-dir</code></td>
-            <td><code>serve</code>, <code>onboard</code>, <code>status</code>, <code>config show</code>, <code>db</code></td>
-            <td>Persistent data directory override</td>
+            <td data-label="Where"><code>serve</code>, <code>onboard</code>, <code>status</code>, <code>config show</code>, <code>db</code></td>
+            <td data-label="Description">Persistent data directory override</td>
           </tr>
           <tr>
             <td><code>--database</code></td>
-            <td><code>serve</code>, <code>status</code>, <code>config show</code>, <code>db</code></td>
-            <td>SQLite catalog path override</td>
+            <td data-label="Where"><code>serve</code>, <code>status</code>, <code>config show</code>, <code>db</code></td>
+            <td data-label="Description">SQLite catalog path override</td>
           </tr>
           <tr>
             <td><code>--objects-root</code></td>
-            <td><code>serve</code>, <code>archive</code>, <code>db</code></td>
-            <td>Storage-v2 object root override</td>
+            <td data-label="Where"><code>serve</code>, <code>archive</code>, <code>db</code></td>
+            <td data-label="Description">Storage-v2 object root override</td>
           </tr>
           <tr>
             <td><code>--host</code> / <code>--port</code> / <code>--bind</code></td>
-            <td><code>serve</code></td>
-            <td>Bind address and port; <code>--bind</code> wins</td>
+            <td data-label="Where"><code>serve</code></td>
+            <td data-label="Description">Bind address and port; <code>--bind</code> wins</td>
           </tr>
           <tr>
             <td><code>--socket-path</code> / <code>--socket-mode</code></td>
-            <td><code>embedd</code></td>
-            <td>Unix socket path and permissions for the embedder daemon</td>
+            <td data-label="Where"><code>embedd</code></td>
+            <td data-label="Description">Unix socket path and permissions for the embedder daemon</td>
           </tr>
         </tbody>
       </table>
+      </DocsTable>
     </>
   );
 }

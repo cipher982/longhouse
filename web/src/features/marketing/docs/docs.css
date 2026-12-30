@@ -94,6 +94,10 @@
      Sidebar
      -------------------------------------------------------- */
 
+  .docs-sidebar-wrap {
+    display: contents;
+  }
+
   .docs-sidebar {
     width: 240px;
     flex-shrink: 0;
@@ -237,6 +241,65 @@
     font-size: var(--font-size-sm);
   }
 
+  .docs-table-wrap {
+    margin: var(--space-4) 0 var(--space-6);
+  }
+
+  .docs-table-wrap table {
+    margin: 0;
+  }
+
+  .docs-table-scroll-bar {
+    display: flex;
+    justify-content: flex-end;
+    margin-bottom: var(--space-1\.5);
+  }
+
+  .docs-table-scroll-outer {
+    position: relative;
+  }
+
+  .docs-table-scroll-outer[data-scroll-left="true"]::before,
+  .docs-table-scroll-outer[data-scroll-right="true"]::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 28px;
+    pointer-events: none;
+    z-index: 2;
+  }
+
+  .docs-table-scroll-outer[data-scroll-left="true"]::before {
+    left: 0;
+    background: linear-gradient(to right, var(--color-surface-page), transparent);
+  }
+
+  .docs-table-scroll-outer[data-scroll-right="true"]::after {
+    right: 0;
+    background: linear-gradient(to left, var(--color-surface-page), transparent);
+  }
+
+  .docs-table-scroll {
+    overflow-x: auto;
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--color-text-muted) 45%, transparent) transparent;
+  }
+
+  .docs-table-scroll::-webkit-scrollbar {
+    height: 6px;
+  }
+
+  .docs-table-scroll::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--color-text-muted) 45%, transparent);
+    border-radius: 999px;
+  }
+
+  .docs-table-matrix th,
+  .docs-table-matrix td {
+    white-space: nowrap;
+  }
+
   .docs-content th {
     text-align: left;
     padding: var(--space-2) var(--space-3);
@@ -278,6 +341,19 @@
     font-family: var(--font-family-mono);
   }
 
+  .docs-codeblock-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+  }
+
+  .docs-scroll-hint {
+    font-size: var(--font-size-xs);
+    font-family: var(--font-family-mono);
+    color: var(--color-text-muted);
+    white-space: nowrap;
+  }
+
   .docs-codeblock-copy {
     display: flex;
     align-items: center;
@@ -299,10 +375,46 @@
     background: var(--color-surface-card);
   }
 
+  .docs-codeblock-scroll {
+    position: relative;
+  }
+
+  .docs-codeblock-scroll[data-scroll-left="true"]::before,
+  .docs-codeblock-scroll[data-scroll-right="true"]::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 6px;
+    width: 32px;
+    pointer-events: none;
+    z-index: 2;
+  }
+
+  .docs-codeblock-scroll[data-scroll-left="true"]::before {
+    left: 0;
+    background: linear-gradient(to right, var(--color-surface-section), transparent);
+  }
+
+  .docs-codeblock-scroll[data-scroll-right="true"]::after {
+    right: 0;
+    background: linear-gradient(to left, var(--color-surface-section), transparent);
+  }
+
   .docs-codeblock pre {
     margin: 0;
     padding: var(--space-4);
     overflow-x: auto;
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--color-text-muted) 45%, transparent) transparent;
+  }
+
+  .docs-codeblock pre::-webkit-scrollbar {
+    height: 6px;
+  }
+
+  .docs-codeblock pre::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--color-text-muted) 45%, transparent);
+    border-radius: 999px;
   }
 
   .docs-codeblock code {
@@ -442,16 +554,45 @@
       flex-direction: column;
     }
 
+    .docs-sidebar-wrap {
+      display: block;
+      position: relative;
+      border-bottom: 1px solid var(--color-border-subtle);
+    }
+
+    .docs-sidebar-wrap[data-scroll-left="true"]::before,
+    .docs-sidebar-wrap[data-scroll-right="true"]::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 24px;
+      pointer-events: none;
+      z-index: 2;
+    }
+
+    .docs-sidebar-wrap[data-scroll-left="true"]::before {
+      left: 0;
+      background: linear-gradient(to right, var(--color-surface-page), transparent);
+    }
+
+    .docs-sidebar-wrap[data-scroll-right="true"]::after {
+      right: 0;
+      background: linear-gradient(to left, var(--color-surface-page), transparent);
+    }
+
     .docs-sidebar {
       width: 100%;
       height: auto;
       position: static;
       border-right: none;
-      border-bottom: 1px solid var(--color-border-subtle);
-      padding: var(--space-4) var(--space-4);
+      border-bottom: none;
+      padding: var(--space-3) var(--space-2);
       display: flex;
-      gap: var(--space-4);
+      justify-content: space-between;
+      gap: var(--space-1\.5);
       overflow-x: auto;
+      scrollbar-width: thin;
     }
 
     .docs-sidebar-group {
@@ -461,16 +602,78 @@
 
     .docs-sidebar-label {
       margin-bottom: var(--space-1);
+      padding-left: var(--space-1\.5);
+      font-size: 0.65rem;
+    }
+
+    .docs-sidebar-link {
+      padding: var(--space-1) var(--space-1\.5);
+      font-size: 0.8125rem;
+      white-space: nowrap;
     }
 
     .docs-content {
       padding: var(--space-6) var(--space-4) var(--space-12);
     }
 
-    /* The page itself never scrolls sideways, so a wide table scrolls inside itself. */
-    .docs-content table {
+    /* Any unwrapped table still scrolls inside itself rather than widening the page. */
+    .docs-content > table {
       display: block;
       overflow-x: auto;
+    }
+  }
+
+  @media (width <= 640px) {
+    .docs-table-cards table,
+    .docs-table-cards tbody,
+    .docs-table-cards tr,
+    .docs-table-cards td {
+      display: block;
+      width: 100%;
+    }
+
+    .docs-table-cards thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .docs-table-cards tbody tr {
+      padding: var(--space-3) 0;
+      border-bottom: 1px solid var(--color-border-subtle);
+    }
+
+    .docs-table-cards tbody tr:first-child {
+      border-top: 1px solid var(--color-border-subtle);
+    }
+
+    .docs-table-cards tbody td {
+      padding: var(--space-1) 0;
+      border-bottom: none;
+      overflow-wrap: anywhere;
+    }
+
+    .docs-table-cards tbody td:first-child {
+      color: var(--color-text-primary);
+      font-weight: var(--font-weight-semibold);
+      padding-bottom: var(--space-1\.5);
+    }
+
+    .docs-table-cards tbody td[data-label]::before {
+      content: attr(data-label);
+      display: block;
+      font-size: 0.6875rem;
+      font-weight: var(--font-weight-semibold);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--color-text-muted);
+      margin-bottom: 2px;
     }
   }
 

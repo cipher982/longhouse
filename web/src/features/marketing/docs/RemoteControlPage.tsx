@@ -2,6 +2,7 @@ import { Link } from "react-router";
 import { usePageMeta } from "@/shared/hooks/usePageMeta";
 import { getLaunchProviderSupportList } from "@/shared/lib/providers";
 import { CodeBlock } from "./CodeBlock";
+import { DocsTable } from "./DocsTable";
 
 const PROVIDERS = getLaunchProviderSupportList();
 const STEERABLE = PROVIDERS.filter((p) => p.steerMidTurn);
@@ -112,6 +113,7 @@ longhouse codex     # starts Codex CLI with control channel`}
       </p>
 
       <h2>Which command should you start with?</h2>
+      <DocsTable variant="cards">
       <table>
         <thead>
           <tr>
@@ -122,22 +124,23 @@ longhouse codex     # starts Codex CLI with control channel`}
         <tbody>
           <tr>
             <td>Quick local task you still may want to inspect later</td>
-            <td><code>longhouse claude</code> / <code>longhouse codex</code></td>
+            <td data-label="Command"><code>longhouse claude</code> / <code>longhouse codex</code></td>
           </tr>
           <tr>
             <td>Long-running work you want to check on later</td>
-            <td><code>longhouse claude</code> / <code>longhouse codex</code></td>
+            <td data-label="Command"><code>longhouse claude</code> / <code>longhouse codex</code></td>
           </tr>
           <tr>
             <td>Work on a remote machine you want to steer from your laptop</td>
-            <td><code>longhouse claude</code> / <code>longhouse codex</code></td>
+            <td data-label="Command"><code>longhouse claude</code> / <code>longhouse codex</code></td>
           </tr>
           <tr>
             <td>Coordinating multiple sessions on the same project</td>
-            <td><code>longhouse claude</code> + timeline search in the browser</td>
+            <td data-label="Command"><code>longhouse claude</code> + timeline search in the browser</td>
           </tr>
         </tbody>
       </table>
+      </DocsTable>
       <div className="docs-callout">
         <p>
           <strong>Bare provider CLIs still import.</strong> That compatibility

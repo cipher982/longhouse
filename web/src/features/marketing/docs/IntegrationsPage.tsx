@@ -1,6 +1,7 @@
 import { usePageMeta } from "@/shared/hooks/usePageMeta";
 import { getSupportedProviderList } from "@/shared/lib/providers";
 import { CodeBlock } from "./CodeBlock";
+import { DocsTable } from "./DocsTable";
 
 /**
  * Where the Machine Agent looks for each provider's own history, from
@@ -62,6 +63,7 @@ export default function IntegrationsPage() {
         contract the runtime reads. Grok Build is search only: Longhouse syncs
         its sessions but cannot launch or control them yet.
       </p>
+      <DocsTable variant="matrix">
       <table>
         <thead>
           <tr>
@@ -92,6 +94,7 @@ export default function IntegrationsPage() {
           ))}
         </tbody>
       </table>
+      </DocsTable>
       <p>
         Search, session detail, and the raw event stream work the same for every
         row. Those are properties of the archive, not of the control path, so
@@ -103,6 +106,7 @@ export default function IntegrationsPage() {
         The Machine Agent watches each provider&apos;s own history directory and
         imports what it finds there, whether or not Longhouse launched it.
       </p>
+      <DocsTable variant="cards">
       <table>
         <thead>
           <tr>
@@ -117,8 +121,8 @@ export default function IntegrationsPage() {
             return (
               <tr key={provider.id}>
                 <td>{provider.marketingName}</td>
-                <td><code>{source.binary}</code></td>
-                <td>
+                <td data-label="Bare CLI"><code>{source.binary}</code></td>
+                <td data-label="Watched history">
                   {source.paths.length === 0 ? (
                     "Managed launches only (no stock history directory)"
                   ) : (
@@ -135,6 +139,7 @@ export default function IntegrationsPage() {
           })}
         </tbody>
       </table>
+      </DocsTable>
       <p>
         Sessions are deduplicated by provider session ID, so re-importing is
         safe and idempotent. Anything imported this way is a Shadow session:

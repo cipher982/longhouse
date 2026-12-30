@@ -28,6 +28,9 @@ export interface PhoneSessionScreenProps {
   sent: boolean;
   working: boolean;
   machineName?: string;
+  onBack?: () => void;
+  onNotifications?: () => void;
+  onAttach?: () => void;
   onComposerChange?: (value: string) => void;
   onSend: () => void;
 }
@@ -111,6 +114,9 @@ export function PhoneSessionScreen({
   runtimeDetail = working ? undefined : "Waiting for input",
   runtimeTone = working ? "working" : "waiting",
   sendEnabled = true,
+  onBack,
+  onNotifications,
+  onAttach,
   onComposerChange,
   onSend,
 }: PhoneSessionScreenProps) {
@@ -176,21 +182,30 @@ export function PhoneSessionScreen({
         <SignalGlyphs />
       </div>
 
-      <nav className="phone-session-nav" aria-label="Session navigation">
-        <button type="button" className="phone-session-back-button" aria-label="Back">
-          <BackGlyph />
-        </button>
-        <span className="phone-session-title">{title}</span>
-        <div className="phone-session-nav-trailing">
-          <span className="phone-session-assist">
-            <WandGlyph />
-            <span>Assist</span>
-          </span>
-          <button type="button" className="phone-session-bell-button" aria-label="Notifications">
-            <BellGlyph />
+      <div className="phone-session-nav">
+        {onBack ? (
+          <button type="button" className="phone-session-back-button" aria-label="Back" onClick={onBack}>
+            <BackGlyph />
           </button>
-        </div>
-      </nav>
+        ) : null}
+        <span className="phone-session-title">{title}</span>
+        {onNotifications ? (
+          <div className="phone-session-nav-trailing">
+            <span className="phone-session-assist">
+              <WandGlyph />
+              <span>Assist</span>
+            </span>
+            <button
+              type="button"
+              className="phone-session-bell-button"
+              aria-label="Notifications"
+              onClick={onNotifications}
+            >
+              <BellGlyph />
+            </button>
+          </div>
+        ) : null}
+      </div>
 
       <section className="phone-session-bottom-card" aria-label="Session controls">
         <div className="phone-session-runtime">
@@ -211,9 +226,11 @@ export function PhoneSessionScreen({
         </div>
 
         <div className="phone-session-composer">
-          <button type="button" className="phone-session-plus" aria-label="Add attachment">
-            +
-          </button>
+          {onAttach ? (
+            <button type="button" className="phone-session-plus" aria-label="Add attachment" onClick={onAttach}>
+              +
+            </button>
+          ) : null}
           <textarea
             className="phone-session-input"
             value={composerText}
