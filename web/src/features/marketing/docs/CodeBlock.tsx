@@ -35,6 +35,7 @@ export function CodeBlock({ children, title }: CodeBlockProps) {
     const el = preRef.current;
     if (!el) return;
     updateScrollState();
+    if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(updateScrollState);
     observer.observe(el);
     return () => observer.disconnect();

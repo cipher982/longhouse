@@ -38,6 +38,7 @@ export function DocsTable({ variant = "cards", children }: DocsTableProps) {
     const el = scrollRef.current;
     if (!el) return;
     updateScroll();
+    if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(updateScroll);
     observer.observe(el);
     return () => observer.disconnect();

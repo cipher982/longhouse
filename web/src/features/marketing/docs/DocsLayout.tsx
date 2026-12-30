@@ -61,6 +61,7 @@ export default function DocsLayout() {
     const el = sidebarRef.current;
     if (!el) return;
     updateNavScroll();
+    if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(updateNavScroll);
     observer.observe(el);
     return () => observer.disconnect();

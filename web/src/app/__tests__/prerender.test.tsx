@@ -183,7 +183,7 @@ describe("prerendered routes", () => {
     expect(html).toContain("https://longhouse.ai/signup");
     expect(html).toContain('<h2>How it works</h2>');
     expect(html).toContain("Sign up for Hosted");
-    expect(html).toContain("verify your email and subscribe for $20/month");
+    expect(html).toContain("verify your email and choose your address. Hosted is $20/month.");
     expect(html).not.toMatch(/free alpha|free during|no card required|switch to paid/i);
     expect(html).toContain("Mac app (Apple silicon, macOS 14+)");
     expect(html).toContain("On your computer");

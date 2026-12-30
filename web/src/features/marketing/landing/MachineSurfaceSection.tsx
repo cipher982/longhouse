@@ -46,9 +46,9 @@ export function MachineSurfaceSection() {
           <p>
             <a href={SIGNUP_URL} onClick={() => trackAcquisitionEvent("hosted_signup_click", {
               surface: "landing", placement: "setup", plan: "hosted_starter",
-            })}>Sign up for Hosted</a>, verify your email and choose your address. Hosted is $20/month,
-            or free for beta testers while seats last with code <strong>{BETA_CODE}</strong> at checkout
-            (no card required). We’ll email setup instructions for your computer.
+            })}>Sign up for Hosted</a>, verify your email and choose your address. Hosted is $20/month.
+            Beta testers pay nothing while seats last: enter code <strong>{BETA_CODE}</strong> at checkout and
+            you won’t be charged or asked for a card. We’ll email setup instructions for your computer.
           </p>
           <p>
             Install the{" "}
