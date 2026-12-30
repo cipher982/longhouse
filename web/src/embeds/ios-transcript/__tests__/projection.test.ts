@@ -123,6 +123,10 @@ describe("renderTranscript with a served projection", () => {
       });
 
       it("shows what one thinks and does from its own rows, then its answer", () => {
+        // jsdom lays nothing out, and a tail with no height holds no answer.
+        const tall = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+          return this.classList.contains("agent-tail") ? 80 : 0;
+        });
         const thought = theirs(1, { role: "system", interaction_kind: "provider_reasoning", content_text: "The header has no test." });
         const call = theirs(2, { tool_name: "Bash", tool_call_id: "x", tool_call_state: "running", tool_intent: "Run the importer tests", tool_intent_source: "authored" });
         render({ projection: { items: narrated, work: waits([agent(1), agent(2)]), agentTails: { "child-1": [thought, call] } } });
@@ -134,6 +138,15 @@ describe("renderTranscript with a served projection", () => {
         expect(line().querySelector(".live-line .live-note")!.textContent).toBe("1 back");
         expect(head(rows()[0])).toBe("Agent 1reported back1m 30s");
         expect(tail().textContent).toBe("Both cases pass.");
+        tall.mockRestore();
+      });
+
+      it("says the answer of one that is back before its tail showed anything in its line", () => {
+        render({ projection: { items: narrated, work: waits([agent(1), agent(2)]) } });
+        const answer = theirs(3, { content_text: "Both cases pass." });
+        render({ projection: { items: narrated, work: waits([agent(1, { status: "finished" as Worker["status"] }), agent(2)]), agentTails: { "child-1": [answer] } } });
+        expect(rows()[0].querySelector(".agent-tail")).toBeNull();
+        expect(rows()[0].querySelector(".agent-step")!.textContent).toBe("Both cases pass.");
       });
 
       it("does not wait on one that is back while the parent's report still lists it", () => {

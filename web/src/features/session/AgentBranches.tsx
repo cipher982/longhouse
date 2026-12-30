@@ -102,18 +102,20 @@ function Tail({ tail, isActive, isClosing, nowMs }: { tail: AgentTail; isActive:
 interface BranchProps {
   worker: RosterWorker;
   nowMs: number;
-  /** Shows its tail, not only its line. */
-  isOpen: boolean;
-  /** Its tail is open only until the transcript needs the room. */
-  isClosing: boolean;
+  wave: AgentWave;
 }
 
-function Branch({ worker, nowMs, isOpen, isClosing, tail }: BranchProps & { tail: AgentTail }) {
+function Branch({ worker, nowMs, wave, tail }: BranchProps & { tail: AgentTail }) {
   const isActive = isActiveWorker(worker);
   const state = agentState(worker, Boolean(worker.calls || worker.step || tail.calls.length > 0 || tail.said));
   const words = agentWords(worker, state);
   // Until its transcript arrives, what the provider reports of it is all there is.
   const hasTail = Boolean(tail.said || tail.report || tail.calls.length > 0);
+  const wasDrawn = useRef(false);
+  const { isOpen, isClosing } = tailState(wave, worker, wasDrawn.current);
+  useEffect(() => {
+    if (isOpen && hasTail) wasDrawn.current = true;
+  }, [isOpen, hasTail]);
   const step = isOpen && hasTail ? null : agentStep(worker, tail);
   const startedMs = instantMs(worker.startedAt);
   const seconds = Number.isFinite(startedMs) ? Math.max(0, (serverTimeMs(nowMs) - startedMs) / 1_000) : Infinity;
@@ -255,7 +257,7 @@ export function AgentBranches({ workers, turnStartMs, isAtRest, stoppedAtMs }: {
     <ul ref={listRef} className="tl-branches" data-over={isOver || undefined} data-rested={wave.hasRested || undefined} aria-hidden={wave.hasRested || undefined} aria-label="Subagents at work" data-testid="subagent-rows">
       {wave.rows.map((key, index) => {
         const worker = byKey.get(key)!;
-        const props = { worker, nowMs, ...tailState(wave, worker) };
+        const props = { worker, nowMs, wave };
         // A row past the first few is shown on request, and only says its state.
         const isFollowed = index < ROWS_SHOWN + 1 && (isActiveWorker(worker) || wave.opened.has(key));
         return worker.sessionId && isFollowed

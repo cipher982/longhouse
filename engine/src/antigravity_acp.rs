@@ -1668,6 +1668,7 @@ struct ParentWait {
     posted_at: Option<Instant>,
     /// The subagents found at work by the last scan.
     working: Vec<crate::antigravity_subagents::WorkingChild>,
+    standings: crate::antigravity_subagents::Standings,
     /// The items last posted, and whether that post said the parent waits.
     posted: Option<(Vec<Value>, bool)>,
 }
@@ -1680,6 +1681,7 @@ impl Default for ParentWait {
             scanned_at: None,
             posted_at: None,
             working: Vec::new(),
+            standings: Default::default(),
             posted: None,
         }
     }
@@ -1717,6 +1719,7 @@ impl ParentWait {
                     std::time::SystemTime::now(),
                     WORKER_STALE_AFTER,
                     self.run_started,
+                    &mut self.standings,
                 ),
                 _ => Vec::new(),
             };

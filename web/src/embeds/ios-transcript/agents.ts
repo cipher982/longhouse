@@ -30,7 +30,7 @@ export function resetAgents(): void {
 }
 
 function viewOf(worker: Worker, tail: AgentTail, current: AgentWave): AgentView {
-  const { isOpen, isClosing } = tailState(current, worker);
+  const { isOpen, isClosing } = tailState(current, worker, (grown.get(worker.key) ?? 0) > 0);
   const isActive = isActiveWorker(worker);
   const state = agentState(worker, Boolean(worker.calls || worker.step || tail.calls.length > 0 || tail.said));
   const hasTail = Boolean(tail.said || tail.report || tail.calls.length > 0);

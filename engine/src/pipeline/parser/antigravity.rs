@@ -637,6 +637,38 @@ fn antigravity_all_tasks_stopped_reason(text: &str) -> Option<&str> {
     (!reason.is_empty()).then_some(reason)
 }
 
+/// Where one record leaves the model's loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StepEnd {
+    /// A tool runs or its result is in: the model is next.
+    Goes,
+    /// The model answered, or says what it waits for.
+    Stopped,
+    /// An error or an empty step. More follows: agy goes on, or a task's notice
+    /// wakes it (all 17 in 1,390 real transcripts).
+    Failed,
+    Cancelled,
+}
+
+/// `None` when the line is not a whole record.
+pub(crate) fn antigravity_step_end(line: &[u8]) -> Option<StepEnd> {
+    let record: RawLine = serde_json::from_slice(line).ok()?;
+    let is_planner = record.r#type.as_deref() == Some("PLANNER_RESPONSE");
+    if !is_planner
+        || record
+            .tool_calls
+            .as_ref()
+            .is_some_and(|calls| !calls.is_empty())
+    {
+        return Some(StepEnd::Goes);
+    }
+    Some(match antigravity_turn_end(&record) {
+        Some(EndReason::Interrupted) => StepEnd::Cancelled,
+        Some(_) => StepEnd::Stopped,
+        None => StepEnd::Failed,
+    })
+}
+
 /// The background tasks a transcript started and has not recorded the end of.
 ///
 /// Reads the same records the task facts come from, without building events: a

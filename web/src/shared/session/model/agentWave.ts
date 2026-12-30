@@ -187,10 +187,15 @@ export function advanceWave(last: AgentWave | null, workers: readonly Worker[], 
   return { wave, listed, working };
 }
 
-/** Whether its tail shows, and whether that only waits for the room to be needed. */
-export function tailState(wave: AgentWave, worker: Worker): { isOpen: boolean; isClosing: boolean } {
+/**
+ * Whether its tail shows, and whether that only waits for the room to be
+ * needed. A tail with nothing drawn while it worked (`wasDrawn`) has no height
+ * to put an answer in: that agent's line says it.
+ */
+export function tailState(wave: AgentWave, worker: Worker, wasDrawn: boolean): { isOpen: boolean; isClosing: boolean } {
   const isOpen = wave.opened.has(worker.key) && !wave.closed.has(worker.key);
-  return { isOpen, isClosing: isOpen && (wave.isCrowd || !isActiveWorker(worker)) };
+  const isClosing = isOpen && (wave.isCrowd || !isActiveWorker(worker));
+  return isClosing && !wasDrawn ? { isOpen: false, isClosing: false } : { isOpen, isClosing };
 }
 
 /** The line that stands for the agents not shown: "2 more working · 3 reported back". */

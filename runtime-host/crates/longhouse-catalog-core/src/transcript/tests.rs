@@ -355,6 +355,15 @@ fn a_sealed_codex_agent_message_names_the_agent() {
         .as_deref(),
         Some("Go on")
     );
+    // Antigravity's own spelling; its result names only a raw id.
+    assert_eq!(
+        intent(
+            "send_message",
+            json!({"Recipient": "9763b980", "Message": "Two defects\nin the parser"})
+        )
+        .as_deref(),
+        Some("Two defects")
+    );
 }
 
 #[test]

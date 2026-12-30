@@ -40,10 +40,12 @@ describe("a wave of agents", () => {
     expect(advanceWave(null, [done("a")], turn, false).wave).toBeNull();
     const { wave, listed } = advanceWave(null, [done("a"), started("b")], turn, false);
     expect(listed.map((worker) => worker.key)).toEqual(["a", "b"]);
-    expect(tailState(wave!, started("b"))).toEqual({ isOpen: true, isClosing: false });
+    expect(tailState(wave!, started("b"), false)).toEqual({ isOpen: true, isClosing: false });
     const after = advanceWave(wave, [done("a"), done("b")], turn, false);
     expect(after.listed).toHaveLength(2);
-    expect(tailState(after.wave!, done("b"))).toEqual({ isOpen: true, isClosing: true });
+    expect(tailState(after.wave!, done("b"), true)).toEqual({ isOpen: true, isClosing: true });
+    // Back before its tail had anything to show, it has no height for its answer.
+    expect(tailState(after.wave!, done("b"), false)).toEqual({ isOpen: false, isClosing: false });
   });
 
   it("stays a crowd once it was one, and says how many it does not show", () => {
@@ -52,7 +54,7 @@ describe("a wave of agents", () => {
     expect(wave!.rows).toHaveLength(6);
     expect(hiddenWords(wave!, listed)).toBe("3 more working");
     const two = advanceWave(wave, nine.map((worker, i) => (i < 7 ? { ...worker, status: "done" as const } : worker)), turn, false);
-    expect(tailState(two.wave!, nine[8]).isOpen).toBe(false);
+    expect(tailState(two.wave!, nine[8], true).isOpen).toBe(false);
     expect(hiddenWords(two.wave!, two.listed)).toBe("3 reported back");
   });
 

@@ -166,13 +166,17 @@ export function subagentRoster(
   }
   // An assignment may arrive before the child's first committed transcript.
   const early: RosterWorker[] = [];
+  const taken = new Set(rows.map(row => row.key));
   for (const task of tasks.values()) {
     const native = normalizeAgentKey(task.id)!;
     const ref = unresolved.get(native);
     unresolved.delete(native);
     const status = taskStatus(task);
+    // A provider can give a new agent an old one's id.
+    const key = taken.has("task:" + native) && task.session_id ? task.session_id : "task:" + native;
+    taken.add(key);
     early.push({
-      key: "task:" + native,
+      key,
       sessionId: task.session_id,
       nativeId: native,
       title: task.description || (ref && referenceTitle(ref)) || task.agent_type || task.id,

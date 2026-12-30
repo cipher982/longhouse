@@ -1852,7 +1852,7 @@ pub fn extract_derived_tool_intent(
             return shell_headline(&shell_command_from_input(&map)?);
         }
         Some("Agent") => {
-            let prompt = first_text_key(&map, &["prompt", "Prompt", "message", "task"])?;
+            let prompt = first_text_key(&map, &["prompt", "Prompt", "message", "Message", "task"])?;
             // Codex encrypts what one agent tells another: name the agent.
             if is_sealed_text(&prompt) {
                 return first_text_key(&map, &["task_name", "target"])

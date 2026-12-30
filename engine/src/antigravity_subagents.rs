@@ -25,12 +25,14 @@
 //! The child cannot name its spawning tool call from here. That binding still
 //! comes from the parent's `delegation.spawn` facts.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::pipeline::parser::antigravity_open_tasks;
+use crate::pipeline::parser::{antigravity_open_tasks, antigravity_step_end, StepEnd};
 
 /// A sidecar is a few hundred bytes; anything larger is not one.
 const MAX_SIDECAR_BYTES: u64 = 64 * 1024;
@@ -163,7 +165,26 @@ enum Standing {
     Working,
     /// The model stopped with a task still open; its end wakes the worker.
     Waiting,
-    Answered,
+    Ended,
+}
+
+/// Where each worker's transcript left it, with the size and time it had then.
+/// A parent's workers are looked at every few seconds, and finding a task still
+/// open reads a transcript whole, which can be megabytes.
+#[derive(Default)]
+pub struct Standings(HashMap<PathBuf, (Option<SystemTime>, u64, Option<Standing>)>);
+
+impl Standings {
+    fn of(&mut self, transcript: &Path, written: Option<SystemTime>, len: u64) -> Option<Standing> {
+        if let Some((at, size, known)) = self.0.get(transcript) {
+            if written.is_some() && (*at, *size) == (written, len) {
+                return *known;
+            }
+        }
+        let now = standing(transcript);
+        self.0.insert(transcript.to_path_buf(), (written, len, now));
+        now
+    }
 }
 
 /// Where a worker's transcript leaves it. `None` when the file or its last
@@ -174,7 +195,7 @@ enum Standing {
 /// to finish" and wakes it when the task ends. Over 369 real workers
 /// (2026-12-30), 1,160 of 1,526 such steps had a task still open. Reading them
 /// as answers dropped the worker from its parent's list and put it back at
-/// every command it ran.
+/// every command it ran. A step that failed is no end either.
 fn standing(transcript: &Path) -> Option<Standing> {
     use std::io::{Read, Seek, SeekFrom};
     let mut file = std::fs::File::open(transcript).ok()?;
@@ -187,15 +208,12 @@ fn standing(transcript: &Path) -> Option<Standing> {
         .split(|byte| *byte == b'\n')
         .rev()
         .find(|line| !line.iter().all(u8::is_ascii_whitespace))?;
-    let record: Value = serde_json::from_slice(last).ok()?;
-    let planner = record.get("type").and_then(Value::as_str) == Some("PLANNER_RESPONSE");
-    let calls = record
-        .get("tool_calls")
-        .and_then(Value::as_array)
-        .is_some_and(|calls| !calls.is_empty());
-    if !planner || calls {
-        return Some(Standing::Working);
-    }
+    let stopped = match antigravity_step_end(last)? {
+        StepEnd::Goes => return Some(Standing::Working),
+        StepEnd::Cancelled => return Some(Standing::Ended),
+        StepEnd::Failed => Standing::Working,
+        StepEnd::Stopped => Standing::Ended,
+    };
     // A task can have started before the tail.
     let whole = if start == 0 {
         tail
@@ -203,7 +221,7 @@ fn standing(transcript: &Path) -> Option<Standing> {
         std::fs::read(transcript).ok()?
     };
     Some(if antigravity_open_tasks(&whole).is_empty() {
-        Standing::Answered
+        stopped
     } else {
         Standing::Waiting
     })
@@ -222,9 +240,10 @@ fn standing(transcript: &Path) -> Option<Standing> {
 pub fn working_children(
     brain: &Path,
     parent: &str,
-    now: std::time::SystemTime,
+    now: SystemTime,
     window: std::time::Duration,
-    run_started: Option<std::time::SystemTime>,
+    run_started: Option<SystemTime>,
+    standings: &mut Standings,
 ) -> Vec<WorkingChild> {
     let dir = brain
         .join(parent)
@@ -257,9 +276,10 @@ pub fn working_children(
         else {
             continue;
         };
-        let written = std::fs::metadata(&transcript)
-            .and_then(|meta| meta.modified())
-            .ok();
+        let Ok(meta) = std::fs::metadata(&transcript) else {
+            continue;
+        };
+        let written = meta.modified().ok();
         let fresh = written
             .and_then(|at| now.duration_since(at).ok())
             .is_none_or(|age| age <= window);
@@ -269,10 +289,10 @@ pub fn working_children(
         if !fresh && !in_this_run {
             continue;
         }
-        let at_work = match standing(&transcript) {
+        let at_work = match standings.of(&transcript, written, meta.len()) {
             Some(Standing::Working) => fresh,
-            Some(Standing::Waiting) => true,
-            Some(Standing::Answered) | None => false,
+            Some(Standing::Waiting) => in_this_run || run_started.is_none(),
+            Some(Standing::Ended) | None => false,
         };
         if at_work {
             working.push(WorkingChild {
@@ -298,8 +318,7 @@ mod tests {
         let killed = "33333333-3333-4333-8333-333333333333";
         let stale = "44444444-4444-4444-8444-444444444444";
         let tool_call = r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","tool_calls":[{"name":"read_file"}]}"#;
-        let answer =
-            r#"{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","content":"done"}"#;
+        let answer = r#"{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"done"}"#;
         for (id, last, state) in [
             (working, tool_call, "SUBAGENT_STATE_ALIVE"),
             (answered, answer, "SUBAGENT_STATE_ALIVE"),
@@ -331,6 +350,7 @@ mod tests {
             std::time::SystemTime::now(),
             std::time::Duration::from_secs(900),
             None,
+            &mut Standings::default(),
         );
         assert_eq!(
             found
@@ -353,6 +373,23 @@ mod tests {
     const OTHER_POLLED: &str = r#"{"step_index":6,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Task: 11111111-1111-4111-8111-111111111111/task-41\nStatus: DONE"}"#;
     const DONE: &str = r#"{"step_index":9,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Built."}"#;
 
+    const CANCELED: &str = r#"{"step_index":9,"source":"MODEL","type":"PLANNER_RESPONSE","status":"CANCELED","content":"I was"}"#;
+    const ERROR: &str = r#"{"step_index":9,"source":"MODEL","type":"PLANNER_RESPONSE","status":"ERROR","content":""}"#;
+    const EMPTY: &str = r#"{"step_index":9,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":""}"#;
+
+    #[test]
+    fn a_transcript_is_read_again_only_after_it_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = transcript(dir.path(), CHILD);
+        let mut standings = Standings::default();
+        let at = Some(SystemTime::now());
+        std::fs::write(&path, format!("{DONE}\n")).unwrap();
+        assert_eq!(standings.of(&path, at, 1), Some(Standing::Ended));
+        std::fs::write(&path, format!("{STARTED}\n")).unwrap();
+        assert_eq!(standings.of(&path, at, 1), Some(Standing::Ended));
+        assert_eq!(standings.of(&path, at, 2), Some(Standing::Working));
+    }
+
     #[test]
     fn a_worker_that_stopped_to_wait_on_its_own_command_is_still_at_work() {
         let dir = tempfile::tempdir().unwrap();
@@ -373,14 +410,15 @@ mod tests {
         );
         // Its end wakes the worker, and the next answer is one.
         assert_eq!(after(&[STARTED, WAITS, ENDED]), Some(Standing::Working));
-        assert_eq!(
-            after(&[STARTED, WAITS, ENDED, DONE]),
-            Some(Standing::Answered)
-        );
+        assert_eq!(after(&[STARTED, WAITS, ENDED, DONE]), Some(Standing::Ended));
         assert_eq!(
             after(&[STARTED, WAITS, POLLED, DONE]),
-            Some(Standing::Answered)
+            Some(Standing::Ended)
         );
+        // A cancelled step waits for nothing; one agy retries is not over.
+        assert_eq!(after(&[STARTED, CANCELED]), Some(Standing::Ended));
+        assert_eq!(after(&[ERROR]), Some(Standing::Working));
+        assert_eq!(after(&[STARTED, EMPTY]), Some(Standing::Waiting));
         // The start is found however much was written since.
         let noise = format!(
             r#"{{"step_index":6,"source":"MODEL","type":"GENERIC","status":"DONE","content":"{}"}}"#,
@@ -402,23 +440,25 @@ mod tests {
         );
         let now = std::time::SystemTime::now();
         let ago = |minutes: u64| now - std::time::Duration::from_secs(minutes * 60);
-        let at_work = |last: &str, run_started| {
+        let at_work = |last: &str, written: u64, run_started| {
             std::fs::write(&path, format!("{STARTED}\n{last}\n")).unwrap();
             std::fs::File::options()
                 .write(true)
                 .open(&path)
                 .unwrap()
-                .set_modified(ago(40))
+                .set_modified(ago(written))
                 .unwrap();
             let window = std::time::Duration::from_secs(900);
-            working_children(&brain, PARENT, now, window, run_started).len()
+            let mut standings = Standings::default();
+            working_children(&brain, PARENT, now, window, run_started, &mut standings).len()
         };
-        assert_eq!(at_work(WAITS, Some(ago(60))), 1);
+        assert_eq!(at_work(WAITS, 40, Some(ago(60))), 1);
         // An earlier run's task died with it.
-        assert_eq!(at_work(WAITS, Some(ago(20))), 0);
-        assert_eq!(at_work(WAITS, None), 0);
+        assert_eq!(at_work(WAITS, 40, Some(ago(20))), 0);
+        assert_eq!(at_work(WAITS, 5, Some(ago(2))), 0);
+        assert_eq!(at_work(WAITS, 40, None), 0);
         // A worker silent mid-step is dead, not waiting.
-        assert_eq!(at_work(STARTED, Some(ago(60))), 0);
+        assert_eq!(at_work(STARTED, 40, Some(ago(60))), 0);
     }
 
     fn transcript_path(brain: &Path, id: &str) -> PathBuf {

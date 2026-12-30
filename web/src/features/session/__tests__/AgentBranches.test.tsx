@@ -81,7 +81,18 @@ describe("the branches of a turn's agents", () => {
     const view = render(list([agent("a"), agent("b")]));
     view.rerender(list([back("a"), agent("b")]));
     expect(rows()[0]).toHaveTextContent("reported back");
-    expect(rows()[0]).toHaveTextContent("Both cases pass.");
+    expect(within(rows()[0]).getByTestId("subagent-tail")).toHaveTextContent("Both cases pass.");
+  });
+
+  it("says the answer of one that is back before its tail showed anything in its line", () => {
+    const view = render(list([agent("a"), agent("b")]));
+    tails.of = { a: tail("Checking.", "Both cases pass.") };
+    view.rerender(list([back("a"), agent("b")]));
+    expect(within(rows()[0]).queryByTestId("subagent-tail")).toBeNull();
+    expect(rows()[0].querySelector(".tl-branch__step")).toHaveTextContent("Both cases pass.");
+    // Put to work again, it opens as any other.
+    view.rerender(list([agent("a"), agent("b")]));
+    expect(within(rows()[0]).getByTestId("subagent-tail")).toHaveTextContent("Checking.");
   });
 
   it("lists nobody when no agent has worked since the page opened, nor one from an earlier turn", () => {

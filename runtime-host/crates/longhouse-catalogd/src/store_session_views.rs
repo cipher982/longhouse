@@ -621,13 +621,18 @@ fn worker_name(metadata: &Map<String, Value>, description: Option<String>) -> Op
 /// Antigravity ends a worker's turn at every "Waiting for task-31 to finish"
 /// and wakes it with the task's notice, so such an end finishes nothing. In 369
 /// real workers (2026-12-30) 1,160 of 1,526 ends were of this kind. Elsewhere a
-/// worker reports to its parent when it ends, whatever it leaves running.
+/// worker reports to its parent when it ends, whatever it leaves running. One
+/// that failed or was cancelled waits for nothing.
 fn worker_open_work<'a>(
     provider: &str,
     extra: Option<&'a Map<String, Value>>,
 ) -> Option<&'a Value> {
     extra
         .filter(|_| provider == "antigravity")
+        .filter(|m| {
+            let outcome = m.get("turn_outcome").and_then(Value::as_str);
+            !matches!(worker_terminal(outcome), Some("failed" | "cancelled"))
+        })
         .and_then(|m| m.get("turn_open_work"))
         .filter(|kinds| !kinds.is_null())
 }
@@ -1865,6 +1870,11 @@ impl CatalogReadStore {
                     at(extra_val("turn_at").as_str()) >= at(row.last_activity_at.as_deref())
                 }) {
                     merged_metadata.insert("waiting_on".into(), kinds.clone());
+                }
+                // The engine reads one batch at a time, and cannot tell an answer
+                // from "Waiting for task-31" when the task started before it.
+                if open_work.is_some() {
+                    finished = Value::Null;
                 }
                 let outcome = worker_result(parent_observation, spawn.copied(), extra, hatch, open_work.is_some(),
                     row.started_at.as_deref(),row.last_activity_at.as_deref());
@@ -3418,6 +3428,9 @@ mod tests {
         let seed = |conn: &Connection| {
             for id in ["waits", "woke", "ended", "stopped"] {
                 worker(conn, id, Some(id), Some("root"));
+                // The engine says so of every batch that ends in words.
+                let said = json!({"provider_session_id":id,"metadata":{"finished":true}});
+                worker_fact(conn, id, "delegation.metadata", 1, said);
                 worker_fact(conn, id, "turn.end", 1, json!({"outcome":"completed"}));
                 worker_fact(
                     conn,
@@ -3440,6 +3453,16 @@ mod tests {
                 "turn.pending_background",
                 2,
                 json!({"count":0,"kinds":{},"open":{}}),
+            );
+            // Cancelled with a command still open, it waits for nothing.
+            worker(conn, "cut", Some("cut"), Some("root"));
+            worker_fact(conn, "cut", "turn.end", 1, json!({"outcome":"interrupted"}));
+            worker_fact(
+                conn,
+                "cut",
+                "turn.pending_background",
+                1,
+                json!({"count":1,"kinds":{"shell":1},"open":{"task-1":"shell"}}),
             );
             // A later end with no seal beside it left nothing running either.
             worker_fact(
@@ -3467,6 +3490,9 @@ mod tests {
         assert!(woke["metadata"]["waiting_on"].is_null());
         assert_eq!(child(&result, "ended")["finished"], true);
         assert_eq!(child(&result, "stopped")["live_status"], "cancelled");
+        let cut = child(&result, "cut");
+        assert_eq!(cut["live_status"], "cancelled");
+        assert!(cut["metadata"]["waiting_on"].is_null());
 
         // A Claude worker is done when it reports, whatever it left running.
         let result = subagent_view("claude", seed);

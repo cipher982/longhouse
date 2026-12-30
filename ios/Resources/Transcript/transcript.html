@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-182dDEAQ2XyQt+H5Vdn1rsBWxLVqCr8xFymKJjp8+Ys='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-IDdeOfGjfi2Z4gpGMvXbeT6YU1d7gqT/vTTy3cSu0O8='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -7969,12 +7969,20 @@ summary:has(> .run-dot) {
 			working
 		};
 	}
-	/** Whether its tail shows, and whether that only waits for the room to be needed. */
-	function tailState(wave, worker) {
+	/**
+	* Whether its tail shows, and whether that only waits for the room to be
+	* needed. A tail with nothing drawn while it worked (`wasDrawn`) has no height
+	* to put an answer in: that agent's line says it.
+	*/
+	function tailState(wave, worker, wasDrawn) {
 		const isOpen = wave.opened.has(worker.key) && !wave.closed.has(worker.key);
-		return {
+		const isClosing = isOpen && (wave.isCrowd || !isActiveWorker(worker));
+		return isClosing && !wasDrawn ? {
+			isOpen: false,
+			isClosing: false
+		} : {
 			isOpen,
-			isClosing: isOpen && (wave.isCrowd || !isActiveWorker(worker))
+			isClosing
 		};
 	}
 	/** The line that stands for the agents not shown: "2 more working · 3 reported back". */
@@ -8115,7 +8123,7 @@ summary:has(> .run-dot) {
 		drawn$1 = /* @__PURE__ */ new Map();
 	}
 	function viewOf(worker, tail, current) {
-		const { isOpen, isClosing } = tailState(current, worker);
+		const { isOpen, isClosing } = tailState(current, worker, (grown.get(worker.key) ?? 0) > 0);
 		const isActive = isActiveWorker(worker);
 		const state = agentState(worker, Boolean(worker.calls || worker.step || tail.calls.length > 0 || tail.said));
 		const hasTail = Boolean(tail.said || tail.report || tail.calls.length > 0);

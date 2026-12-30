@@ -96,6 +96,19 @@ describe("subagent roster", () => {
     expect(summarizeSubagents(inline)).toBe("2 agents · 1 running, 1 queued");
   });
 
+  it("tells a new agent from an old one whose id the provider gave it", () => {
+    const old = worker("old", { provider_session_id: "worker-1", finished: true });
+    const delegation = {
+      state: "pending" as const, count: 1, blocks_parent: true, valid_until: "2099-01-01T00:00:00Z",
+      items: [{ id: "worker-1", session_id: "new", kind: "agent", status: "running" }],
+    };
+    const early = subagentRoster([old], [], delegation, Date.now(), "parent");
+    expect(early.map(row => [row.key, row.status])).toEqual([["new", "running"], ["task:worker-1", "done"]]);
+    // It keeps its key when its transcript arrives.
+    const arrived = subagentRoster([old, worker("new", { provider_session_id: "worker-1" })], [], delegation, Date.now(), "parent");
+    expect(arrived.find(row => row.sessionId === "new")).toMatchObject({ key: "new", status: "running" });
+  });
+
   it("requires evidence of a later run to reopen a completed agent", () => {
     const children = [worker("a", {
       finished: true, last_activity_at: new Date(6000).toISOString(),
