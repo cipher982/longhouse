@@ -2234,6 +2234,25 @@ pub fn project_catalog_session_facts(
         };
     }
 
+    // A terminal session enters Open when its run starts. A Console session
+    // enters when it is created, or at the first turn after Done or a terminal.
+    // Unknown stays absent: falling back to `now` would change on every read.
+    let opened_at = if working_set == "open" {
+        let entered = if mode == "console" {
+            opt_wire_dt(facts.and_then(|f| f.get("console_opened_at")))
+        } else {
+            run.as_ref()
+                .and_then(|r| r.started_at.as_deref())
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .map(|d| d.with_timezone(&Utc))
+        };
+        entered
+            .max(opt_catalog_dt(catalog.and_then(|c| c.get("started_at"))))
+            .map(format_utc)
+    } else {
+        None
+    };
+
     let unread = if working_set != "open" {
         false
     } else {
@@ -2306,6 +2325,7 @@ pub fn project_catalog_session_facts(
         last_result_at: last_result_dt.map(format_utc),
         last_result_outcome,
         done_at: done_dt.map(format_utc),
+        opened_at,
         unread,
         working_set,
         presentation,
@@ -3604,6 +3624,37 @@ mod tests {
             ),
             open_unread
         );
+    }
+
+    #[test]
+    fn opened_at_is_the_last_entry_into_open_and_absent_outside_it() {
+        let project = |origin: &str, done: Option<&str>, turn: Option<&str>| {
+            let row = json!({
+                "facts": {
+                    "catalog": {
+                        "session_id": "s-desk",
+                        "provider": "claude",
+                        "origin_kind": origin,
+                        "started_at": "2026-12-01T00:00:00Z",
+                        "last_activity_at": "2026-12-04T02:00:00Z",
+                        "last_console_result_at": "2026-12-04T02:00:00Z",
+                        "done_at": done
+                    },
+                    "console_opened_at": turn
+                },
+                "heads": [],
+                "heads_truncated": false
+            });
+            project_catalog_session_facts(&row, 1, "2026-12-04T03:00:00Z")
+                .session_state
+                .opened_at
+        };
+        let opened = project("console", None, None).unwrap();
+        assert!(opened.starts_with("2026-12-01T00:00:00"), "{opened}");
+        let done = Some("2026-12-03T00:00:00Z");
+        let opened = project("console", done, Some("2026-12-04T01:00:00Z")).unwrap();
+        assert!(opened.starts_with("2026-12-04T01:00:00"), "{opened}");
+        assert_eq!(project("console", Some("2026-12-04T02:30:00Z"), None), None);
     }
 
     #[test]

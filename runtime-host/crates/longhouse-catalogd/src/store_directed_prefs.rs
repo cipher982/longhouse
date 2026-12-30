@@ -711,12 +711,14 @@ impl CatalogWriteStore {
             }
             match done {
                 Some(true) => {
-                    let target_done = match done_through {
-                        Some(dt) => dt,
-                        None => match cur_result_dt {
-                            Some(rd) if rd > observed_at => rd,
-                            _ => observed_at,
-                        },
+                    // History sorts by when the owner clicked Done, so that is
+                    // the time to keep. `done_through` is the newest result
+                    // the owner had seen: when a later one exists, Done covers
+                    // only what was seen and the session stays Open.
+                    let target_done = match (done_through, cur_result_dt) {
+                        (Some(seen), Some(result)) if result > seen => seen,
+                        (_, Some(result)) => result.max(observed_at),
+                        (_, None) => observed_at,
                     };
                     if eff_done_dt.map(|d| target_done > d).unwrap_or(true) {
                         eff_done_dt = Some(target_done);

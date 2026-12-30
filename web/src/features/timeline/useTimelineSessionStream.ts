@@ -20,7 +20,11 @@ const anchors = new WeakMap<TimelineSessionCard, number>();
 function sessionAnchorMillis(card: TimelineSessionCard): number {
   const cached = anchors.get(card);
   if (cached !== undefined) return cached;
-  const ms = Date.parse(getTimelineCardAnchor(card));
+  // The server pages by the same time: Done keeps a long-idle row in the list.
+  const ms = Math.max(
+    Date.parse(getTimelineCardAnchor(card)),
+    Date.parse(card.head.session_state?.done_at ?? "") || 0,
+  );
   anchors.set(card, ms);
   return ms;
 }

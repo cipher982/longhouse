@@ -190,9 +190,34 @@ struct TimelineInboxLayoutTests {
     }
 
     @Test
+    func aReopenedSessionComesFirstInOpenAndAJustDoneOneFirstInHistory() {
+        var reopenedFacts = makeSessionStateFacts(activity: "quiescent", workingSet: "open")
+        reopenedFacts.openedAt = "2026-08-01T11:00:00Z"
+        var doneFacts = makeSessionStateFacts(activity: "quiescent", workingSet: "history")
+        doneFacts.doneAt = "2026-08-01T11:30:00Z"
+        let layout = buildTimelineInboxLayout([
+            session(
+                id: "launched-later",
+                facts: makeSessionStateFacts(activity: "quiescent", workingSet: "open"),
+                startedAt: "2026-08-01T10:00:00Z"
+            ),
+            session(id: "reopened", facts: reopenedFacts, startedAt: "2026-07-20T10:00:00Z"),
+            session(
+                id: "recent",
+                facts: makeSessionStateFacts(activity: "quiescent", workingSet: "history"),
+                startedAt: "2026-08-01T10:30:00Z"
+            ),
+            session(id: "just-done", facts: doneFacts, startedAt: "2026-07-20T10:00:00Z"),
+        ])
+
+        #expect(layout.open.map(\.id) == ["reopened", "launched-later"])
+        #expect(layout.history.map(\.id) == ["just-done", "recent"])
+    }
+
+    @Test
     func recentFloatsTheSessionTheOwnerLastSentInputTo() {
         // Recent sorts by the later of the owner's last composer input and
-        // the start/close time; open work keeps launch order.
+        // the start/close time; input never moves open work.
         func facts(workingSet: String, input: String?) -> SessionStateFacts {
             var facts = makeSessionStateFacts(activity: "quiescent", workingSet: workingSet)
             facts.lastUserInputAt = input

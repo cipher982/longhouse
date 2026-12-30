@@ -35,6 +35,11 @@ export function startedAtMs(card: TimelineSessionCard): number {
   return parseMs(card.head?.started_at);
 }
 
+/** Open order: when the session last entered Open, so rows never move while work runs. */
+function openedAtMs(card: TimelineSessionCard): number {
+  return parseMs(card.head?.session_state?.opened_at) || startedAtMs(card);
+}
+
 /**
  * When a closed session last exited. Uses the head (latest run) close time so
  * a just-closed continuation floats up, falling back through last activity to
@@ -198,7 +203,7 @@ export function buildInboxLayout(
     }
   }
 
-  shelfCards.sort((a, b) => startedAtMs(b) - startedAtMs(a));
+  shelfCards.sort((a, b) => openedAtMs(b) - openedAtMs(a));
 
   const makeGroup = (repo: string, sessions: TimelineSessionCard[]): InboxRepoGroup => ({
     repo,

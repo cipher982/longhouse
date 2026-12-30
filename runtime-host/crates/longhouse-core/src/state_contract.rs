@@ -29,7 +29,12 @@ pub struct SessionStateFacts {
     pub last_user_input_at: Option<String>,
     pub last_result_at: Option<String>,
     pub last_result_outcome: Option<String>,
+    /// When the owner marked the session Done. History sorts by it.
     pub done_at: Option<String>,
+    /// When the session last entered Open; absent outside Open. Open sorts by
+    /// it, so a reopened session comes first and no row moves while it works.
+    #[serde(default)]
+    pub opened_at: Option<String>,
     pub unread: bool,
     pub working_set: String,
     pub presentation: SessionPresentation,

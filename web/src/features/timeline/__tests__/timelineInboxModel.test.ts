@@ -777,6 +777,29 @@ describe("console desk lifecycle (Open + inline unread + Done)", () => {
     ]);
   });
 
+  it("puts a reopened session on top of Open, and activity moves no row", () => {
+    const open = (id: string, startedAt: string, openedAt: string | null, lastActivityAt: string) => {
+      const card = makeCard({
+        id,
+        repo: "zerg",
+        startedAt,
+        lastActivityAt,
+        state: makeSessionStateFacts({ mode: "console", workingSet: "open" }),
+      });
+      return {
+        ...card,
+        head: { ...card.head, session_state: { ...card.head.session_state, opened_at: openedAt } },
+      } as TimelineSessionCard;
+    };
+    const cards = [
+      open("busy", "2026-05-18T09:00:00Z", "2026-05-18T09:00:00Z", "2026-05-18T11:59:00Z"),
+      open("reopened", "2026-05-10T08:00:00Z", "2026-05-18T11:00:00Z", "2026-05-18T11:01:00Z"),
+      open("older-server", "2026-05-18T10:00:00Z", null, "2026-05-18T10:00:00Z"),
+    ];
+    const layout = buildInboxLayout(cards, undefined, fixedNow);
+    expect(layout.shelf.map((s) => s.thread_id)).toEqual(["reopened", "older-server", "busy"]);
+  });
+
   it("only allows marking Done on idle open Console sessions", () => {
     const idleOpenConsole = makeCard({
       id: "c-idle",

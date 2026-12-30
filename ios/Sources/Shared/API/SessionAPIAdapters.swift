@@ -147,6 +147,7 @@ private extension APISessionStateFacts {
             commitSeq: commitSeq,
             delegation: delegation?.sessionDelegationFacts,
             lastUserInputAt: lastUserInputAt,
+            openedAt: openedAt,
             signal: presentation.signal.map { SessionStateSignal(state: $0.state, validUntil: $0.validUntil) },
             turn: turn.map {
                 SessionTurnState(

@@ -71,7 +71,8 @@ struct TimelineInboxLayout: Equatable {
 /// Order one timeline section by a key that does not move while you watch it.
 ///
 /// Progress changes the displayed age without moving a row. Mirrors the web's
-/// `startedAtMs`/`historySortKey`: open work lays out by launch, history by the
+/// `openedAtMs`/`historySortKey`: open work lays out by when it last entered
+/// Open, so a reopened session comes first; history lays out by the
 /// latest of its close time, Console Done time, and the owner's last composer
 /// input, so only the owner's own actions move a history row. Equal keys keep
 /// input order.
@@ -86,8 +87,10 @@ func timelineDisplayOrder(_ sessions: [SessionSummary]) -> [SessionSummary] {
 private func timelineDisplayTime(for session: SessionSummary) -> Date {
     let raw = session.isReceded ? (session.lastActivityAt ?? session.startedAt) : session.startedAt
     let base = raw.flatMap(LonghouseDateParser.parse) ?? .distantPast
-    // Open work keeps launch order: live sessions take input constantly.
-    guard !session.isOpen else { return base }
+    // Not the last input: live sessions take input constantly.
+    guard !session.isOpen else {
+        return session.stateFacts.openedAt.flatMap(LonghouseDateParser.parse) ?? base
+    }
     var latest = base
     if let input = session.stateFacts.lastUserInputAt.flatMap(LonghouseDateParser.parse) {
         latest = max(latest, input)

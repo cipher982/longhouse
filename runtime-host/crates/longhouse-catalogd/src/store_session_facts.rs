@@ -1006,6 +1006,7 @@ pub(crate) fn assemble_session_facts(
 
     // 9. Active console turns & console prompt preview
     let mut console_turn_by_sid = current::console_turns(conn, &ids_json)?;
+    let mut console_opened_by_sid = current::console_opened_at(conn, &ids_json)?;
 
     let console_sids: Vec<String> = session_ids
         .iter()
@@ -1499,6 +1500,10 @@ pub(crate) fn assemble_session_facts(
         item.insert(
             "latest_console_turn".into(),
             console_turn_by_sid.remove(sid).unwrap_or(Value::Null),
+        );
+        item.insert(
+            "console_opened_at".into(),
+            console_opened_by_sid.remove(sid).unwrap_or(Value::Null),
         );
         item.insert(
             "runtime_meta".into(),

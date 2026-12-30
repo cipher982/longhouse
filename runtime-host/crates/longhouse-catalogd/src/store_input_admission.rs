@@ -313,16 +313,25 @@ mod tests {
         }
 
         fn mark_done(&mut self, done: bool) -> Value {
+            self.mark_done_through(done, None, Utc::now())
+        }
+
+        fn mark_done_through(
+            &mut self,
+            done: bool,
+            seen: Option<DateTime<Utc>>,
+            at: DateTime<Utc>,
+        ) -> Value {
             self.store
                 .update_session_preferences(
                     &self.session,
                     OWNER,
                     Some(done),
+                    seen,
                     None,
                     None,
                     None,
-                    None,
-                    Utc::now(),
+                    at,
                     None,
                     None,
                 )
@@ -566,6 +575,109 @@ mod tests {
         let done = desk.mark_done(true);
         assert!(done.get("live_work").is_none(), "{done}");
         assert!(done["preferences"]["done_at"].is_string());
+    }
+
+    fn page(desk: &Desk, days_back: Option<i64>, limit: i64) -> Vec<Value> {
+        let read =
+            crate::store::CatalogReadStore::open_readonly(desk.dir.join("live.db")).unwrap();
+        let request = crate::store_timeline::TimelineRequest {
+            project: None,
+            provider: None,
+            environment: None,
+            include_test: true,
+            hide_autonomous: false,
+            include_automation: true,
+            include_hidden: false,
+            device_id: None,
+            days_back,
+            limit,
+            offset: 0,
+            session_ids: None,
+            owner_id: Some(OWNER),
+            view: crate::store_timeline::TimelineView::Page,
+        };
+        let page = read.list_session_timeline(&request, None).unwrap();
+        page["rows"].as_array().unwrap().clone()
+    }
+
+    fn page_ids(rows: &[Value]) -> Vec<&str> {
+        rows.iter()
+            .map(|row| row["facts"]["catalog"]["session_id"].as_str().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn done_records_the_click_unless_a_result_was_not_seen() {
+        let mut desk = Desk::new();
+        desk.finished_turn("human-1");
+        let first_result = desk.clock;
+        let click = first_result + Duration::seconds(90);
+        let done_at = |reply: Value| {
+            let at = reply["preferences"]["done_at"].as_str().unwrap();
+            DateTime::parse_from_rfc3339(at).unwrap().timestamp_micros()
+        };
+        let done = desk.mark_done_through(true, Some(first_result), click);
+        assert_eq!(done_at(done), click.timestamp_micros());
+
+        // The owner's screen still showed the first result: the second one
+        // must keep the session Open, so Done stops at what was seen.
+        desk.mark_done(false);
+        desk.finished_turn("human-2");
+        let done = desk.mark_done_through(true, Some(first_result), click);
+        assert_eq!(done_at(done), first_result.timestamp_micros());
+    }
+
+    #[test]
+    fn a_turn_after_done_is_when_the_session_opened_again() {
+        let mut desk = Desk::new();
+        desk.finished_turn("human-1");
+        // A session without messages is not on the timeline.
+        desk.store
+            .conn
+            .execute("UPDATE live_timeline_cards SET user_messages = 1", [])
+            .unwrap();
+        let done_at = desk.tick();
+        desk.mark_done_through(true, None, done_at);
+        assert!(page(&desk, None, 50)[0]["facts"]["console_opened_at"].is_null());
+
+        desk.finished_turn("human-2");
+        let reopened = page(&desk, None, 50)[0]["facts"]["console_opened_at"].clone();
+        let at = DateTime::parse_from_rfc3339(reopened.as_str().unwrap()).unwrap();
+        assert!(at > done_at && at < desk.clock);
+        // Later turns belong to the same stretch in Open.
+        desk.finished_turn("human-3");
+        assert_eq!(
+            page(&desk, None, 50)[0]["facts"]["console_opened_at"],
+            reopened
+        );
+    }
+
+    #[test]
+    fn a_page_keeps_a_long_idle_session_that_was_just_marked_done() {
+        let mut desk = Desk::new();
+        desk.finished_turn("idle");
+        let idle = desk.session.clone();
+        let (recent, thread) = create_session(&mut desk.store, desk.clock);
+        (desk.session, desk.thread) = (recent.clone(), thread);
+        desk.finished_turn("recent");
+        desk.mark_done_through(true, None, desk.clock);
+        desk.session = idle.clone();
+        desk.store
+            .conn
+            .execute_batch(&format!(
+                "UPDATE live_timeline_cards SET user_messages = 1;
+                 UPDATE live_timeline_cards SET last_activity_at = '2026-01-01 00:00:00',
+                     started_at = '2026-01-01 00:00:00' WHERE session_id = '{idle}';
+                 UPDATE live_session_catalog SET last_console_result_at = '2026-01-01 00:00:00'
+                     WHERE session_id = '{idle}';"
+            ))
+            .unwrap();
+        desk.mark_done(true);
+        // Both window paths: up to SEEK_WINDOW_MAX_DAYS and beyond it.
+        for days_back in [Some(14), Some(60), None] {
+            assert_eq!(page_ids(&page(&desk, days_back, 50)), [&*idle, &*recent]);
+            assert_eq!(page_ids(&page(&desk, days_back, 1)), [&*idle]);
+        }
     }
 
     #[test]

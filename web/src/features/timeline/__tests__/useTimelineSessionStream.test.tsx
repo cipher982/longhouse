@@ -163,6 +163,27 @@ describe("useTimelineSessionStream", () => {
     expect(updated?.sessions.map((s) => s.thread_id)).toEqual(["older-open", "recent-2"]);
   });
 
+  it("keeps a long-idle session that was just marked Done inside the history limit", () => {
+    const filters = { limit: 2 };
+    const { queryClient } = renderStream(filters, { enabled: true });
+    const card = (id: string, anchor: string, doneAt: string | null = null) =>
+      ({
+        thread_id: id,
+        head: { id, started_at: anchor, last_activity_at: anchor, session_state: { working_set: "history", unread: false, done_at: doneAt, disposition: { state: "open", reason: null } } },
+      }) as unknown as TimelineSessionCard;
+    queryClient.setQueryData<TimelineSessionsListResponse>(["agent-sessions", filters], {
+      sessions: [card("b", "2026-11-25T11:00:00Z"), card("a", "2026-11-25T10:00:00Z")],
+      total: 2,
+      has_real_sessions: true,
+    });
+    const upsert = MockEventSource.instances[0].addEventListener.mock.calls.find(([name]) => name === "session_upsert")![1] as (
+      event: MessageEvent,
+    ) => void;
+    upsert(new MessageEvent("session_upsert", { data: JSON.stringify({ session: card("idle", "2026-11-01T10:00:00Z", "2026-11-25T12:00:00Z") }) }));
+    const held = queryClient.getQueryData<TimelineSessionsListResponse>(["agent-sessions", filters]);
+    expect(held?.sessions.map((s) => s.thread_id)).toEqual(["idle", "b"]);
+  });
+
   it("notes a paint arrival only for a frame that changed the cached list", () => {
     resetTimelinePaintBeaconForTest();
     const filters = { limit: 10 };

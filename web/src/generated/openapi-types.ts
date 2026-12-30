@@ -9092,6 +9092,8 @@ export interface components {
              * @enum {string}
              */
             mode: "shadow" | "helm" | "console" | "unknown";
+            /** Opened At */
+            opened_at?: string | null;
             pending_interaction?: components["schemas"]["SessionPendingInteractionFacts"] | null;
             presentation: components["schemas"]["SessionPresentation"];
             /**

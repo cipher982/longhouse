@@ -976,6 +976,30 @@ impl CatalogReadStore {
 
             let legacy_activity = "COALESCE(card.last_activity_at, card.started_at)";
             let storage_activity = "COALESCE(storage.last_activity_at, storage.started_at)";
+            // Clients put a just-Done session on top of History, so a page must
+            // hold it however long it sat idle. Title search and machine
+            // activity are about work, which Done is not.
+            let by_done = matches!(
+                req.view,
+                TimelineView::LegacyPage | TimelineView::Page | TimelineView::Filters
+            );
+            let order_at = |activity: &str| {
+                if by_done {
+                    format!("MAX({activity}, COALESCE(catalog.done_at, ''))")
+                } else {
+                    activity.to_string()
+                }
+            };
+            let done_since = |source: &str, sp: &str| {
+                if by_done {
+                    format!(
+                        " OR {source}.session_id IN (SELECT d.session_id \
+                           FROM live_session_catalog d WHERE d.done_at >= {sp})"
+                    )
+                } else {
+                    String::new()
+                }
+            };
 
             let legacy_open = timeline_current_work_is_open_sql(
                 &mut b,
@@ -996,11 +1020,19 @@ impl CatalogReadStore {
             let mut storage_where: Vec<String> = Vec::new();
 
             if let Some(ref sp) = since_p {
-                legacy_where.push(format!("({legacy_activity} >= {sp} OR {legacy_open})"));
-                storage_where.push(format!("({storage_activity} >= {sp} OR {storage_open})"));
+                let legacy_done = done_since("card", sp);
+                let storage_done = done_since("storage", sp);
+                legacy_where.push(format!(
+                    "({legacy_activity} >= {sp} OR {legacy_open}{legacy_done})"
+                ));
+                storage_where.push(format!(
+                    "({storage_activity} >= {sp} OR {storage_open}{storage_done})"
+                ));
                 if since.is_some_and(|dt| observed_at - dt <= Duration::days(SEEK_WINDOW_MAX_DAYS)) {
-                    legacy_where.push(activity_window_seek_sql(&mut b, "card", sp, &possibly_open_ids));
-                    storage_where.push(activity_window_seek_sql(&mut b, "storage", sp, &possibly_open_ids));
+                    let seek = activity_window_seek_sql(&mut b, "card", sp, &possibly_open_ids);
+                    legacy_where.push(format!("({seek}{legacy_done})"));
+                    let seek = activity_window_seek_sql(&mut b, "storage", sp, &possibly_open_ids);
+                    storage_where.push(format!("({seek}{storage_done})"));
                 }
             }
             legacy_where.push(
@@ -1211,7 +1243,7 @@ impl CatalogReadStore {
 
             let candidates_sql = format!(
                 "SELECT card.session_id AS session_id, \
-                        {legacy_activity} AS order_at, \
+                        {legacy_order} AS order_at, \
                         {legacy_title} AS title, \
                         card.project AS project, \
                         card.provider AS provider, \
@@ -1225,7 +1257,7 @@ impl CatalogReadStore {
                  WHERE {lw} \
                  UNION ALL \
                  SELECT storage.session_id AS session_id, \
-                        {storage_activity} AS order_at, \
+                        {storage_order} AS order_at, \
                         {storage_title} AS title, \
                         {storage_project} AS project, \
                         {storage_provider} AS provider, \
@@ -1238,6 +1270,8 @@ impl CatalogReadStore {
                  LEFT JOIN live_session_catalog catalog ON catalog.session_id = storage.session_id \
                  LEFT JOIN live_sessions ON live_sessions.session_id = storage.session_id \
                  WHERE {sw}",
+                legacy_order = order_at(legacy_activity),
+                storage_order = order_at(storage_activity),
                 lw = legacy_where.join(" AND "),
                 sw = storage_where.join(" AND "),
             );

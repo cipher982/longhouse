@@ -495,6 +495,7 @@ struct APISessionStateFacts: Codable, Hashable, Sendable {
     let lastUserInputAt: String?
     let launch: APISessionLaunchFacts?
     let mode: String
+    let openedAt: String?
     let pendingInteraction: APISessionPendingInteractionFacts?
     let presentation: APISessionPresentation
     let presentationPolicyVersion: Int?

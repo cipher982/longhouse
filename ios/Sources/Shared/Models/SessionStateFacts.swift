@@ -457,6 +457,8 @@ struct SessionStateFacts: Hashable, Codable, Sendable {
     /// When the owner last sent input from a composer. Recent sorts by it.
     /// Nil is unknown, never inferred.
     var lastUserInputAt: String? = nil
+    /// When the session last entered Open. Nil outside Open and on older hosts.
+    var openedAt: String? = nil
     /// The served attention axis. Nil on an older host or cached payload.
     var signal: SessionStateSignal? = nil
     /// The served turn axis. Nil on an older host or cached payload.

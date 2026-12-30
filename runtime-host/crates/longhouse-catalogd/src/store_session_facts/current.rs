@@ -226,6 +226,35 @@ pub(super) fn console_turns(
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+// The first Console turn since the owner last finished with the session: since
+// Done, or since the newest terminal run. That turn is what put a Done or exited
+// session back into Open.
+const CONSOLE_OPENED: &str = "SELECT c.session_id, (
+        SELECT t.created_at FROM live_console_turns t
+        WHERE t.session_id = c.session_id AND t.created_at > MAX(
+            COALESCE(c.done_at, ''),
+            COALESCE((SELECT MAX(r.started_at) FROM live_session_threads th
+                      JOIN live_session_runs r ON r.thread_id = th.id
+                      WHERE th.session_id = c.session_id
+                        AND COALESCE(r.launch_origin, '') != 'console_turn'), ''))
+        ORDER BY t.created_at, t.id LIMIT 1)
+    FROM live_session_catalog c
+    WHERE c.session_id IN (SELECT value FROM json_each(?1))";
+
+pub(super) fn console_opened_at(
+    conn: &Connection,
+    ids: &str,
+) -> Result<HashMap<String, Value>, StoreError> {
+    let mut stmt = conn.prepare_cached(CONSOLE_OPENED)?;
+    let rows = stmt.query_map([ids], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            encode_opt_dt(row_opt_str(r, 1)?.as_deref()),
+        ))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 // The session projection exposes a single connection. Rank the narrow
 // fields first and load the full payload only for the winner in this snapshot.
 const _: () = assert!(SESSION_CONNECTION_LIMIT == 1);

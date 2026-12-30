@@ -89,6 +89,7 @@ fn dummy_session_state(resume_available: bool) -> SessionStateFacts {
         last_result_at: None,
         last_result_outcome: None,
         done_at: None,
+        opened_at: None,
         unread: false,
         working_set: "history".to_string(),
         presentation: SessionPresentation {
