@@ -19,7 +19,7 @@ import { OutboxRow, type OutboxEntry } from "../OutboxRow";
 import { ProviderNoticeRow } from "../ProviderNoticeRow";
 import { ReasoningRow } from "../ReasoningRow";
 import { LiveLine } from "../LiveLine";
-import type { Worker } from "../subagentRoster";
+import type { RosterWorker } from "../subagentRoster";
 import type { TimelineLiveness } from "../RunningCallRow";
 import { WorkRow } from "../WorkRow";
 import {
@@ -69,7 +69,7 @@ interface BuildTimelineRowsOptions {
   background: ReadonlySet<string>;
   subagentByTaskKey: ReadonlyMap<string, string>;
   /** Subagents at work, for the live line. */
-  workers: readonly Worker[];
+  workers: readonly RosterWorker[];
   turnStartMs: number | null;
   /** Sends "continue" through the composer; absent when the session cannot take a message. */
   onContinue?: () => void;

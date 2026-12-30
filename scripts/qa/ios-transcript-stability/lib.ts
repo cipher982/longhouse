@@ -50,6 +50,8 @@ export class Harness {
   page!: Page;
   seq = 0;
   mediaDelayMs = 350;
+  /** Where a scenario leaves pictures of its own, when asked to (`--film`). */
+  shots: string | null = null;
   private html = documentHtml();
 
   static async launch(): Promise<Browser> {
@@ -96,8 +98,9 @@ export class Harness {
     returnContext: Record<string, unknown> | null = null,
     work: Record<string, unknown> | null = null,
     overlay: unknown[] = [],
+    agentTails: Record<string, unknown[]> = {},
   ): Promise<{ stick_to_bottom: boolean; reading_memory: Record<string, unknown> | null; row_count: number; latest_item_id: string | null }> {
-    const b64 = Buffer.from(JSON.stringify({ projection: { items, work, overlay } })).toString("base64");
+    const b64 = Buffer.from(JSON.stringify({ projection: { items, work, overlay, agentTails } })).toString("base64");
     this.seq += 1;
     return this.page.evaluate(
       ([b, s, q, rc]) => (window as any).renderTranscript(b, s, q, "snapshot", null, rc),

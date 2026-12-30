@@ -7,7 +7,7 @@ import { useWallClock } from "@/shared/hooks/useWallClock";
 import { useWindowActivity } from "@/shared/hooks/useWindowActivity";
 import { instantMs, serverTimeMs } from "@/shared/lib/dateUtils";
 import { formatElapsedClock } from "./sessionHeaderState";
-import { isActiveWorker, type Worker } from "./subagentRoster";
+import { isActiveWorker, type Worker } from "@/shared/session/model/agentWave";
 import "./subagent-rows.css";
 
 /** A wide fan-out may not push the conversation off the screen. */

@@ -191,6 +191,8 @@ struct SubagentMetadata: Hashable, Codable, Sendable {
     var finishedAt: String?
     var liveCurrentTool: String?
     var liveStepLabel: String?
+    /// What its last turn left running and will wake it, counted by kind.
+    var waitingOn: [String: Int]?
     var originKind: String?
     var agentNickname: String?
     var agentRole: String?
@@ -210,6 +212,7 @@ struct SubagentMetadata: Hashable, Codable, Sendable {
         finishedAt = string(.finishedAt)
         liveCurrentTool = string(.liveCurrentTool)
         liveStepLabel = string(.liveStepLabel)
+        waitingOn = try? fields.decode([String: Int].self, forKey: .waitingOn)
         originKind = string(.originKind)
         agentNickname = string(.agentNickname)
         agentRole = string(.agentRole)

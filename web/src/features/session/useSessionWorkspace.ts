@@ -24,7 +24,7 @@ import { splitInputRows } from "@/shared/session/model/inputRows";
 import { useDocumentVisible } from "@/shared/hooks/useDocumentVisible";
 import { useWindowActivity } from "@/shared/hooks/useWindowActivity";
 import { useOnlineEpoch } from "./useOnlineEpoch";
-import { workersWrote } from "./agentTail";
+import { workersWrote } from "./useAgentTail";
 import {
   emitRenderBeacon,
   emitStateRenderBeacon,

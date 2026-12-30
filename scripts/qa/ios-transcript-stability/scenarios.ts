@@ -1112,39 +1112,115 @@ export const scenarios: Scenario[] = [
   },
   {
     name: "live_agents",
-    about: "Subagents start, wait and finish under the live line; the transcript stays pinned.",
+    about: "Agents think, call tools, report and finish on their branches under the live line while the parent writes; nothing on the page moves back down. Then a crowd: one line each.",
     async run(h) {
-      const ev = (role: string, agoS: number, extra: Record<string, unknown>) => {
-        const timestamp = new Date(Date.now() - agoS * 1_000).toISOString();
-        const event = { id: `${role}:${agoS}`, role, timestamp, ...extra };
-        return { kind: "event", session_id: "s", timestamp, event };
+      const now = Date.now();
+      let id = 0;
+      const ev = (session: string, role: string, agoS: number, extra: Record<string, unknown>) => {
+        const timestamp = new Date(now - agoS * 1_000).toISOString();
+        id += 1;
+        return { kind: "event", session_id: session, timestamp, event: { id, role, timestamp, in_active_context: true, ...extra } };
       };
       const history = Array.from({ length: 12 }, (_, i) => [
-        ev("user", 4_000 - i * 10, { content_text: `Earlier prompt ${i}` }),
-        ev("assistant", 3_995 - i * 10, { content_text: `Earlier reply ${i}. Enough text to fill the screen above the line.` }),
+        ev("s", "user", 4_000 - i * 10, { content_text: `Earlier prompt ${i}` }),
+        ev("s", "assistant", 3_995 - i * 10, { content_text: `Earlier reply ${i}. Enough text to fill the screen above the line.` }),
       ]).flat();
-      const agent = (n: number, status = "running") => ({
+      const ask = ev("s", "user", 900, { content_text: "TOK_ASK The release is on Friday. What can we get done in parallel?" });
+      const agent = (n: number, over: Record<string, unknown> = {}) => ({
+        key: `task:${n}`,
         sessionId: `child-${n}`,
         title: ["Importer test writer", "Search index auditor", "Changelog drafter"][n] ?? `Reviewer ${n} of a long list of files`,
-        status,
-        startedAt: new Date(Date.now() - (900 - n * 7) * 1_000).toISOString(),
+        depth: 0,
+        status: "running",
+        calls: 3 + n,
+        startedAt: new Date(now - (890 - n * 7) * 1_000).toISOString(),
+        ...over,
       });
-      const many = Array.from({ length: 12 }, (_, i) => agent(i));
-      const show = (agents: unknown[]) => h.renderProjection(history, true, null, { working: false, waiting: agents.length > 0, turnStartedAt: null, agents });
+      const back = (n: number) => agent(n, { status: "finished", durationMs: 700_000 });
+      const thought = (n: number, text: string) => ev(`child-${n}`, "system", 60, { interaction_kind: "provider_reasoning", item: { kind: "reasoning", visibility: "full" }, content_text: text });
+      const call = (n: number, what: string, state = "completed") =>
+        ev(`child-${n}`, "assistant", 9, { tool_name: "Bash", tool_input_json: { command: "make check", description: what }, tool_call_id: `call-${id}`, tool_call_state: state, tool_intent: what, tool_intent_source: "authored" });
+      const answer = (n: number, text: string) => ev(`child-${n}`, "assistant", 5, { content_text: text });
+      const say = (text: string) => ev("s", "assistant", 4, { content_text: text });
+
+      const tails: Record<string, unknown[]> = {};
+      const parent = [...history, ask];
       let gap = 0;
-      for (const agents of [[], [agent(0)], [agent(0), agent(1), agent(2, "waiting")], many, [agent(0), agent(1)], []]) {
-        await show(agents);
+      let pushed = 0;
+      let wide = 0;
+      let blank = 0;
+      let before = new Map<string, number>();
+      const show = async (agents: unknown[], over: Record<string, unknown> = {}) => {
+        const work = { working: false, waiting: true, turnStartedAt: ask.timestamp, tasks: [], agents, ...over };
+        await h.renderProjection(parent, true, null, work, [], tails);
         await h.settle(3);
-        gap = Math.max(gap, await h.page.evaluate(() => Math.max(0, document.documentElement.scrollHeight - window.innerHeight - window.scrollY)));
+        const seen = await h.page.evaluate(() => {
+          const line = document.querySelector<HTMLElement>('[data-testid="session-live-line"]')!;
+          const last = line.previousElementSibling!.getBoundingClientRect();
+          const rows = [...document.getElementById("root")!.children].filter((row) => row !== line && row.getBoundingClientRect().bottom > 0);
+          const shown = [...line.querySelectorAll(".live-agents:not([data-rested]) > .agent")].at(-1);
+          return {
+            gap: Math.max(0, document.documentElement.scrollHeight - window.innerHeight - window.scrollY),
+            wide: document.documentElement.scrollWidth - window.innerWidth,
+            blank: (line.querySelector(".live-agents[data-rested]") || !shown ? window.innerHeight - last.bottom : 0) / window.innerHeight,
+            tops: rows.map((row) => [row.textContent!.slice(0, 60), row.getBoundingClientRect().top] as const),
+          };
+        });
+        gap = Math.max(gap, seen.gap);
+        wide = Math.max(wide, seen.wide);
+        blank = Math.max(blank, seen.blank);
+        for (const [text, top] of seen.tops) pushed = Math.max(pushed, top - (before.get(text) ?? top));
+        before = new Map(seen.tops);
+      };
+
+      await show([], { working: true, waiting: false });
+      parent.push(say("TOK_START I started three agents."));
+      await show([agent(0), agent(1), agent(2)]);
+      tails["child-0"] = [thought(0, "The CSV path has tests for quoting but none for a byte order mark. I will write that case first, then the empty file.")];
+      tails["child-1"] = [call(1, "Find every caller of the index")];
+      await show([agent(0), agent(1), agent(2)]);
+      for (let step = 0; step < 4; step++) {
+        for (const n of [0, 1, 2]) (tails[`child-${n}`] ??= []).push(call(n, `Step ${step} of agent ${n}`, step === 3 ? "running" : "completed"));
+        await show([agent(0), agent(1), agent(2)]);
       }
+      if (h.shots) await h.screenshot(`${h.shots}/live_agents.working.png`);
+      tails["child-2"].push(answer(2, "The draft has 14 entries in three groups. Two commits have no description, so they are listed as open questions."));
+      await show([agent(0, { waitingOn: { shell: 1 } }), agent(1), back(2)]);
+      if (h.shots) await h.screenshot(`${h.shots}/live_agents.one_back.png`);
+      parent.push(say("The changelog draft is in. Waiting for the other two."));
+      await show([agent(0), agent(1), back(2)]);
+      await show([agent(0), back(1), back(2)]);
+      // One leaves the roster without a word.
+      await show([agent(0), back(2)]);
+      await show([back(0), back(1), back(2)], { working: true, waiting: false });
+      const words = "All three parts are in. The importer has its two missing tests and the suite passes. ";
+      for (const times of [1, 3, 6]) {
+        parent.splice(parent.length - (times === 1 ? 0 : 1), times === 1 ? 0 : 1, say(`TOK_DONE ${words.repeat(times)}`));
+        await show([back(0), back(1), back(2)], { working: true, waiting: false });
+      }
+      await show([], { working: false, waiting: false });
+      if (h.shots) await h.screenshot(`${h.shots}/live_agents.rested.png`);
+
+      const many = Array.from({ length: 12 }, (_, i) => agent(i, i > 9 ? { status: "finished" } : { step: `Read file ${i} of the long list this agent was handed` }));
+      before = new Map();
       await show(many);
-      await h.settle(3);
-      const short = await h.page.evaluate(() => Math.min(...[...document.querySelectorAll("button.live-agent")].map((row) => row.getBoundingClientRect().height).filter(Boolean)));
-      const wide = await h.page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-      // The picture this scenario leaves: three at work.
-      await show([agent(0), agent(1), agent(2, "waiting")]);
-      await h.settle(3);
-      return [le("gap from bottom", gap, 2, "pt"), le("tap height missing", Math.max(0, 44 - short), 0.5, "pt"), le("sideways overflow", wide, 0, "pt")];
+      const crowd = await h.page.evaluate(() => {
+        const rows = [...document.querySelectorAll(".live-agent")];
+        return { rows: rows.length, short: Math.min(...rows.map((row) => row.getBoundingClientRect().height)) };
+      });
+      await h.page.evaluate(() => document.querySelector<HTMLElement>("[data-show-agents]")!.click());
+      const all = await h.page.evaluate(() => document.querySelectorAll(".live-agent").length);
+      if (h.shots) await h.screenshot(`${h.shots}/live_agents.all.png`);
+      await show(many);
+      return [
+        le("text pushed down", pushed, 1, "pt"),
+        le("gap from bottom", gap, 2, "pt"),
+        le("sideways overflow", wide, 0, "pt"),
+        le("blank share of the view once over", blank, 0.45, "of view"),
+        le("rows of a crowd of twelve", crowd.rows, 7, "rows"),
+        le("rows missing once asked for all", 12 - all, 0, "rows"),
+        le("tap height missing", Math.max(0, 44 - crowd.short), 0.5, "pt"),
+      ];
     },
   },
 ];

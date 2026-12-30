@@ -28,7 +28,7 @@ import { getProviderLabel } from "@/shared/lib/providers";
 import { ProviderGlyph } from "@/shared/ui/ProviderGlyph";
 import { SessionContextPane } from "./SessionContextPane";
 import { AgentRows } from "./SubagentRows";
-import { isActiveWorker } from "./subagentRoster";
+import { isActiveWorker } from "@/shared/session/model/agentWave";
 import { SessionInfoDrawer } from "./SessionInfoDrawer";
 import { SessionOverflowMenu } from "./SessionOverflowMenu";
 import { RenderTelemetryPanel } from "./RenderTelemetryPanel";

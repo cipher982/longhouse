@@ -13,11 +13,12 @@ import {
   type LiveStep,
   type ToolInteraction,
 } from "@/shared/session/model";
+import { isActiveWorker, isBackThisTurn } from "@/shared/session/model/agentWave";
 import { sessionIsWorking } from "@/shared/session/sessionStatus";
 import { agoWords, type TimelineLiveness } from "./RunningCallRow";
 import { formatElapsedClock } from "./sessionHeaderState";
 import { AgentBranches } from "./AgentBranches";
-import { isActiveWorker, isBackThisTurn, type Worker } from "./subagentRoster";
+import type { RosterWorker } from "./subagentRoster";
 
 /** A call that returns is often followed by the next within this: the line goes from one to the other without "Thinking" between. */
 const BETWEEN_CALLS_MS = 250;
@@ -108,7 +109,7 @@ export function LiveLine({ step: latest, liveness, provider, agents, turnStartMs
   liveness: TimelineLiveness;
   provider: string | null;
   /** The session's subagents. Those at work hang off the line. */
-  agents: readonly Worker[];
+  agents: readonly RosterWorker[];
   /** When the running turn began: an agent it started counts until the turn ends. */
   turnStartMs?: number | null;
 }) {

@@ -20,7 +20,7 @@ import { TestRouter } from "@/shared/test/test-utils";
 import type { SessionStateFacts } from "@/shared/api/agents";
 import { BackgroundWorkLine } from "../BackgroundTaskRoster";
 import SessionDetailPage from "../SessionDetailPage";
-import type { Worker } from "../subagentRoster";
+import type { Worker } from "@/shared/session/model/agentWave";
 import { servedShellText } from "@/shared/test/servedCallText";
 import { ConfirmProvider } from "@/shared/ui/confirm/ConfirmProvider";
 

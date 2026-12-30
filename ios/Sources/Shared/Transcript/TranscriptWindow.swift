@@ -46,6 +46,11 @@ struct TranscriptWindow: Codable, Sendable {
         return ask
     }
 
+    /// For a window that only shows the newest `count` rows, and no session around them.
+    func askNewest(_ count: Int) -> TranscriptAsk {
+        TranscriptAsk(start: start, limit: count, have: have, branchMode: branchMode, session: false)
+    }
+
     /// For a server that refuses `start`: as many of the newest rows as held.
     func askWithoutStart(extend: Int = 0) -> TranscriptAsk {
         TranscriptAsk(limit: max(1, rows.count + extend), have: have, branchMode: branchMode)

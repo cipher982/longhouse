@@ -20,6 +20,7 @@ struct WebTranscriptView: UIViewRepresentable {
     let sessionUnread: Bool
     let sessionActivityState: String?
     let work: TranscriptWork?
+    let agentTails: [String: [SessionProjectionItem]]
     let sessionActiveCallCount: Int?
     let sessionFactsLoaded: Bool
     /// Changes exactly when the payload inputs above change. `updateUIView` runs
@@ -75,6 +76,7 @@ struct WebTranscriptView: UIViewRepresentable {
         sessionUnread: Bool = false,
         sessionActivityState: String? = nil,
         work: TranscriptWork? = nil,
+        agentTails: [String: [SessionProjectionItem]] = [:],
         sessionActiveCallCount: Int? = nil,
         sessionFactsLoaded: Bool = false,
         contentRevision: UInt64,
@@ -106,6 +108,7 @@ struct WebTranscriptView: UIViewRepresentable {
         self.sessionUnread = sessionUnread
         self.sessionActivityState = sessionActivityState
         self.work = work
+        self.agentTails = agentTails
         self.sessionActiveCallCount = sessionActiveCallCount
         self.sessionFactsLoaded = sessionFactsLoaded
         self.onRefresh = onRefresh
@@ -255,7 +258,8 @@ struct WebTranscriptView: UIViewRepresentable {
             sourceOperation: sourceOperation,
             liteBodies: liteBodies,
             atRest: sessionActivityState == "quiescent",
-            work: work
+            work: work,
+            agentTails: agentTails
         )
         context.coordinator.send(
             contentIdentity: ContentIdentity(

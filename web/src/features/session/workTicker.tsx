@@ -4,92 +4,13 @@
  * (WorkWindow) and each subagent's branch (AgentBranches) are built from them.
  */
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import {
-  getInteractionDisplayInfo,
-  callText,
-  getToolDuration,
-  getToolTargetText,
-  isBareWithheldReasoning,
-  isToolInteractionFailed,
-  isToolInteractionRunning,
-  timelineItemIdentity,
-  type CallText,
-  type TimelineItem,
-  type ToolInteraction,
-} from "@/shared/session/model";
-import { stripLegacyReasoningPrefix, thoughtProse } from "@/shared/session/model/thoughtProse";
+import type { Call, Said } from "@/shared/session/model/agentTail";
 
 const SLIDE_MS = 320;
 /** Each thought or update stays at least this long; the newest waiting one wins. */
 const DWELL_MS = 1_800;
 /** The fade-out of the last one, before the next fades in. */
 const LEAVE_MS = 180;
-/** Raw thinking longer than this shows its last sentences: where it is going. */
-const LONG_THOUGHT = 400;
-const TAIL_CHARS = 240;
-
-export interface Said {
-  key: string;
-  /** A thought is the model to itself (dim, italic); a report is what it answered. */
-  kind: "thought" | "report";
-  /** The bold title some models open a thought with. */
-  title: string | null;
-  text: string;
-}
-
-const sentences = (text: string) => text.split(/(?<=[.!?])\s+(?=[A-Z"“([])/).map((s) => s.trim()).filter(Boolean);
-
-/** A thought as the window shows it: a title if it opens with one, and its newest sentences. */
-export function saidOf(item: TimelineItem): Said | null {
-  if (item.kind !== "reasoning") return null;
-  if (isBareWithheldReasoning(item.event)) return null;
-  let raw = stripLegacyReasoningPrefix(item.event.content_text || "").trim();
-  let title: string | null = null;
-  const heading = raw.match(/^\*\*([^*\n]{3,80})\*\*\s*/);
-  if (heading) {
-    title = heading[1].trim();
-    raw = raw.slice(heading[0].length);
-  }
-  let text = thoughtProse(raw).replace(/\s+/g, " ").trim();
-  if (text.length > LONG_THOUGHT) {
-    const all = sentences(text);
-    let tail = "";
-    for (let i = all.length - 1; i >= 0 && tail.length + all[i].length < TAIL_CHARS; i--) tail = tail ? `${all[i]} ${tail}` : all[i];
-    text = tail || `…${text.slice(-(TAIL_CHARS - 1)).replace(/^\S*\s+/, "")}`;
-  }
-  if (!text && !title) return null;
-  return { key: timelineItemIdentity(item), kind: "thought", title, text };
-}
-
-export interface Call {
-  key: string;
-  icon: string;
-  color: string;
-  line: CallText;
-  /** The whole command or path, on hover. */
-  target: string | undefined;
-  tone: "ok" | "running" | "failed";
-  /** How it ended, or that it did not: "0.6s", "failed 58s", "still running". */
-  outcome: string | null;
-}
-
-export function callOf(interaction: ToolInteraction, inBackground: boolean): Call {
-  const info = getInteractionDisplayInfo(interaction);
-  const line = callText(interaction);
-  const isRunning = inBackground || isToolInteractionRunning(interaction);
-  const isFailed = !isRunning && isToolInteractionFailed(interaction);
-  const duration = getToolDuration(interaction.callEvent, interaction.resultEvent);
-  return {
-    key: `call:${interaction.key}`,
-    // `$` belongs to a command; prose never follows it.
-    icon: line.command === null && info.icon === "$" ? "" : info.icon,
-    color: info.color,
-    line,
-    target: getToolTargetText(interaction) ?? undefined,
-    tone: isRunning ? "running" : isFailed ? "failed" : "ok",
-    outcome: isRunning ? "still running" : isFailed ? ["failed", duration].filter(Boolean).join(" ") : duration || null,
-  };
-}
 
 /** `latest`, but each value stays at least DWELL_MS; meanwhile the newest waits. */
 export function useDwell(latest: Said | null): Said | null {

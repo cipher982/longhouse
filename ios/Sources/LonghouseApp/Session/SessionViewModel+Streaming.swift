@@ -233,6 +233,9 @@ extension SessionViewModel {
             wakeTranscript(sessionId: sessionId, appState: appState)
         case .heartbeat:
             break
+        case .workersChanged(let change):
+            guard isTranscriptFrameReady, let api = apiFactory(appState.serverURL) else { return }
+            agentsWrote(change.worker_session_ids, api: api, sessionId: sessionId)
         case .stateDelta(let frame):
             guard activeSessionId == sessionId,
                   !realtimePaused,

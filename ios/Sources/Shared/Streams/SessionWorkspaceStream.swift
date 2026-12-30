@@ -121,6 +121,12 @@ actor SessionWorkspaceStream {
         let transcript_preview: TranscriptPreview?
     }
 
+    /// These agents, at any depth under the session, wrote to their own
+    /// transcripts. Nothing of the session itself changed.
+    struct WorkersChanged: Decodable, Sendable {
+        let worker_session_ids: [String]
+    }
+
     struct StateDeltaFrame: Decodable, Sendable {
         struct StatePayload: Decodable, Sendable {
             let session: APISessionResponse
@@ -178,6 +184,7 @@ actor SessionWorkspaceStream {
         case connected(Connected)
         case changed(WorkspaceChanged)
         case stateDelta(StateDeltaFrame)
+        case workersChanged(WorkersChanged)
         case replayGap(ReplayGap)
         case hostLifecycle(HostLifecycle)
         case heartbeat
@@ -462,6 +469,8 @@ actor SessionWorkspaceStream {
                 return .changed(change)
             case "state_delta":
                 return .stateDelta(try JSONDecoder.snakeCase.decode(StateDeltaFrame.self, from: data))
+            case "workers_changed":
+                return .workersChanged(try JSONDecoder().decode(WorkersChanged.self, from: data))
             case "replay_gap":
                 let gap = try JSONDecoder().decode(ReplayGap.self, from: data)
                 received.reset(gap)

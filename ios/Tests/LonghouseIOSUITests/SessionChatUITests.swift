@@ -668,7 +668,7 @@ final class SessionChatUITests: SessionChatUITestCase {
         XCTAssertTrue(app.staticTexts["2 finished"].exists)
     }
 
-    /// Agents at work close the transcript, one line each, and a tap opens one.
+    /// Agents at work close the transcript, each with what it does right now, and a tap opens one.
     func testSubagentsAtWorkAreListedInTheTranscript() {
         let app = launchChatFixture(name: "subagent-roster", eventCount: 4, appearance: .dark)
         waitForRenderedTranscript(app)
@@ -678,6 +678,10 @@ final class SessionChatUITests: SessionChatUITestCase {
         XCTAssertTrue(waiting.exists)
         XCTAssertTrue(app.staticTexts["2 subagents running"].exists)
         XCTAssertFalse(app.staticTexts["Run the smoke suite"].exists, "a finished agent is history")
+        // Its own transcript is read after the list.
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        let saying = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "The tag is signed.")).firstMatch
+        XCTAssertFalse(saying.exists, "VoiceOver hears the name and state, and opens the rest")
         attachScreenshot(app, named: "subagents-inline")
         running.tap()
         let child = "Worker session 019fc50b-2222-4222-8222-222222222222"

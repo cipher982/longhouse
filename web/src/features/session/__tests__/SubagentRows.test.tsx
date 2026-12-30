@@ -5,7 +5,8 @@ import type { SessionSubagent, SubagentReference } from "@/shared/api/agents";
 import { AgentRows, LaunchedAgents } from "../SubagentRows";
 import { buildSubagentTaskMap } from "../timeline/timelineHelpers";
 import { subagentLiveTone, summarizeSubagents } from "@/shared/session/model/subagents";
-import { followWorkers, idsOfThoseBack, inLaunchOrder, isActiveWorker, pickRows, subagentRoster, waitWords, withWorkerStatuses, workBesideAgents, type Worker } from "../subagentRoster";
+import { isActiveWorker, type Worker } from "@/shared/session/model/agentWave";
+import { followWorkers, idsOfThoseBack, subagentRoster, withWorkerStatuses, workBesideAgents } from "../subagentRoster";
 
 function worker(id: string, fields: Partial<SessionSubagent> = {}): SessionSubagent {
   return {
@@ -181,33 +182,7 @@ describe("workBesideAgents", () => {
 
 const row = (key: string, over: Partial<Worker> = {}): Worker => ({ key, sessionId: key, title: `Worker ${key}`, depth: 0, status: "running", ...over });
 
-describe("rows of a fan-out", () => {
-  it("lists agents oldest first, each with the ones it started under it", () => {
-    const at = (second: number) => new Date(second * 1_000).toISOString();
-    const rows = [row("new", { startedAt: at(30) }), row("its-own", { startedAt: at(40), depth: 1 }), row("old", { startedAt: at(10) }), row("no-start")];
-    expect(inLaunchOrder(rows).map((r) => r.key)).toEqual(["old", "new", "its-own", "no-start"]);
-    // Started at one moment, they stay in the order they were launched.
-    expect(inLaunchOrder([row("a", { startedAt: at(5) }), row("b", { startedAt: at(5) })]).map((r) => r.key)).toEqual(["a", "b"]);
-  });
-
-  it("keeps a row in its place while its agent works, and gives it to the next one when it is back", () => {
-    const all = ["a", "b", "c", "d"].map((key) => row(key));
-    expect(pickRows([], all, 2)).toEqual(["a", "b"]);
-    const aIsBack = all.map((r) => (r.key === "a" ? { ...r, status: "done" as const } : r));
-    expect(pickRows(["a", "b"], aIsBack, 2)).toEqual(["c", "b"]);
-    // No one left to take it: it stays, and says it is back.
-    expect(pickRows(["a", "b"], aIsBack.slice(0, 2), 2)).toEqual(["a", "b"]);
-    expect(pickRows(["a", "b"], aIsBack.slice(1), 2)).toEqual(["b", "c"]);
-  });
-
-  it("names what an agent waits on", () => {
-    expect(waitWords({ shell: 1 })).toBe("waiting on a command");
-    expect(waitWords({ timer: 1 })).toBe("waiting on a timer");
-    expect(waitWords({ shell: 3 })).toBe("waiting on 3 commands");
-    expect(waitWords({ shell: 1, timer: 1 })).toBe("waiting on 2 tasks");
-    expect(waitWords({})).toBeNull();
-  });
-
+describe("a worker before and after its transcript", () => {
   it("keeps one key from the assignment to the transcript, and knows who is back by either id", () => {
     const delegation = {
       state: "pending" as const, count: 1, blocks_parent: true, valid_until: "2099-01-01T00:00:00Z",

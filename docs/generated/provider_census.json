@@ -1039,6 +1039,13 @@
       ]
     },
     {
+      "path": "ios/Tests/LonghouseIOSTests/Session/Transcript/WebTranscriptViewTests.swift",
+      "providers": [
+        "claude",
+        "codex"
+      ]
+    },
+    {
       "path": "runtime-host/crates/longhouse-catalog-core/src/control.rs",
       "providers": [
         "antigravity",

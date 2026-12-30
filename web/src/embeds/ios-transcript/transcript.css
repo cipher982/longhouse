@@ -1385,25 +1385,121 @@ details.trail .tool-meta {
   color: var(--tertiary);
 }
 
-/* Who works beside or for the agent: a name and a clock each, tapped to open. */
+/* The agents at work (agents.ts). Each hangs off a rail from the live line on
+   an elbow of its own, a step to the right of its parent, and a tap opens its
+   transcript. Colour is state only: amber works, hollow waits, green is back,
+   red failed. */
 .live-agents {
+  --rail: 6px;
+  --node: 27px;
+  --indent: 40px;
+  --reach: 13px;
+  --branch: rgba(226, 164, 82, 0.55);
+  box-sizing: border-box;
+  /* The first elbow reaches up to the live line (REACH_PX in agentListRoom.ts). */
+  margin: -14px 0 0;
+  padding: 14px 0 0;
   list-style: none;
+  pointer-events: none;
+}
+
+.live-agents > * {
+  pointer-events: auto;
+}
+
+/* Over, its height goes to the rows above. Clipped, not only hidden: rows past
+   the box would still count as page to scroll. */
+.live-agents[data-over] {
+  overflow-y: clip;
+}
+
+.live-agents[data-rested] > * {
+  visibility: hidden;
+  opacity: 0;
+}
+
+.agent {
+  --state: #e2a452;
+  /* Where its name stands, which is where the elbow ends. */
+  --at: 22px;
+  position: relative;
   margin: 0;
-  padding: 0;
+}
+
+.agent[data-lines="2"] {
+  --at: 13px;
+}
+
+.agent[data-open] {
+  padding-bottom: 10px;
+}
+
+.agent[data-state="starting"],
+.agent[data-state="unknown"],
+.agent[data-state="cancelled"] {
+  --state: var(--tertiary);
+}
+
+.agent[data-state="done"] {
+  --state: #67b87a;
+}
+
+.agent[data-state="failed"],
+.agent[data-state="blocked"] {
+  --state: var(--attention);
+}
+
+/* Only the last elbow draws the rail above its curve: between two agents the
+   rail runs on by itself, and two lines on one spot show as a brighter tick. */
+.agent::before {
+  content: "";
+  position: absolute;
+  left: var(--rail);
+  top: calc(var(--at) - 12px);
+  box-sizing: border-box;
+  width: var(--reach);
+  height: 12px;
+  border-bottom: 1px solid var(--branch);
+  border-left: 1px solid var(--branch);
+  border-bottom-left-radius: 10px;
+  pointer-events: none;
+}
+
+.agent:last-child::before {
+  top: 0;
+  height: var(--at);
+}
+
+.agent:first-child:last-child::before {
+  top: -14px;
+  height: calc(var(--at) + 14px);
+}
+
+.agent:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: var(--rail);
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--branch);
+  pointer-events: none;
+}
+
+.agent:first-child:not(:last-child)::after {
+  top: -14px;
 }
 
 .live-agent {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  display: block;
+  box-sizing: border-box;
   width: 100%;
   min-height: 44px;
-  padding: 0 2px;
+  padding: 0 2px 0 calc(var(--indent) + var(--depth, 0) * 14px);
   border: 0;
   background: none;
   color: var(--text);
   font: inherit;
-  font-size: 14px;
   text-align: left;
 }
 
@@ -1411,37 +1507,209 @@ button.live-agent:active {
   opacity: 0.6;
 }
 
-.live-agent .subagent-dot {
-  margin: 0 1px;
+.agent-head {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-content: center;
+  align-items: baseline;
+  gap: 0 8px;
+  min-height: 44px;
+  line-height: 19px;
 }
 
-.live-agent-title {
-  flex: 0 1 auto;
+.agent[data-open] .agent-head {
+  min-height: 0;
+  padding: 12px 0 3px;
+}
+
+/* On the head's first line, at the end of the elbow. */
+.agent-mark {
+  position: absolute;
+  left: calc(var(--node) - var(--indent) - 4px);
+  top: calc(var(--at) - 4px);
+  box-sizing: border-box;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid var(--state);
+  border-radius: 999px;
+}
+
+.agent[data-state="working"] .agent-mark {
+  background: var(--state);
+  box-shadow: 0 0 8px var(--state);
+  transition: box-shadow 300ms ease;
+}
+
+:root[data-dim] .agent[data-state="working"] .agent-mark {
+  box-shadow: 0 0 2px transparent;
+}
+
+.agent[data-state="done"] .agent-mark,
+.agent[data-state="failed"] .agent-mark,
+.agent[data-state="cancelled"] .agent-mark {
+  width: 14px;
+  height: 14px;
+  margin: -3px 0 0 -3px;
+  border: 0;
+}
+
+.agent-mark svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: var(--state);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.agent-title {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.agent-words {
+  flex: none;
+  color: var(--secondary);
+  font-size: 12.5px;
+}
+
+.agent[data-state="done"] .agent-words,
+.agent[data-state="failed"] .agent-words,
+.agent[data-state="blocked"] .agent-words {
+  color: var(--state);
+}
+
+.agent-clock,
+.agent-took {
+  flex: none;
+  color: var(--secondary);
+  font: 12px ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-step {
+  flex: 1 0 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--secondary);
+  font-size: 12.5px;
+}
+
+/* What it thinks over the calls it makes, or its answer in their place. */
+.agent-tail {
+  position: relative;
+  display: block;
+  overflow: hidden;
+}
+
+/* The agent's own thin rail beside it. */
+.agent[data-open] .live-agent::before {
+  content: "";
+  position: absolute;
+  left: calc(var(--node) + var(--depth, 0) * 14px);
+  top: 32px;
+  bottom: 14px;
+  width: 1px;
+  background: linear-gradient(180deg, var(--state), transparent);
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+.agent-said {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  color: var(--secondary);
+  font-size: 13px;
+  font-style: italic;
+  line-height: 18px;
+}
+
+.agent-said.is-report {
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+  font-style: normal;
+}
+
+.agent-calls {
+  display: block;
+  margin-top: 4px;
+}
+
+.agent-call {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  height: 20px;
+  color: var(--tertiary);
+  font-size: 12.5px;
+  line-height: 20px;
+}
+
+.agent-call-text {
+  flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.live-agent .live-clock {
-  margin-left: auto;
-  color: var(--secondary);
+.agent-call-text b {
+  font-weight: 500;
 }
 
-.live-more > summary {
-  display: flex;
-  align-items: center;
-  min-height: 44px;
-  padding: 0 2px 0 19px;
+.agent-call-text.is-command {
+  font: 12px/20px ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+.agent-call .agent-took {
+  color: inherit;
+}
+
+.agent-call.is-running {
+  color: var(--text);
+}
+
+.agent-call.is-running .agent-took {
+  color: #e2a452;
+}
+
+.agent-call.is-failed .agent-took {
+  color: var(--attention);
+}
+
+.agent-said.is-new {
+  animation: live-in 240ms ease both;
+}
+
+.agent-call.is-new {
+  animation: agent-call-in 280ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@keyframes agent-call-in {
+  from { opacity: 0; transform: translateY(10px); }
+}
+
+.agent-more .agent-head {
   color: var(--secondary);
   font-size: 13px;
 }
 
-.live-more[open] > summary {
-  display: none;
-}
-
 @media (prefers-reduced-motion: reduce) {
+  .agent-said.is-new,
+  .agent-call.is-new,
   .live.is-new .live-line {
     animation: none;
   }

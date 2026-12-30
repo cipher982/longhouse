@@ -32,7 +32,6 @@ import type {
   GoalEndPresentation,
   MediaRef,
   OverlayRow,
-  LiveAgent,
   Subagent as EmbedSubagent,
   ToolCall,
   TranscriptItem,
@@ -51,6 +50,7 @@ import { collapseUnchanged, lineDiff } from "./diff";
 import { stripLegacyReasoningPrefix } from "./thoughtProse";
 import { getEditStat, formatEditStat } from "./editSummary";
 import { formatTurnDuration, inputAttachmentUrls, withoutImageTokenLines } from "./formatters";
+import { isActiveWorker, isBackThisTurn, type Worker } from "./agentWave";
 import { flattenSubagentTree, subagentLabel, summarizeSubagents } from "./subagents";
 import { inputItemIdentity } from "./inputRows";
 import { anchoredIndex, splitInputRows, type SplitProjection } from "./inputRows";
@@ -83,6 +83,7 @@ import {
   liveOutput,
   liveStep,
   liveStepBesideAgents,
+  AGENTS_BACK,
   type LiveStep,
   type LiveStepState,
 } from "./liveStep";
@@ -115,8 +116,8 @@ export interface PresentTranscriptInput {
   overlay?: OverlayRow[];
   /** What native knows of the agent's state; absent where no line closes the transcript. */
   work?: LiveStepState | null;
-  /** Subagents at work, for the live line to list. */
-  agents?: readonly LiveAgent[];
+  /** Subagents at work, and those of this turn that are back: the live line counts them. */
+  agents?: readonly Worker[];
   /** Overlay rows that stand under the live line, by row id. */
   belowLine?: ReadonlySet<string>;
   /** Clock for turn-end copy ("Turn finished 9:15 AM"). */
@@ -1108,22 +1109,22 @@ function liveRow(
   current: LiveStep | null,
   provider: string | null | undefined,
   lastMs: number | null,
-  agents: readonly LiveAgent[],
+  agents: { working: number; back: number },
 ): PresentedTranscriptItem {
   const row = baseRow(LIVE_LINE_ID, "live");
-  const step = liveStepBesideAgents(current, agents.length);
+  const step = liveStepBesideAgents(current, agents.working);
   if (!step) {
     row.live = { step: "rest", key: "rest", text: "", sinceMs: lastMs, calls: [] };
     return row;
   }
-  const listed = agents.length > 0 ? { agents: [...agents] } : {};
   if (!current) {
     // The agent itself rests: a message sent now starts its work, so the step stays "rest".
-    row.live = { step: "rest", key: "agents", text: step.label ?? "", calls: [], ...listed };
+    row.live = { step: "rest", key: "agents", text: step.label ?? "", calls: [] };
     return row;
   }
   const [first] = step.calls;
   const { command, name, text } = first ? callText(first) : { command: null, name: null, text: step.label };
+  const isAboutAgents = step.kind === "background" && !first && (agents.working > 0 || step.label === AGENTS_BACK);
   const said = text ? [name, text].filter(Boolean).join(" ") : null;
   row.live = {
     step: step.kind,
@@ -1131,14 +1132,15 @@ function liveRow(
     text: said ?? command ?? (step.kind === "writing" ? "Writing" : "Thinking"),
     // A phone's line has room for one: what the step is for, else the command.
     isCommand: said === null && command !== null,
-    note: step.calls.length > 1 ? `+${step.calls.length - 1} more` : step.kind === "background" && (first || agents.length === 0) ? "in background" : null,
+    note: step.calls.length > 1 ? `+${step.calls.length - 1} more`
+      : isAboutAgents ? (agents.working > 0 && agents.back > 0 ? `${agents.back} back` : null)
+      : step.kind === "background" ? "in background" : null,
     sinceMs: step.sinceMs,
     timeoutSeconds: step.kind === "tool" ? declaredTimeoutSeconds(first, provider ?? null) : null,
     calls: step.calls.map((call) => {
       const line = callText(call);
       return { text: line.text, target: getToolTargetText(call), isCommand: line.command !== null, output: liveOutput(call, LIVE_OUTPUT_LINES) };
     }),
-    ...listed,
   };
   return row;
 }
@@ -1245,7 +1247,10 @@ export function presentTranscriptWithTimes(input: PresentTranscriptInput): Prese
   // An empty transcript keeps its own message.
   if (input.work && placed.length + onLine.size > 0) {
     const lastMs = newestTime([...rowTimes.values(), ...overlay.map((entry) => entry.createdAtMs)]);
-    placed = withLiveRow(placed, liveRow(step, input.provider, lastMs, input.agents ?? []), input.belowLine);
+    placed = withLiveRow(placed, liveRow(step, input.provider, lastMs, {
+      working: (input.agents ?? []).filter(isActiveWorker).length,
+      back: (input.agents ?? []).filter((agent) => agent.status === "done" && isBackThisTurn(agent, input.work?.turnStartMs ?? null)).length,
+    }), input.belowLine);
   }
   return { items: collapsingProviderNotifications(placed, rowTimes), rowTimes };
 }

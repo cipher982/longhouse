@@ -1,17 +1,14 @@
 // The line that closes an open session's transcript: what the agent thinks,
 // writes or waits on right now, at one height (the web's LiveLine.tsx). A tap
 // opens the whole command and its newest output. At rest it says how long ago
-// anything last happened. The subagents at work are listed under it, the one
-// place the transcript says they run.
+// anything last happened. The agents at work branch off under it (agents.ts).
 import { escapeHtml } from "./escape";
-import { parseUTC } from "../../shared/lib/dateUtils";
-import { formatRunningElapsed, isStaleRunningStart } from "./toolCards";
-import type { LiveAgent, TranscriptItem } from "./types";
+import { agentsHtml } from "./agents";
+import { formatRunningElapsed } from "./toolCards";
+import type { TranscriptItem } from "./types";
 
 /** A step shorter than this never shows a clock, unless it has a timeout. */
 const CLOCK_FROM_S = 2;
-/** A wide fan-out may not push the conversation off the screen (the web's SubagentRows.tsx). */
-const AGENTS_SHOWN = 6;
 
 let shownKey: string | null = null;
 
@@ -31,32 +28,6 @@ export function updateAgo(): void {
   }
 }
 
-function agentRow(agent: LiveAgent, nowMs: number): string {
-  const startedMs = agent.startedAt ? parseUTC(agent.startedAt).getTime() : Number.NaN;
-  const status = escapeHtml(agent.status);
-  const inner =
-    `<span class="subagent-dot status-${status}" aria-hidden="true"></span>` +
-    `<span class="live-agent-title">${escapeHtml(agent.title)}</span>` +
-    `<span class="${agent.status === "running" ? "sr-only" : "live-note"}">${status}</span>` +
-    (isStaleRunningStart(startedMs, nowMs)
-      ? ""
-      : `<span class="live-clock" data-started-at-ms="${Math.round(startedMs)}">${formatRunningElapsed(startedMs, nowMs)}</span>`);
-  return agent.sessionId
-    ? `<li><button type="button" class="live-agent" data-subagent-session="${escapeHtml(agent.sessionId)}">${inner}</button></li>`
-    : `<li><div class="live-agent">${inner}</div></li>`;
-}
-
-function agentList(agents: readonly LiveAgent[], nowMs: number): string {
-  // One more row costs what the line that hides it would.
-  const cut = agents.length <= AGENTS_SHOWN + 1 ? agents.length : AGENTS_SHOWN;
-  const list = (shown: readonly LiveAgent[]) => `<ul class="live-agents" aria-label="Subagents at work">${shown.map((agent) => agentRow(agent, nowMs)).join("")}</ul>`;
-  const more = agents.length - cut;
-  return (
-    list(agents.slice(0, cut)) +
-    (more > 0 ? `<details class="live-more" data-open-key="live-agents"><summary>${more} more</summary>${list(agents.slice(cut))}</details>` : "")
-  );
-}
-
 export function liveLine(item: TranscriptItem, nowMs: number = Date.now()): string {
   const live = item.live;
   if (!live) return "";
@@ -64,10 +35,10 @@ export function liveLine(item: TranscriptItem, nowMs: number = Date.now()): stri
   const isNew = shownKey !== null && shownKey !== live.key;
   shownKey = live.key;
 
-  const agents = live.agents ?? [];
-  if (live.step === "rest" && agents.length === 0) {
+  const listed = live.agents ? agentsHtml(live.agents, nowMs) : "";
+  if (live.key === "rest") {
     const ago = live.sinceMs != null ? `<span data-ago-ms="${live.sinceMs}">${agoText(live.sinceMs, nowMs)}</span>` : "";
-    return `<div class="live row" data-testid="session-live-line" data-step="rest"><div class="live-line">${ago}</div></div>`;
+    return `<div class="live row" data-testid="session-live-line" data-step="rest"><div class="live-line">${ago}</div>${listed}</div>`;
   }
 
   const seconds = live.sinceMs != null ? Math.max(0, (nowMs - live.sinceMs) / 1000) : null;
@@ -88,7 +59,6 @@ export function liveLine(item: TranscriptItem, nowMs: number = Date.now()): stri
             ${live.note ? `<span class="live-note">${escapeHtml(live.note)}</span>` : ""}
             ${clock}
             ${live.timeoutSeconds ? '<span class="live-bar" aria-hidden="true"></span>' : ""}`;
-  const listed = agents.length > 0 ? agentList(agents, nowMs) : "";
   const attributes = `class="live row${listed ? " has-agents" : ""}${isNew ? " is-new" : ""}" data-testid="session-live-line" data-step="${live.step}"${since}`;
   if (live.calls.length === 0) return `<div ${attributes}><div class="live-line">${line}</div>${listed}</div>`;
   const calls = live.calls

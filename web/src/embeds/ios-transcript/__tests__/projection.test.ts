@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent, AgentSessionProjectionItem } from "@/shared/api/agents";
 import { applyReturnContext, readingMemory, renderTranscript, resetTranscriptStateForTesting } from "../render";
 import { setStickToBottom } from "../scroll";
-import type { LiveAgent, OverlayRow, TranscriptPayload } from "../types";
+import type { OverlayRow, TranscriptPayload, TranscriptWork } from "../types";
+import type { Worker } from "@/shared/session/model/agentWave";
 import { servedShellText } from "@/shared/test/servedCallText";
 
 function ev(partial: Partial<AgentEvent> & { id: number; role: string }): AgentSessionProjectionItem {
@@ -98,22 +99,50 @@ describe("renderTranscript with a served projection", () => {
     });
 
     describe("with subagents at work", () => {
-      const agent = (n: number, over: Partial<LiveAgent> = {}): LiveAgent => ({
-        sessionId: `child-${n}`, title: `Agent ${n}`, status: "running", startedAt: new Date(Date.now() - 125_000).toISOString(), ...over,
+      const agent = (n: number, over: Partial<Worker> = {}): Worker => ({
+        key: `task:${n}`, sessionId: `child-${n}`, nativeId: `${n}`, title: `Agent ${n}`, depth: 0, status: "running", calls: 2,
+        startedAt: new Date(Date.now() - 125_000).toISOString(), ...over,
       });
-      const rows = () => [...line().querySelectorAll<HTMLElement>(".live-agent")];
+      const turnStartedAt = new Date(Date.now() - 200_000).toISOString();
+      const waits = (agents: Worker[], over: Partial<TranscriptWork> = {}) => ({ ...work, turnStartedAt, working: false, waiting: true, agents, ...over });
+      const rows = () => [...line().querySelectorAll<HTMLElement>('[data-testid="subagent-row"]')];
+      const head = (row: HTMLElement) => row.querySelector(".agent-head")!.textContent;
+      const theirs = (id: number, over: Partial<AgentEvent>) => ({ ...ev({ id: 900 + id, role: "assistant", ...over }), session_id: "child-1" });
 
-      it("lists each with its clock, says a status only when it is not running, and links only a transcript that arrived", () => {
-        render({ projection: { items: narrated, work: { ...work, working: false, waiting: true, agents: [agent(1), agent(2, { status: "waiting", sessionId: null })] } } });
+      it("gives each a branch with its clock, says a state only when it is not plainly working, and links only a transcript that arrived", () => {
+        render({ projection: { items: narrated, work: waits([agent(1), agent(2, { status: "waiting", waitingOn: { timer: 1 }, sessionId: null })]) } });
         expect(line().querySelector(".live-text")!.textContent).toBe("Waiting on 2 subagents");
         expect(line().querySelector(".live-line .live-note")).toBeNull();
-        expect(rows().map((row) => row.textContent)).toEqual([expect.stringMatching(/^Agent 1running2:0\d$/), expect.stringMatching(/^Agent 2waiting2:0\d$/)]);
+        expect(rows().map(head)).toEqual([expect.stringMatching(/^Agent 1working2:0\d$/), expect.stringMatching(/^Agent 2waiting on a timer2:0\d$/)]);
         expect(rows().map((row) => row.dataset.subagentSession)).toEqual(["child-1", undefined]);
         const postMessage = vi.fn();
         vi.stubGlobal("webkit", { messageHandlers: { longhouse: { postMessage } } });
         rows()[0].click();
         expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "openSubagent", sessionId: "child-1" }));
         vi.unstubAllGlobals();
+      });
+
+      it("shows what one thinks and does from its own rows, then its answer", () => {
+        const thought = theirs(1, { role: "system", interaction_kind: "provider_reasoning", content_text: "The header has no test." });
+        const call = theirs(2, { tool_name: "Bash", tool_call_id: "x", tool_call_state: "running", tool_intent: "Run the importer tests", tool_intent_source: "authored" });
+        render({ projection: { items: narrated, work: waits([agent(1), agent(2)]), agentTails: { "child-1": [thought, call] } } });
+        const tail = () => rows()[0].querySelector(".agent-tail")!;
+        expect(tail().querySelector(".agent-said")!.textContent).toBe("The header has no test.");
+        expect(tail().querySelector(".agent-call.is-running")!.textContent).toMatch(/^Run the importer tests/);
+        const answer = theirs(3, { content_text: "Both cases pass." });
+        render({ projection: { items: narrated, work: waits([agent(1, { status: "finished" as Worker["status"], durationMs: 90_000 }), agent(2)]), agentTails: { "child-1": [thought, call, answer] } } });
+        expect(line().querySelector(".live-line .live-note")!.textContent).toBe("1 back");
+        expect(head(rows()[0])).toBe("Agent 1reported back1m 30s");
+        expect(tail().textContent).toBe("Both cases pass.");
+      });
+
+      it("does not wait on one that is back while the parent's report still lists it", () => {
+        const back = agent(1, { status: "finished" as Worker["status"] });
+        const listed = { tasks: [{ id: "agent-1", status: "running", description: "Audit web" }], registryObservedAt: "2026-11-15T10:02:00Z" };
+        render({ projection: { items: narrated, work: waits([agent(1)]) } });
+        render({ projection: { items: narrated, work: waits([back], listed) } });
+        expect(line().querySelector(".live-text")!.textContent).toBe("Subagents are back");
+        expect(line().querySelector(".live-line .live-note")).toBeNull();
       });
 
       it("keeps the agent's own step above the list, outside its disclosure", () => {
@@ -134,16 +163,17 @@ describe("renderTranscript with a served projection", () => {
       });
 
       it("holds a wide fan-out to six rows until asked, and stays open through an update", () => {
-        const many = (count: number) => Array.from({ length: count }, (_, i) => agent(i + 1));
-        const show = (count: number) => render({ projection: { items: narrated, work: { ...work, working: false, waiting: true, agents: many(count) } } });
+        const show = (count: number) => render({ projection: { items: narrated, work: waits(Array.from({ length: count }, (_, i) => agent(i + 1, { step: `Step ${i}` }))) } });
         show(7);
-        expect(line().querySelector(".live-more")).toBeNull();
+        expect(rows()).toHaveLength(7);
         show(12);
-        const more = () => line().querySelector<HTMLDetailsElement>(".live-more")!;
-        expect(more().querySelector("summary")!.textContent).toBe("6 more");
-        more().open = true;
+        const more = line().querySelector<HTMLElement>("[data-show-agents]")!;
+        expect(more.textContent).toBe("6 more working");
+        expect(rows()).toHaveLength(6);
+        more.click();
+        expect(rows()).toHaveLength(12);
         show(13);
-        expect(more().open).toBe(true);
+        expect(rows()).toHaveLength(13);
       });
     });
 

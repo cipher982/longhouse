@@ -81,6 +81,57 @@ final class SessionViewModel: ObservableObject {
             transcriptRevision &+= 1
         }
         roster = next
+        followAgents()
+    }
+
+    /// The newest rows of the agents at work, by session id.
+    @Published private(set) var agentTails: [String: [SessionProjectionItem]] = [:] {
+        didSet { transcriptRevision &+= 1 }
+    }
+    private lazy var tailReader: AgentTailReader = {
+        let reader = AgentTailReader()
+        reader.onChange = { [weak self, weak reader] in self?.agentTails = reader?.tails ?? [:] }
+        return reader
+    }()
+    private var rosterRefresh: Task<Void, Never>?
+    private var rosterRefreshPending = false
+
+    private func followAgents() {
+        let now = Date()
+        let branches = WebTranscriptView.TranscriptWork.branches(detail: detail, roster: roster, asOf: now)
+        let working = branches.filter { $0.status(at: now).isActive }.prefix(AgentTailReader.mostAgents)
+        // One that is back is read once more, for its answer.
+        let back = branches.filter { !$0.status(at: now).isActive && $0.sessionId.map(tailReader.holds) == true }
+        tailReader.follow((working + back).compactMap { entry in
+            entry.sessionId.map { (sessionId: $0, lastActivityAt: entry.child?.lastActivityAt) }
+        })
+    }
+
+    /// Agents wrote: their tails are read again, and the list with their calls
+    /// and states, at most once a second however many of them write.
+    func agentsWrote(_ sessionIds: [String], api: SessionWorkspaceClient, sessionId: String) {
+        guard activeSessionId == sessionId, !realtimePaused else { return }
+        tailReader.wrote(sessionIds)
+        guard rosterRefresh == nil else {
+            rosterRefreshPending = true
+            return
+        }
+        loadSubagents(api: api, sessionId: sessionId)
+        rosterRefresh = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let self else { return }
+            self.rosterRefresh = nil
+            guard self.rosterRefreshPending else { return }
+            self.rosterRefreshPending = false
+            self.agentsWrote([], api: api, sessionId: sessionId)
+        }
+    }
+
+    private func pauseAgents() {
+        rosterRefresh?.cancel()
+        rosterRefresh = nil
+        rosterRefreshPending = false
+        tailReader.pause()
     }
 
     /// Refresh the embedded transcript as well as the roster at the first
@@ -391,6 +442,9 @@ final class SessionViewModel: ObservableObject {
             cancelPrimaryDetailLoad()
             subagentsTask?.cancel()
             subagentsTask = nil
+            pauseAgents()
+            tailReader.reset()
+            agentTails = [:]
             appliedCursor = .init()
             transcriptRevisionFloor = transcriptRevision
             refreshErrorMessage = nil
@@ -477,6 +531,7 @@ final class SessionViewModel: ObservableObject {
         subagentsTask = nil
         subagentsRequestToken &+= 1
         subagentsRefreshPending = false
+        pauseAgents()
         cancelPrimaryDetailLoad()
         askLane.cancel()
         previewPublishTask?.cancel()
@@ -683,6 +738,7 @@ final class SessionViewModel: ObservableObject {
         subagentsRequestToken &+= 1
         let requestToken = subagentsRequestToken
         let generation = routeLoadGeneration
+        tailReader.ask = { try await api.sessionTranscript(id: $0, ask: $1, speculative: false) }
         openWaterfall?.mark("subagents_request_start")
         subagentsTask = Task { [weak self] in
             do {
@@ -712,6 +768,8 @@ final class SessionViewModel: ObservableObject {
                         )
                     } else {
                         self.openWaterfall?.mark("subagents_unchanged")
+                        // Back from a pause, their tails are from before it.
+                        self.followAgents()
                     }
                 }
             } catch is CancellationError {

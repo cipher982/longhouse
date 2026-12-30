@@ -4,6 +4,7 @@
 // plus an overlay (`TranscriptProjection`), not rows.
 
 import type { AgentSessionProjectionItem, SessionEventBody } from "@/shared/api/agents";
+import type { Worker } from "@/shared/session/model/agentWave";
 import type { SubagentChild } from "@/shared/session/model/types";
 
 export interface MediaRef {
@@ -87,14 +88,32 @@ export interface AttachmentSummary {
   thumbDataUrl?: string | null;
 }
 
-/** A subagent at work, as native's roster resolves it. */
-export interface LiveAgent {
+/** One agent under the live line, as drawn (`agents.ts`). */
+export interface AgentView {
+  key: string;
   /** Its own transcript; absent until that arrives. */
-  sessionId?: string | null;
+  sessionId: string | null;
   title: string;
-  /** Said only when it is not simply running: queued, waiting, blocked. */
-  status: string;
-  startedAt?: string | null;
+  depth: number;
+  state: string;
+  words: string | null;
+  /** What it does right now, in one line, when it has no tail. */
+  step: string | null;
+  startedMs: number | null;
+  took: string | null;
+  isOpen: boolean;
+  isClosing: boolean;
+  said: { kind: string; title: string | null; text: string } | null;
+  calls: { key: string; name: string | null; text: string; isCommand: boolean; tone: string; outcome: string | null; startedMs: number | null }[];
+}
+
+export interface AgentList {
+  rows: AgentView[];
+  /** "3 more working", for those without a row. */
+  more: string | null;
+  isOver: boolean;
+  /** Only its room is left. */
+  hasRested: boolean;
 }
 
 /** What the agent is on right now (shared/session/model/liveStep.ts). */
@@ -109,8 +128,8 @@ export interface LiveRow {
   sinceMs?: number | null;
   timeoutSeconds?: number | null;
   calls: { text: string | null; target: string | null; isCommand: boolean; output: string | null }[];
-  /** Subagents at work, listed under the line. */
-  agents?: LiveAgent[];
+  /** The agents it started, listed under the line. */
+  agents?: AgentList;
 }
 
 export interface TranscriptItem {
@@ -221,7 +240,8 @@ export interface TranscriptWork {
   /** The registry of background work: when it was read, and what it lists. */
   registryObservedAt?: string | null;
   tasks?: { id: string; status: string; description?: string | null; startedAt?: string | null }[];
-  agents?: LiveAgent[];
+  /** Subagents at work, and those of this turn that are back. */
+  agents?: Worker[];
 }
 
 /** Served events and native state: the renderer builds the rows. */
@@ -238,6 +258,8 @@ export interface TranscriptProjection {
   work?: TranscriptWork | null;
   liteBodies?: LiteBodiesPayload;
   overlay?: OverlayRow[];
+  /** The newest rows of the agents' own transcripts, by session id. */
+  agentTails?: Record<string, AgentSessionProjectionItem[]>;
 }
 
 export interface TranscriptPayload {

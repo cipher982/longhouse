@@ -140,6 +140,43 @@ final class WebTranscriptViewTests: XCTestCase {
         XCTAssertEqual(work.agents.map(\.status), ["running", "waiting"])
         XCTAssertEqual(work.agents.first?.sessionId, "child-early")
         XCTAssertEqual(work.agents.first?.startedAt, "2026-12-09T19:00:00Z")
+        XCTAssertEqual(work.agents.map(\.key), ["task:early", "task:late"])
+    }
+
+    /// An agent keeps its branch from the assignment to its answer, and one it
+    /// started stands right under it whatever started in between.
+    func testBranchesKeepThoseThatAreBackThisTurnUnderTheirParents() throws {
+        func child(_ id: String, startedAt: String, status: String?, parent: String? = nil) -> SessionSubagent {
+            SessionSubagent(
+                sessionId: id, provider: "claude", parentToolCallId: nil, runId: nil, startedAt: startedAt,
+                lastActivityAt: startedAt, endedAt: nil, userMessages: 1, assistantMessages: 1, toolCalls: 2,
+                title: id, firstUserMessagePreview: nil, lastVisibleTextPreview: "Said by \(id)",
+                providerSessionId: "agent-" + id, parentSessionId: parent ?? "root", finished: status == nil, liveStatus: status
+            )
+        }
+        let children = [
+            child("before", startedAt: "2026-12-09T18:00:00Z", status: nil),
+            child("first", startedAt: "2026-12-09T19:00:00Z", status: "running"),
+            child("second", startedAt: "2026-12-09T19:01:00Z", status: nil),
+            child("nested", startedAt: "2026-12-09T19:02:00Z", status: "running", parent: "first"),
+        ]
+        let roster = SubagentRoster(parentSessionId: "root", children: children)
+        let turnStart = try XCTUnwrap(LonghouseDateParser.parse("2026-12-09T18:59:00Z"))
+        XCTAssertEqual(roster.branches(since: turnStart, at: Date()).compactMap(\.sessionId), ["first", "nested", "second"])
+        XCTAssertEqual(roster.branches(since: nil, at: Date()).compactMap(\.sessionId), ["first", "nested"])
+    }
+
+    func testPayloadCarriesTheAgentsTailsBySession() throws {
+        let item = projectionItem(makeUserEvent(id: 1, content: "Look at the importer", inputOrigin: nil))
+        let data = WebTranscriptView.payloadData(
+            serverURL: nil, projectionItems: [], subagents: [], submittedInputs: [], errorMessage: nil,
+            liteBodies: LiteBodyState(), agentTails: ["child-1": [item]]
+        )
+        let root = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let projection = try XCTUnwrap(root["projection"] as? [String: Any])
+        let tails = try XCTUnwrap(projection["agentTails"] as? [String: [[String: Any]]])
+        let event = try XCTUnwrap(tails["child-1"]?.first?["event"] as? [String: Any])
+        XCTAssertEqual(event["content_text"] as? String, "Look at the importer")
     }
 
     func testOverlayDropsSubmittedInputWhenDurableEventHasSameSessionInputId() {

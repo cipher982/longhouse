@@ -2,11 +2,11 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TestRouter } from "@/shared/test/test-utils";
 import { AgentBranches } from "../AgentBranches";
-import type { AgentTail } from "../agentTail";
-import type { Worker } from "../subagentRoster";
+import type { AgentTail } from "@/shared/session/model/agentTail";
+import type { Worker } from "@/shared/session/model/agentWave";
 
 const tails = vi.hoisted(() => ({ of: {} as Record<string, unknown>, followed: new Set<string>() }));
-vi.mock("../agentTail", () => ({
+vi.mock("../useAgentTail", () => ({
   useAgentTail: (sessionId: string) => {
     tails.followed.add(sessionId);
     return tails.of[sessionId] ?? { said: null, calls: [], report: null };

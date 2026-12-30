@@ -269,9 +269,14 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
             try? await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000)
         }
         let served = fixtureName == "subagent-roster" && id != sessionID
-            ? [Self.makeEvent(
-                id: 1, role: "assistant", content: "Worker session \(id)", timestamp: Self.fixedTimestamp(offset: 0)
-            )]
+            ? [
+                Self.makeEvent(
+                    id: 1, role: "assistant", content: "Worker session \(id)", timestamp: Self.fixedTimestamp(offset: 0)
+                ),
+                Self.pagingCall(2, command: "git tag --verify v0.1.80", state: .completed),
+                Self.pagingMessage(3, role: "assistant", "The tag is signed. Checking that the package index has it too."),
+                Self.pagingCall(4, command: "make check-index", state: .running),
+            ]
             : events
         let detail = Self.makeDetail(
             sessionID: id,

@@ -128,16 +128,21 @@ struct SubagentRoster {
             return child
         }
 
-        func detail(at now: Date) -> String? {
+        /// What it is doing now, while it is active.
+        func step(at now: Date) -> String? {
             switch status(at: now) {
             case .running, .waiting, .blocked, .starting:
                 let progress = taskDeadline.map { $0 <= now } == true ? nil : task?.nativeProgress
                 return progress?.stepLabel ?? progress?.lastIntent ?? progress?.currentTool
                     ?? child?.metadata?.liveStepLabel ?? child?.metadata?.liveCurrentTool
-                    ?? child?.lastVisibleTextPreview
-            default: return child?.lastVisibleTextPreview
+            default: return nil
             }
         }
+
+        func detail(at now: Date) -> String? { step(at: now) ?? child?.lastVisibleTextPreview }
+
+        /// The provider's own id for it, normalized.
+        var nativeId: String? { Subagents.normalizedAgentKey(child?.providerSessionId ?? task?.id) }
     }
 
     let entries: [Entry]
@@ -225,6 +230,32 @@ struct SubagentRoster {
 }
 
 extension SubagentRoster {
+    /// Those at work, and those that started since `turnStart` and are back:
+    /// the branches under the live line. Oldest first, each with the agents it
+    /// started right under it.
+    func branches(since turnStart: Date?, at now: Date) -> [Entry] {
+        let listed = entries.reversed().filter { entry in
+            let status = entry.status(at: now)
+            if status.isActive { return true }
+            guard status.terminal, let turnStart, let started = entry.workingSince.flatMap(LonghouseDateParser.parse) else { return false }
+            return started >= turnStart
+        }
+        let ids = Set(listed.compactMap(\.sessionId))
+        let parentOf = { (entry: Entry) in entry.child?.parentSessionId.flatMap { ids.contains($0) && $0 != entry.sessionId ? $0 : nil } }
+        let children = Dictionary(grouping: listed.filter { parentOf($0) != nil }) { parentOf($0)! }
+        var out: [Entry] = []
+        var placed: Set<String> = []
+        func place(_ entry: Entry) {
+            guard placed.insert(entry.id).inserted else { return }
+            out.append(entry)
+            for child in entry.sessionId.flatMap({ children[$0] }) ?? [] { place(child) }
+        }
+        listed.filter { parentOf($0) == nil }.forEach(place)
+        // Two that name each other as parents still show.
+        listed.forEach(place)
+        return out
+    }
+
     /// Whether the transcript's last line has agents at work to list.
     func listsAgents(at now: Date) -> Bool {
         entries.contains { $0.status(at: now).isActive }

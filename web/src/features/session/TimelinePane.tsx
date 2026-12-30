@@ -35,7 +35,7 @@ import { buildTimelineRows } from "./timeline/buildTimelineRows";
 import { getRunningTurnStartMs } from "@/shared/instruments/toolActivity";
 import { sessionHasFailedRun } from "@/shared/session/sessionRuntime";
 import { requestComposerSend } from "./chat/composerDraft";
-import { idsOfThoseBack, type Worker } from "./subagentRoster";
+import { idsOfThoseBack, type RosterWorker } from "./subagentRoster";
 import {
   TimelineFilterBar,
   TimelineHeaderBar,
@@ -94,14 +94,14 @@ interface TimelinePaneProps {
   topBanner?: ReactNode;
   subagents?: readonly SubagentChild[];
   /** Every worker this session is known to have, with its resolved state. */
-  workers?: readonly Worker[];
+  workers?: readonly RosterWorker[];
   /** Remembers where the reader left this transcript (the session id), so
    *  coming back opens there. Null for a transcript with no session to key. */
   readingKey?: string | null;
 }
 
 const EMPTY_OUTBOX: OutboxEntry[] = [];
-const NO_WORKERS: readonly Worker[] = [];
+const NO_WORKERS: readonly RosterWorker[] = [];
 const EMPTY_ORDER: TranscriptOrder = new Map();
 
 export const TimelinePane = memo(function TimelinePane({

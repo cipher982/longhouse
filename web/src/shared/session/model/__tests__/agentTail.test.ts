@@ -7,13 +7,13 @@ const row = (over: Partial<AgentEvent>) => {
   id += 1;
   const timestamp = new Date(Date.UTC(2026, 3, 15, 16, 0, id)).toISOString();
   const event = { id, role: "assistant", content_text: null, tool_name: null, tool_input_json: null, tool_output_text: null, tool_call_id: null, timestamp, in_active_context: true, ...over };
-  return { hash: String(id), item: { kind: "event", session_id: "worker", timestamp, event } as unknown as AgentSessionProjectionItem };
+  return { kind: "event", session_id: "worker", timestamp, event } as unknown as AgentSessionProjectionItem;
 };
 const thought = (text: string) => row({ role: "system", interaction_kind: "provider_reasoning", content_text: text, item: { kind: "reasoning", visibility: "full" } } as Partial<AgentEvent>);
 const call = (name: string, input: Record<string, unknown>, state: string, over: Partial<AgentEvent> = {}) =>
   row({ tool_name: name, tool_input_json: input, tool_call_id: `call-${id}`, tool_call_state: state, ...over } as Partial<AgentEvent>);
 const result = (of: ReturnType<typeof call>, text = "ok") =>
-  row({ role: "tool", tool_name: of.item.event!.tool_name, tool_call_id: of.item.event!.tool_call_id, tool_output_text: text });
+  row({ role: "tool", tool_name: of.event!.tool_name, tool_call_id: of.event!.tool_call_id, tool_output_text: text });
 
 describe("an agent's tail", () => {
   it("is its newest thought and calls, those still running last", () => {

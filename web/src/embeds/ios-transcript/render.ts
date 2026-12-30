@@ -32,7 +32,9 @@ import {
   type ReadingRow,
   type ReturnContext,
 } from "../../shared/session/model/readingMemory";
+import { agentList, attachAgentHandlers, resetAgents, settleAgents } from "./agents";
 import { attachSubagentHandlers } from "./subagents";
+import { hasEnded, normalizeAgentStatus } from "../../shared/session/model/agentWave";
 import { attachToolBodyHandlers } from "./liteBodies";
 import { updateRunningTimers } from "./toolCards";
 import type { FrameMetrics, RenderMetrics, TranscriptItem, TranscriptPayload, TranscriptProjection } from "./types";
@@ -40,6 +42,9 @@ import type { FrameMetrics, RenderMetrics, TranscriptItem, TranscriptPayload, Tr
 const RETURN_STICK_THRESHOLD = 24;
 
 let currentItems: TranscriptItem[] = [];
+/// What the rows were last built from.
+let lastDrawn: TranscriptProjection | null = null;
+let lastError: string | null = null;
 /// Sends made while the agent worked, by row id: they wait under the live line.
 /// Decided at first sight, so a receipt that changes state never moves one across it.
 let sendSides = new Map<string, boolean>();
@@ -102,6 +107,8 @@ function syncRunningTimerInterval(root: ParentNode): void {
           runningTimerHandle = null;
         }
       }
+      // An agent at work blinks with its clock, not in an animation that never lets the phone idle.
+      document.documentElement.toggleAttribute("data-dim");
     }, 1000);
   } else if (count === 0 && runningTimerHandle !== null) {
     clearInterval(runningTimerHandle);
@@ -127,6 +134,8 @@ export function resetTranscriptStateForTesting(): void {
     clearInterval(runningTimerHandle);
     runningTimerHandle = null;
   }
+  lastDrawn = null;
+  resetAgents();
   resetReconciler();
   resetScrollForTesting();
 }
@@ -194,6 +203,7 @@ function liveState({ work }: TranscriptProjection): LiveStepState | null {
     // Native says at rest only once it knows, so a live row always outranks it (as in withHeldLive).
     observedAtMs: null,
     turnStartMs: time(work.turnStartedAt),
+    agentsBack: new Set((work.agents ?? []).flatMap((agent) => (hasEnded(agent.status) && agent.nativeId ? [agent.nativeId] : []))),
     thinkingLabel: work.thinkingLabel,
     delegation: {
       state: work.registryObservedAt ? (work.tasks?.length ? "pending" : "none") : "unknown",
@@ -218,9 +228,10 @@ function readerClock({ timeZone, hourCycle }: TranscriptProjection): ReaderClock
 
 /// Native sends served events and its own state; the shared model builds the
 /// rows, so this document and the web timeline cannot disagree.
-function presentProjection(projection: TranscriptProjection, clock: ReaderClock): { items: TranscriptItem[]; rowTimes: Map<string, number> } {
+function presentProjection(sent: TranscriptProjection, clock: ReaderClock): { items: TranscriptItem[]; rowTimes: Map<string, number> } {
+  const projection = withAgentStatuses(sent);
   const lite = projection.liteBodies;
-  return presentTranscriptWithTimes({
+  const presented = presentTranscriptWithTimes({
     ...clock,
     items: withHeldLive(projection),
     subagents: projection.subagents,
@@ -239,6 +250,42 @@ function presentProjection(projection: TranscriptProjection, clock: ReaderClock)
         }
       : undefined,
   });
+  lastDrawn = projection;
+  return { ...presented, items: withAgentList(presented.items, projection) };
+}
+
+/// Native's roster names a status in its own words.
+function withAgentStatuses(projection: TranscriptProjection): TranscriptProjection {
+  const { work } = projection;
+  if (!work?.agents) return projection;
+  return { ...projection, work: { ...work, agents: work.agents.map((agent) => ({ ...agent, status: normalizeAgentStatus(agent.status) })) } };
+}
+
+/// The live row with the agents under it as they are now.
+function withAgentList(items: readonly TranscriptItem[], projection: TranscriptProjection): TranscriptItem[] {
+  return items.map((item) => (item.live ? { ...item, live: { ...item.live, agents: agentList(item.live, projection) ?? undefined } } : item));
+}
+
+/// Puts `items` on the page and gives each part of its end the room it had.
+function draw(root: HTMLElement, items: TranscriptItem[], errorMessage: string | null | undefined, isAfresh: boolean): ReturnType<typeof reconcile> {
+  currentItems = items;
+  lastError = errorMessage ?? null;
+  const tail = isAfresh ? null : drawnTail(root);
+  const result = reconcile(root, currentItems, errorMessage, attachExpandHandlers);
+  const emptied = settleAgents(root, parseFloat(liveLineIn(root)?.style.marginTop ?? "") || 0);
+  holdTail(root, tail, result.replaced, emptied);
+  syncRunningTimerInterval(root);
+  retargetAnchor(result.replaced);
+  settle("render");
+  return result;
+}
+
+/// The reader asked for every agent: the list as it is, with all of its rows.
+function redrawAgents(): void {
+  const root = document.getElementById("root");
+  if (!root || !lastDrawn) return;
+  if (!isStickingToBottom()) captureAnchor();
+  draw(root, withAgentList(currentItems, lastDrawn), lastError, false);
 }
 
 function messageText(id: string): string | null {
@@ -250,6 +297,7 @@ function attachExpandHandlers(scope: ParentNode = document): void {
   parkSideScrollers(scope);
   attachCopyHandlers(scope, messageText);
   attachSubagentHandlers(scope);
+  attachAgentHandlers(scope, redrawAgents);
   attachSubmittedInputHandlers(scope);
   attachToolBodyHandlers(scope);
   for (const button of scope.querySelectorAll("[data-expand-index]")) {
@@ -279,7 +327,7 @@ function drawnTail(root: HTMLElement): TailLayout {
 
 /// Keeps what an update would push down where it was, as the web page does
 /// (heldSpace.ts). Only an open session has the line, and only its rows move.
-function holdTail(root: HTMLElement, before: TailLayout | null, replaced: ReadonlyMap<Element, Element>): void {
+function holdTail(root: HTMLElement, before: TailLayout | null, replaced: ReadonlyMap<Element, Element>, reserved: number): void {
   const line = liveLineIn(root);
   if (!line) return;
   if (!before) {
@@ -288,7 +336,7 @@ function holdTail(root: HTMLElement, before: TailLayout | null, replaced: Readon
   }
   // The line's node may be a kept one that still carries the space held before.
   const tops = new Map([...before.tops].map(([row, top]) => [replaced.get(row) ?? row, top]));
-  const held = heldSpace({ ...before, tops }, tailLayout(root, line, 0), { pinned: isStickingToBottom(), view: window.innerHeight });
+  const held = heldSpace({ ...before, tops }, tailLayout(root, line, 0), { pinned: isStickingToBottom(), view: window.innerHeight, reserved });
   line.style.marginTop = held > 0 ? `${held}px` : "";
 }
 
@@ -431,6 +479,7 @@ export function renderTranscript(
 
   if (isSessionSwitch) {
     heldLive = null;
+    resetAgents();
     sendSides = new Map();
     currentItems = [];
     stepLayout = null;
@@ -489,21 +538,16 @@ export function renderTranscript(
     ? presentProjection(payload.projection, clock)
     : { items: payload.items || [], rowTimes: new Map<string, number>() };
   const stacked = stackSteps(presented.items, isStickingToBottom() ? null : stepLayout, presented.rowTimes);
-  currentItems = stampTimes(stacked.items, clock);
+  const items = stampTimes(stacked.items, clock);
   currentRowTimes = stacked.rowTimes;
-  latestSavedRowTime = newestTime(currentItems.slice(-32).map((item) => stacked.rowTimes.get(item.id) ?? null));
+  latestSavedRowTime = newestTime(items.slice(-32).map((item) => stacked.rowTimes.get(item.id) ?? null));
   stepLayout = stacked.layout;
   const presentMs = payload.projection ? performance.now() - presentStartedAt : 0;
   const root = document.getElementById("root")!;
   // The reader's place, taken before anything changes.
   if (!isStickingToBottom()) captureAnchor();
   // Another session's rows start afresh, even where an id is the same.
-  const tail = isSessionSwitch ? null : drawnTail(root);
-  const result = reconcile(root, currentItems, payload.errorMessage, attachExpandHandlers);
-  holdTail(root, tail, result.replaced);
-  syncRunningTimerInterval(root);
-  retargetAnchor(result.replaced);
-  settle("render");
+  const result = draw(root, items, payload.errorMessage, isSessionSwitch);
   // A reloaded document starts at the top; `place` is where the reader was.
   const placed = place ? nodeForKey(place.key) : null;
   if (placed && place && !isStickingToBottom()) {

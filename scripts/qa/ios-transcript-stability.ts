@@ -38,7 +38,10 @@ try {
     if (only && !only.includes(scenario.name)) continue;
     const h = new Harness();
     await h.open(browser, { dark: process.argv.includes("--dark") });
-    if (film) h.filmDir = path.join(out, "film", scenario.name);
+    if (film) {
+      h.filmDir = path.join(out, "film", scenario.name);
+      h.shots = out;
+    }
     try {
       const checks = await scenario.run(h);
       await h.screenshot(path.join(out, `${scenario.name}.png`));

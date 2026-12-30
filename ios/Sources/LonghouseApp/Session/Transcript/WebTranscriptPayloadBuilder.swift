@@ -25,6 +25,8 @@ extension WebTranscriptView {
         var liteBodies = LiteBodyState()
         var atRest = false
         var work: TranscriptWork?
+        /// The newest rows of its agents' own transcripts, by session id.
+        var agentTails: [String: [SessionProjectionItem]] = [:]
     }
 
     /// When a steer the provider holds is read (`activity.live_work`).
@@ -44,12 +46,22 @@ extension WebTranscriptView {
             let startedAt: String?
         }
 
-        /// A subagent at work, for the list under the live line.
+        /// A subagent at work, or one of this turn that is back, for its branch
+        /// under the live line (`Worker` in agentWave.ts).
         struct Agent: Hashable, Encodable, Sendable {
+            /// The same before and after its transcript arrives.
+            let key: String
             let sessionId: String?
+            let nativeId: String?
             let title: String
+            let depth: Int
             let status: String
+            let step: String?
             let startedAt: String?
+            let durationMs: Int?
+            let calls: Int?
+            let waitingOn: [String: Int]?
+            let lastWords: String?
         }
 
         let working: Bool
@@ -69,7 +81,7 @@ extension WebTranscriptView {
             let isDelegated = facts.primary?.key == "delegated_work"
             working = isWorking && !isDelegated
             waiting = isWorking && isDelegated && facts.delegation?.blocksParent == true
-            turnStartedAt = [facts.turn?.startedAt, facts.lastUserInputAt].compactMap { $0 }.max()
+            turnStartedAt = Self.turnStart(detail)
             thinkingLabel = facts.primary?.key == "compacting" ? facts.primary?.mainLabel : nil
             steer = SteerDelivery(
                 readAfterReply: facts.activitySteerPoint == "reply_end",
@@ -79,17 +91,39 @@ extension WebTranscriptView {
             tasks = (facts.delegation?.items ?? []).map {
                 Task(id: $0.id, status: $0.status, description: $0.description, startedAt: $0.startedAt ?? $0.firstObservedAt)
             }
-            // The roster is newest first; a list that grows at its end keeps its rows still.
-            agents = roster.entries.reversed().compactMap { entry in
+            let branches = Self.branches(detail: detail, roster: roster, asOf: now)
+            // Two agents may share the provider's id; then it names neither.
+            let sharing = Dictionary(branches.compactMap(\.nativeId).map { ($0, 1) }, uniquingKeysWith: +)
+            agents = branches.map { entry in
                 let status = entry.status(at: now)
-                guard status.isActive else { return nil }
+                let progress = entry.task?.nativeProgress
                 return Agent(
+                    key: entry.nativeId.flatMap { sharing[$0] == 1 ? "task:" + $0 : nil } ?? entry.id,
                     sessionId: entry.sessionId,
+                    nativeId: entry.nativeId,
                     title: entry.title,
+                    depth: entry.level - 1,
                     status: status.rawValue.lowercased(),
-                    startedAt: entry.workingSince
+                    step: entry.step(at: now),
+                    startedAt: entry.workingSince,
+                    durationMs: progress?.durationMs ?? entry.child?.durationMs,
+                    calls: entry.child.flatMap { $0.toolCalls > 0 ? $0.toolCalls : nil } ?? progress?.toolCount,
+                    waitingOn: status == .running || status == .waiting ? entry.child?.metadata?.waitingOn : nil,
+                    lastWords: entry.child?.lastVisibleTextPreview
                 )
             }
+        }
+
+        private static func turnStart(_ detail: SessionDetail) -> String? {
+            [detail.stateFacts.turn?.startedAt, detail.stateFacts.lastUserInputAt].compactMap { $0 }.max()
+        }
+
+        /// The agents this turn has at work or back. Once the session rests and
+        /// none is at work they are history, and the transcript has it.
+        static func branches(detail: SessionDetail?, roster: SubagentRoster, asOf now: Date = Date()) -> [SubagentRoster.Entry] {
+            guard let detail, !detail.isClosed else { return [] }
+            guard roster.listsAgents(at: now) || detail.ledgerEvidence(asOf: now) == .working else { return [] }
+            return roster.branches(since: turnStart(detail).flatMap(LonghouseDateParser.parse), at: now)
         }
     }
 
@@ -107,7 +141,8 @@ extension WebTranscriptView {
         sourceOperation: String? = nil,
         liteBodies: LiteBodyState = LiteBodyState(),
         atRest: Bool = false,
-        work: TranscriptWork? = nil
+        work: TranscriptWork? = nil,
+        agentTails: [String: [SessionProjectionItem]] = [:]
     ) -> WebTranscriptPreparedPayload {
         let startedAt = Date()
         let data = payloadData(
@@ -119,7 +154,8 @@ extension WebTranscriptView {
             errorMessage: errorMessage,
             liteBodies: liteBodies,
             atRest: atRest,
-            work: work
+            work: work,
+            agentTails: agentTails
         )
         return WebTranscriptPreparedPayload(
             base64: data.base64EncodedString(),
@@ -153,7 +189,8 @@ extension WebTranscriptView {
             sourceOperation: input.sourceOperation,
             liteBodies: input.liteBodies,
             atRest: input.atRest,
-            work: input.work
+            work: input.work,
+            agentTails: input.agentTails
         )
     }
 
@@ -179,7 +216,8 @@ extension WebTranscriptView {
         errorMessage: String?,
         liteBodies: LiteBodyState,
         atRest: Bool = false,
-        work: TranscriptWork? = nil
+        work: TranscriptWork? = nil,
+        agentTails: [String: [SessionProjectionItem]] = [:]
     ) -> Data {
         let wire = JSONEncoder.wire
         let plain = JSONEncoder()
@@ -207,6 +245,8 @@ extension WebTranscriptView {
         out.append(part(atRest, plain))
         out.append(Data(",\"work\":".utf8))
         out.append(part(work, plain))
+        out.append(Data(",\"agentTails\":".utf8))
+        out.append(part(agentTails, wire))
         out.append(Data(",\"liteBodies\":".utf8))
         out.append(part(WebTranscriptLiteBodies(liteBodies), wire))
         out.append(Data(",\"overlay\":".utf8))

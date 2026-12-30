@@ -1,7 +1,8 @@
 import { useLayoutEffect, useMemo, useRef } from "react";
 import { useHeartbeat } from "@/shared/hooks/useHeartbeat";
 import { stretchCalls, type WorkStretch } from "@/shared/session/model";
-import { CallLine, callOf, naturalHeight, SaidLine, saidOf, useDwell, useLeaving, useRisingCalls } from "./workTicker";
+import { callOf, saidOf } from "@/shared/session/model/agentTail";
+import { CallLine, naturalHeight, SaidLine, useDwell, useLeaving, useRisingCalls } from "./workTicker";
 
 /** Calls kept in the ticker: three in view and some to slide out. */
 const CALLS_SHOWN = 6;
