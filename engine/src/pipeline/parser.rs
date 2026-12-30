@@ -42,7 +42,7 @@ pub use crate::pipeline::items::ItemFacts;
 
 pub use metadata::{is_generic_workspace_label, resolve_git_info};
 
-pub(crate) use antigravity::antigravity_session_id_from_path;
+pub(crate) use antigravity::{antigravity_open_tasks, antigravity_session_id_from_path};
 pub(crate) use claude::{
     sanitize_subagent_meta_witness, subagent_tool_use_id_from_meta, workflow_run_id_from_path,
 };

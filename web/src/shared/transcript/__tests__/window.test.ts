@@ -36,6 +36,11 @@ describe("a transcript window", () => {
     expect(askFor(opened, {}, "head")).toEqual(base);
   });
 
+  it("shows only its newest rows when that is all it is for", () => {
+    expect(askFor(undefined, {}, "head", 40)).toEqual({ branch_mode: "head", limit: 40 });
+    expect(askFor(held, {}, "head", 40)).toMatchObject({ start: "c-a", limit: 40 });
+  });
+
   it("opens an all-tool stretch farther at once", () => {
     const tools = (rows: number): TranscriptWindow => ({
       ...held,

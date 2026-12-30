@@ -2380,34 +2380,28 @@ impl CatalogWriteStore {
                 commit_time,
             )?;
 
-            let mut delegation_parent_session_id: Option<String> = None;
-            if let Some(ref oid) = effective_owner_id {
-                let parent_sid: Option<String> = conn
-                    .query_row(
-                        "SELECT s.subagent_parent_session_id FROM sessions s \
-                         WHERE s.session_id = ?1 \
-                           AND (s.is_subagent = 1 OR EXISTS ( \
-                               SELECT 1 FROM live_session_threads t \
-                               WHERE t.session_id = s.session_id AND t.is_primary = 1 AND t.branch_kind = 'subagent' \
-                           ))",
-                        params![session_key],
-                        |r| r.get(0),
+            // The sessions this one works for, nearest first: their open pages
+            // draw what a worker does, and the worker's own commit is the only
+            // word of it.
+            let ancestor_session_ids: Vec<String> = match effective_owner_id {
+                Some(ref oid) => conn
+                    .prepare_cached(
+                        "WITH RECURSIVE up(id, parent, hops) AS ( \
+                             SELECT session_id, subagent_parent_session_id, 0 FROM sessions \
+                             WHERE session_id = ?1 \
+                             UNION ALL \
+                             SELECT s.session_id, s.subagent_parent_session_id, up.hops + 1 \
+                             FROM up JOIN sessions s ON s.session_id = up.parent \
+                             WHERE up.hops < 8 AND s.owner_id = ?2 \
+                         ) SELECT id FROM up WHERE hops > 0 ORDER BY hops",
                     )
-                    .optional()
-                    .map_err(StoreError::from)?
-                    .flatten();
-                if let Some(psid) = parent_sid {
-                    delegation_parent_session_id = conn
-                        .query_row(
-                            "SELECT session_id FROM sessions \
-                             WHERE session_id = ?1 AND owner_id = ?2 AND provider = ?3 AND machine_id = ?4",
-                            params![psid, oid, input.provider, input.machine_id],
-                            |r| r.get(0),
-                        )
-                        .optional()
-                        .map_err(StoreError::from)?;
-                }
-            }
+                    .and_then(|mut stmt| {
+                        stmt.query_map(params![session_key, oid], |r| r.get(0))?
+                            .collect()
+                    })
+                    .map_err(StoreError::from)?,
+                None => Vec::new(),
+            };
 
             // 16. Best-effort input receipt linking in savepoint
             timings.provider_facts_ms = phase_start.elapsed().as_millis() as u64;
@@ -2467,7 +2461,7 @@ impl CatalogWriteStore {
                 "exact_replay": false,
                 "receipt": receipt,
                 "title_generation_required": title_generation_required,
-                "delegation_parent_session_id": delegation_parent_session_id,
+                "ancestor_session_ids": ancestor_session_ids,
                 "render_served": publish_render || promoted,
                 "commit_seq": commit_seq.to_string(),
                 "transcript_revision": transcript_revision,
@@ -2594,6 +2588,33 @@ mod delegation_tests {
             raw_provider_facts: vec![],
             input_link_candidates: None,
         }
+    }
+
+    /// An open page draws what its workers do, and a worker's commit is its only word.
+    #[test]
+    fn a_workers_commit_names_every_session_it_works_for() {
+        let mut store = catalog();
+        let [root, worker, nested] = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+        for (session, parent) in [(root, None), (worker, Some(root)), (nested, Some(worker))] {
+            append(&mut store, session, 0, json!({}));
+            store
+                .conn
+                .execute(
+                    "UPDATE sessions SET subagent_parent_session_id = ?2 WHERE session_id = ?1",
+                    params![session.to_string(), parent.map(|id: Uuid| id.to_string())],
+                )
+                .unwrap();
+        }
+        let mut ancestors = |session: Uuid| {
+            let input = raw_input(session, 1, json!({}), None);
+            store.commit_raw_object(input).unwrap()["ancestor_session_ids"].clone()
+        };
+        assert_eq!(ancestors(root), json!([]));
+        assert_eq!(ancestors(worker), json!([root.to_string()]));
+        assert_eq!(
+            ancestors(nested),
+            json!([worker.to_string(), root.to_string()])
+        );
     }
 
     #[test]

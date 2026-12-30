@@ -72,4 +72,12 @@ describe("heldSpace", () => {
     expect(heldSpace(at({ ask: 0 }, 2000, 200), at({ ask: 0 }, 100), { pinned: true, view: 900 })).toBe(300);
     expect(heldSpace(at({ ask: 0 }, 900, 800), at({ ask: 0 }, 900), { pinned: false, view: 900 })).toBe(300);
   });
+
+  it("leaves out what is already kept empty of its share of the view", () => {
+    const before = at({ ask: 0, work: 50 }, 900, 60);
+    const after = at({ ask: 0, work: 50 }, 100);
+    expect(heldSpace(before, after, { pinned: true, view: 900 })).toBe(300);
+    expect(heldSpace(before, after, { pinned: true, view: 900, reserved: 220 })).toBe(80);
+    expect(heldSpace(before, after, { pinned: true, view: 900, reserved: 400 })).toBe(0);
+  });
 });

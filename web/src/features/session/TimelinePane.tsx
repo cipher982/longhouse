@@ -35,7 +35,7 @@ import { buildTimelineRows } from "./timeline/buildTimelineRows";
 import { getRunningTurnStartMs } from "@/shared/instruments/toolActivity";
 import { sessionHasFailedRun } from "@/shared/session/sessionRuntime";
 import { requestComposerSend } from "./chat/composerDraft";
-import { isActiveWorker, type Worker } from "./subagentRoster";
+import { idsOfThoseBack, type Worker } from "./subagentRoster";
 import {
   TimelineFilterBar,
   TimelineHeaderBar,
@@ -217,7 +217,6 @@ export const TimelinePane = memo(function TimelinePane({
   // thought shows the clock only when the minute changed.
   const narration = useMemo(() => computeNarration(filteredItems), [filteredItems]);
   const lastProgressIndex = useMemo(() => computeLastProgressIndex(filteredItems), [filteredItems]);
-  const activeAgents = useMemo(() => workers.filter(isActiveWorker), [workers]);
   const subagentByTaskKey = useMemo(() => buildSubagentTaskMap(subagents, items), [subagents, items]);
   const livenessValue = useMemo(
     () => ({ liveness, provider: provider ?? null, currentRunning: narration.currentRunning }),
@@ -295,10 +294,11 @@ export const TimelinePane = memo(function TimelinePane({
       streamAtMs: Date.parse(liveness?.streamThinkingAt ?? "") || null,
       turnStartMs: getRunningTurnStartMs(facts, items),
       delegation: facts.delegation,
+      agentsBack: idsOfThoseBack(workers),
       finished: finishedRef.current,
       thinkingLabel: facts.presentation.primary?.key === "compacting" ? facts.presentation.primary.main_label : null,
     });
-  }, [facts, foldsWork, items, liveness?.streamThinkingAt]);
+  }, [facts, foldsWork, items, liveness?.streamThinkingAt, workers]);
 
   // Decided once, by what the agent was doing when the send was made: a receipt
   // that changes state later never moves the row across the line.
@@ -346,7 +346,8 @@ export const TimelinePane = memo(function TimelinePane({
           isBelowLine,
           background,
           subagentByTaskKey,
-          activeAgents,
+          workers,
+          turnStartMs: facts ? getRunningTurnStartMs(facts, items) : null,
           onContinue: continueSessionId ? () => requestComposerSend(continueSessionId, "continue") : undefined,
           continueEventId,
           narration,

@@ -73,15 +73,17 @@ export function askFor(
   held: TranscriptWindow | undefined,
   { extend = 0, reach = null }: TranscriptWants,
   branch_mode: "head" | "all",
+  /** A window that shows only this many of the newest rows, and never more. */
+  most?: number,
 ): TranscriptAsk {
   const ask: TranscriptAsk = { branch_mode };
   if (reach) ask.reach = reach;
-  if (!held) return { ...ask, limit: OPENING_ROWS };
+  if (!held) return { ...ask, limit: most ?? OPENING_ROWS };
   ask.have = held.rows.map((row) => row.hash).join("");
   if (held.start === null) return ask;
   ask.start = held.start;
   if (extend > 0) ask.extend = extend;
-  else if (!reach && !held.expanded) ask.limit = FOLLOWED_ROWS;
+  else if (!reach && !held.expanded) ask.limit = most ?? FOLLOWED_ROWS;
   return ask;
 }
 

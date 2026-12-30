@@ -1195,6 +1195,26 @@ fn workspace_event_matches(ev: &CatalogChangeEvent, owner_id: i64, session_id: &
     }
 }
 
+/// How long the changes of a session's workers gather before one
+/// `workers_changed` frame names them all. A dozen workers write several times a
+/// second between them.
+const WORKERS_CHANGED_GATHER: Duration = Duration::from_millis(150);
+
+/// The worker whose transcript this commit moved, when it works for `session_id`.
+///
+/// It is not a change to that session: nothing of its own state is read or
+/// sent, only the worker's id, and the client reads the worker's rows.
+fn changed_worker<'a>(
+    ev: &'a CatalogChangeEvent,
+    owner_id: i64,
+    session_id: &str,
+) -> Option<&'a str> {
+    let works_for_it = ev.kind == CatalogEventKind::TranscriptAppended
+        && ev.owner_id.is_none_or(|id| id == owner_id)
+        && ev.ancestors.iter().any(|id| id == session_id);
+    ev.session_id.as_deref().filter(|_| works_for_it)
+}
+
 fn change_kind_for_catalog_event(kind: CatalogEventKind) -> &'static str {
     match kind {
         CatalogEventKind::TranscriptAppended => "ingest",
@@ -1403,6 +1423,9 @@ fn build_workspace_sse_stream(
         let mut heartbeat = tokio::time::interval(Duration::from_secs(WORKSPACE_HEARTBEAT_SECS));
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         heartbeat.tick().await;
+        let mut changed_workers = std::collections::BTreeSet::<String>::new();
+        let workers_due = tokio::time::sleep(WORKERS_CHANGED_GATHER);
+        tokio::pin!(workers_due);
 
         loop {
             if tx.is_closed() || !state.admission.is_open() || cancel.is_cancelled() {
@@ -1444,6 +1467,20 @@ fn build_workspace_sse_stream(
                         .data(json!({"timestamp": utc_now_z()}).to_string());
                     if tx.send(Ok(hb)).await.is_err() {
                         break;
+                    }
+                    continue;
+                }
+                () = &mut workers_due, if !changed_workers.is_empty() => {
+                    let frame = Event::default().event("workers_changed").data(
+                        json!({
+                            "session_id": session_id,
+                            "worker_session_ids": std::mem::take(&mut changed_workers),
+                            "server_now_ms": now_ms(),
+                        })
+                        .to_string(),
+                    );
+                    if tx.send(Ok(frame)).await.is_err() {
+                        return;
                     }
                     continue;
                 }
@@ -1511,6 +1548,10 @@ fn build_workspace_sse_stream(
                 sig = wake.next() => {
                     match sig {
                         WakeSignal::Event(ev) => {
+                            let gathering = !changed_workers.is_empty();
+                            if let Some(id) = changed_worker(&ev, owner_id, &session_id) {
+                                changed_workers.insert(id.to_string());
+                            }
                             if workspace_event_matches(&ev, owner_id, &session_id)
                                 && ev.commit_seq > last_commit_seq
                             {
@@ -1525,6 +1566,9 @@ fn build_workspace_sse_stream(
                                 lagged_missed = Some(m);
                             }
                             for e in more {
+                                if let Some(id) = changed_worker(&e, owner_id, &session_id) {
+                                    changed_workers.insert(id.to_string());
+                                }
                                 if workspace_event_matches(&e, owner_id, &session_id)
                                     && e.commit_seq > last_commit_seq
                                 {
@@ -1538,6 +1582,10 @@ fn build_workspace_sse_stream(
                                         matched_kind = Some(k);
                                     }
                                 }
+                            }
+                            if !gathering && !changed_workers.is_empty() {
+                                let due = tokio::time::Instant::now() + WORKERS_CHANGED_GATHER;
+                                workers_due.as_mut().reset(due);
                             }
                         }
                         WakeSignal::Lagged { missed } => {
@@ -2378,6 +2426,7 @@ async fn handle_client_ws_socket(
                                         owner_id: Some(owner_id),
                                         session_id: None,
                                         device_id: None,
+                                        ancestors: Vec::new(),
                                     };
                                     if !forward_catalog_event_to_ws_client(
                                         &state, &client_id, owner_id, &ev,
@@ -3721,6 +3770,7 @@ mod tests {
                 owner_id: Some(1),
                 session_id: None,
                 device_id: Some("cinder-test".to_string()),
+                ancestors: Vec::new(),
             });
         }
 
@@ -3811,6 +3861,7 @@ mod tests {
             owner_id: Some(1),
             session_id: Some(other_sid),
             device_id: None,
+            ancestors: Vec::new(),
         });
         assert!(
             tokio::time::timeout(Duration::from_millis(150), stream.next())
@@ -3834,6 +3885,7 @@ mod tests {
             owner_id: Some(1),
             session_id: Some(sid.clone()),
             device_id: None,
+            ancestors: Vec::new(),
         });
         let changed = tokio::time::timeout(Duration::from_millis(500), stream.next())
             .await
@@ -3865,6 +3917,7 @@ mod tests {
                 owner_id: Some(1),
                 session_id: None,
                 device_id: None,
+                ancestors: Vec::new(),
             });
         }
         let gap = tokio::time::timeout(Duration::from_millis(500), stream.next())
@@ -4310,6 +4363,7 @@ mod tests {
             owner_id: Some(1),
             session_id: Some(sid),
             device_id: None,
+            ancestors: Vec::new(),
         });
         let mut frames = Vec::new();
         for _ in 0..3 {
@@ -4438,12 +4492,48 @@ mod tests {
             owner_id: Some(1),
             session_id: None,
             device_id: None,
+            ancestors: Vec::new(),
         });
         assert!(
             tokio::time::timeout(Duration::from_millis(150), stream.next())
                 .await
                 .is_err(),
             "unchanged GenericMutation must not emit spurious state_delta"
+        );
+
+        // A worker's commits name the worker and say nothing of this session,
+        // and a burst of them is one frame. Another session's worker is silent.
+        for (seq, worker, ancestors) in [
+            (101, "worker-a", vec![sid.clone()]),
+            (102, "worker-b", vec!["worker-a".to_string(), sid.clone()]),
+            (103, "worker-a", vec![sid.clone()]),
+            (104, "stranger", vec!["another".to_string()]),
+        ] {
+            bus.publish(CatalogChangeEvent {
+                commit_seq: seq,
+                kind: CatalogEventKind::TranscriptAppended,
+                owner_id: Some(1),
+                session_id: Some(worker.to_string()),
+                device_id: None,
+                ancestors,
+            });
+        }
+        let workers = tokio::time::timeout(Duration::from_secs(2), stream.next())
+            .await
+            .expect("a worker's commit reaches its parent's stream")
+            .unwrap()
+            .unwrap();
+        let workers = format!("{workers:?}").replace("\\\"", "\"");
+        assert!(workers.contains("workers_changed"), "{workers}");
+        assert!(
+            workers.contains("\"worker_session_ids\":[\"worker-a\",\"worker-b\"]"),
+            "{workers}"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(400), stream.next())
+                .await
+                .is_err(),
+            "one burst is one frame, and it re-reads nothing of the parent"
         );
 
         // 3. Explicit TranscriptAppended for this session emits workspace_changed + full state_delta
@@ -4462,6 +4552,7 @@ mod tests {
             owner_id: Some(1),
             session_id: Some(sid.clone()),
             device_id: None,
+            ancestors: Vec::new(),
         });
         let changed = tokio::time::timeout(Duration::from_millis(500), stream.next())
             .await

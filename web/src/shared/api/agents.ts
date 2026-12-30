@@ -1203,11 +1203,18 @@ export interface SessionWorkspaceStateDelta {
   };
 }
 
+/** Which of a session's workers wrote to their own transcripts; nothing of the session itself changed. */
+export interface SessionWorkersChanged {
+  session_id: string;
+  worker_session_ids: string[];
+}
+
 export interface SessionWorkspaceStreamHandlers {
   onConnected?: (data: SessionWorkspaceStreamConnected) => void;
   onReplayGap?: (data: SessionWorkspaceStreamReplayGap) => void;
   onWorkspaceChanged?: (data: SessionWorkspaceStreamChange) => void;
   onStateDelta?: (data: SessionWorkspaceStateDelta) => void;
+  onWorkersChanged?: (data: SessionWorkersChanged) => void;
   onHeartbeat?: (timestamp: string) => void;
   onError?: (error: Event) => void;
   onHostLifecycle?: (data: HostLifecycle) => void;
@@ -1304,6 +1311,10 @@ export function connectSessionWorkspaceStream(
         handlers.onStateDelta?.(data);
       }
     });
+    eventSource.addEventListener("workers_changed", (event: MessageEvent) => {
+      const data = parseStreamEventData<SessionWorkersChanged>(event);
+      if (data?.worker_session_ids) handlers.onWorkersChanged?.(data);
+    });
     eventSource.addEventListener("host_lifecycle", (event: MessageEvent) => {
       const data = parseStreamEventData<HostLifecycle>(event);
       if (!data) return;
@@ -1348,6 +1359,8 @@ export interface SessionSubagent {
     finished_at?: string | null;
     live_observed_at?: string | null;
     live_valid_until?: string | null;
+    /** What its last turn left running and will wake it, counted by kind. */
+    waiting_on?: Record<string, number> | null;
     live_step_label?: string | null;
     live_current_tool?: string | null;
   };

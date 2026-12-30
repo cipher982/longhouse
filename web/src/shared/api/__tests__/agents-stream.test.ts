@@ -137,6 +137,16 @@ describe("Timeline session stream", () => {
     expect(MockEventSource.instances[0].close).toHaveBeenCalledTimes(1);
   });
 
+  it("says which workers wrote, apart from changes of the session itself", () => {
+    const onWorkersChanged = vi.fn();
+    const onWorkspaceChanged = vi.fn();
+    const disconnect = connectSessionWorkspaceStream("session-1", { onWorkersChanged, onWorkspaceChanged });
+    MockEventSource.instances[0].emit("workers_changed", { session_id: "session-1", worker_session_ids: ["a", "b"], server_now_ms: 1 });
+    expect(onWorkersChanged).toHaveBeenCalledWith(expect.objectContaining({ worker_session_ids: ["a", "b"] }));
+    expect(onWorkspaceChanged).not.toHaveBeenCalled();
+    disconnect();
+  });
+
   it("dispatches workspace stream receive metadata for profiler correlation", () => {
     const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1_779_482_800_010);
     const onWorkspaceChanged = vi.fn();

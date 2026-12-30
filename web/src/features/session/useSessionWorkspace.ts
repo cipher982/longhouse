@@ -24,6 +24,7 @@ import { splitInputRows } from "@/shared/session/model/inputRows";
 import { useDocumentVisible } from "@/shared/hooks/useDocumentVisible";
 import { useWindowActivity } from "@/shared/hooks/useWindowActivity";
 import { useOnlineEpoch } from "./useOnlineEpoch";
+import { workersWrote } from "./agentTail";
 import {
   emitRenderBeacon,
   emitStateRenderBeacon,
@@ -396,6 +397,7 @@ export function useSessionWorkspace(
           armFreshnessDeadline();
           // Whatever changed while no stream was attached is in the next answer.
           followerRef.current?.changed();
+          workersWrote("any");
         },
         onHeartbeat: () => {
           activityFeed.markHeartbeat();
@@ -406,6 +408,14 @@ export function useSessionWorkspace(
           followerRef.current?.changed();
           base.run();
           workers.run();
+          workersWrote("any");
+        },
+        // Their calls, states and counts are in the subagent list; what they
+        // think and do is in their own transcripts, read by whoever draws it.
+        onWorkersChanged: (data) => {
+          armFreshnessDeadline();
+          workers.run();
+          workersWrote(data.worker_session_ids);
         },
         onWorkspaceChanged: (data) => {
           recordServerClockSkew(data?.server_now_ms);

@@ -12,6 +12,16 @@ import { applyAnswer, askFor, type TranscriptWants, type TranscriptWindow } from
  * whatever changed.
  */
 export type BranchMode = "head" | "all";
+/**
+ * What a window shows of a session: a branch of it, or only its newest rows
+ * (`tail`), which is what a parent's page draws of each of its agents.
+ */
+export type WindowKind = BranchMode | "tail";
+
+/** Rows of a tail: a dozen calls with their results, and the thoughts between them. */
+const TAIL_ROWS = 40;
+/** A tail is glanced at, and a page can hold six: they are asked for less often. */
+const TAIL_MIN_GAP_MS = 400;
 
 const HELD = {
   // No clock or focus makes a window stale, and whole-cache invalidation
@@ -24,11 +34,11 @@ const HELD = {
   structuralSharing: false,
 } as const;
 
-export function transcriptQuery(queryClient: QueryClient, sessionId: string | null, branchMode: BranchMode = "head") {
+export function transcriptQuery(queryClient: QueryClient, sessionId: string | null, kind: WindowKind = "head") {
   return queryOptions<TranscriptWindow>({
-    queryKey: ["session-transcript", sessionId, branchMode] as const,
+    queryKey: ["session-transcript", sessionId, kind] as const,
     // Runs only while nothing is held: everything after that is an ask.
-    queryFn: () => syncTranscript(queryClient, sessionId!, branchMode),
+    queryFn: () => syncTranscript(queryClient, sessionId!, kind),
     enabled: Boolean(sessionId),
     ...HELD,
   });
@@ -37,22 +47,22 @@ export function transcriptQuery(queryClient: QueryClient, sessionId: string | nu
 export function heldTranscript(
   queryClient: QueryClient,
   sessionId: string,
-  branchMode: BranchMode = "head",
+  kind: WindowKind = "head",
 ): TranscriptWindow | undefined {
-  return queryClient.getQueryData<TranscriptWindow>(["session-transcript", sessionId, branchMode]);
+  return queryClient.getQueryData<TranscriptWindow>(["session-transcript", sessionId, kind]);
 }
 
 /** Replaces the window held. Only an answer and a disk copy do this. */
 export function holdTranscript(
   queryClient: QueryClient,
   sessionId: string,
-  branchMode: BranchMode,
+  kind: WindowKind,
   window: TranscriptWindow,
 ): void {
   if (!queryClient.getQueryDefaults(["session-transcript"]).staleTime) {
     queryClient.setQueryDefaults(["session-transcript"], HELD);
   }
-  queryClient.setQueryData<TranscriptWindow>(["session-transcript", sessionId, branchMode], window);
+  queryClient.setQueryData<TranscriptWindow>(["session-transcript", sessionId, kind], window);
 }
 
 /**
@@ -91,7 +101,7 @@ class Lane {
   constructor(
     private readonly queryClient: QueryClient,
     private readonly sessionId: string,
-    private readonly branchMode: BranchMode,
+    private readonly kind: WindowKind,
   ) {}
 
   want({ extend = 0, reach = null }: TranscriptWants): Promise<TranscriptWindow> {
@@ -113,7 +123,7 @@ class Lane {
     // follower): one ask answers both.
     await Promise.resolve();
     while (this.next) {
-      const wait = this.lastStart + ASK_MIN_GAP_MS - Date.now();
+      const wait = this.lastStart + (this.kind === "tail" ? TAIL_MIN_GAP_MS : ASK_MIN_GAP_MS) - Date.now();
       // A reader waiting for rows is not held back.
       if (wait > 0 && this.next.wants.extend === 0 && !this.next.wants.reach) {
         await new Promise((done) => setTimeout(done, wait));
@@ -133,19 +143,19 @@ class Lane {
   private async ask(wants: TranscriptWants): Promise<TranscriptWindow> {
     for (;;) {
       this.signedOut.signal.throwIfAborted();
-      const held = heldTranscript(this.queryClient, this.sessionId, this.branchMode);
+      const held = heldTranscript(this.queryClient, this.sessionId, this.kind);
       const answer = await fetchSessionTranscript(
         this.sessionId,
-        askFor(held, wants, this.branchMode),
+        this.kind === "tail" ? askFor(held, wants, "head", TAIL_ROWS) : askFor(held, wants, this.kind),
         this.signedOut.signal,
       );
       this.signedOut.signal.throwIfAborted();
       // The answer names rows of the window it was asked from. If that one was
       // replaced (the cache cleared), ask from the new one. An ask from nothing
       // names none, and replaces a disk copy painted meanwhile.
-      if (held && heldTranscript(this.queryClient, this.sessionId, this.branchMode) !== held) continue;
+      if (held && heldTranscript(this.queryClient, this.sessionId, this.kind) !== held) continue;
       const window = applyAnswer(held, answer, wants);
-      holdTranscript(this.queryClient, this.sessionId, this.branchMode, window);
+      holdTranscript(this.queryClient, this.sessionId, this.kind, window);
       return window;
     }
   }
@@ -167,14 +177,14 @@ export function closeTranscripts(queryClient: QueryClient): void {
 export function syncTranscript(
   queryClient: QueryClient,
   sessionId: string,
-  branchMode: BranchMode = "head",
+  kind: WindowKind = "head",
   wants: TranscriptWants = {},
 ): Promise<TranscriptWindow> {
   let byWindow = lanes.get(queryClient);
   if (!byWindow) lanes.set(queryClient, (byWindow = new Map()));
-  const key = `${sessionId}:${branchMode}`;
+  const key = `${sessionId}:${kind}`;
   let lane = byWindow.get(key);
-  if (!lane) byWindow.set(key, (lane = new Lane(queryClient, sessionId, branchMode)));
+  if (!lane) byWindow.set(key, (lane = new Lane(queryClient, sessionId, kind)));
   return lane.want(wants);
 }
 
@@ -205,7 +215,7 @@ export interface TranscriptFollower {
 export function followTranscript(
   queryClient: QueryClient,
   sessionId: string,
-  branchMode: BranchMode = "head",
+  kind: WindowKind = "head",
 ): TranscriptFollower {
   let failures = 0;
   let behind = 0;
@@ -220,7 +230,7 @@ export function followTranscript(
     const again = (tries: number) => {
       if (!stopped && retry === null) retry = setTimeout(sync, Math.min(RETRY_BASE_MS * 2 ** tries, RETRY_MAX_MS));
     };
-    syncTranscript(queryClient, sessionId, branchMode).then((window) => {
+    syncTranscript(queryClient, sessionId, kind).then((window) => {
       if (stopped) return;
       failures = 0;
       if (window.revision < reported && behind < BEHIND_TRIES) return again(behind++);

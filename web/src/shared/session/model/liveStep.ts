@@ -19,6 +19,7 @@ import {
   isToolIntentAuthored,
   isToolInteractionRunning,
 } from "./timelineModel";
+import { normalizeAgentKey } from "./subagents";
 import { stretchCalls } from "./workStretch";
 import type { TimelineItem, ToolInteraction } from "./types";
 
@@ -45,6 +46,8 @@ export interface LiveStepState {
   streamAtMs?: number | null;
   turnStartMs: number | null;
   delegation?: Delegation;
+  /** The agents known to have ended, by session id and by the provider's own id (`normalizeAgentKey`). */
+  agentsBack?: ReadonlySet<string>;
   /** Calls already drawn finished, by key. */
   finished?: ReadonlySet<string>;
   /** The host's name for model work that is not plain thinking. */
@@ -53,6 +56,8 @@ export interface LiveStepState {
 
 /** The line's id, in the page and in the phone's document. */
 export const LIVE_LINE_ID = "session-live-line";
+/** Its label once every agent it waited on has ended and the parent has not gone on yet. */
+export const AGENTS_BACK = "Subagents are back";
 /** Lines of a running call's output an opened line shows. */
 export const LIVE_OUTPUT_LINES = 12;
 
@@ -159,7 +164,11 @@ export function liveStep(items: readonly TimelineItem[], state: LiveStepState): 
     const inBackground = backgroundRunningCalls(items, state.delegation);
     const calls = stretchCalls(items).filter((call) => inBackground.has(call.key));
     if (calls.length > 0) return { kind: "background", calls, sinceMs: at(calls[0].timestamp), label: null };
-    const task = (state.delegation?.items ?? []).find((item) => !ENDED_TASK.has((item.status ?? "").toLowerCase()));
+    const open = (state.delegation?.items ?? []).filter((item) => !ENDED_TASK.has((item.status ?? "").toLowerCase()));
+    // The agents and the parent's own report of them are read apart, so one
+    // that is back may still be in the report.
+    const task = open.find((item) => !state.agentsBack?.has(item.session_id ?? "") && !state.agentsBack?.has(normalizeAgentKey(item.id) ?? ""));
+    if (!task && open.length > 0) return { kind: "background", calls: [], sinceMs: null, label: AGENTS_BACK };
     return {
       kind: "background",
       calls: [],

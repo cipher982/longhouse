@@ -70,6 +70,59 @@ class Builder {
   }
 }
 
+type WorkerStep = { think: string } | { call: string; holdMs?: number } | { report: string };
+
+/** Workers that each write a transcript of their own, as the page follows them. */
+class Team {
+  private readonly members = new Map<string, { title: string; startedAt: number; lastAt: number; calls: number; done: boolean; rows: Item[] }>();
+  constructor(private readonly b: Builder) {}
+
+  private publish(wrote: string[], advance: number) {
+    const children = [...this.members].map(([id, m]) => ({
+      session_id: id, provider_session_id: id, parent_session_id: SESSION_ID, parent_tool_call_id: null, provider: "antigravity", run_id: null,
+      description: m.title, title: m.title, finished: m.done, live_status: m.done ? null : "running",
+      started_at: ts(m.startedAt), last_activity_at: ts(m.lastAt), ended_at: m.done ? ts(m.lastAt) : null, duration_ms: m.done ? m.lastAt - m.startedAt : null,
+      user_messages: 1, assistant_messages: 1, tool_calls: m.calls, first_user_message_preview: null, last_visible_text_preview: null, metadata: {},
+    }));
+    this.b.push({ kind: "workers", children, transcripts: Object.fromEntries([...this.members].map(([id, m]) => [id, [...m.rows]])), wrote }, advance);
+  }
+
+  private waits() {
+    const agents = [...this.members].filter(([, m]) => !m.done).map(([id]) => id);
+    this.b.push({ kind: "activity", state: "thinking", agents, waitsOnAgents: agents.length > 0 }, 30);
+  }
+
+  start(...titles: string[]) {
+    for (const title of titles) this.members.set(`worker-${this.members.size + 1}`, { title, startedAt: this.b.clock, lastAt: this.b.clock, calls: 0, done: false, rows: [] });
+    this.publish([], 20);
+    this.waits();
+    return this;
+  }
+
+  write(id: string, step: WorkerStep, advance = 250) {
+    const m = this.members.get(id)!;
+    m.lastAt = this.b.clock;
+    if ("think" in step) m.rows.push(row("system", this.b.clock, { interaction_kind: "provider_reasoning", item: { kind: "reasoning", visibility: "full" }, content_text: step.think }));
+    if ("report" in step) {
+      m.rows.push(row("assistant", this.b.clock, { content_text: step.report }));
+      m.done = true;
+    }
+    if ("call" in step) {
+      m.calls += 1;
+      const id_ = `${id}-${m.calls}`;
+      const call = row("assistant", this.b.clock, { tool_name: "Bash", tool_input_json: { command: "make check", description: step.call }, tool_call_id: id_, tool_call_state: "running", tool_intent: step.call, tool_intent_source: "authored" });
+      m.rows.push(call);
+      this.publish([id], step.holdMs ?? 300);
+      m.lastAt = this.b.clock;
+      m.rows[m.rows.length - 1] = { ...call, event: { ...call.event!, tool_call_state: "completed" } } as Item;
+      m.rows.push(row("tool", this.b.clock, { tool_name: "Bash", tool_call_id: id_, tool_output_text: "ok", tool_call_state: "completed" }));
+    }
+    this.publish([id], advance);
+    if (m.done) this.waits();
+    return this;
+  }
+}
+
 const read = (i: number): CallSpec => ({ tool: "Read", input: { file_path: `/repo/src/file_${i}.ts` }, output: `contents ${i}` });
 const bash = (i: number, over: Partial<CallSpec> = {}): CallSpec => ({
   tool: "Bash",
@@ -262,6 +315,29 @@ export function stateTapes(): Tape[] {
       b.push({ kind: "activity", state: "executing", headline: "Waiting on 1 agent", agents: ["Audit server"] }, 400);
       b.push({ kind: "activity", state: "thinking", agents: [] }, 200).say(FINAL).end();
     }),
+    tape("subagent_branches", "Three workers write transcripts of their own. Each branch shows its worker's thoughts and calls; one that is back shows its answer, and its room goes to what the agent writes next, so the page never moves back down.", (b) => {
+      b.call(read(1));
+      const team = new Team(b).start("Import tester", "Index auditor", "Changelog drafter");
+      team.write("worker-1", { think: "The importer has no test for an empty file. I will write that one first, then the one with a byte order mark." }, 100);
+      for (let i = 1; i <= 4; i++) {
+        team.write("worker-1", { call: `Run import case ${i}` }, 60).write("worker-2", { call: `Read index file ${i}` }, 60).write("worker-3", { call: `Read commit ${i}` }, 60);
+      }
+      team.write("worker-2", { think: "Three callers build their own query, so the cache never matches." }, 100);
+      team.write("worker-3", { report: "The draft has 14 entries in three groups. Two commits have no description, so they are listed as open questions at the end." }, 900);
+      team.write("worker-1", { call: "Run the whole import suite", holdMs: 900 }, 200);
+      b.say("The changelog draft is in. Waiting for the other two.");
+      team.write("worker-1", { report: "Both cases are covered and the suite passes." }, 700);
+      team.write("worker-2", { report: "One helper now builds every query." }, 700);
+      b.think("All three are back. Putting the results together.").call(bash(2)).call(bash(3));
+      b.say("All three parts are in.\n\nThe importer now has a test for an empty file and one for a byte order mark, and the suite passes.\n\nThe index had three callers that each built their own query. One helper builds it now, so the cache matches.\n\nThe changelog draft has 14 entries. Two need a description from you.").end();
+    }, { provider: "antigravity" }),
+    tape("subagent_crowd", "Nine workers get one line each; one that is back gives its place to the next still working.", (b) => {
+      b.call(read(1));
+      const team = new Team(b).start("Alpha check", "Beta check").start("Gamma check", "Delta check", "Epsilon check", "Zeta check", "Eta check", "Theta check", "Iota check");
+      for (let i = 1; i <= 9; i++) team.write(`worker-${i}`, { call: `Look at part ${i}`, holdMs: 80 }, 40);
+      for (let i = 1; i <= 9; i++) team.write(`worker-${i}`, { report: `Part ${i} is fine.` }, 160);
+      b.call(bash(2)).say(FINAL).end();
+    }, { provider: "antigravity" }),
     tape("plan_progress", "The plan appears mid-turn and advances.", (b) => {
       for (let i = 0; i < 5; i++) b.push({ kind: "activity", state: "executing", headline: `Step ${i}`, planDone: i, planTotal: 5 }, 120).call(read(i));
       b.say(FINAL).end();

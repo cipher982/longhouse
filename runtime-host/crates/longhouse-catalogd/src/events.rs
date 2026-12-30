@@ -35,6 +35,9 @@ pub struct CatalogChangeEvent {
     pub owner_id: Option<i64>,
     pub session_id: Option<String>,
     pub device_id: Option<String>,
+    /// The sessions a worker's transcript commit is work for, nearest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ancestors: Vec<String>,
 }
 
 /// Item yielded by [`CatalogEventStream`].
@@ -198,12 +201,19 @@ pub fn classify_mutation(
     let session_id = extract_session_id(result).or_else(|| extract_session_id(params));
     let device_id = extract_device_id(result).or_else(|| extract_device_id(params));
 
+    let ancestors = result
+        .get("ancestor_session_ids")
+        .and_then(Value::as_array)
+        .map(|ids| ids.iter().filter_map(parse_nonempty_str).collect())
+        .unwrap_or_default();
+
     Some(CatalogChangeEvent {
         commit_seq,
         kind,
         owner_id,
         session_id,
         device_id,
+        ancestors,
     })
 }
 
@@ -480,6 +490,7 @@ mod tests {
             owner_id: Some(7),
             session_id: Some("sess-1".to_string()),
             device_id: Some("cinder".to_string()),
+            ancestors: Vec::new(),
         };
         let ev2 = CatalogChangeEvent {
             commit_seq: 11,
@@ -487,6 +498,7 @@ mod tests {
             owner_id: None,
             session_id: Some("sess-1".to_string()),
             device_id: Some("cinder".to_string()),
+            ancestors: Vec::new(),
         };
 
         assert_eq!(bus.publish(ev1.clone()), 2);
@@ -527,6 +539,7 @@ mod tests {
                 owner_id: Some(1),
                 session_id: Some(format!("s-{seq}")),
                 device_id: None,
+                ancestors: Vec::new(),
             });
         }
 
@@ -556,6 +569,7 @@ mod tests {
             owner_id: None,
             session_id: None,
             device_id: None,
+            ancestors: Vec::new(),
         });
         assert_eq!(delivered, 0);
     }

@@ -446,6 +446,8 @@ const MEDIA_REF_FIXTURE_IMAGE =
 
 /** The full payload set one session-detail fixture has to serve. */
 export type SessionDetailFixture = {
+  /** The transcripts of the session's workers, by session id. */
+  workerTranscripts?: Record<string, AgentSessionProjectionItem[]>;
   session: AgentSession;
   thread: AgentSessionThreadResponse;
   projection: AgentSessionProjectionResponse;
@@ -3952,12 +3954,107 @@ export function buildSessionWaitingOnWorkFixture(): SessionDetailFixture {
   return fixture;
 }
 
+interface FixtureAgent {
+  id: string;
+  title: string;
+  started: string;
+  calls: number;
+  ended?: string;
+  failed?: boolean;
+  waitingOn?: Record<string, number>;
+  /** What it thinks and does, oldest first; the last call of a live one still runs. */
+  work: Array<{ thought: string } | { call: string; tool?: string; seconds?: number; failed?: boolean; background?: boolean }>;
+  report?: string;
+}
+
+const THREE_AGENTS: FixtureAgent[] = [
+  {
+    id: "a1", title: "Importer Test Writer", started: "15:57:10", calls: 41, waitingOn: { shell: 1 },
+    work: [
+      { call: "Read the CSV importer", tool: "read_file", seconds: 1 },
+      { call: "List the sample files", seconds: 1 },
+      { thought: "The CSV path has tests for quoting but none for a byte order mark, and the fixture list says two customers send one. I will write that case first, then the empty file." },
+      { call: "Write test_bom_header", tool: "write_to_file", seconds: 2 },
+      { call: "Run the new test alone", seconds: 14, failed: true },
+      { call: "Strip the byte order mark before parsing", tool: "replace_file_content", seconds: 1 },
+      { call: "Run the importer tests", background: true },
+    ],
+  },
+  {
+    id: "a2", title: "Search Index Auditor", started: "15:57:12", calls: 23,
+    work: [
+      { call: "Find every caller of search_index", tool: "grep_search", seconds: 1 },
+      { thought: "Three callers build their own query string, so the cache key never matches. Checking whether the shared helper covers them." },
+      { call: "Read the shared query helper", tool: "read_file", seconds: 1 },
+      { call: "Count cache misses in the last run", seconds: 6 },
+      { call: "Read search_index.py", tool: "read_file" },
+    ],
+  },
+  {
+    id: "a3", title: "Changelog Drafter", started: "15:57:14", calls: 12, ended: "16:09:40",
+    work: [
+      { call: "List commits since the last release", seconds: 2 },
+      { thought: "Grouping the entries by what a reader would notice." },
+      { call: "Write the draft", tool: "write_to_file", seconds: 1 },
+    ],
+    report: "The draft has 14 entries in three groups. Two commits have no description, so I listed them as open questions at the end.",
+  },
+];
+
+const CROWD: FixtureAgent[] = [
+  ["Importer Test Writer", "Run the importer tests"], ["Search Index Auditor", "Read search_index.py"], ["Changelog Drafter", ""],
+  ["Billing Copy Checker", "Compare the plan page with the invoice"], ["Icon Size Sweep", "Render every icon at 16 px"], ["Slow Query Finder", "Explain the notes listing query"],
+  ["Translation Gap Finder", ""], ["Onboarding Walkthrough", "Open the first-run page"], ["Backup Restore Drill", "Restore last night's copy"],
+  ["Dependency Reader", "Read the lockfile"], ["Keyboard Path Tester", "Tab through the editor"], ["Error Message Reviewer", ""],
+].map(([title, step], index) => ({
+  id: `c${index + 1}`, title, started: `15:57:${10 + index}`, calls: 9 + ((index * 17) % 60),
+  ...(step ? {} : { ended: "16:08:20", report: "Nothing in the way of the release. Two small things are in the notes." }),
+  ...(index === 0 ? { waitingOn: { shell: 1 } } : {}),
+  work: step ? [{ call: "Read the brief", seconds: 1 }, { call: step }] : [{ call: "Write the notes", seconds: 1 }],
+}));
+
+function agentTranscript(agent: FixtureAgent, index: number, now: number): AgentSessionProjectionItem[] {
+  const sessionId = `child-${agent.id}`;
+  const first = 20_000 + index * 200;
+  // Spread its work over the last minutes, newest just now.
+  const stamp = (stepsLeft: number) => new Date((agent.ended ? Date.parse(`2026-04-15T${agent.ended}Z`) : now) - 9_000 - stepsLeft * 21_000).toISOString();
+  const events = agent.work.flatMap((step, at): AgentEvent[] => {
+    const time = stamp(agent.work.length - 1 - at);
+    if ("thought" in step) {
+      return [makeEvent(first + at * 2, "system", time, { interaction_kind: "provider_reasoning", content_text: step.thought })];
+    }
+    const id = `${agent.id}-${at}`;
+    const isRunning = step.seconds === undefined && !step.background;
+    const call = makeEvent(first + at * 2, "assistant", time, {
+      tool_name: step.tool ?? "run_command",
+      tool_input_json: step.tool ? { AbsolutePath: "/home/example/git/notes-app/search_index.py" } : { CommandLine: "make test" },
+      tool_call_id: id,
+      tool_intent: step.call,
+      tool_intent_source: "authored",
+      ...(isRunning ? { tool_call_state: "running" } : {}),
+      ...(step.background ? { background_task_id: "task-9" } : {}),
+    });
+    if (isRunning) return [call];
+    return [call, makeEvent(first + at * 2 + 1, "tool", new Date(Date.parse(time) + (step.seconds ?? 0) * 1_000).toISOString(), {
+      tool_name: step.tool ?? "run_command",
+      tool_output_text: step.failed ? "1 failed" : "ok",
+      tool_call_id: id,
+      tool_call_state: step.failed ? "failed" : "completed",
+    })];
+  });
+  if (agent.report) events.push(makeEvent(first + 199, "assistant", stamp(0), { content_text: agent.report }));
+  return events.map((event) => projectionEvent(event, sessionId));
+}
+
 /**
- * A turn that handed its work to three subagents: one is back, two still run
- * and the parent waits on them. The live ones close the transcript, one line
- * each; the row that launched them names all three. Invented content.
+ * A turn that handed its work to subagents: some are back, the rest still run
+ * and the parent waits on them. The live ones branch off under the transcript,
+ * each with the end of its own; a `crowd` of twelve gets one line each.
+ * Invented content.
  */
-export function buildSessionSubagentsFixture(): SessionDetailFixture {
+export function buildSessionSubagentsFixture(size: "three" | "crowd" = "three"): SessionDetailFixture {
+  const agents = size === "crowd" ? CROWD : THREE_AGENTS;
+  const now = Date.parse("2026-04-15T16:12:00Z");
   const fixture = buildSessionWaitingOnWorkFixture();
   const sessionId = fixture.session.id;
   fixture.session.summary_title = "Prepare the Friday release";
@@ -3966,11 +4063,6 @@ export function buildSessionSubagentsFixture(): SessionDetailFixture {
   fixture.session.project = "notes-app";
   fixture.session.cwd = "/home/example/git/notes-app";
   const at = (time: string) => `2026-04-15T${time}Z`;
-  const agents = [
-    { id: "a1", title: "Importer Test Writer", started: "15:57:10", calls: 41, step: "Running the importer tests" },
-    { id: "a2", title: "Search Index Auditor", started: "15:57:12", calls: 23, step: "Reading search_index.py" },
-    { id: "a3", title: "Changelog Drafter", started: "15:57:14", calls: 12, ended: "16:09:40" },
-  ];
   const live = agents.filter((agent) => !agent.ended);
   const state = fixture.session.session_state as JsonObject;
   fixture.session.session_state = {
@@ -3987,7 +4079,7 @@ export function buildSessionSubagentsFixture(): SessionDetailFixture {
         description: agent.title,
         session_id: `child-${agent.id}`,
         started_at: at(agent.started),
-        native_progress: { status: "running", step_label: agent.step, tool_count: agent.calls, observed_at: at("16:11:50") },
+        native_progress: { status: "running", tool_count: agent.calls, observed_at: at("16:11:50") },
       })),
     },
     presentation: {
@@ -4015,8 +4107,10 @@ export function buildSessionSubagentsFixture(): SessionDetailFixture {
     tool_calls: agent.calls,
     title: agent.title,
     first_user_message_preview: null,
-    last_visible_text_preview: null,
+    last_visible_text_preview: agent.report ?? null,
+    metadata: agent.waitingOn ? { waiting_on: agent.waitingOn } : {},
   }));
+  fixture.workerTranscripts = Object.fromEntries(agents.map((agent, index) => [`child-${agent.id}`, agentTranscript(agent, index, now)]));
   const events: AgentEvent[] = [
     makeEvent(9801, "user", at("15:56:00"), {
       content_text: "The release is on Friday. What can we get done in parallel?",
@@ -4034,9 +4128,9 @@ export function buildSessionSubagentsFixture(): SessionDetailFixture {
         tool_call_id: `launch-${agent.id}`,
       }),
     ]),
-    makeEvent(9820, "assistant", at("15:58:30"), {
+    makeEvent(9890, "assistant", at("15:58:30"), {
       content_text: [
-        "I started three agents:",
+        `I started ${agents.length === 3 ? "three" : "twelve"} agents${agents.length === 3 ? ":" : ". The three that matter most:"}`,
         "1. **Importer tests:** cover the two file formats that have none.\n2. **Search index:** read `search_index.py` for queries that skip the cache.\n3. **Changelog:** draft the entries since the last release.",
         "I will put the results together when they are back.",
       ].join("\n\n"),

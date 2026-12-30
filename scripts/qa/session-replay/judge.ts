@@ -14,6 +14,11 @@ const isMessage = (r: RowSample) => r.kind === "message" || r.kind.startsWith("s
 /** The line that closes the transcript: it is there from the start and holds no history. */
 const isLine = (r: RowSample) => r.kind === "live-line";
 const isWaiting = (r: RowSample) => r.kind === "question" || r.kind === "approval";
+/** The empty space between a row and the one over it. */
+const gapAbove = (f: Frame, r: RowSample) => {
+  const over = f.rows[f.rows.indexOf(r) - 1];
+  return over ? r.top - over.top - over.height : 0;
+};
 /** Enough of a row to recognise it under a new node; clocks and counters tick. */
 const gist = (r: RowSample) => squash(r.text).replace(/\d+/g, "#").slice(0, 60);
 
@@ -138,6 +143,8 @@ export function judge(tape: Tape, { frames, truth, reads, fetchMs }: Played): Ch
       // A steer waits under the line; once read it stands above, and the line takes the end again.
       if (tape.sends && isLine(r)) continue;
       if (p.top < 0 || p.top > 900) continue;
+      // The line steps down for a row drawn in its place, when the agents listed under it give the room.
+      if (isLine(r) && tape.reader !== "away" && gapAbove(frames[i], r) <= gapAbove(frames[i - 1], p) + 1) continue;
       const d = tape.reader === "away" ? Math.abs(r.top - p.top) : r.top - p.top;
       if (d > moved) { moved = d; where = `${Math.round(frames[i].t)} ms: "${squash(r.text).slice(0, 50)}"`; }
     }

@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import { useWallClock } from "@/shared/hooks/useWallClock";
 import { useWindowActivity } from "@/shared/hooks/useWindowActivity";
 import {
+  AGENTS_BACK,
   callText,
   declaredTimeoutSeconds,
   getToolTargetText,
@@ -15,8 +16,8 @@ import {
 import { sessionIsWorking } from "@/shared/session/sessionStatus";
 import { agoWords, type TimelineLiveness } from "./RunningCallRow";
 import { formatElapsedClock } from "./sessionHeaderState";
-import { AgentRows } from "./SubagentRows";
-import type { Worker } from "./subagentRoster";
+import { AgentBranches } from "./AgentBranches";
+import { isActiveWorker, isBackThisTurn, type Worker } from "./subagentRoster";
 
 /** A call that returns is often followed by the next within this: the line goes from one to the other without "Thinking" between. */
 const BETWEEN_CALLS_MS = 250;
@@ -50,6 +51,10 @@ function useSettledStep(step: LiveStep | null): LiveStep | null {
   if (!waits && shown !== step) setShown(step);
   return waits ? shown : step;
 }
+
+/** Its rows, not the line, say what runs in the background. */
+const isAboutAgents = (step: LiveStep | null, working: number) =>
+  step?.kind === "background" && step.calls.length === 0 && (working > 0 || step.label === AGENTS_BACK);
 
 const LABEL = { thinking: "Thinking", writing: "Writing" } as const;
 
@@ -96,17 +101,21 @@ function CallDetail({ call }: { call: ToolInteraction }) {
  * thinks, writes or waits on right now. It keeps its height whatever it says,
  * at rest too, so no step ever moves the page. The longer a call runs the
  * warmer it gets. A click opens the whole command and its newest output. The
- * subagents at work are listed under it, the one place the page says so.
+ * subagents at work branch off under it, the one place the page says so.
  */
-export function LiveLine({ step: latest, liveness, provider, agents }: {
+export function LiveLine({ step: latest, liveness, provider, agents, turnStartMs = null }: {
   step: LiveStep | null;
   liveness: TimelineLiveness;
   provider: string | null;
-  /** Subagents at work, listed under the line. */
+  /** The session's subagents. Those at work hang off the line. */
   agents: readonly Worker[];
+  /** When the running turn began: an agent it started counts until the turn ends. */
+  turnStartMs?: number | null;
 }) {
-  const step = useSettledStep(useMemo(() => liveStepBesideAgents(latest, agents.length), [latest, agents.length]));
-  const isAgentsOnly = agents.length > 0 && step?.kind === "background" && step.calls.length === 0;
+  const working = agents.filter(isActiveWorker).length;
+  const back = agents.filter((agent) => agent.status === "done" && isBackThisTurn(agent, turnStartMs)).length;
+  const step = useSettledStep(useMemo(() => liveStepBesideAgents(latest, working), [latest, working]));
+  const isAgentsOnly = isAboutAgents(step, working);
   const key = stepKey(step);
   const windowActivity = useWindowActivity();
   const nowMs = Math.max(Date.now(), useWallClock(step !== null, windowActivity === "ambient" ? 15_000 : 1_000));
@@ -131,16 +140,16 @@ export function LiveLine({ step: latest, liveness, provider, agents }: {
   const isOpen = canOpen && openKey === key;
 
   // The step that just left fades out under the next one.
-  const [leaving, setLeaving] = useState<{ key: string; step: LiveStep } | null>(null);
-  const previous = useRef({ key, step });
+  const [leaving, setLeaving] = useState<{ key: string; step: LiveStep; isAgentsOnly: boolean } | null>(null);
+  const previous = useRef({ key, step, isAgentsOnly });
   useLayoutEffect(() => {
     const was = previous.current;
-    previous.current = { key, step };
+    previous.current = { key, step, isAgentsOnly };
     if (was.key === key || !was.step) return;
-    setLeaving({ key: was.key, step: was.step });
+    setLeaving({ key: was.key, step: was.step, isAgentsOnly: was.isAgentsOnly });
     const timer = window.setTimeout(() => setLeaving(null), LEAVE_MS);
     return () => window.clearTimeout(timer);
-  }, [key, step]);
+  }, [key, step, isAgentsOnly]);
 
   return (
     <div
@@ -149,6 +158,7 @@ export function LiveLine({ step: latest, liveness, provider, agents }: {
       data-testid="session-live-line"
       data-row-kind="live-line"
       data-step={step?.kind ?? "rest"}
+      data-agents={isAgentsOnly ? "true" : undefined}
       data-unsure={step && !isSure ? "true" : undefined}
       data-near={spent >= NEAR_TIMEOUT ? "true" : undefined}
       style={{ "--live-heat": heat.toFixed(3) } as CSSProperties}
@@ -170,12 +180,13 @@ export function LiveLine({ step: latest, liveness, provider, agents }: {
         <span className="tl-live__spur" aria-hidden="true" />
         {leaving ? (
           <span key={`leaving:${leaving.key}`} className="tl-live__row is-leaving" aria-hidden="true">
-            <StepText step={leaving.step} />
+            <StepText step={leaving.step} isAgentsOnly={leaving.isAgentsOnly} />
           </span>
         ) : null}
         {step ? (
           <span key={key} className="tl-live__row">
             <StepText step={step} isAgentsOnly={isAgentsOnly} />
+            {isAgentsOnly && working > 0 && back > 0 ? <span className="tl-live__note">{back} back</span> : null}
             {isSure ? null : (
               <span className="tl-live__note">
                 no signal from {liveness.host ?? "the machine"}
@@ -203,7 +214,7 @@ export function LiveLine({ step: latest, liveness, provider, agents }: {
           ))}
         </div>
       ) : null}
-      <AgentRows workers={agents} label="Subagents at work" stoppedAtMs={isHostGone && Number.isFinite(signalMs) ? signalMs : null} holdsHeight />
+      <AgentBranches workers={agents} turnStartMs={turnStartMs} isAtRest={step === null} stoppedAtMs={isHostGone && Number.isFinite(signalMs) ? signalMs : null} />
     </div>
   );
 }

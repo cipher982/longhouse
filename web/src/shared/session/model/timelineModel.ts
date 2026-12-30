@@ -962,11 +962,38 @@ function groupSystemNotices(items: TimelineItem[], eventIdToSelectionKey: Map<Ag
   return out;
 }
 
+/** Two clocks stamp a turn's end and its agents' writes. */
+const AGENT_OUT_SLACK_MS = 5_000;
+
+/**
+ * Turn ends that say how many agents of the turn were still out, where the
+ * provider's own record does not. Antigravity ends a turn's loop to wait on its
+ * subagents and writes nothing of them, so the row read as a finished turn
+ * while its clock ran on.
+ */
+function withAgentsOut(items: AgentSessionProjectionItem[], subagents: readonly SubagentChild[]): AgentSessionProjectionItem[] {
+  if (subagents.length === 0) return items;
+  const at = (stamp: string | null | undefined) => (stamp ? parseUTC(stamp).getTime() : Number.NaN);
+  let turnStartMs = Number.NaN;
+  return items.map((item) => {
+    const event = item.event;
+    if (event?.role === "user" && !event.interaction_kind) turnStartMs = at(event.timestamp);
+    const end = event?.turn_end;
+    if (!event || !end || end.pending_background || end.pending_background_agents != null) return item;
+    const endMs = at(end.ended_at);
+    const out = subagents.filter((agent) => {
+      const startedMs = at(agent.started_at);
+      return !agent.parent_agent_id && startedMs >= turnStartMs && startedMs <= endMs && at(agent.last_activity_at) > endMs + AGENT_OUT_SLACK_MS;
+    }).length;
+    return out > 0 ? { ...item, event: { ...event, turn_end: { ...end, pending_background_agents: out } } } : item;
+  });
+}
+
 export function buildTimelineModel(
   rawProjectionItems: AgentSessionProjectionItem[],
   subagents: readonly SubagentChild[] = [],
 ): TimelineModel {
-  const projectionItems = dropSupersededToolStarts(rawProjectionItems);
+  const projectionItems = withAgentsOut(dropSupersededToolStarts(rawProjectionItems), subagents);
   const byCallId = new Map<string, ToolInteraction>();
   const byCallEventId = new Map<AgentEventId, ToolInteraction>();
   const fifoQueue: ToolInteraction[] = [];

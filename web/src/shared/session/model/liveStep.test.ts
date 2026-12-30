@@ -48,6 +48,19 @@ const waiting: LiveStepState = { ...working, working: false, waiting: true };
 const registry = (observed: number, items: Array<Record<string, unknown>>) =>
   ({ state: items.length ? "pending" : "none", observed_at: stamp(observed), items, count: items.length, blocks_parent: true }) as unknown as SessionStateFacts["delegation"];
 
+describe("agents that are back while the parent's report still lists them", () => {
+  it("does not name them as what it waits on", () => {
+    const delegation = registry(1, [
+      { id: "agent-a", session_id: null, kind: "subagent", status: "running", description: "Audit web" },
+      { id: "x", session_id: "session-b", kind: "subagent", status: "running", description: "Audit iOS" },
+    ]);
+    const label = (...back: string[]) => liveStep([], { ...waiting, delegation, agentsBack: new Set(back) })?.label;
+    expect(label()).toBe("Audit web");
+    expect(label("a")).toBe("Audit iOS");
+    expect(label("a", "session-b")).toBe("Subagents are back");
+  });
+});
+
 describe("liveStepBesideAgents", () => {
   const launch = (second: number, key: string) => call(second, key, null, { tool_name: "Agent" });
   const running = (...items: TimelineItem[]) => {

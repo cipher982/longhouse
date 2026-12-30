@@ -17,7 +17,7 @@ export type Step =
   | { kind: "header"; usage: boolean }
   | { kind: "state_delta" }
   /** The server's work claim: what the dock may say. `null` lead: thinking. */
-  | { kind: "activity"; state: "thinking" | "executing" | "quiescent"; headline?: string; waiting?: "question" | "approval"; agents?: string[]; /** The agent stopped to wait on this background task. */ waitsOn?: { id: string; description: string }; planDone?: number; planTotal?: number; /** Present this state key as is. */ present?: string }
+  | { kind: "activity"; state: "thinking" | "executing" | "quiescent"; headline?: string; waiting?: "question" | "approval"; agents?: string[]; /** The agent stopped to wait on this background task. */ waitsOn?: { id: string; description: string }; /** The agent stopped to wait on `agents`, named by session id. */ waitsOnAgents?: boolean; planDone?: number; planTotal?: number; /** Present this state key as is. */ present?: string }
   /** A provisional frame (tool, thinking or reply text) ahead of its saved row. */
   | { kind: "preview"; preview: Preview }
   /** Saved rows. `served: false` is a host that saved them and serves nothing. */
@@ -32,6 +32,8 @@ export type Step =
       items?: Item[];
       subagents?: Array<Record<string, unknown>>;
     }
+  /** The session's workers as the host has them now, each with its own transcript; `wrote` wakes the page for those that did. */
+  | { kind: "workers"; children: Array<Record<string, unknown>>; transcripts: Record<string, Item[]>; wrote: string[] }
   | { kind: "draft"; text: string }
   | { kind: "send"; text: string }
   | { kind: "drop-stream" }

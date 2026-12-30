@@ -49,6 +49,7 @@
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-agy-image-result   # Antigravity tool-result screenshots, one present and one unavailable
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-waiting-on-work   # a Console turn waiting on its own background work
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-subagents   # two subagents running, one back
+ *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-subagents-crowd   # twelve: one line each, three back
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-running-call   # a long Bash call on a fresh work claim (…-uncertain: expired)
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-call-burst   # seven calls at once, no thoughts, live output
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-compacting   # Claude compacting its context mid-turn
@@ -215,6 +216,7 @@ const SCENES = [
   "session-console-running",
   "session-waiting-on-work",
   "session-subagents",
+  "session-subagents-crowd",
   "session-console-model-failed",
   "session-helm-console-continue",
   "session-shadow-console-continue",
@@ -348,6 +350,7 @@ const SESSION_DETAIL_SCENES: readonly SceneName[] = [
   "session-console-running",
   "session-waiting-on-work",
   "session-subagents",
+  "session-subagents-crowd",
   "session-console-model-failed",
   "session-helm-console-continue",
   "session-shadow-console-continue",
@@ -569,6 +572,7 @@ function sceneUsesMockApi(scene: SceneName): boolean {
     scene === "session-console-running" ||
     scene === "session-waiting-on-work" ||
     scene === "session-subagents" ||
+    scene === "session-subagents-crowd" ||
     scene === "session-console-model-failed" ||
     scene === "session-helm-console-continue" ||
     scene === "session-shadow-console-continue" ||
@@ -782,8 +786,8 @@ export async function installSceneMocks(
           ? buildSessionConsoleRunningFixture()
         : scene === "session-waiting-on-work"
           ? buildSessionWaitingOnWorkFixture()
-        : scene === "session-subagents"
-          ? buildSessionSubagentsFixture()
+        : scene.startsWith("session-subagents")
+          ? buildSessionSubagentsFixture(scene === "session-subagents-crowd" ? "crowd" : "three")
         : scene === "session-console-model-failed"
           ? buildSessionConsoleModelFailedFixture()
         : scene === "session-helm-console-continue"
@@ -854,6 +858,15 @@ export async function installSceneMocks(
           status: 200,
           contentType: "application/json",
           body: JSON.stringify({ session_id: fixture.session.id, children: fixture.subagents ?? [] }),
+        });
+        return;
+      }
+      const worker = /^\/api\/timeline\/sessions\/([^/]+)\/transcript$/.exec(pathname)?.[1];
+      if (worker && fixture.workerTranscripts?.[worker]) {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify(answerTranscript({ session_id: worker, items: fixture.workerTranscripts[worker] }, route.request().postDataJSON())),
         });
         return;
       }
@@ -942,7 +955,7 @@ export async function installSceneMocks(
       }
 
       // The waiting scene's machine offers its own model, so the chip reads clean.
-      if ((scene === "session-waiting-on-work" || scene === "session-subagents") && pathname.startsWith("/api/timeline/machines/") && pathname.endsWith("/models")) {
+      if ((scene === "session-waiting-on-work" || scene.startsWith("session-subagents")) && pathname.startsWith("/api/timeline/machines/") && pathname.endsWith("/models")) {
         await route.fulfill({
           status: 200,
           contentType: "application/json",

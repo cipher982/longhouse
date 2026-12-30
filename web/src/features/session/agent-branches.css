@@ -1,0 +1,380 @@
+/* The agents at work (AgentBranches.tsx). Each hangs off the rail on an elbow
+   of its own, a step to the right of its parent, so who works for whom is a
+   line and not a guess. Colour is state only: amber works, hollow waits, green
+   is back, red failed. */
+.tl-branches {
+  --rail: var(--live-node-left);
+  --node: 51px;
+  --text: 70px;
+  --branch-line: rgba(233, 185, 73, 0.62);
+  --branch-reach: calc(var(--node) - var(--rail) - 8px);
+  box-sizing: border-box;
+  margin: -14px 0 0;
+  /* The first elbow reaches up to the live line (REACH_PX). */
+  padding: 14px 0 0;
+  list-style: none;
+  pointer-events: none;
+}
+.tl-branches > * {
+  pointer-events: auto;
+}
+/* Over, its height goes to the rows above. Clipped, not only hidden: rows past
+   the box would still count as page to scroll. */
+.tl-branches[data-over] {
+  overflow-y: clip;
+}
+.tl-branches[data-rested] > * {
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity 480ms ease, visibility 0s 480ms;
+}
+.tl-branch {
+  --state: #f0a854;
+  position: relative;
+  padding-bottom: 2px;
+}
+.tl-branch[data-open] {
+  padding-bottom: 10px;
+}
+.tl-branch[data-state="starting"],
+.tl-branch[data-state="unknown"],
+.tl-branch[data-state="cancelled"] {
+  --state: rgba(246, 235, 214, 0.42);
+}
+.tl-branch[data-state="done"] {
+  --state: var(--color-intent-success, #7fbf8a);
+}
+.tl-branch[data-state="failed"],
+.tl-branch[data-state="blocked"] {
+  --state: var(--color-intent-error, #e5645a);
+}
+/* The elbow, from the rail to the agent. Only the last draws the rail above its
+   curve: between two agents the rail runs on by itself, and two lines on one
+   spot would show as a brighter tick. */
+.tl-branch::before {
+  content: "";
+  position: absolute;
+  left: var(--rail);
+  top: 3px;
+  box-sizing: border-box;
+  width: var(--branch-reach);
+  height: 12px;
+  border-bottom: 1px solid var(--branch-line);
+  border-left: 1px solid var(--branch-line);
+  border-bottom-left-radius: 11px;
+  -webkit-mask-image: linear-gradient(90deg, #000 30%, rgba(0, 0, 0, 0.35));
+  mask-image: linear-gradient(90deg, #000 30%, rgba(0, 0, 0, 0.35));
+  pointer-events: none;
+}
+.tl-branch:last-child::before {
+  top: 0;
+  height: 15px;
+}
+.tl-branch:first-child:last-child::before {
+  top: -14px;
+  height: 29px;
+}
+.tl-branch:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: var(--rail);
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--branch-line);
+  pointer-events: none;
+}
+.tl-branch:first-child:not(:last-child)::after {
+  top: -14px;
+}
+.tl-branch__spark {
+  position: absolute;
+  top: 11px;
+  left: var(--rail);
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #ffd9a0;
+  box-shadow: 0 0 8px 2px rgba(255, 150, 50, 0.75);
+  opacity: 0;
+  pointer-events: none;
+}
+.tl-branch__link {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #f6ebd6;
+  font: inherit;
+  text-align: left;
+  text-decoration: none;
+}
+.tl-branch__link:focus-visible {
+  outline: 2px solid var(--color-focus-ring, rgba(240, 138, 36, 0.6));
+  outline-offset: -2px;
+  border-radius: var(--radius-md);
+}
+.tl-branch__head {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  height: 28px;
+  padding: 0 22px 0 calc(var(--text) + var(--depth, 0) * 16px);
+  font: 14px/28px var(--font-family-base);
+  white-space: nowrap;
+}
+a.tl-branch__link:hover .tl-branch__name {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.tl-branch__dot {
+  position: absolute;
+  left: calc(var(--node) + var(--depth, 0) * 16px);
+  top: 14px;
+  width: 0;
+  height: 0;
+}
+.tl-branch__dot i {
+  position: absolute;
+  box-sizing: border-box;
+  border-radius: 50%;
+}
+.tl-branch__halo {
+  left: -9px;
+  top: -9px;
+  width: 18px;
+  height: 18px;
+  background: radial-gradient(circle, rgba(255, 140, 40, 0.62), rgba(255, 120, 20, 0.16) 52%, transparent 72%);
+  opacity: 0;
+  transition: opacity 200ms ease;
+}
+/* Blinks on the shared heartbeat (useHeartbeat), not a CSS loop. */
+.tl-branch[data-state="working"] .tl-branch__halo {
+  opacity: 0.95;
+}
+:root[data-pulse="dim"] .tl-branch[data-state="working"] .tl-branch__halo {
+  opacity: 0.25;
+}
+.tl-live[data-unsure] .tl-branch__halo {
+  opacity: 0;
+}
+/* Hollow until it works. */
+.tl-branch__pip {
+  left: -4px;
+  top: -4px;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid var(--state);
+  background: #140e0b;
+}
+.tl-branch[data-state="working"] .tl-branch__pip {
+  left: -3.5px;
+  top: -3.5px;
+  width: 7px;
+  height: 7px;
+  background: var(--state);
+}
+.tl-branch__dot svg {
+  position: absolute;
+  left: -7px;
+  top: -7px;
+  width: 14px;
+  height: 14px;
+  background: #140e0b;
+  fill: none;
+  stroke: var(--state);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.tl-branch__name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.tl-branch__state {
+  flex: none;
+  font-size: 12.5px;
+  color: rgba(246, 235, 214, 0.6);
+}
+.tl-branch[data-state="done"] .tl-branch__state,
+.tl-branch[data-state="failed"] .tl-branch__state,
+.tl-branch[data-state="blocked"] .tl-branch__state {
+  color: var(--state);
+}
+.tl-branch__step {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  color: rgba(246, 235, 214, 0.66);
+}
+.tl-branch__meta {
+  display: inline-flex;
+  flex: none;
+  gap: 14px;
+  margin-left: auto;
+  font: 12px/28px var(--font-family-mono);
+  font-variant-numeric: tabular-nums;
+  color: rgba(246, 235, 214, 0.5);
+}
+.tl-branch__clock {
+  min-width: 5ch;
+  text-align: right;
+  color: rgba(246, 235, 214, 0.68);
+}
+.tl-branch--more .tl-branch__link {
+  cursor: pointer;
+}
+.tl-branch--more .tl-branch__head {
+  font-size: 13px;
+  color: rgba(246, 235, 214, 0.6);
+}
+.tl-branch--more .tl-branch__link:hover .tl-branch__head {
+  color: #f6ebd6;
+}
+
+/* The tail: the main agent's window without its box. AgentBranches.tsx sets the
+   height, the room its thought takes and where the calls start. */
+.tl-branch__tail {
+  position: relative;
+  display: block;
+  margin: 0 22px 0 calc(var(--text) + var(--depth, 0) * 16px);
+  overflow: hidden;
+}
+/* The agent's own thin rail beside it. */
+.tl-branch[data-open] .tl-branch__link::before {
+  content: "";
+  position: absolute;
+  left: calc(var(--node) + var(--depth, 0) * 16px);
+  top: 24px;
+  bottom: 12px;
+  width: 1px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--state) 55%, transparent), transparent);
+  pointer-events: none;
+}
+.tl-branch__stage {
+  position: absolute;
+  inset: 0 12% auto 0;
+  height: var(--stage-h, 39px);
+  overflow: hidden;
+}
+.tl-branch__stage .tl-work-window__text {
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.tl-branch__stage .tl-work-window__text.has-title {
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+}
+.tl-branch__stage .tl-work-window__said--report .tl-work-window__text {
+  -webkit-line-clamp: 5;
+  line-clamp: 5;
+  color: rgba(246, 235, 214, 0.8);
+}
+.tl-branch__ticker {
+  position: absolute;
+  inset: var(--ticker-top, 0) 0 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transition: top 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+/* Older calls slide out under a soft top edge. */
+.tl-branch__tail[data-full="true"] .tl-branch__ticker {
+  justify-content: flex-end;
+  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.35) 0, #000 16px);
+  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.35) 0, #000 16px);
+}
+/* The running call is lit in its mark and clock; its words stay readable. */
+.tl-branch__ticker .tl-work-window__call.is-running {
+  color: rgba(246, 235, 214, 0.86);
+}
+.tl-branch__ticker .tl-work-window__call.is-running .tl-work-window__icon,
+.tl-branch__ticker .tl-work-window__call.is-running .tl-work-window__outcome {
+  color: #f0a854 !important;
+}
+
+/* With only agents to wait on, the line itself is unlit: the light is theirs. */
+.tl-live[data-agents] .tl-live__glow {
+  opacity: 0;
+}
+.tl-live[data-agents] .tl-live__spur {
+  opacity: 0.3;
+}
+.tl-live[data-agents] .tl-live__text {
+  font-weight: 500;
+}
+/* The rail ends at the line; each branch draws its own from there. */
+.timeline-pane__rows:has(> .tl-live:last-child .tl-branches)::before {
+  bottom: calc(19px + var(--branches-height, 0px));
+}
+
+@media (max-width: 640px) {
+  .tl-branches {
+    --rail: 12px;
+    --node: 34px;
+    --text: 48px;
+    --branch-reach: 15px;
+  }
+  .tl-branch__head {
+    gap: 8px;
+    padding-right: 12px;
+  }
+  .tl-branch__tail {
+    margin-right: 12px;
+  }
+  .tl-branch__stage {
+    right: 0;
+  }
+  .tl-branch__stage .tl-work-window__said--report .tl-work-window__text {
+    -webkit-line-clamp: 4;
+    line-clamp: 4;
+  }
+  .tl-branch__calls {
+    display: none;
+  }
+  /* The mark says waiting or back; the name needs the room. */
+  .tl-branch[data-open] .tl-branch__state {
+    display: none;
+  }
+  .tl-branch__ticker .tl-work-window__icon {
+    display: none;
+  }
+  .tl-branch__ticker .tl-work-window__why {
+    flex: 1 1 0;
+  }
+  /* A line is two: the name, and under it what it does. */
+  .tl-branch:not([data-open]):not(.tl-branch--more) .tl-branch__head {
+    flex-wrap: wrap;
+    align-content: center;
+    height: 44px;
+    line-height: 19px;
+    row-gap: 0;
+  }
+  .tl-branch:not([data-open]) .tl-branch__name {
+    flex: 1 1 0;
+  }
+  .tl-branch:not([data-open]) .tl-branch__meta {
+    line-height: 19px;
+  }
+  .tl-branch:not([data-open]) .tl-branch__step {
+    flex: 1 0 100%;
+    order: 3;
+    font-size: 12.5px;
+    line-height: 17px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tl-branch__halo,
+  .tl-branch__ticker {
+    transition: none;
+  }
+}

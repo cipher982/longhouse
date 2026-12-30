@@ -1,5 +1,5 @@
-/* Subagents in the transcript (SubagentRows.tsx): the live ones hang off the
-   rail under the live line, and a launch names what it started. */
+/* Subagents in a list (SubagentRows.tsx): every one the session had, in its
+   details, and the names a launch started. The live ones: agent-branches.css. */
 .tl-agents {
   margin: 0;
   padding: 0;
@@ -13,7 +13,7 @@
   box-sizing: border-box;
   width: 100%;
   height: 28px;
-  padding: 0 22px 0 calc(var(--agent-text-left, 0px) + var(--depth, 0) * 14px);
+  padding: 0 22px 0 calc(var(--depth, 0) * 14px);
   border: 0;
   border-radius: var(--radius-md);
   background: none;
@@ -85,26 +85,6 @@ a.tl-agent__line:hover .tl-agent__title {
   cursor: pointer;
 }
 
-/* Under the live line each agent is a stop on the rail, which runs on to the last. */
-.tl-live .tl-agents { --agent-text-left: var(--live-text-left); padding-bottom: 4px; }
-.tl-live .tl-agent__dot {
-  position: absolute;
-  left: calc(var(--live-node-left) - 3px);
-  top: 11px;
-}
-.tl-live .tl-agent__line:has(.tl-agent__dot)::before {
-  content: "";
-  position: absolute;
-  left: calc(var(--live-node-left) + 7px);
-  top: 14px;
-  width: calc(var(--live-text-left) - var(--live-node-left) - 16px);
-  height: 1px;
-  background: linear-gradient(90deg, var(--status), transparent);
-  opacity: 0.45;
-}
-.timeline-pane__rows:has(> .tl-live:last-child .tl-agents)::before { bottom: calc(18px + var(--live-held-blank, 0px)); }
-.timeline-pane__rows:has(> .tl-live:last-child):not(:has(.tl-live .tl-agents))::before { bottom: calc(24px + var(--live-held-blank, 0px)); }
-
 /* "3 actions  Started 3 agents  Name, Name, Name" */
 .tl-work:has(> .tl-launched) {
   display: flex;
@@ -147,7 +127,6 @@ a.tl-agent__line:hover .tl-agent__title {
   .tl-agent__step { display: none; }
   .tl-agent__status.is-said { display: inline; }
   .tl-agent__clock { margin-left: auto; }
-  .tl-live .tl-agent__line::before { display: none; }
   .tl-work:has(> .tl-launched) > .tl-work__head { max-width: 100%; }
   .tl-launched { flex-basis: 100%; padding-left: 32px; }
 }

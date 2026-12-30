@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-j7J55/HcUrrzXuYemq+nNzKL1GLjUvmPiV7MkdKGRfE='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-fuE62pEZrdQb1tzipKj4xX2cb16W2sfP2cx8sM5JTSc='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -10427,8 +10427,42 @@ summary:has(> .run-dot) {
 		}
 		return out;
 	}
+	/** Two clocks stamp a turn's end and its agents' writes. */
+	var AGENT_OUT_SLACK_MS = 5e3;
+	/**
+	* Turn ends that say how many agents of the turn were still out, where the
+	* provider's own record does not. Antigravity ends a turn's loop to wait on its
+	* subagents and writes nothing of them, so the row read as a finished turn
+	* while its clock ran on.
+	*/
+	function withAgentsOut(items, subagents) {
+		if (subagents.length === 0) return items;
+		const at = (stamp) => stamp ? parseUTC(stamp).getTime() : NaN;
+		let turnStartMs = NaN;
+		return items.map((item) => {
+			const event = item.event;
+			if (event?.role === "user" && !event.interaction_kind) turnStartMs = at(event.timestamp);
+			const end = event?.turn_end;
+			if (!event || !end || end.pending_background || end.pending_background_agents != null) return item;
+			const endMs = at(end.ended_at);
+			const out = subagents.filter((agent) => {
+				const startedMs = at(agent.started_at);
+				return !agent.parent_agent_id && startedMs >= turnStartMs && startedMs <= endMs && at(agent.last_activity_at) > endMs + AGENT_OUT_SLACK_MS;
+			}).length;
+			return out > 0 ? {
+				...item,
+				event: {
+					...event,
+					turn_end: {
+						...end,
+						pending_background_agents: out
+					}
+				}
+			} : item;
+		});
+	}
 	function buildTimelineModel(rawProjectionItems, subagents = []) {
-		const projectionItems = dropSupersededToolStarts(rawProjectionItems);
+		const projectionItems = withAgentsOut(dropSupersededToolStarts(rawProjectionItems), subagents);
 		const byCallId = /* @__PURE__ */ new Map();
 		const byCallEventId = /* @__PURE__ */ new Map();
 		const fifoQueue = [];
@@ -11851,6 +11885,8 @@ summary:has(> .run-dot) {
 	// src/shared/session/model/liveStep.ts
 	/** The line's id, in the page and in the phone's document. */
 	var LIVE_LINE_ID = "session-live-line";
+	/** Its label once every agent it waited on has ended and the parent has not gone on yet. */
+	var AGENTS_BACK = "Subagents are back";
 	var at = (stamp) => {
 		const ms = stamp ? parseUTC(stamp).getTime() : NaN;
 		return Number.isFinite(ms) ? ms : null;
@@ -11950,7 +11986,14 @@ summary:has(> .run-dot) {
 				sinceMs: at(calls[0].timestamp),
 				label: null
 			};
-			const task = (state.delegation?.items ?? []).find((item) => !ENDED_TASK.has((item.status ?? "").toLowerCase()));
+			const open = (state.delegation?.items ?? []).filter((item) => !ENDED_TASK.has((item.status ?? "").toLowerCase()));
+			const task = open.find((item) => !state.agentsBack?.has(item.session_id ?? "") && !state.agentsBack?.has(normalizeAgentKey(item.id) ?? ""));
+			if (!task && open.length > 0) return {
+				kind: "background",
+				calls: [],
+				sinceMs: null,
+				label: AGENTS_BACK
+			};
 			return {
 				kind: "background",
 				calls: [],
@@ -12998,6 +13041,7 @@ summary:has(> .run-dot) {
 	* a 963 px view left no row on screen, and each later move added to it).
 	*/
 	var MOST_OF_VIEW = 1 / 3;
+	var mostHeld = (view) => view * MOST_OF_VIEW;
 	/** `line` closes the rows, and only rows sent while the agent worked stand below it. */
 	function tailLayout(rows, line, held) {
 		const tops = /* @__PURE__ */ new Map();
@@ -13039,9 +13083,10 @@ summary:has(> .run-dot) {
 	* `freed`, what the caller holds for; nothing else that gets shorter starts it
 	* (a send cancelled, a plan closed). Once there is some, any drop is held. A
 	* reader away from the bottom has their own place kept, so space is then only
-	* used up. `view` is the height of the scroller, and space never fills it.
+	* used up. `view` is the height of the scroller, and space never fills it:
+	* `reserved` is what something else already keeps empty of it.
 	*/
-	function heldSpace(before, after, { pinned, view, freed = 0 }) {
+	function heldSpace(before, after, { pinned, view, freed = 0, reserved = 0 }) {
 		const grown = after.bottom - before.bottom;
 		let dropped = 0;
 		let overtaken = 0;
@@ -13050,7 +13095,7 @@ summary:has(> .run-dot) {
 			overtaken = Math.max(overtaken, now - top);
 		}
 		const most = !pinned ? before.held : before.held > 0 ? 1e400 : freed + overtaken;
-		const space = Math.min(dropped, most, view * MOST_OF_VIEW);
+		const space = Math.min(dropped, most, mostHeld(view) - reserved);
 		return space < .5 ? 0 : space;
 	}
 	// src/embeds/ios-transcript/liteBodies.ts

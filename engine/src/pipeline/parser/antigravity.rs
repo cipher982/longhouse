@@ -637,12 +637,84 @@ fn antigravity_all_tasks_stopped_reason(text: &str) -> Option<&str> {
     (!reason.is_empty()).then_some(reason)
 }
 
+/// The background tasks a transcript started and has not recorded the end of.
+///
+/// Reads the same records the task facts come from, without building events: a
+/// live worker's transcript is re-read every few seconds. A line that names no
+/// task is skipped before it is parsed.
+pub(crate) fn antigravity_open_tasks(transcript: &[u8]) -> Vec<String> {
+    let mut open: Vec<String> = Vec::new();
+    for line in transcript.split(|byte| *byte == b'\n') {
+        let line = String::from_utf8_lossy(line);
+        if !line.contains("/task-") && !line.contains("background tasks have been stopped") {
+            continue;
+        }
+        let Ok(record) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let field = |name: &str| record.get(name).and_then(Value::as_str).unwrap_or("");
+        let (kind, text) = (field("type"), field("content").trim());
+        // The model's own words about a task are not the runtime's.
+        if kind == "PLANNER_RESPONSE" {
+            continue;
+        }
+        if field("source").starts_with("SYSTEM") {
+            if antigravity_all_tasks_stopped(text) {
+                open.clear();
+            } else if let Some(notice) = antigravity_task_notice(text) {
+                open.retain(|task| *task != notice.task_id);
+            }
+        } else if field("status") == "RUNNING" {
+            if let Some(task) = antigravity_background_task_id(text) {
+                open.retain(|other| *other != task);
+                open.push(task);
+            }
+        } else {
+            // A poll or a refused kill can be the only record that one ended.
+            open.retain(|task| {
+                !antigravity_names_task(text, task)
+                    || antigravity_reported_task_status(text, task).is_none()
+            });
+        }
+    }
+    open
+}
+
 /// The provider's own timestamp inside a `[Message] timestamp=...` envelope.
 fn antigravity_notice_timestamp(text: &str) -> Option<&str> {
     let marker = "timestamp=";
     let at = text.find(marker)? + marker.len();
     let token = text[at..].split_whitespace().next()?;
     (!token.is_empty()).then_some(token)
+}
+
+/// Whether `text` names this task's handle, and not one its number starts.
+fn antigravity_names_task(text: &str, task_id: &str) -> bool {
+    let handle = format!("/{task_id}");
+    text.match_indices(&handle)
+        .any(|(at, _)| !text[at + handle.len()..].starts_with(|next: char| next.is_ascii_digit()))
+}
+
+/// How a `manage_task` result about `task_id` says it ended, or `None` while it
+/// still runs.
+fn antigravity_reported_task_status(text: &str, task_id: &str) -> Option<&'static str> {
+    let reported = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Status: "))
+        .or_else(|| {
+            let marker = "task is not running (status: ";
+            let at = text.find(marker)? + marker.len();
+            text[at..].split(')').next()
+        })
+        .map(str::trim);
+    match reported {
+        Some("DONE" | "CLEARED") => Some("completed"),
+        Some("CANCELLED" | "CANCELED") => Some("cancelled"),
+        _ if text.trim_end().ends_with("cancelled.") && text.contains(&format!("/{task_id}\"")) => {
+            Some("cancelled")
+        }
+        _ => None,
+    }
 }
 
 /// What a `manage_task` result says about its task's state. A task can end
@@ -658,22 +730,8 @@ fn antigravity_task_status_fact(
     let Some(task_id) = call.task.as_deref() else {
         return;
     };
-    let reported = text
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("Status: "))
-        .or_else(|| {
-            let at =
-                text.find("task is not running (status: ")? + "task is not running (status: ".len();
-            text[at..].split(')').next()
-        })
-        .map(str::trim);
-    let status = match reported {
-        Some("DONE" | "CLEARED") => "completed",
-        Some("CANCELLED" | "CANCELED") => "cancelled",
-        _ if text.trim_end().ends_with("cancelled.") && text.contains(&format!("/{task_id}\"")) => {
-            "cancelled"
-        }
-        _ => return,
+    let Some(status) = antigravity_reported_task_status(text, task_id) else {
+        return;
     };
     push_bounded_provider_fact(
         facts,

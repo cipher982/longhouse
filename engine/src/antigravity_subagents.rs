@@ -30,6 +30,8 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::pipeline::parser::antigravity_open_tasks;
+
 /// A sidecar is a few hundred bytes; anything larger is not one.
 const MAX_SIDECAR_BYTES: u64 = 64 * 1024;
 
@@ -156,9 +158,24 @@ pub struct WorkingChild {
 /// How much of a transcript's end is read to find its last record.
 const TAIL_BYTES: u64 = 256 * 1024;
 
-/// Whether a transcript's last record is the model's answer: a planner step
-/// that called no tool. `None` when the file or its last record is unreadable.
-fn ends_in_answer(transcript: &Path) -> Option<bool> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Standing {
+    Working,
+    /// The model stopped with a task still open; its end wakes the worker.
+    Waiting,
+    Answered,
+}
+
+/// Where a worker's transcript leaves it. `None` when the file or its last
+/// record is unreadable.
+///
+/// A last record that is a planner step with no tool call is where the model
+/// stopped, not where the work did: agy lets a worker say "Waiting for task-31
+/// to finish" and wakes it when the task ends. Over 369 real workers
+/// (2026-12-30), 1,160 of 1,526 such steps had a task still open. Reading them
+/// as answers dropped the worker from its parent's list and put it back at
+/// every command it ran.
+fn standing(transcript: &Path) -> Option<Standing> {
     use std::io::{Read, Seek, SeekFrom};
     let mut file = std::fs::File::open(transcript).ok()?;
     let len = file.metadata().ok()?.len();
@@ -176,18 +193,38 @@ fn ends_in_answer(transcript: &Path) -> Option<bool> {
         .get("tool_calls")
         .and_then(Value::as_array)
         .is_some_and(|calls| !calls.is_empty());
-    Some(planner && !calls)
+    if !planner || calls {
+        return Some(Standing::Working);
+    }
+    // A task can have started before the tail.
+    let whole = if start == 0 {
+        tail
+    } else {
+        std::fs::read(transcript).ok()?
+    };
+    Some(if antigravity_open_tasks(&whole).is_empty() {
+        Standing::Answered
+    } else {
+        Standing::Waiting
+    })
 }
 
 /// The workers `parent` recorded spawning that are still at work: not retired
 /// by the provider, not ended in an answer, and written to within `window`.
 /// The window is what keeps a worker that died mid-step from being waited on
 /// forever; it has no other clock.
+///
+/// A worker waiting on its own task writes nothing until that ends, and a build
+/// or a scrape outlasts any window (98 of 369 workers' waits passed 15 minutes).
+/// It counts for as long as the run that holds the task, which began at
+/// `run_started`: agy keeps the parent's prompt open for it, and a task from an
+/// earlier run died with that run.
 pub fn working_children(
     brain: &Path,
     parent: &str,
     now: std::time::SystemTime,
     window: std::time::Duration,
+    run_started: Option<std::time::SystemTime>,
 ) -> Vec<WorkingChild> {
     let dir = brain
         .join(parent)
@@ -220,12 +257,24 @@ pub fn working_children(
         else {
             continue;
         };
-        let fresh = std::fs::metadata(&transcript)
+        let written = std::fs::metadata(&transcript)
             .and_then(|meta| meta.modified())
-            .ok()
-            .and_then(|modified| now.duration_since(modified).ok())
+            .ok();
+        let fresh = written
+            .and_then(|at| now.duration_since(at).ok())
             .is_none_or(|age| age <= window);
-        if fresh && ends_in_answer(&transcript) == Some(false) {
+        let in_this_run = written
+            .zip(run_started)
+            .is_some_and(|(at, start)| at >= start);
+        if !fresh && !in_this_run {
+            continue;
+        }
+        let at_work = match standing(&transcript) {
+            Some(Standing::Working) => fresh,
+            Some(Standing::Waiting) => true,
+            Some(Standing::Answered) | None => false,
+        };
+        if at_work {
             working.push(WorkingChild {
                 conversation_id: child.to_string(),
                 record,
@@ -281,6 +330,7 @@ mod tests {
             PARENT,
             std::time::SystemTime::now(),
             std::time::Duration::from_secs(900),
+            None,
         );
         assert_eq!(
             found
@@ -293,6 +343,82 @@ mod tests {
             found[0].record.role.as_deref(),
             Some(format!("r-{working}").as_str())
         );
+    }
+
+    const STARTED: &str = r#"{"step_index":4,"source":"MODEL","type":"GENERIC","status":"RUNNING","content":"Created At: 2026-12-30T10:00:00Z\nTool is running as a background task with task id: 11111111-1111-4111-8111-111111111111/task-4\nTask Description: make build"}"#;
+    const WAITS: &str = r#"{"step_index":5,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Waiting for task-4 to finish."}"#;
+    const PING: &str = r#"{"step_index":6,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"[Message] timestamp=2026-12-30T10:03:00Z sender=11111111-1111-4111-8111-111111111111/task-4 priority=MESSAGE_PRIORITY_HIGH content=Background command is still running after 180s"}"#;
+    const ENDED: &str = r#"{"step_index":6,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"[Message] timestamp=2026-12-30T10:04:00Z sender=11111111-1111-4111-8111-111111111111/task-4 priority=MESSAGE_PRIORITY_HIGH content=Task id \"11111111-1111-4111-8111-111111111111/task-4\" finished with result:\nok"}"#;
+    const POLLED: &str = r#"{"step_index":6,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Task: 11111111-1111-4111-8111-111111111111/task-4\nStatus: DONE\nLog output:\nok"}"#;
+    const OTHER_POLLED: &str = r#"{"step_index":6,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Task: 11111111-1111-4111-8111-111111111111/task-41\nStatus: DONE"}"#;
+    const DONE: &str = r#"{"step_index":9,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Built."}"#;
+
+    #[test]
+    fn a_worker_that_stopped_to_wait_on_its_own_command_is_still_at_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = transcript(dir.path(), CHILD);
+        let after = |lines: &[&str]| {
+            std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
+            standing(&path)
+        };
+        assert_eq!(after(&[STARTED]), Some(Standing::Working));
+        assert_eq!(after(&[STARTED, WAITS]), Some(Standing::Waiting));
+        assert_eq!(
+            after(&[STARTED, WAITS, PING, WAITS]),
+            Some(Standing::Waiting)
+        );
+        assert_eq!(
+            after(&[STARTED, WAITS, OTHER_POLLED, WAITS]),
+            Some(Standing::Waiting)
+        );
+        // Its end wakes the worker, and the next answer is one.
+        assert_eq!(after(&[STARTED, WAITS, ENDED]), Some(Standing::Working));
+        assert_eq!(
+            after(&[STARTED, WAITS, ENDED, DONE]),
+            Some(Standing::Answered)
+        );
+        assert_eq!(
+            after(&[STARTED, WAITS, POLLED, DONE]),
+            Some(Standing::Answered)
+        );
+        // The start is found however much was written since.
+        let noise = format!(
+            r#"{{"step_index":6,"source":"MODEL","type":"GENERIC","status":"DONE","content":"{}"}}"#,
+            "x".repeat(TAIL_BYTES as usize)
+        );
+        assert_eq!(after(&[STARTED, &noise, WAITS]), Some(Standing::Waiting));
+    }
+
+    #[test]
+    fn a_quiet_wait_counts_for_the_run_that_holds_its_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let brain = dir.path().join("brain");
+        let path = transcript(&brain, CHILD);
+        sidecar(
+            &brain,
+            PARENT,
+            CHILD,
+            &format!(r#"{{"conversationId":"{CHILD}","state":"SUBAGENT_STATE_ALIVE"}}"#),
+        );
+        let now = std::time::SystemTime::now();
+        let ago = |minutes: u64| now - std::time::Duration::from_secs(minutes * 60);
+        let at_work = |last: &str, run_started| {
+            std::fs::write(&path, format!("{STARTED}\n{last}\n")).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(ago(40))
+                .unwrap();
+            let window = std::time::Duration::from_secs(900);
+            working_children(&brain, PARENT, now, window, run_started).len()
+        };
+        assert_eq!(at_work(WAITS, Some(ago(60))), 1);
+        // An earlier run's task died with it.
+        assert_eq!(at_work(WAITS, Some(ago(20))), 0);
+        assert_eq!(at_work(WAITS, None), 0);
+        // A worker silent mid-step is dead, not waiting.
+        assert_eq!(at_work(STARTED, Some(ago(60))), 0);
     }
 
     fn transcript_path(brain: &Path, id: &str) -> PathBuf {

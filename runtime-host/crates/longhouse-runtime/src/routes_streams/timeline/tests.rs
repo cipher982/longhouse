@@ -313,6 +313,7 @@ async fn timeline_snapshot_updates_the_total_even_on_an_empty_page() {
         owner_id: Some(1),
         session_id: Some(sid.clone()),
         device_id: None,
+        ancestors: Vec::new(),
     });
     let ev = tokio::time::timeout(Duration::from_secs(2), stream.next())
         .await
@@ -409,6 +410,7 @@ async fn concurrent_timeline_subscribers_share_bootstrap_and_burst() {
             owner_id: Some(1),
             session_id: Some(sid.clone()),
             device_id: None,
+            ancestors: Vec::new(),
         });
     }
     for stream in &mut streams {
@@ -444,6 +446,7 @@ async fn concurrent_timeline_subscribers_share_bootstrap_and_burst() {
         owner_id: Some(1),
         session_id: Some(sid.clone()),
         device_id: None,
+        ancestors: Vec::new(),
     });
     for stream in &mut streams {
         let ev = tokio::time::timeout(Duration::from_secs(5), stream.next())
@@ -473,6 +476,7 @@ async fn concurrent_timeline_subscribers_share_bootstrap_and_burst() {
         owner_id: Some(1),
         session_id: None,
         device_id: None,
+        ancestors: Vec::new(),
     });
     for (i, stream) in streams.iter_mut().enumerate() {
         let mut text = String::new();
@@ -504,6 +508,7 @@ async fn concurrent_timeline_subscribers_share_bootstrap_and_burst() {
             owner_id: Some(1),
             session_id: Some(sid.clone()),
             device_id: None,
+            ancestors: Vec::new(),
         });
     }
     for stream in &mut streams {
@@ -617,6 +622,7 @@ async fn timeline_sse_wakes_on_catalog_event_resyncs_on_lag_and_cancels_cleanly(
         owner_id: Some(1),
         session_id: Some(sid2.clone()),
         device_id: None,
+        ancestors: Vec::new(),
     });
 
     let wake_ev = tokio::time::timeout(Duration::from_millis(500), stream.next())
@@ -668,6 +674,7 @@ async fn timeline_sse_wakes_on_catalog_event_resyncs_on_lag_and_cancels_cleanly(
             owner_id: Some(1),
             session_id: Some(format!("burst-{seq}")),
             device_id: None,
+            ancestors: Vec::new(),
         });
     }
 

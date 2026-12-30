@@ -3,7 +3,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { TimelinePane } from "../TimelinePane";
 import type { TimelineLiveness } from "../RunningCallRow";
-import { saidOf } from "../WorkWindow";
+import { saidOf } from "../workTicker";
 import { makeSessionStateFacts } from "@/shared/test/sessionState";
 import type { TimelineItem, ToolInteraction } from "@/shared/session/model";
 import type { AgentEvent } from "@/shared/api/agents";

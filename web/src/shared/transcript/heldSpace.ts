@@ -12,6 +12,7 @@ const TAIL_ROWS = 12;
  * a 963 px view left no row on screen, and each later move added to it).
  */
 const MOST_OF_VIEW = 1 / 3;
+export const mostHeld = (view: number) => view * MOST_OF_VIEW;
 
 export interface TailLayout {
   /** The last rows above the live line, by element, and how far down the content each one starts. */
@@ -64,9 +65,10 @@ function rowsThatStayed(before: TailLayout, after: TailLayout): Array<[was: numb
  * `freed`, what the caller holds for; nothing else that gets shorter starts it
  * (a send cancelled, a plan closed). Once there is some, any drop is held. A
  * reader away from the bottom has their own place kept, so space is then only
- * used up. `view` is the height of the scroller, and space never fills it.
+ * used up. `view` is the height of the scroller, and space never fills it:
+ * `reserved` is what something else already keeps empty of it.
  */
-export function heldSpace(before: TailLayout, after: TailLayout, { pinned, view, freed = 0 }: { pinned: boolean; view: number; freed?: number }): number {
+export function heldSpace(before: TailLayout, after: TailLayout, { pinned, view, freed = 0, reserved = 0 }: { pinned: boolean; view: number; freed?: number; reserved?: number }): number {
   const grown = after.bottom - before.bottom;
   let dropped = 0;
   let overtaken = 0;
@@ -75,6 +77,6 @@ export function heldSpace(before: TailLayout, after: TailLayout, { pinned, view,
     overtaken = Math.max(overtaken, now - top);
   }
   const most = !pinned ? before.held : before.held > 0 ? Infinity : freed + overtaken;
-  const space = Math.min(dropped, most, view * MOST_OF_VIEW);
+  const space = Math.min(dropped, most, mostHeld(view) - reserved);
   return space < 0.5 ? 0 : space;
 }

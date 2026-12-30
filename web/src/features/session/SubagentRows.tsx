@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useState, type CSSProperties, type ReactNode } from "react";
 import { Link, useLocation } from "react-router";
 import { flattenSubagentTree, subagentLabel, subagentLiveTone } from "@/shared/session/model/subagents";
 import type { SubagentChild } from "@/shared/session/model";
@@ -14,10 +14,10 @@ import "./subagent-rows.css";
 const ROWS_SHOWN = 6;
 const NAMES_SHOWN = 3;
 /** An older start is some earlier run's, not this one's. */
-const LONGEST_RUN_S = 86_400;
+export const LONGEST_RUN_S = 86_400;
 
 /** Opens an agent's own transcript; its back arrow returns here. */
-function AgentLink({ sessionId, className, label, children }: { sessionId: string; className?: string; label?: string; children: ReactNode }) {
+export function AgentLink({ sessionId, className, label, children }: { sessionId: string; className?: string; label?: string; children: ReactNode }) {
   const { pathname } = useLocation();
   return (
     <Link className={className} aria-label={label} to={`/timeline/${sessionId}`} state={{ from: pathname }}>
@@ -54,46 +54,15 @@ function AgentRow({ worker, nowMs }: { worker: Worker; nowMs: number }) {
   );
 }
 
-/**
- * One line per agent: what it is, what it is doing, how long it has run.
- *
- * `holdsHeight` is for the list that ends the transcript. Giving height back
- * there drops every line under a reader pinned to the bottom each time an agent
- * finishes, so it stays as tall as it has been until it is scrolled out of sight.
- */
-export function AgentRows({ workers, label, stoppedAtMs = null, holdsHeight = false }: {
-  workers: readonly Worker[];
-  label: string;
-  /** The machine's last word, once it is out of reach: no clock runs past it. */
-  stoppedAtMs?: number | null;
-  holdsHeight?: boolean;
-}) {
+/** One line per agent: what it is, what it is doing, how long it has run. */
+export function AgentRows({ workers, label }: { workers: readonly Worker[]; label: string }) {
   const [showsAll, setShowsAll] = useState(false);
-  const boxRef = useRef<HTMLDivElement>(null);
-  const [held, setHeld] = useState(0);
-  useLayoutEffect(() => {
-    const box = boxRef.current;
-    if (!box) return;
-    const height = (box.firstElementChild as HTMLElement | null)?.offsetHeight ?? 0;
-    if (height > held) setHeld(height);
-    // The rail ends at the last line drawn, not in the space held under it.
-    box.closest<HTMLElement>(".timeline-pane__rows")?.style.setProperty("--live-held-blank", `${Math.max(0, held - height)}px`);
-  }, [workers, showsAll, held]);
-  useEffect(() => {
-    const box = boxRef.current;
-    if (!box || !held || typeof IntersectionObserver === "undefined") return;
-    const observer = new IntersectionObserver(([entry]) => {
-      if (!entry.isIntersecting) setHeld(0);
-    });
-    observer.observe(box);
-    return () => observer.disconnect();
-  }, [held]);
   const interval = useWindowActivity() === "ambient" ? 15_000 : 1_000;
-  const wallMs = Math.max(Date.now(), useWallClock(stoppedAtMs === null && workers.some(isActiveWorker), interval));
-  const nowMs = stoppedAtMs ?? wallMs;
+  const nowMs = Math.max(Date.now(), useWallClock(workers.some(isActiveWorker), interval));
   // One more row costs what the button that hides it would.
   const cut = showsAll || workers.length <= ROWS_SHOWN + 1 ? workers.length : ROWS_SHOWN;
-  const list = workers.length === 0 ? null : (
+  if (workers.length === 0) return null;
+  return (
     <ul className="tl-agents" aria-label={label} data-testid="subagent-rows">
       {workers.slice(0, cut).map((worker) => <AgentRow key={worker.key} worker={worker} nowMs={nowMs} />)}
       {cut < workers.length ? (
@@ -105,8 +74,6 @@ export function AgentRows({ workers, label, stoppedAtMs = null, holdsHeight = fa
       ) : null}
     </ul>
   );
-  if (!holdsHeight) return list;
-  return <div ref={boxRef} data-testid="subagent-rows-held" style={held ? { minHeight: held } : undefined}>{list}</div>;
 }
 
 /** The agents a folded stretch of work started, by name. Whether they still run is the live line's to say. */

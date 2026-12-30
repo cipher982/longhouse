@@ -5,7 +5,7 @@ import type { SessionSubagent, SubagentReference } from "@/shared/api/agents";
 import { AgentRows, LaunchedAgents } from "../SubagentRows";
 import { buildSubagentTaskMap } from "../timeline/timelineHelpers";
 import { subagentLiveTone, summarizeSubagents } from "@/shared/session/model/subagents";
-import { followWorkers, isActiveWorker, subagentRoster, withWorkerStatuses, workBesideAgents, type Worker } from "../subagentRoster";
+import { followWorkers, idsOfThoseBack, inLaunchOrder, isActiveWorker, pickRows, subagentRoster, waitWords, withWorkerStatuses, workBesideAgents, type Worker } from "../subagentRoster";
 
 function worker(id: string, fields: Partial<SessionSubagent> = {}): SessionSubagent {
   return {
@@ -181,6 +181,45 @@ describe("workBesideAgents", () => {
 
 const row = (key: string, over: Partial<Worker> = {}): Worker => ({ key, sessionId: key, title: `Worker ${key}`, depth: 0, status: "running", ...over });
 
+describe("rows of a fan-out", () => {
+  it("lists agents oldest first, each with the ones it started under it", () => {
+    const at = (second: number) => new Date(second * 1_000).toISOString();
+    const rows = [row("new", { startedAt: at(30) }), row("its-own", { startedAt: at(40), depth: 1 }), row("old", { startedAt: at(10) }), row("no-start")];
+    expect(inLaunchOrder(rows).map((r) => r.key)).toEqual(["old", "new", "its-own", "no-start"]);
+    // Started at one moment, they stay in the order they were launched.
+    expect(inLaunchOrder([row("a", { startedAt: at(5) }), row("b", { startedAt: at(5) })]).map((r) => r.key)).toEqual(["a", "b"]);
+  });
+
+  it("keeps a row in its place while its agent works, and gives it to the next one when it is back", () => {
+    const all = ["a", "b", "c", "d"].map((key) => row(key));
+    expect(pickRows([], all, 2)).toEqual(["a", "b"]);
+    const aIsBack = all.map((r) => (r.key === "a" ? { ...r, status: "done" as const } : r));
+    expect(pickRows(["a", "b"], aIsBack, 2)).toEqual(["c", "b"]);
+    // No one left to take it: it stays, and says it is back.
+    expect(pickRows(["a", "b"], aIsBack.slice(0, 2), 2)).toEqual(["a", "b"]);
+    expect(pickRows(["a", "b"], aIsBack.slice(1), 2)).toEqual(["b", "c"]);
+  });
+
+  it("names what an agent waits on", () => {
+    expect(waitWords({ shell: 1 })).toBe("waiting on a command");
+    expect(waitWords({ timer: 1 })).toBe("waiting on a timer");
+    expect(waitWords({ shell: 3 })).toBe("waiting on 3 commands");
+    expect(waitWords({ shell: 1, timer: 1 })).toBe("waiting on 2 tasks");
+    expect(waitWords({})).toBeNull();
+  });
+
+  it("keeps one key from the assignment to the transcript, and knows who is back by either id", () => {
+    const delegation = {
+      state: "pending" as const, count: 1, blocks_parent: true, valid_until: "2099-01-01T00:00:00Z",
+      items: [{ id: "agent-a", kind: "agent", status: "running" }],
+    };
+    const [before] = subagentRoster([], [], delegation, Date.now(), "parent");
+    const [after] = subagentRoster([worker("session-a", { provider_session_id: "agent-a", parent_session_id: "parent", finished: true })], [], { ...delegation, items: [] }, Date.now(), "parent");
+    expect(after.key).toBe(before.key);
+    expect([...idsOfThoseBack([after])]).toEqual(["session-a", "a"]);
+  });
+});
+
 describe("agent rows", () => {
   it("says what each agent is, what it does and how long it has run, and opens its transcript", () => {
     const startedAt = new Date(Date.now() - 125_000).toISOString();
@@ -197,15 +236,12 @@ describe("agent rows", () => {
     expect(c.querySelector("a")).toBeNull();
   });
 
-  it("stops the clock at the machine's last word, and shows none for an old start", () => {
-    const start = Date.now() - 600_000;
-    render(<TestRouter><AgentRows label="Agents" stoppedAtMs={start + 65_000} workers={[
-      row("a", { startedAt: new Date(start).toISOString() }),
-      row("b", { startedAt: new Date(start - 3 * 86_400_000).toISOString() }),
+  it("shows no clock for an old start, and how long a finished one took", () => {
+    render(<TestRouter><AgentRows label="Agents" workers={[
+      row("b", { startedAt: new Date(Date.now() - 3 * 86_400_000).toISOString() }),
       row("c", { status: "done", durationMs: 125_000 }),
     ]} /></TestRouter>);
-    const [a, b, c] = screen.getAllByTestId("subagent-row");
-    expect(a).toHaveTextContent(/1:05$/);
+    const [b, c] = screen.getAllByTestId("subagent-row");
     expect(b).toHaveTextContent(/^Worker brunning$/);
     expect(c).toHaveTextContent(/^Worker cdone2m 5s$/);
   });
@@ -215,21 +251,6 @@ describe("agent rows", () => {
     expect(screen.getAllByTestId("subagent-row")).toHaveLength(6);
     fireEvent.click(screen.getByRole("button", { name: "16 more" }));
     expect(screen.getAllByTestId("subagent-row")).toHaveLength(22);
-  });
-
-  it("keeps the height of the agents that finished, so the transcript above does not drop", () => {
-    const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-      return 28 * this.querySelectorAll('[data-testid="subagent-row"]').length;
-    });
-    const list = (workers: Worker[]) => <TestRouter><AgentRows label="Agents" workers={workers} holdsHeight /></TestRouter>;
-    const view = render(list([row("a"), row("b")]));
-    const held = () => screen.queryByTestId("subagent-rows-held")?.style.minHeight;
-    expect(held()).toBe("56px");
-    view.rerender(list([row("a")]));
-    expect(held()).toBe("56px");
-    view.rerender(list([]));
-    expect(held()).toBe("56px");
-    height.mockRestore();
   });
 });
 

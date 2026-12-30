@@ -586,11 +586,58 @@ fn worker_outcomes(
     Ok(outcomes)
 }
 
+/// The boilerplate OMP opens every assignment with.
+const OMP_ASSIGNMENT_OPENER: &str = "Complete assignment thoroughly:";
+
+/// What a worker is called: the task its parent gave it.
+///
+/// Codex nicknames its workers after philosophers ("Sartre") and keeps the name
+/// the parent chose in the path (`/root/policy_release`).
+fn worker_name(metadata: &Map<String, Value>, description: Option<String>) -> Option<String> {
+    let assigned = metadata
+        .get("agent_path")
+        .and_then(Value::as_str)
+        .and_then(|path| path.strip_prefix("/root/"))
+        .and_then(|path| path.rsplit('/').next())
+        .map(|name| name.replace(['_', '-'], " ").trim().to_string())
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            let mut letters = name.chars();
+            let first = letters.next().into_iter().flat_map(char::to_uppercase);
+            first.chain(letters).collect::<String>()
+        });
+    assigned.or_else(|| {
+        let description = description?;
+        let task = description
+            .strip_prefix(OMP_ASSIGNMENT_OPENER)
+            .map(str::trim_start)
+            .filter(|task| !task.is_empty());
+        Some(task.map(str::to_string).unwrap_or(description))
+    })
+}
+
+/// What a worker's last turn left running, when that work wakes it again.
+///
+/// Antigravity ends a worker's turn at every "Waiting for task-31 to finish"
+/// and wakes it with the task's notice, so such an end finishes nothing. In 369
+/// real workers (2026-12-30) 1,160 of 1,526 ends were of this kind. Elsewhere a
+/// worker reports to its parent when it ends, whatever it leaves running.
+fn worker_open_work<'a>(
+    provider: &str,
+    extra: Option<&'a Map<String, Value>>,
+) -> Option<&'a Value> {
+    extra
+        .filter(|_| provider == "antigravity")
+        .and_then(|m| m.get("turn_open_work"))
+        .filter(|kinds| !kinds.is_null())
+}
+
 fn worker_result(
     parent: Option<WorkerObservation>,
     spawn: Option<&Value>,
     extra: Option<&Map<String, Value>>,
     hatch: bool,
+    has_open_work: bool,
     started: Option<&str>,
     last_activity: Option<&str>,
 ) -> Option<(DateTime<Utc>, &'static str)> {
@@ -608,7 +655,7 @@ fn worker_result(
         let terminal = if hatch && outcome == Some("stop_hook_summary") {
             Some("completed")
         } else {
-            worker_terminal(outcome)
+            worker_terminal(outcome).filter(|_| !has_open_work)
         };
         WorkerObservation { at, terminal }
     });
@@ -681,8 +728,9 @@ pub(crate) fn enrich_subagent_child_stats(
         let sql = format!(
             "SELECT session_id, kind, payload_json, at FROM session_provider_facts \
              WHERE session_id IN ({placeholders}) \
-               AND kind IN ('delegation.metadata', 'step.usage', 'turn.duration', 'turn.end') \
-             ORDER BY at ASC, source_position ASC, id ASC"
+               AND kind IN ('delegation.metadata', 'step.usage', 'turn.duration', 'turn.end', \
+                            'turn.pending_background') \
+             ORDER BY at ASC, source_position ASC, kind = 'turn.pending_background' ASC, id ASC"
         );
         let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
         let rows = stmt
@@ -713,6 +761,19 @@ pub(crate) fn enrich_subagent_child_stats(
                 entry
                     .extra
                     .insert("turn_outcome".into(), payload["outcome"].clone());
+                entry.extra.remove("turn_open_work");
+            }
+            // The seal beside a turn end names what it left running.
+            if kind == "turn.pending_background" {
+                if let Some(kinds) = payload
+                    .get("kinds")
+                    .and_then(Value::as_object)
+                    .filter(|kinds| !kinds.is_empty())
+                {
+                    entry
+                        .extra
+                        .insert("turn_open_work".into(), Value::Object(kinds.clone()));
+                }
             }
             if kind == "delegation.metadata" {
                 if let Some(native) =
@@ -952,6 +1013,7 @@ pub(crate) fn enrich_subagent_child_stats(
             "provider_session_id",
             "turn_at",
             "turn_outcome",
+            "turn_open_work",
             "spawn_depth",
             "finished",
             "live_status",
@@ -1761,6 +1823,7 @@ impl CatalogReadStore {
                     description = meta_str(&merged_metadata, "name")
                         .or_else(|| meta_str(&merged_metadata, "agent_nickname"));
                 }
+                let description = worker_name(&merged_metadata, description);
                 let model = extra
                     .and_then(|e| e.get("model"))
                     .and_then(Value::as_str)
@@ -1795,7 +1858,15 @@ impl CatalogReadStore {
                         parent_observation = outcomes[parent_id].get(id).copied();
                     }
                 }
-                let outcome = worker_result(parent_observation, spawn.copied(), extra, hatch,
+                let open_work = worker_open_work(&row.provider, extra);
+                if let Some(kinds) = open_work.filter(|_| {
+                    // Anything written since says the wait is over.
+                    let at = |raw: Option<&str>| raw.and_then(parse_sqlite_utc);
+                    at(extra_val("turn_at").as_str()) >= at(row.last_activity_at.as_deref())
+                }) {
+                    merged_metadata.insert("waiting_on".into(), kinds.clone());
+                }
+                let outcome = worker_result(parent_observation, spawn.copied(), extra, hatch, open_work.is_some(),
                     row.started_at.as_deref(),row.last_activity_at.as_deref());
                 if let Some((at, terminal)) = outcome {
                     finished = Value::Bool(true);
@@ -3315,6 +3386,91 @@ mod tests {
         assert_eq!(children[2]["finished"], true);
         assert!(children[2]["live_status"].is_null());
         assert!(children[3]["finished"].is_null());
+    }
+
+    #[test]
+    fn a_worker_is_named_for_the_task_its_parent_gave_it() {
+        let name = |metadata: Value, description: Option<&str>| {
+            worker_name(
+                metadata.as_object().unwrap(),
+                description.map(str::to_string),
+            )
+        };
+        let codex = json!({"agent_path":"/root/policy_release","agent_nickname":"Sartre"});
+        assert_eq!(
+            name(codex, Some("Sartre")).as_deref(),
+            Some("Policy release")
+        );
+        let nested = json!({"agent_path":"/root/audit/mobile-layout"});
+        assert_eq!(name(nested, None).as_deref(), Some("Mobile layout"));
+        let unnamed = json!({"agent_path":"/root","agent_nickname":"Planck"});
+        assert_eq!(name(unnamed, Some("Planck")).as_deref(), Some("Planck"));
+        let omp = "Complete assignment thoroughly:\n\nWrite the forms tests";
+        assert_eq!(
+            name(json!({}), Some(omp)).as_deref(),
+            Some("Write the forms tests")
+        );
+        assert_eq!(name(json!({}), None), None);
+    }
+
+    #[test]
+    fn an_antigravity_worker_waiting_on_its_own_command_has_not_finished() {
+        let seed = |conn: &Connection| {
+            for id in ["waits", "woke", "ended", "stopped"] {
+                worker(conn, id, Some(id), Some("root"));
+                worker_fact(conn, id, "turn.end", 1, json!({"outcome":"completed"}));
+                worker_fact(
+                    conn,
+                    id,
+                    "turn.pending_background",
+                    1,
+                    json!({"count":1,"kinds":{"shell":1},"open":{"task-1":"shell"}}),
+                );
+            }
+            // The command ended and the worker works on.
+            conn.execute_batch(
+                "UPDATE sessions SET last_activity_at='2026-01-01 01:03:00' WHERE session_id='woke'",
+            )
+            .unwrap();
+            // It answered with nothing left open.
+            worker_fact(conn, "ended", "turn.end", 2, json!({"outcome":"completed"}));
+            worker_fact(
+                conn,
+                "ended",
+                "turn.pending_background",
+                2,
+                json!({"count":0,"kinds":{},"open":{}}),
+            );
+            // A later end with no seal beside it left nothing running either.
+            worker_fact(
+                conn,
+                "stopped",
+                "turn.end",
+                2,
+                json!({"outcome":"interrupted"}),
+            );
+        };
+        let child = |result: &Value, id: &str| {
+            let children = result["children"].as_array().unwrap();
+            children
+                .iter()
+                .find(|c| c["session_id"] == id)
+                .unwrap()
+                .clone()
+        };
+        let result = subagent_view("antigravity", seed);
+        let waits = child(&result, "waits");
+        assert!(waits["finished"].is_null());
+        assert_eq!(waits["metadata"]["waiting_on"], json!({"shell": 1}));
+        let woke = child(&result, "woke");
+        assert!(woke["finished"].is_null());
+        assert!(woke["metadata"]["waiting_on"].is_null());
+        assert_eq!(child(&result, "ended")["finished"], true);
+        assert_eq!(child(&result, "stopped")["live_status"], "cancelled");
+
+        // A Claude worker is done when it reports, whatever it left running.
+        let result = subagent_view("claude", seed);
+        assert_eq!(child(&result, "waits")["finished"], true);
     }
 
     #[test]

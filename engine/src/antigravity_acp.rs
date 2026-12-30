@@ -1661,6 +1661,8 @@ fn background_call_kind(tool_name: &str) -> Option<&'static str> {
 /// `Thinking 9h 56m` while two backgrounded commands had hung on exit and agy kept
 /// the prompt open.
 struct ParentWait {
+    /// When this run began. A task older than it died with its own run.
+    run_started: Option<std::time::SystemTime>,
     last_model_at: Instant,
     scanned_at: Option<Instant>,
     posted_at: Option<Instant>,
@@ -1673,6 +1675,7 @@ struct ParentWait {
 impl Default for ParentWait {
     fn default() -> Self {
         Self {
+            run_started: None,
             last_model_at: Instant::now(),
             scanned_at: None,
             posted_at: None,
@@ -1713,6 +1716,7 @@ impl ParentWait {
                     parent,
                     std::time::SystemTime::now(),
                     WORKER_STALE_AFTER,
+                    self.run_started,
                 ),
                 _ => Vec::new(),
             };
@@ -1822,7 +1826,13 @@ async fn monitor_acp_turn(
     let mut replaying = recovered;
     let mut tick = 0_u64;
     let mut cancel_at: Option<String> = None;
-    let mut workers = ParentWait::default();
+    let mut workers = ParentWait {
+        // The run's own stream file, so a recovered monitor knows it too.
+        run_started: std::fs::metadata(&sink.stdout_path)
+            .and_then(|meta| meta.created())
+            .ok(),
+        ..ParentWait::default()
+    };
     loop {
         match stream.poll(&sink.stdout_path) {
             Ok(signals) if !replaying => {

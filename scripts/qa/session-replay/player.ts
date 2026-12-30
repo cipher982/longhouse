@@ -117,6 +117,8 @@ export class Player {
   sessionId = this.fixture.session.id as string;
   workspace = structuredClone(this.fixture.workspace) as Record<string, any>;
   subagents: Array<Record<string, unknown>> = [];
+  /** The workers' own transcripts, by session id. */
+  workerRows: Record<string, Item[]> = {};
   receipt: Record<string, unknown> | null = null;
   requestId: string | null = null;
   seq = 1;
@@ -185,6 +187,14 @@ export class Player {
         presentation: { ...base.presentation, primary: { key: "delegated_work", label: "Waiting on 1 command", tone: "active", observed_at: now } },
       });
     }
+    if (step.waitsOnAgents) {
+      const delegation = session.session_state.delegation;
+      session.session_state = withServedSignal({
+        ...session.session_state,
+        delegation: { ...delegation, blocks_parent: true, items: delegation.items.map((task: Record<string, unknown>, i: number) => ({ ...task, id: agents[i], session_id: agents[i], tool_calls: undefined, started_at: null, description: this.subagents.find((child) => child.session_id === agents[i])?.title })) },
+        presentation: { ...base.presentation, primary: { key: "delegated_work", label: `Waiting on ${agents.length} subagent${agents.length === 1 ? "" : "s"}`, tone: "active", observed_at: now } },
+      });
+    }
     if (step.planTotal) {
       session.checklist = { state: step.planDone === step.planTotal ? "complete" : "active", current_title: `Step ${step.planDone}`, counts: { done: step.planDone, total: step.planTotal },
         items: Array.from({ length: step.planTotal }, (_, i) => ({ id: `${i}`, title: `Step ${i}`, status: i < step.planDone! ? "completed" : i === step.planDone ? "in_progress" : "pending" })) };
@@ -213,6 +223,12 @@ export class Player {
           { session_id: this.sessionId, items: this.workspace.projection.items, transcript_revision: this.revision, opening: this.tape.pageSize },
           route.request().postDataJSON(),
         );
+        await sleep(this.fetchMs);
+        return json(route, answer);
+      }
+      const worker = /^\/api\/timeline\/sessions\/([^/]+)\/transcript$/.exec(p)?.[1];
+      if (worker && this.workerRows[worker]) {
+        const answer = answerTranscript({ session_id: worker, items: this.workerRows[worker] }, route.request().postDataJSON());
         await sleep(this.fetchMs);
         return json(route, answer);
       }
@@ -324,6 +340,16 @@ export class Player {
       }
       this.bumpRevision();
       await this.emit("workspace_changed", { change_kind: "ingest", latest_event_id: this.seq++, transcript_preview: null });
+    } else if (step.kind === "workers") {
+      this.subagents = structuredClone(step.children);
+      this.workerRows = structuredClone(step.transcripts);
+      for (const [id, items] of Object.entries(this.workerRows)) {
+        for (const item of items) {
+          (item.event as any).cursor = `${id}-${item.event!.id}`;
+          item.session_id = id;
+        }
+      }
+      if (step.wrote.length > 0) await this.emit("workers_changed", { worker_session_ids: step.wrote });
     } else if (step.kind === "send") {
       const box = this.page.locator(".session-chat-composer textarea");
       await box.fill(step.text);

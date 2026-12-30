@@ -27,6 +27,7 @@ export type SubagentChild = {
   context_tokens?: number | null;
   context_window?: number | null;
   started_at: string | null;
+  last_activity_at?: string | null;
   ended_at: string | null;
   user_messages: number;
   assistant_messages: number;

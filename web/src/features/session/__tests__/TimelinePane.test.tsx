@@ -1826,7 +1826,7 @@ describe("TimelinePane turn footers", () => {
     const line = screen.getByTestId("session-live-line");
     expect(line).toHaveTextContent("2 subagents running");
     expect(within(line).getAllByTestId("subagent-row").map((row) => row.textContent)).toEqual([
-      expect.stringContaining("Billing review"), expect.stringContaining("Security review"),
+      expect.stringContaining("Security review"), expect.stringContaining("Billing review"),
     ]);
     expect(screen.getAllByText("Audit ingest routes")).toHaveLength(1);
   });

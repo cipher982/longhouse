@@ -486,6 +486,8 @@ export function useTimelineScroll({
     const flat = flatRowsRef.current;
     const box = flat ? null : rows.querySelector<HTMLElement>('[data-testid="session-work-window"]');
     const line = rows.querySelector<HTMLElement>(':scope > [data-testid="session-live-line"]');
+    // The room of agents that are all back (AgentBranches.tsx).
+    const emptied = line?.querySelector<HTMLElement>('[data-testid="subagent-rows"][data-rested]');
     const layout = tailLayout(rows, line, 0);
     if (before && !before.flat && !flat) {
       // The work window leaves when a reply follows its work or a failure takes its place, and both are usually shorter.
@@ -493,6 +495,7 @@ export function useTimelineScroll({
       layout.held = heldSpace(left?.settled ?? before.layout, layout, {
         pinned,
         freed: left?.space,
+        reserved: emptied?.offsetHeight,
         view: scrollContainerRef.current?.clientHeight ?? 0,
       });
     }

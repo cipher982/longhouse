@@ -69,7 +69,8 @@ interface BuildTimelineRowsOptions {
   background: ReadonlySet<string>;
   subagentByTaskKey: ReadonlyMap<string, string>;
   /** Subagents at work, for the live line. */
-  activeAgents: readonly Worker[];
+  workers: readonly Worker[];
+  turnStartMs: number | null;
   /** Sends "continue" through the composer; absent when the session cannot take a message. */
   onContinue?: () => void;
   /** The cut-off notice that is still the session's last word, if any. */
@@ -118,7 +119,8 @@ export function buildTimelineRows({
   isBelowLine,
   background,
   subagentByTaskKey,
-  activeAgents,
+  workers,
+  turnStartMs,
   onContinue,
   continueEventId = null,
   narration,
@@ -508,7 +510,7 @@ export function buildTimelineRows({
   // on it, and one made while the agent works waits under it to be read.
   const lastSends = splits.get(filteredItems.length) ?? [];
   const line =
-    live === undefined || !liveness ? null : <LiveLine key={LIVE_LINE_ID} step={live} liveness={liveness} provider={provider} agents={activeAgents} />;
+    live === undefined || !liveness ? null : <LiveLine key={LIVE_LINE_ID} step={live} liveness={liveness} provider={provider} agents={workers} turnStartMs={turnStartMs} />;
   for (const send of lastSends) if (!isBelowLine(send)) rows.push(renderOutboxEntry(send));
   if (line) rows.push(line);
   for (const send of lastSends) if (isBelowLine(send)) rows.push(renderOutboxEntry(send));
