@@ -1817,7 +1817,9 @@ impl LiveRows {
 /// Pi and OMP write a failed attempt as an assistant message with
 /// `stop_reason: "error"`, which reads as the end of the turn, and then retry
 /// it. Two things say the attempt was not the end: the agent went on working
-/// after it with no input in between, or the engine reports a retry now.
+/// after it with no input in between, or the engine reports a retry now. The
+/// parser reads one line at a time and marks every such attempt
+/// `terminal: true`, so that mark is not evidence that the turn ended.
 /// Until 2026-12-28 a dropped connection OMP recovered from in two seconds
 /// stood as "Provider unreachable" for the rest of a two-hour turn.
 fn with_recovered_errors<'a>(
@@ -1829,7 +1831,7 @@ fn with_recovered_errors<'a>(
         fact.get("kind").and_then(Value::as_str) == Some("step.api_error")
             && fact_payload_obj(fact).is_some_and(|payload| {
                 payload.get("stop_reason").and_then(Value::as_str) == Some("error")
-                    && !payload.contains_key("terminal")
+                    && payload.get("terminal").and_then(Value::as_bool) != Some(false)
             })
     };
     if !facts.iter().any(is_attempt) {

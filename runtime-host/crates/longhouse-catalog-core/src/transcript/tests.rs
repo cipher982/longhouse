@@ -1756,7 +1756,9 @@ fn dropped_reply(later: Vec<Value>) -> (RenderPageResult, Vec<Value>) {
     rows.extend(later);
     let facts = vec![
         json!({"kind": "step.api_error", "source_epoch": "e", "source_position": 20,
-               "at": "2026-12-28T20:39:42Z", "payload": {"stop_reason": "error", "error": "stream closed"}}),
+               "at": "2026-12-28T20:39:42Z",
+               // As the Pi and OMP parser writes it: it cannot see the retry, so it says terminal.
+               "payload": {"stop_reason": "error", "error": "stream closed", "terminal": true}}),
         json!({"kind": "turn.end", "source_epoch": "e", "source_position": 20,
                "at": "2026-12-28T20:39:42Z", "payload": {"outcome": "error"}}),
     ];
