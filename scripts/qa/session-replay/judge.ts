@@ -144,7 +144,13 @@ export function judge(tape: Tape, { frames, truth, reads, fetchMs }: Played): Ch
       if (tape.sends && isLine(r)) continue;
       if (p.top < 0 || p.top > 900) continue;
       // The line steps down for a row drawn in its place, when the agents listed under it give the room.
-      if (isLine(r) && tape.reader !== "away" && gapAbove(frames[i], r) <= gapAbove(frames[i - 1], p) + 1) continue;
+      // The space over it is unchanged, or the row there is new (with its own margin) and the line's
+      // bottom edge held: a loaded machine paints a work row growing and the reply after it as one frame.
+      if (isLine(r) && tape.reader !== "away") {
+        const over = frames[i].rows[frames[i].rows.indexOf(r) - 1];
+        const gaveRoom = over && !prev.has(over.node) && r.top + r.height <= p.top + p.height + 1;
+        if (gaveRoom || gapAbove(frames[i], r) <= gapAbove(frames[i - 1], p) + 1) continue;
+      }
       const d = tape.reader === "away" ? Math.abs(r.top - p.top) : r.top - p.top;
       if (d > moved) { moved = d; where = `${Math.round(frames[i].t)} ms: "${squash(r.text).slice(0, 50)}"`; }
     }

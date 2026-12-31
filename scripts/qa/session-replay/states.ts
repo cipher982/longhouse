@@ -329,7 +329,10 @@ export function stateTapes(): Tape[] {
       team.write("worker-1", { report: "Both cases are covered and the suite passes." }, 700);
       team.write("worker-2", { report: "One helper now builds every query." }, 700);
       b.think("All three are back. Putting the results together.").call(bash(2)).call(bash(3));
-      b.say("All three parts are in.\n\nThe importer now has a test for an empty file and one for a byte order mark, and the suite passes.\n\nThe index had three callers that each built their own query. One helper builds it now, so the cache matches.\n\nThe changelog draft has 14 entries. Two need a description from you.").end();
+      // Long enough to use up the room the agents leave: past a third of the view
+      // the page drops what is left (heldSpace.ts), and how tall a tail grew
+      // depends on timing.
+      b.say("All three parts are in.\n\nThe importer now has a test for an empty file and one for a byte order mark, and the suite passes.\n\nThe index had three callers that each built their own query. One helper builds it now, so the cache matches.\n\nThe changelog draft has 14 entries. Two need a description from you.\n\nThe two are the commits with no description. I listed them as open questions at the end of the draft, with the files each one touched, so you can tell what they were for.\n\nNothing is committed yet. Read the draft first, then tell me whether the new tests and the query helper should go in together or apart.").end();
     }, { provider: "antigravity" }),
     tape("subagent_crowd", "Nine workers get one line each; one that is back gives its place to the next still working.", (b) => {
       b.call(read(1));
