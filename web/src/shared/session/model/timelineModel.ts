@@ -1008,6 +1008,30 @@ export function buildTimelineModel(
   // The iOS transcript has no pairing code of its own: it runs this model.
   // Scoping to the segment session and resetting the FIFO queue on seam boundaries
   // prevents tool calls from ever pairing across a cross-device continuation seam.
+  // A result can stand before its call. OMP over a Cursor model writes a call
+  // only when the whole reply ends, so a background job that finished meanwhile
+  // is already in the file (2026-12-31). That result is the job's own output:
+  // it settles the call, and the row written with the call ("moved to the
+  // background") only restates how the job began.
+  const earlyResults = new Map<string, AgentEvent>();
+  const settledEarly = new Set<ToolInteraction>();
+  const settle = (interaction: ToolInteraction, result: AgentEvent, sessionId: string) => {
+    interaction.resultEvent = result;
+    // A Workflow run is named only in the result, so binding needs the
+    // result in hand: the call alone cannot say which run it launched.
+    if (subagents.length > 0) {
+      const children = childrenForToolCall(subagents, {
+        sessionId,
+        toolCallId: interaction.callEvent?.tool_call_id,
+        toolOutputText: result.tool_output_text,
+      });
+      if (children.length > 0) interaction.children = children;
+    }
+  };
+  const absorb = (interaction: ToolInteraction, result: AgentEvent) => {
+    absorbedResultIds.add(result.id);
+    eventIdToSelectionKey.set(result.id, `tool:${interaction.key}`);
+  };
   for (const projectionItem of projectionItems) {
     if (projectionItem.kind === "seam") {
       fifoQueue.length = 0;
@@ -1045,6 +1069,13 @@ export function buildTimelineModel(
 
       if (scopedCallKey) {
         byCallId.set(scopedCallKey, interaction);
+        const early = earlyResults.get(scopedCallKey);
+        if (early) {
+          earlyResults.delete(scopedCallKey);
+          settle(interaction, early, projectionItem.session_id);
+          absorb(interaction, early);
+          settledEarly.add(interaction);
+        }
       } else {
         fifoQueue.push(interaction);
       }
@@ -1059,20 +1090,10 @@ export function buildTimelineModel(
       }
 
       if (matched) {
-        matched.resultEvent = event;
-        // A Workflow run is named only in the result, so binding needs the
-        // result in hand — the call alone cannot say which run it launched.
-        if (subagents.length > 0) {
-          const children = childrenForToolCall(subagents, {
-            sessionId: projectionItem.session_id,
-            toolCallId: matched.callEvent?.tool_call_id,
-            toolOutputText: event.tool_output_text,
-          });
-          if (children.length > 0) matched.children = children;
-        }
-        absorbedResultIds.add(event.id);
-        eventIdToSelectionKey.set(event.id, `tool:${matched.key}`);
+        if (!settledEarly.has(matched)) settle(matched, event, projectionItem.session_id);
+        absorb(matched, event);
       } else {
+        if (scopedCallKey) earlyResults.set(scopedCallKey, event);
         eventIdToSelectionKey.set(event.id, `tool:orphan:${event.id}`);
       }
     } else if (isReasoningEvent(event)) {

@@ -35,7 +35,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::process::Child;
@@ -2857,7 +2857,7 @@ async fn monitor_omp_print(
             }
             sink.post_live_status(&event, &projection, seq).await;
 
-            let updates = omp_async_job_updates(&event);
+            let updates = omp_async_job_updates(&event, projection.live.closed_call_started_at());
             if !updates.is_empty() || is_omp_async_result(&event) {
                 projection.has_pending_async_work = None;
             }
@@ -4203,7 +4203,14 @@ fn omp_pending_item(
 /// nothing new: OMP over a Cursor model writes "backgrounded, running" for a
 /// call long after that job ended, and reading it reopened three finished jobs
 /// for the rest of a turn (2026-12-28).
-fn omp_async_job_updates(event: &Value) -> Vec<(PendingItem, bool)> {
+///
+/// `call_started_at` is when the call this event closed had started. OMP moves a
+/// command to the background after a minute, so without it every job read a
+/// minute younger than it was.
+fn omp_async_job_updates(
+    event: &Value,
+    call_started_at: Option<DateTime<Utc>>,
+) -> Vec<(PendingItem, bool)> {
     if crate::omp_live::restates_history(event) {
         return Vec::new();
     }
@@ -4245,6 +4252,7 @@ fn omp_async_job_updates(event: &Value) -> Vec<(PendingItem, bool)> {
             if item.description.is_none() {
                 item.description = script.clone();
             }
+            item.started_at = call_started_at.map(|at| at.to_rfc3339());
             (item, pending)
         })
         .into_iter()
@@ -4439,7 +4447,7 @@ async fn publish_stdout_growth(
             .unwrap_or_else(|| sink.clone());
         event_sink.post_live_status(&event, projection, *seq).await;
 
-        let updates = omp_async_job_updates(&event);
+        let updates = omp_async_job_updates(&event, projection.live.closed_call_started_at());
         if !updates.is_empty() || is_omp_async_result(&event) {
             projection.has_pending_async_work = None;
         }
@@ -10445,7 +10453,7 @@ for line in sys.stdin:
                 }
             }
         });
-        let updates = omp_async_job_updates(&event);
+        let updates = omp_async_job_updates(&event, None);
         assert_eq!(updates.len(), 1);
         let (item, pending) = &updates[0];
         assert!(pending);
@@ -10454,6 +10462,34 @@ for line in sys.stdin:
             item.description.as_deref(),
             Some("echo \"=== CALENDAR ===\" zeta-knowledge calendar --hours 54 --plain")
         );
+    }
+
+    /// On 2026-12-31 a command that had run 2m 40s read "1m 40s": the job was
+    /// timed from OMP's move to the background, a minute into the call.
+    #[test]
+    fn a_command_moved_to_the_background_is_timed_from_when_it_started() {
+        let mut projection = OmpStreamProjection::default();
+        let started =
+            json!({"type": "tool_execution_start", "toolCallId": "c1", "toolName": "bash"});
+        projection.apply(None, &started).unwrap();
+        let seen = Utc::now();
+        std::thread::sleep(Duration::from_millis(5));
+        let moved = json!({
+            "type": "tool_execution_end", "toolCallId": "c1", "toolName": "bash",
+            "result": {"details": {"async": {"state": "running", "jobId": "audit", "type": "bash"}}},
+        });
+        projection.apply(None, &moved).unwrap();
+        let updates = omp_async_job_updates(&moved, projection.live.closed_call_started_at());
+        let (item, pending) = &updates[0];
+        assert!(pending);
+        let at = DateTime::parse_from_rfc3339(item.started_at.as_deref().unwrap()).unwrap();
+        assert!(at <= seen, "{at} is after the start was read at {seen}");
+
+        // The next event closed no call, so it lends its time to nothing.
+        projection
+            .apply(None, &json!({"type": "turn_start"}))
+            .unwrap();
+        assert_eq!(projection.live.closed_call_started_at(), None);
     }
 
     #[tokio::test]

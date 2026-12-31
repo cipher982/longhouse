@@ -1858,3 +1858,51 @@ fn an_error_with_nothing_after_it_ends_the_turn_unless_the_engine_reports_a_retr
     let rows = project_dropped(&(RenderPageResult::whole(asked), stopped.1), None);
     assert_eq!(rows["api_error:20"]["api_error"]["terminal"], true);
 }
+
+/// A background job can finish while the reply that started it is still open.
+/// Its output must not take the announced call's place: only the complete call,
+/// written when the reply ends, does (2026-12-31).
+#[test]
+fn a_job_that_finishes_inside_an_open_reply_keeps_its_announced_call() {
+    let (sid, gid) = (Uuid::new_v4(), Uuid::new_v4());
+    let record = |id: &str, position: u32, role: &str, item: Option<Value>| RenderRecord {
+        event_id: id.into(),
+        order_time_us: BASE_US + i64::from(position),
+        source_position: position.into(),
+        event_subordinal: 0,
+        role: role.into(),
+        content_text: None,
+        tool_name: Some("bash".into()),
+        tool_input_json: None,
+        tool_output_text: (role == "tool").then(|| id.into()),
+        tool_call_id: Some("c1".into()),
+        thread_id: None,
+        branch_kind: None,
+        parent_uuid: None,
+        raw_record_ordinal: position,
+        interaction_kind: None,
+        item,
+    };
+    let served = |records: Vec<RenderRecord>| {
+        let decoded = [DecodedRenderObject {
+            spec: sample_render_spec(sid, gid, records),
+            object_hash: "c".repeat(64),
+            payload_hash: "d".repeat(64),
+        }];
+        project_render_events_page(
+            sid, gid, &decoded, "head",
+            PageCut { anchor: "tail", limit: 10, context: true, ..Default::default() },
+            4, 0, None,
+        )
+        .events()
+        .iter()
+        .map(|event| event["event_id"].as_str().unwrap().to_string())
+        .collect::<Vec<_>>()
+    };
+    let start = || record("start", 10, "assistant", Some(json!({"kind": "tool_start"})));
+    let finished = || record("finished", 20, "tool", None);
+    assert_eq!(served(vec![start(), finished()]), ["start", "finished"]);
+    let call = record("call", 30, "assistant", None);
+    let moved = record("moved", 40, "tool", None);
+    assert_eq!(served(vec![start(), finished(), call, moved]), ["finished", "call", "moved"]);
+}

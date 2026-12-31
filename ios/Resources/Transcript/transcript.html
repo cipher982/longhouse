@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-GME8pIVhV9l8cEm4TXrxDUHQdgHfIRE6ruNj76vml8M='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-UurGfvvjL0Sz+xWXLMMYUCI8+kzyfCsN/q53A5OMpSE='; style-src 'unsafe-inline'; img-src https: http: data: lh-media:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -7052,6 +7052,23 @@ summary:has(> .run-dot) {
 		const absorbedResultIds = /* @__PURE__ */ new Set();
 		const eventIdToSelectionKey = /* @__PURE__ */ new Map();
 		const events = [];
+		const earlyResults = /* @__PURE__ */ new Map();
+		const settledEarly = /* @__PURE__ */ new Set();
+		const settle = (interaction, result, sessionId) => {
+			interaction.resultEvent = result;
+			if (subagents.length > 0) {
+				const children = childrenForToolCall(subagents, {
+					sessionId,
+					toolCallId: interaction.callEvent?.tool_call_id,
+					toolOutputText: result.tool_output_text
+				});
+				if (children.length > 0) interaction.children = children;
+			}
+		};
+		const absorb = (interaction, result) => {
+			absorbedResultIds.add(result.id);
+			eventIdToSelectionKey.set(result.id, `tool:${interaction.key}`);
+		};
 		for (const projectionItem of projectionItems) {
 			if (projectionItem.kind === "seam") {
 				fifoQueue.length = 0;
@@ -7082,8 +7099,16 @@ summary:has(> .run-dot) {
 				}
 				byCallEventId.set(event.id, interaction);
 				eventIdToSelectionKey.set(event.id, `tool:${interaction.key}`);
-				if (scopedCallKey) byCallId.set(scopedCallKey, interaction);
-				else fifoQueue.push(interaction);
+				if (scopedCallKey) {
+					byCallId.set(scopedCallKey, interaction);
+					const early = earlyResults.get(scopedCallKey);
+					if (early) {
+						earlyResults.delete(scopedCallKey);
+						settle(interaction, early, projectionItem.session_id);
+						absorb(interaction, early);
+						settledEarly.add(interaction);
+					}
+				} else fifoQueue.push(interaction);
 			} else if (event.role === "tool") {
 				let matched;
 				if (scopedCallKey) matched = byCallId.get(scopedCallKey);
@@ -7092,18 +7117,12 @@ summary:has(> .run-dot) {
 					if (matched) matched.pairing = "fifo";
 				}
 				if (matched) {
-					matched.resultEvent = event;
-					if (subagents.length > 0) {
-						const children = childrenForToolCall(subagents, {
-							sessionId: projectionItem.session_id,
-							toolCallId: matched.callEvent?.tool_call_id,
-							toolOutputText: event.tool_output_text
-						});
-						if (children.length > 0) matched.children = children;
-					}
-					absorbedResultIds.add(event.id);
-					eventIdToSelectionKey.set(event.id, `tool:${matched.key}`);
-				} else eventIdToSelectionKey.set(event.id, `tool:orphan:${event.id}`);
+					if (!settledEarly.has(matched)) settle(matched, event, projectionItem.session_id);
+					absorb(matched, event);
+				} else {
+					if (scopedCallKey) earlyResults.set(scopedCallKey, event);
+					eventIdToSelectionKey.set(event.id, `tool:orphan:${event.id}`);
+				}
 			} else if (isReasoningEvent(event)) eventIdToSelectionKey.set(event.id, `reasoning:${event.id}`);
 			else if (event.interaction_kind === "compaction_boundary") eventIdToSelectionKey.set(event.id, `compaction:${event.id}`);
 			else if (event.interaction_kind === "provider_notification" || isSystemNotice(event)) eventIdToSelectionKey.set(event.id, `provider_notification:${event.id}`);

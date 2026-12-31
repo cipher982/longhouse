@@ -26,6 +26,7 @@
 
 use std::collections::BTreeMap;
 
+use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
 /// The key of the snapshot in a status slot's payload.
@@ -45,6 +46,8 @@ struct Retry {
 struct OpenCall {
     tool: String,
     order: u64,
+    /// When this process read the start. OMP's event carries no time.
+    started_at: DateTime<Utc>,
 }
 
 /// The live state of one OMP process.
@@ -59,12 +62,15 @@ pub struct OmpLive {
     /// steer between replies, so such a reply holds it until the reply ends.
     calls_inside_reply: bool,
     responding: bool,
+    /// When the call the last event closed had started.
+    closed_call_started_at: Option<DateTime<Utc>>,
 }
 
 impl OmpLive {
     /// Take one event. True when the snapshot or the phase may have changed.
     pub fn observe(&mut self, event: &Value) -> bool {
         let before = (self.snapshot(), self.phase());
+        self.closed_call_started_at = None;
         match event.get("type").and_then(Value::as_str) {
             Some("agent_start") => {
                 self.open.clear();
@@ -90,6 +96,7 @@ impl OmpLive {
                         OpenCall {
                             tool: tool_name(event).unwrap_or("tool").to_string(),
                             order: self.opened,
+                            started_at: Utc::now(),
                         },
                     );
                     self.calls_inside_reply |= self.reply_open;
@@ -97,7 +104,7 @@ impl OmpLive {
             }
             Some("tool_execution_end") => {
                 if let Some(id) = call_id(event) {
-                    self.open.remove(id);
+                    self.closed_call_started_at = self.open.remove(id).map(|call| call.started_at);
                 }
             }
             Some("auto_retry_start") => {
@@ -140,6 +147,13 @@ impl OmpLive {
             return Some(("thinking", None));
         }
         (self.opened > 0).then_some(("idle", None))
+    }
+
+    /// When the call the last event closed had started. A call that closes
+    /// because its command moved to the background is how OMP announces the job,
+    /// and the job has run since the call began, not since the move.
+    pub fn closed_call_started_at(&self) -> Option<DateTime<Utc>> {
+        self.closed_call_started_at
     }
 
     /// The bounded statement of what is open now.

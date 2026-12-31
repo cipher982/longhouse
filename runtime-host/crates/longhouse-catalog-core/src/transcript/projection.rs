@@ -313,9 +313,12 @@ pub fn project_render_events_page<T: std::borrow::Borrow<DecodedRenderObject>>(
             || !primary_seen.contains(&(row.rec.event_id.clone(), row.key.0))
     });
 
+    // Only the complete call replaces its start. A result does not: OMP over a
+    // Cursor model writes the call when the whole reply ends, so a background
+    // job that finished first would otherwise leave its output with no call.
     let completed: HashSet<_> = ordered
         .iter()
-        .filter(|row| !is_tool_start(row.rec.item.as_ref()))
+        .filter(|row| row.rec.role == "assistant" && !is_tool_start(row.rec.item.as_ref()))
         .filter_map(|row| row.rec.tool_call_id.as_deref())
         .collect();
     let superseded: HashSet<_> = ordered
