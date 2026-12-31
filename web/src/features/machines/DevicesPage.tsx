@@ -6,6 +6,7 @@
  * with this Longhouse instance.
  */
 
+import { copyToClipboard } from "@/shared/lib/clipboard";
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router";
 import { createPortal } from "react-dom";
@@ -64,6 +65,7 @@ export default function DevicesPage() {
   const [showCreateModal, setShowCreateModal] = useState(false);
   useEscapeKey(() => setShowCreateModal(false), showCreateModal);
   const [deviceName, setDeviceName] = useState("");
+  const [copyStatus, setCopyStatus] = useState("");
   const [newToken, setNewToken] = useState<DeviceTokenCreated | null>(null);
   const [handoffStalled, setHandoffStalled] = useState(false);
 
@@ -153,6 +155,7 @@ export default function DevicesPage() {
       { device_id: deviceName.trim() },
       {
         onSuccess: (created) => {
+          setCopyStatus("");
           setNewToken(created);
           setShowCreateModal(false);
           setDeviceName("");
@@ -175,13 +178,8 @@ export default function DevicesPage() {
     revokeMachine.mutate(deviceId);
   };
 
-  const handleCopy = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      // Brief visual feedback — no toast needed for copy
-    } catch {
-      // Fallback: select the text
-    }
+  const handleCopy = async (text: string, label: string) => {
+    setCopyStatus(await copyToClipboard(text) ? `${label} copied.` : `Select the ${label.toLowerCase()} and copy it manually.`);
   };
 
   // The installer opens a separate browser tab. Keep it focused on approval,
@@ -285,7 +283,7 @@ export default function DevicesPage() {
           </div>
           <div className="token-reveal-value">
             <code>{newToken.token}</code>
-            <Button variant="secondary" size="sm" onClick={() => handleCopy(newToken.token)}>
+            <Button variant="secondary" size="sm" onClick={() => handleCopy(newToken.token, "Token")}>
               Copy
             </Button>
           </div>
@@ -297,10 +295,11 @@ export default function DevicesPage() {
           <p className="token-reveal-hint">To connect a Linux server or VPS, run this one line on it:</p>
           <div className="token-reveal-value" data-testid="connect-server-command">
             <code>{connectServerCommand(newToken.device_id, newToken.token)}</code>
-            <Button variant="secondary" size="sm" onClick={() => handleCopy(connectServerCommand(newToken.device_id, newToken.token))}>
+            <Button variant="secondary" size="sm" onClick={() => handleCopy(connectServerCommand(newToken.device_id, newToken.token), "Command")}>
               Copy
             </Button>
           </div>
+          <div role="status">{copyStatus}</div>
           {insecureHttpNote() && (
             <p className="token-reveal-hint" data-testid="insecure-http-note">
               {insecureHttpNote()}

@@ -185,10 +185,11 @@ if [[ -z "$LONGHOUSE_SERVER_BIN" || ! -x "$LONGHOUSE_SERVER_BIN" ]]; then
   exit 1
 fi
 
+password_hash="$(python3 scripts/tests/onboarding-password.py "$LONGHOUSE_SERVER_BIN")"
 echo "🚀 Starting Longhouse at ${BASE_URL}"
 (
   cd "$WORKDIR"
-  HOME="$QA_HOME" AUTH_DISABLED=1 ENVIRONMENT="test:e2e" LLM_DISABLED=1 SKIP_DEMO_SEED=1 \
+  HOME="$QA_HOME" TESTING=0 AUTH_DISABLED=0 LONGHOUSE_PASSWORD_HASH="$password_hash" ENVIRONMENT="test:e2e" LLM_DISABLED=1 SKIP_DEMO_SEED=1 \
     DATABASE_URL="sqlite:///${QA_DB_PATH}" FRONTEND_DIST_DIR="$WORKDIR/web/dist" \
     "$LONGHOUSE_SERVER_BIN" serve --host 127.0.0.1 --port "$PORT" --database "$QA_DB_PATH"
 ) >"$SERVER_LOG" 2>&1 &
@@ -217,7 +218,7 @@ if [[ "$RUN_UI" -eq 1 ]]; then
     if [[ -n "$ONBOARDING_PLAYWRIGHT_PROJECT" ]]; then
       playwright_args+=(--project "$ONBOARDING_PLAYWRIGHT_PROJECT")
     fi
-    PLAYWRIGHT_BASE_URL="$BASE_URL" "$WORKDIR/node_modules/.bin/playwright" \
+    VERBOSE=1 PLAYWRIGHT_BASE_URL="$BASE_URL" "$WORKDIR/node_modules/.bin/playwright" \
       "${playwright_args[@]}"
   )
 fi
@@ -226,6 +227,14 @@ echo "🛑 Stopping server..."
 kill "$SERVER_PID" >/dev/null 2>&1 || true
 wait "$SERVER_PID" >/dev/null 2>&1 || true
 SERVER_PID=""
+
+# Launch Gate runs the full matrix. The per-push smoke selects just one browser.
+if [[ "$RUN_UI" -eq 1 && -z "$ONBOARDING_PLAYWRIGHT_PROJECT" && "$(uname -s)" == Linux ]]; then
+  make --no-print-directory ensure-engine-test-bins
+  engine="$(python3 scripts/build/cargo.py artifact --profile "${CARGO_PROFILE:-ci-test}" --bin longhouse-engine)"
+  node e2e/tools/onboarding-import.mjs "$LONGHOUSE_SERVER_BIN" "$(dirname "$engine")" \
+    "$(dirname "$engine")/longhouse-normalizer" "$WORKDIR/web/dist"
+fi
 
 if [[ "$RUN_CORE_E2E" -eq 1 ]]; then
   echo "🎯 Running core E2E suite..."

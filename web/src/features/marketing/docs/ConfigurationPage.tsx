@@ -29,8 +29,10 @@ export default function ConfigurationPage() {
       </CodeBlock>
       <p>
         Use a pre-hashed password so the raw value never sits in the
-        environment. <code>hash-password</code> reads the password and prints a
-        <code>pbkdf2_sha256</code> hash:
+        environment. <code>hash-password</code> prints a{" "}
+        <code>pbkdf2_sha256</code> hash. If your version shows no prompt, press
+        Ctrl-C and use piped input from your password manager. Older versions
+        echo what you type and wait for the end of input.
       </p>
       <CodeBlock title="terminal">
         {`export LONGHOUSE_PASSWORD_HASH="$(longhouse-server hash-password)"

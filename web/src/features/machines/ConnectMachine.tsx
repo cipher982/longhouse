@@ -70,7 +70,7 @@ export default function ConnectMachine() {
       {servedByHostedRuntime() && (
         <p>You can also open the email “Your Longhouse is ready” on your computer.</p>
       )}
-      <p>Sign in there, install the Mac app and choose which projects sync.</p>
+      <p>Sign in there and connect your Mac or Linux machine.</p>
       <p>Then come back here. Keep your computer awake to start a task or send another instruction.</p>
       <details>
         <summary>Show computer setup instructions</summary>
@@ -96,12 +96,12 @@ function Installer() {
         </li>
         <li>
           <strong>Choose which projects sync</strong>
-          <p>Nothing is selected for you, and projects you leave out never upload.</p>
+          <p>Nothing is selected for you. Sessions you start through Longhouse still upload, even in projects you leave out.</p>
         </li>
       </ol>
       <div className="connect-machine-terminal">
-        <strong>Prefer Terminal?</strong>
-        <p className="connect-machine-hint">Run this on the computer where you code. On a Mac it installs the app and opens it.</p>
+        <strong>Linux or Terminal</strong>
+        <p className="connect-machine-hint">Run this on the computer where you code. On a Mac it opens the app. Linux syncs new sessions by default.</p>
         <CopyLine terminal />
         {insecureNote && <p data-testid="insecure-http-note">{insecureNote}</p>}
       </div>

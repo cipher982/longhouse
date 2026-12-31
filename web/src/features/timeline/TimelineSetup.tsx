@@ -53,7 +53,7 @@ export function TimelineSetup({ refreshSessions }: { refreshSessions: () => Prom
     return (
       <section className="sessions-hero-empty">
         <h1>Waiting for your machine</h1>
-        <p>Finish on your computer: choose which projects sync. This page updates when it connects.</p>
+        <p>Finish setup in the app or terminal on your computer. This page updates when it connects.</p>
         <div className="sessions-guided-actions">
           {refresh}
           <Button variant="ghost" size="sm" onClick={() => setShowInstaller(true)}>Show setup instructions</Button>
@@ -101,8 +101,13 @@ export function TimelineSetup({ refreshSessions }: { refreshSessions: () => Prom
       ) : !online ? (
         <p>{hint || "Open Longhouse on your computer to reconnect. Your sessions will appear here when they sync."}</p>
       ) : (
-        <p>Sessions from the projects you chose appear here automatically. To change them, open the Longhouse
-          menu bar icon on {machine.machine_name} and select Choose projects.</p>
+        <>
+          <p>To check which sessions sync, run <code>longhouse machine scope</code> on {machine.machine_name}.
+            It shows how many sessions are still local.</p>
+          <p>To include past sessions from one project, replace the path in{" "}
+            <code>longhouse machine scope --project ~/git/app</code>. Check for secrets before uploading.</p>
+          <p>Using the Mac app? Select <strong>Choose projects</strong> in the Longhouse menu.</p>
+        </>
       )}
       {directory.isError || history.isError ? <p role="status">Couldn’t refresh the connection or import status.</p> : null}
       {ready ? (
@@ -112,7 +117,7 @@ export function TimelineSetup({ refreshSessions }: { refreshSessions: () => Prom
             Start a session
           </Button>
         </>
-      ) : online ? <p>{hint || "Check the machine’s agent settings before starting a session here."}</p> : null}
+      ) : online ? <p>{hint || "To start a session, install a supported agent such as Claude Code or Codex and sign in on this machine."}</p> : null}
       <div className="sessions-guided-actions">
         <Link to={details}>{machines.length === 1 ? "Machine details" : "View machines"}</Link>
         {refresh}

@@ -67,6 +67,15 @@ run_installer staging LONGHOUSE_NATIVE_BIN_DIR="$SOURCE_DIR"
 leftovers=("$TEST_ROOT/home-staging/.local/share/longhouse"/stage.*)
 [[ ! -e "${leftovers[0]}" ]] || fail "staging directory left behind: ${leftovers[0]}" staging
 
+# The installer runs in a child shell. A new user pasting the README into
+# this terminal must be able to run the next command without reopening it.
+client_path=$(awk '/^curl .*install.sh/ {line=""; next}
+    /^export PATH=/ {line=$0}
+    /^longhouse auth --url https:\/\/longhouse.example.com/ {print line; exit}' "$ROOT_DIR/README.md")
+[[ "$client_path" == 'export PATH="$HOME/.local/bin:$PATH"' ]] || fail "README client PATH is missing" staging
+env HOME="$TEST_ROOT/home-staging" PATH=/usr/bin:/bin bash --noprofile --norc -c \
+    "$client_path"$'\n''command -v longhouse && command -v longhouse-engine' || fail "README client PATH failed" staging
+
 # 2a. a failed service start is an installer failure, not "Connected"
 run_installer repair-failed LONGHOUSE_NATIVE_BIN_DIR="$SOURCE_DIR" LONGHOUSE_URL=http://127.0.0.1:1 \
     LONGHOUSE_DEVICE_TOKEN=test-token \

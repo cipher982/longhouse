@@ -64,7 +64,7 @@ describe("ConnectMachine", () => {
       "href",
       `longhouse://connect?url=${encodeURIComponent(window.location.origin)}`,
     );
-    expect(mac.getByText(/Nothing is selected for you/)).toHaveTextContent(/never upload/);
+    expect(mac.getByText(/Nothing is selected for you/)).toHaveTextContent(/Sessions you start through Longhouse still upload/);
     expect(document.body).not.toHaveTextContent(/all history|enter 2/i);
 
     expect(screen.getByTestId("connect-machine-command")).toHaveTextContent(`LONGHOUSE_URL='${window.location.origin}'`);

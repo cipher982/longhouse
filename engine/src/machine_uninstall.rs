@@ -656,6 +656,19 @@ fn prune_hooks(value: &mut Value, needles: &[&str]) -> usize {
     }
 }
 
+// The Runtime Host launcher is a regular file. Only remove the exact script
+// written by publish_runtime_archive, preserving custom launchers and links.
+const SERVER_WRAPPER: &str = r#"#!/usr/bin/env bash
+# Longhouse Runtime Host wrapper (managed by scripts/install.sh).
+set -euo pipefail
+root="${HOME}/.local/share/longhouse/runtime/current"
+export FRONTEND_DIST_DIR="${FRONTEND_DIST_DIR:-$root/web/dist}"
+export LONGHOUSE_NORMALIZER_BIN="${LONGHOUSE_NORMALIZER_BIN:-$root/longhouse-normalizer}"
+export MODELS_CONFIG_PATH="${MODELS_CONFIG_PATH:-$root/config/models.json}"
+export LONGHOUSE_DATA_DIR="${LONGHOUSE_DATA_DIR:-$HOME/.longhouse/data}"
+exec "$root/longhouse-server" "$@"
+"#;
+
 fn remove_binaries(layout: &Layout, apply: bool) -> Vec<Outcome> {
     let mut outcomes = Vec::new();
     for name in ["longhouse", "longhouse-engine"] {
@@ -681,6 +694,23 @@ fn remove_binaries(layout: &Layout, apply: bool) -> Vec<Outcome> {
             ))),
             Err(_) => outcomes.push(Outcome::Absent(name.to_string())),
         }
+    }
+    let wrapper = layout.native_bin_dir.join("longhouse-server");
+    match wrapper.symlink_metadata() {
+        Ok(meta)
+            if meta.is_file()
+                && meta.len() == SERVER_WRAPPER.len() as u64
+                && std::fs::read(&wrapper)
+                    .is_ok_and(|bytes| bytes == SERVER_WRAPPER.as_bytes()) =>
+        {
+            outcomes.push(remove_file_outcome(&wrapper, "longhouse-server", apply));
+        }
+        Ok(_) => outcomes.push(Outcome::Kept(format!(
+            "{} differs from the installed server wrapper",
+            wrapper.display()
+        ))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => outcomes.push(Outcome::Failed(format!("{}: {error}", wrapper.display()))),
     }
     let looks_ours = layout
         .native_root
@@ -1616,6 +1646,32 @@ mod tests {
             "/usr/bin/vim /home/u/.local/bin/longhouse-engine",
             &installed
         ));
+    }
+
+    #[test]
+    fn only_the_installed_server_wrapper_is_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let layout = layout(root.path(), Platform::Linux);
+        fs::create_dir_all(&layout.native_bin_dir).unwrap();
+        let wrapper = layout.native_bin_dir.join("longhouse-server");
+        fs::write(&wrapper, SERVER_WRAPPER).unwrap();
+        remove_binaries(&layout, false);
+        assert!(wrapper.exists());
+        remove_binaries(&layout, true);
+        assert!(!wrapper.exists());
+        fs::write(&wrapper, format!("{SERVER_WRAPPER}# modified")).unwrap();
+        remove_binaries(&layout, true);
+        assert!(wrapper.exists());
+        #[cfg(unix)]
+        {
+            let target = root.path().join("custom");
+            fs::write(&target, SERVER_WRAPPER).unwrap();
+            fs::remove_file(&wrapper).unwrap();
+            std::os::unix::fs::symlink(&target, &wrapper).unwrap();
+            remove_binaries(&layout, true);
+            assert!(wrapper.is_symlink());
+            assert!(target.exists());
+        }
     }
 
     #[test]

@@ -122,6 +122,23 @@ jobs:
           [[ "$FALLBACK" != true ]] || args+=(--manual-restart-fallback)
           python3 scripts/ci/machine_upgrade_test.py "${args[@]}"
 
+      # Use the signed bundle already installed by the upgrade test, with a fresh
+      # HOME and database. Nothing from the upgraded user's home enters this run.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        if: runner.os == 'Linux'
+        with:
+          bun-version: "1.2.20"
+      - name: Pair, import one project, restart and search the published Linux bundle
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          make ensure-playwright-browser
+          installed="$RECEIPT_DIR/evidence/runtime-host/.local"
+          runtime="$installed/share/longhouse/runtime/current"
+          python3 scripts/tests/onboarding-password.py "$runtime/longhouse-server" >/dev/null
+          node e2e/tools/onboarding-import.mjs "$runtime/longhouse-server" "$installed/bin" \
+            "$runtime/longhouse-normalizer" "$runtime/web/dist"
+
       - name: Summary and receipt
         id: receipt
         if: always() && hashFiles('.build/machine-upgrade/receipt.json') != ''

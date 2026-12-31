@@ -102,7 +102,7 @@ longhouse-server config show --json
 
 A laptop Runtime Host stops when the laptop sleeps. For durability, run it on a VPS, homelab, or Mac mini and point your dev machines at it. Hosted costs $20/month from checkout at https://longhouse.ai/signup. Manage your subscription at https://longhouse.ai/dashboard?manage=1.
 
-On the always-on box:
+On the always-on box, run these commands in a terminal. Enter the password twice when prompted. The terminal hides what you type.
 
 ```bash
 curl -fsSL https://get.longhouse.ai/install.sh | bash
@@ -115,10 +115,11 @@ longhouse-server serve --host 0.0.0.0
 
 Put those variables in the environment file of whatever service manager runs the process (systemd, launchd, or a container). The Rust CLI does not install a boot service itself. The installed wrapper serves the bundled web UI and defaults `LONGHOUSE_DATA_DIR` to `~/.longhouse/data`; pass `--data-dir` or `--database` to choose another path.
 
-On each dev machine:
+Open your server address in a browser and sign in. On each dev machine, replace `https://longhouse.example.com` with that address and run these commands in the same terminal.
 
 ```bash
 curl -fsSL https://get.longhouse.ai/install.sh | bash
+export PATH="$HOME/.local/bin:$PATH"
 longhouse auth --url https://longhouse.example.com
 longhouse machine repair --repair-service
 ```
@@ -134,6 +135,8 @@ longhouse machine repair --repair-service
 ```
 
 The Machine Agent service needs a systemd user session on Linux (log in over SSH, not `su`; `sudo loginctl enable-linger $USER` keeps it running after you log out). Where there is no systemd, such as a container, run `longhouse-engine connect` yourself.
+
+Once the machine appears online, run `longhouse machine scope` on it to see how many sessions are outside your selection. To include a project, run `longhouse machine scope --project ~/git/app` with its actual path. Check the timeline for a conversation you recognize. Search for a distinctive phrase and open the result.
 
 Binding beyond localhost without auth is refused: `longhouse-server serve` exits and prints what password setting is missing. Set `LONGHOUSE_PASSWORD` or `LONGHOUSE_PASSWORD_HASH` before binding. If a trusted reverse proxy already authenticates requests, pass `--allow-public-no-auth`. For TLS, put Caddy in front (`reverse_proxy 127.0.0.1:8080` is the whole config).
 
@@ -217,7 +220,7 @@ make test       # backend unit tests
     "cd {{WORKDIR}}/runtime-host && cargo build --locked --bin longhouse-server",
     "cd {{WORKDIR}}/e2e && bun install --silent",
     "mkdir -p {{WORKDIR}}/.qa-home/.longhouse",
-    "cd {{WORKDIR}} && HOME={{WORKDIR}}/.qa-home LONGHOUSE_DATA_DIR={{WORKDIR}}/.qa-home/.longhouse FRONTEND_DIST_DIR={{WORKDIR}}/web/dist LONGHOUSE_BUILD_IDENTITY={{WORKDIR}}/server/zerg/build_identity.json LONGHOUSE_EMBEDDING_PROJECTOR_DISABLED=1 setsid {{WORKDIR}}/runtime-host/target/debug/longhouse-server serve --host 127.0.0.1 --port 8080 --auth-disabled --database {{WORKDIR}}/.qa-home/.longhouse/longhouse.db > {{WORKDIR}}/.qa-home/server.log 2>&1 < /dev/null & echo $! > {{WORKDIR}}/.qa-home/server.pid",
+    "cd {{WORKDIR}} && AUTH_DISABLED=0 LONGHOUSE_PASSWORD=synthetic-onboarding HOME={{WORKDIR}}/.qa-home LONGHOUSE_DATA_DIR={{WORKDIR}}/.qa-home/.longhouse FRONTEND_DIST_DIR={{WORKDIR}}/web/dist LONGHOUSE_BUILD_IDENTITY={{WORKDIR}}/server/zerg/build_identity.json LONGHOUSE_EMBEDDING_PROJECTOR_DISABLED=1 setsid {{WORKDIR}}/runtime-host/target/debug/longhouse-server serve --host 127.0.0.1 --port 8080 --database {{WORKDIR}}/.qa-home/.longhouse/longhouse.db > {{WORKDIR}}/.qa-home/server.log 2>&1 < /dev/null & echo $! > {{WORKDIR}}/.qa-home/server.pid",
     "python3 -c 'import json,urllib.request; p=json.load(urllib.request.urlopen(\"http://127.0.0.1:8080/api/health\")); assert p.get(\"status\") == \"healthy\", p'",
     "cd {{WORKDIR}}/e2e && PLAYWRIGHT_BASE_URL=http://127.0.0.1:8080 bunx playwright test --config playwright.onboarding.config.js --project onboarding-chromium"
   ],

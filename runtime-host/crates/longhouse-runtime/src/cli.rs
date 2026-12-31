@@ -208,7 +208,7 @@ pub struct StatusArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct HashPasswordArgs {
-    /// Plaintext password to hash (reads from stdin when omitted)
+    /// Plaintext password to hash (otherwise prompt on a terminal or read piped stdin)
     #[arg(long)]
     pub password: Option<String>,
     /// PBKDF2-HMAC-SHA256 iteration count
@@ -1676,8 +1676,21 @@ fn cmd_status(args: StatusArgs) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 fn cmd_hash_password(args: HashPasswordArgs) -> Result<()> {
+    use std::io::IsTerminal;
+
+    // The installer captures stdout as the hash. Keep both prompts on the terminal.
     let password = match args.password {
         Some(p) => p,
+        None if io::stdin().is_terminal() => {
+            let first = rpassword::prompt_password("New Longhouse password: ")?;
+            if first.is_empty() {
+                anyhow::bail!("password cannot be empty");
+            }
+            if first != rpassword::prompt_password("Confirm password: ")? {
+                anyhow::bail!("passwords do not match");
+            }
+            first
+        }
         None => {
             let mut buf = String::new();
             io::stdin()

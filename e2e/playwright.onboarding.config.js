@@ -63,12 +63,10 @@ const config = {
     },
     {
       name: "onboarding-mobile-safari",
-      testIgnore: ["**/onboarding_funnel.spec.ts"],
       use: { ...devices["iPhone 13"] },
     },
     {
       name: "onboarding-mobile-chrome",
-      testIgnore: ["**/onboarding_funnel.spec.ts"],
       use: { ...devices["Pixel 5"] },
     },
   ],

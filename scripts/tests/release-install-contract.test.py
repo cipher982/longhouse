@@ -19,6 +19,10 @@ def main() -> int:
     pyproject_data = tomllib.loads(pyproject)
     problems: list[str] = []
     upgrade = (ROOT / "scripts/ci/machine_upgrade_test.py").read_text(encoding="utf-8")
+    wrapper = install.partition("<<'WRAPPER'\n")[2].partition("\nWRAPPER")[0]
+    uninstall = (ROOT / "engine/src/machine_uninstall.rs").read_text(encoding="utf-8")
+    if not wrapper or f'const SERVER_WRAPPER: &str = r#"{wrapper}\n"#;' not in uninstall:
+        problems.append("the uninstaller must recognize the server wrapper written by the installer")
     if "zerg.main:app" in upgrade or ".local/bin/longhouse-server" not in upgrade:
         problems.append("machine upgrade test must use the installed Runtime Host")
     if "/api/auth/password" not in upgrade or "LONGHOUSE_PASSWORD" not in upgrade:

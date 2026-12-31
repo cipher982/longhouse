@@ -56,7 +56,9 @@ longhouse-server serve --demo`}
         {`LONGHOUSE_PASSWORD='choose-a-strong-password' longhouse-server serve --host 0.0.0.0`}
       </CodeBlock>
       <CodeBlock title="on each dev machine">
-        {`longhouse auth --url http://100.x.y.z:8080     # or http://my-box.your-tailnet.ts.net:8080
+        {`curl -fsSL https://get.longhouse.ai/install.sh | bash
+export PATH="$HOME/.local/bin:$PATH"
+longhouse auth --url http://100.x.y.z:8080     # or http://my-box.your-tailnet.ts.net:8080
 longhouse machine repair --repair-service`}
       </CodeBlock>
       <p>
@@ -113,9 +115,13 @@ longhouse machine repair --repair-service`}
       <p>
         To connect a Linux computer, or a server you reach over SSH, open{" "}
         <strong>Settings → Devices</strong> and create a server command. It syncs
-        sessions that start from then on; see{" "}
-        <Link to="/docs/cli">longhouse machine scope</Link> to change that.
+        new sessions by default. If your timeline is empty, run{" "}
+        <Link to="/docs/cli">longhouse machine scope</Link> on that computer to see
+        how many older sessions are still local. Check for secrets before uploading
+        them. To include one project, replace the path below with its folder.
       </p>
+
+      <CodeBlock title="terminal">{`longhouse machine scope --project ~/git/app`}</CodeBlock>
 
       <h2>4. Find a session</h2>
       <p>
