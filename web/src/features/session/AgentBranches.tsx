@@ -38,7 +38,7 @@ function useSpark(newestCall: string | undefined): RefObject<HTMLElement | null>
       [
         { transform: "translateX(0)", opacity: 0 },
         { opacity: 1, offset: 0.2 },
-        { transform: "translateX(var(--branch-reach))", opacity: 0 },
+        { transform: "translateX(var(--to-dot))", opacity: 0 },
       ],
       { duration: SPARK_MS, easing: "cubic-bezier(0.3, 0, 0.3, 1)" },
     );

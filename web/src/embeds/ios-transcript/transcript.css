@@ -1457,7 +1457,8 @@ details.trail .tool-meta {
   left: var(--rail);
   top: calc(var(--at) - 12px);
   box-sizing: border-box;
-  width: var(--reach);
+  /* To its dot, which stands further in for an agent another one started. */
+  width: calc(var(--reach) + var(--depth, 0) * 14px);
   height: 12px;
   border-bottom: 1px solid var(--branch);
   border-left: 1px solid var(--branch);

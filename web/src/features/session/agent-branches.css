@@ -29,6 +29,8 @@
   transition: opacity 480ms ease, visibility 0s 480ms;
 }
 .tl-branch {
+  /* An agent another one started stands further in, and its branch reaches it there. */
+  --to-dot: calc(var(--branch-reach) + var(--depth, 0) * 16px);
   --state: #f0a854;
   position: relative;
   padding-bottom: 2px;
@@ -57,7 +59,7 @@
   left: var(--rail);
   top: 3px;
   box-sizing: border-box;
-  width: var(--branch-reach);
+  width: var(--to-dot);
   height: 12px;
   border-bottom: 1px solid var(--branch-line);
   border-left: 1px solid var(--branch-line);
