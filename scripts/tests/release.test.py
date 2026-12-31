@@ -455,7 +455,7 @@ def test_the_candidate_is_upgraded_to_on_both_platforms_before_launch_readiness(
                                                "Launch readiness of the published release")]
     assert order == sorted(order)
     upgrade = (ROOT / ".github" / "workflows" / "verify-machine-upgrade.yml").read_text()
-    assert "ubuntu-latest" in upgrade and "macos-latest" in upgrade
+    assert "ubuntu-24.04" in upgrade and "macos-latest" in upgrade
 
 
 def _raises(call):

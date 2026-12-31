@@ -64,7 +64,8 @@ jobs:
       matrix:
         include:
           - platform: linux
-            os: ubuntu-latest
+            # Playwright cannot install its pinned Chromium on Ubuntu 26.04.
+            os: ubuntu-24.04
           - platform: macos
             os: macos-latest
     runs-on: ${{ matrix.os }}

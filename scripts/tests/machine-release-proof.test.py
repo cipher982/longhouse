@@ -187,7 +187,7 @@ class UpgradeReceiptAuthenticity(unittest.TestCase):
 class Workflows(unittest.TestCase):
     def test_the_upgrade_check_runs_on_both_platforms_and_writes_the_receipts_read_here(self):
         text = (ROOT / proof.UPGRADE_WORKFLOW_PATH).read_text()
-        self.assertIn("ubuntu-latest", text)
+        self.assertIn("os: ubuntu-24.04", text)
         self.assertIn("macos-latest", text)
         self.assertIn('ci_receipts.py put "machine-upgrade-$platform"', text)
         self.assertIn("runs-on: ci-gate", text.split("\n  record:\n", 1)[1])  # the store is unreachable from hosted runners
