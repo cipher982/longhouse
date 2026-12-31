@@ -6,15 +6,17 @@ import { InfoPageFooter } from "./InfoPageFooter";
 import "./info-pages.css";
 
 interface ChangelogRelease {
+  /** The day the tag was published on GitHub Releases. */
   date: string;
-  version: string;
+  /** A full release tag, so a reader can find it on GitHub Releases. */
+  version: `v${number}.${number}.${number}`;
   title: string;
   items: string[];
 }
 
 const RELEASES: ChangelogRelease[] = [
   {
-    date: "December 2026",
+    date: "December 30, 2026",
     version: "v0.1.124",
     title: "Opt-in Mac project sync, hosted beta, and expanded agent support",
     items: [
@@ -25,7 +27,7 @@ const RELEASES: ChangelogRelease[] = [
     ],
   },
   {
-    date: "December 2026",
+    date: "December 15, 2026",
     version: "v0.1.105",
     title: "Native Rust Runtime Host and self-hosted packaging",
     items: [
@@ -35,8 +37,8 @@ const RELEASES: ChangelogRelease[] = [
     ],
   },
   {
-    date: "November 2026",
-    version: "v0.1",
+    date: "July 24, 2026",
+    version: "v0.1.30",
     title: "Unified timeline, Machine API, and cross-machine recall",
     items: [
       "Shipped the web timeline, session detail view, and full-text search across machines and providers.",

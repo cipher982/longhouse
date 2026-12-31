@@ -54,7 +54,6 @@
 
   .docs-brand-sep {
     color: var(--color-text-muted);
-    font-weight: var(--font-weight-normal);
   }
 
   .docs-brand-section {
@@ -125,7 +124,7 @@
 
   .docs-sidebar-link {
     display: block;
-    padding: var(--space-1\.5) var(--space-3);
+    padding: var(--space-1-5) var(--space-3);
     font-size: var(--font-size-sm);
     color: var(--color-text-secondary);
     text-decoration: none;
@@ -252,7 +251,7 @@
   .docs-table-scroll-bar {
     display: flex;
     justify-content: flex-end;
-    margin-bottom: var(--space-1\.5);
+    margin-bottom: var(--space-1-5);
   }
 
   .docs-table-scroll-outer {
@@ -326,16 +325,21 @@
     overflow: hidden;
   }
 
+  /* A title too long to share the row sends Copy to a second line, never past the clipped edge. */
   .docs-codeblock-header {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
+    gap: var(--space-1) var(--space-3);
     padding: var(--space-2) var(--space-4);
     border-bottom: 1px solid var(--color-border-subtle);
     background: color-mix(in srgb, var(--color-surface-section) 80%, var(--color-surface-card));
   }
 
   .docs-codeblock-title {
+    min-width: 0;
+    overflow-wrap: anywhere;
     font-size: var(--font-size-xs);
     color: var(--color-text-muted);
     font-family: var(--font-family-mono);
@@ -343,6 +347,7 @@
 
   .docs-codeblock-actions {
     display: flex;
+    margin-left: auto;
     align-items: center;
     gap: var(--space-3);
   }
@@ -590,7 +595,7 @@
       padding: var(--space-3) var(--space-2);
       display: flex;
       justify-content: space-between;
-      gap: var(--space-1\.5);
+      gap: var(--space-1-5);
       overflow-x: auto;
       scrollbar-width: thin;
     }
@@ -602,12 +607,12 @@
 
     .docs-sidebar-label {
       margin-bottom: var(--space-1);
-      padding-left: var(--space-1\.5);
+      padding-left: var(--space-1-5);
       font-size: 0.65rem;
     }
 
     .docs-sidebar-link {
-      padding: var(--space-1) var(--space-1\.5);
+      padding: var(--space-1) var(--space-1-5);
       font-size: 0.8125rem;
       white-space: nowrap;
     }
@@ -662,7 +667,7 @@
     .docs-table-cards tbody td:first-child {
       color: var(--color-text-primary);
       font-weight: var(--font-weight-semibold);
-      padding-bottom: var(--space-1\.5);
+      padding-bottom: var(--space-1-5);
     }
 
     .docs-table-cards tbody td[data-label]::before {
