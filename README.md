@@ -29,7 +29,15 @@ The system map and vocabulary (Shadow, Helm, Console, recall, wall) are in [`ARC
 
 Longhouse is for Apple silicon Macs with macOS 14 or later. [Download Longhouse for Mac](https://github.com/cipher982/longhouse/releases/latest/download/Longhouse-macos-arm64.dmg), open it and search your past Claude Code and Codex conversations. That needs no account, and nothing leaves your Mac. The server also runs on Linux (x64 and arm64, glibc 2.28 or newer).
 
-**Shell installer**:
+**Try a search from the terminal**
+
+```bash
+curl -fsSL https://longhouse.ai/try.sh | bash
+```
+
+This downloads the signed server into a temporary directory, starts a local demo and searches for `sliding-window`. The JSON result includes “Tighten sliding-window rate limiter on auth routes”. The script stops the server and removes the directory on exit. It skips the Mac app, personal history and installer telemetry. No account or browser required.
+
+**Shell installer**
 
 ```bash
 curl -fsSL https://get.longhouse.ai/install.sh | LONGHOUSE_URL='<your Longhouse address>' bash

@@ -139,6 +139,15 @@ describe("prerendered routes", () => {
     expect(html).not.toContain("Something went wrong");
   });
 
+  it("exposes the sample-only trial to command-line readers before signup", async () => {
+    const { html } = await renderRoute("/docs/quickstart");
+    const trial = html.indexOf("curl -fsSL https://longhouse.ai/try.sh | bash");
+    expect(trial).toBeGreaterThan(-1);
+    expect(html.indexOf("Sign up for Hosted")).toBeGreaterThan(trial);
+    expect(html).toContain("Tighten sliding-window rate limiter on auth routes");
+    expect(html).toContain("longhouse uninstall --dry-run");
+  });
+
   it("an unknown path renders the not-found page, not the landing page", async () => {
     const { html, meta } = await renderRoute(NOT_FOUND_ROUTE.pathname);
 

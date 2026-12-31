@@ -33,7 +33,8 @@ if ! command -v "$SERVER_BIN" >/dev/null 2>&1 && [[ ! -x "$SERVER_BIN" ]]; then
   exit 1
 fi
 
-DATABASE_URL="sqlite:///$TMP_DIR/test.db" LLM_DISABLED=1 "$SERVER_BIN" serve --port "$PORT" &
+unset DATABASE_URL
+AUTH_DISABLED=1 LONGHOUSE_DATA_DIR="$TMP_DIR/local" LLM_DISABLED=1 "$SERVER_BIN" serve --host 127.0.0.1 --port "$PORT" &
 SERVER_PID="$!"
 
 for _ in $(seq 1 20); do
@@ -70,3 +71,13 @@ curl -sf "http://127.0.0.1:$DEMO_PORT/api/health" |
   python3 -c 'import json,sys; p=json.load(sys.stdin); assert p.get("status") in ("healthy", "degraded"), p'
 curl -sf "http://127.0.0.1:$DEMO_PORT/api/agents/sessions?limit=10" |
   python3 -c 'import json,sys; p=json.load(sys.stdin); sessions=p.get("sessions") or []; assert sessions, p'
+
+# The public terminal trial promises a specific searchable sample.
+curl -fsS "http://127.0.0.1:$DEMO_PORT/api/agents/sessions?query=sliding-window&limit=1" |
+  python3 -c '
+import json, sys
+session, = json.load(sys.stdin)["sessions"]
+assert session["environment"] == "demo"
+assert session["id"] == "10000000-0000-4000-8000-000000000002"
+assert session["title"] == "Tighten sliding-window rate limiter on auth routes"
+'

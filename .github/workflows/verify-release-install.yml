@@ -88,7 +88,8 @@ jobs:
       - name: Serve the installed Runtime Host demo and read its web UI
         run: |
           set -euo pipefail
-          export LONGHOUSE_DATA_DIR="$(mktemp -d "$RUNNER_TEMP/demo-data.XXXXXX")"
+          export LONGHOUSE_DATA_DIR
+          LONGHOUSE_DATA_DIR="$(mktemp -d "$RUNNER_TEMP/demo-data.XXXXXX")"
           longhouse-server serve --demo --host 127.0.0.1 --port 18080 >"$RUNNER_TEMP/demo-server.log" 2>&1 &
           server_pid=$!
           cleanup() {
@@ -115,3 +116,6 @@ jobs:
           assert sessions, payload
           print(f"demo sessions: {len(sessions)}")
           PY
+          # The terminal trial depends on searching the signed release by keyword.
+          curl -fsS 'http://127.0.0.1:18080/api/agents/sessions?query=sliding-window&limit=1' |
+            python3 -c 'import json,sys; s, = json.load(sys.stdin)["sessions"]; assert s["environment"] == "demo" and s["id"] == "10000000-0000-4000-8000-000000000002", s["id"]'
