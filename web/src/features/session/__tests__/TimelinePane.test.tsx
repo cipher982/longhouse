@@ -1936,7 +1936,7 @@ describe("TimelinePane outbox", () => {
       />,
     );
 
-    expect(screen.queryByText("No events")).not.toBeInTheDocument();
+    expect(screen.queryByText("No recorded messages")).not.toBeInTheDocument();
     const rows = screen.getAllByTestId("session-outbox-row");
     expect(rows.map((row) => row.getAttribute("data-outbox-state"))).toEqual([
       "sending",
@@ -2811,7 +2811,7 @@ describe("TimelinePane outbox", () => {
     fireEvent.click(screen.getByRole("button", { name: "Toggle filters" }));
     fireEvent.click(screen.getByRole("button", { name: /^Messages/ }));
 
-    expect(screen.queryByText("No events")).not.toBeInTheDocument();
+    expect(screen.queryByText("No recorded messages")).not.toBeInTheDocument();
     const rows = screen.getAllByTestId("session-outbox-row");
     expect(rows).toHaveLength(1);
     expect(rows[0]).toHaveTextContent("a steer");

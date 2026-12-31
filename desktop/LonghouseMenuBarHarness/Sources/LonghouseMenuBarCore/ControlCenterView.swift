@@ -187,39 +187,43 @@ public struct ControlCenterView: View {
 
     // MARK: Card
 
+    @ViewBuilder
     private func cardView(_ card: PanelCard) -> some View {
-        let tint = model.tone.color
-        return VStack(alignment: .leading, spacing: 10) {
-            Text(card.detail)
-                .font(.system(size: 12))
-                .foregroundStyle(Color.primary.opacity(0.9))
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-                .accessibilityIdentifier(ControlCenterAccessibilityID.cardDetail)
-
-            if card.action != nil || card.secondaryAction != nil {
+        if card.action == .showDetails {
+            HStack(spacing: 10) {
+                if let detail = card.detail {
+                    cardDetail(detail)
+                    Spacer(minLength: 0)
+                }
+                Button(card.action.title) { perform(card.action) }
+                    .buttonStyle(.link)
+                    .fixedSize()
+                    .accessibilityIdentifier(ControlCenterAccessibilityID.primaryAction)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                if let detail = card.detail { cardDetail(detail) }
                 HStack(spacing: 14) {
-                    if let action = card.action {
-                        Button(action.title) { perform(action) }
-                            .buttonStyle(.borderedProminent)
-                            .tint(model.tone == .info ? Color.accentColor : tint)
-                            .controlSize(.regular)
-                            .accessibilityIdentifier(ControlCenterAccessibilityID.primaryAction)
-                    }
+                    Button(card.action.title) { perform(card.action) }
+                        .buttonStyle(.borderedProminent)
+                        .tint(model.tone == .info ? Color.accentColor : model.tone.color)
+                        .accessibilityIdentifier(ControlCenterAccessibilityID.primaryAction)
                     if let secondary = card.secondaryAction {
                         Button(secondary.title) { perform(secondary) }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(Color.secondary)
+                            .buttonStyle(.link)
                             .accessibilityIdentifier(ControlCenterAccessibilityID.secondaryAction)
                     }
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(tint.opacity(0.10)))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(tint.opacity(0.22), lineWidth: 1))
+    }
+
+    private func cardDetail(_ detail: String) -> some View {
+        Text(detail)
+            .font(.system(size: 12))
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+            .accessibilityIdentifier(ControlCenterAccessibilityID.cardDetail)
     }
 
     // MARK: Facts and search

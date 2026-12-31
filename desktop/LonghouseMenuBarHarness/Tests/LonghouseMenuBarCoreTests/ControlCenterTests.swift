@@ -81,9 +81,10 @@ struct ControlCenterTests {
 
     @Test func aConnectedMacWithNoChoiceAsksForOneInsteadOfReportingAFault() throws {
         let m = try model("choose-projects")
-        #expect(m.title == "Choose what to sync")
+        #expect(m.title == "No projects selected")
         #expect(m.card?.action == .chooseProjects)
-        #expect(m.card?.detail.contains("Nothing syncs until you choose projects") == true)
+        #expect(m.subtitle == "example.longhouse.ai")
+        #expect(m.card?.detail == nil)
         #expect(m.iconBadge == nil)
     }
 
@@ -96,9 +97,9 @@ struct ControlCenterTests {
         }
         let one = try make("healthy", ["acme-v2"])
         #expect(one.title == "Syncing" && one.iconBadge == nil)
-        #expect(one.card?.detail == "acme-v2 is new here and isn’t syncing.")
+        #expect(one.card?.detail == "acme-v2 isn’t syncing")
         #expect(one.card?.action == .chooseProjects)
-        #expect(try make("healthy", ["a", "b", "c"]).card?.detail == "a and 2 other projects are new here and aren’t syncing.")
+        #expect(try make("healthy", ["a", "b", "c"]).card?.detail == "a and 2 other projects aren’t syncing")
         #expect(try make("not-running", ["acme-v2"]).card?.action == .repair)
     }
 
@@ -126,14 +127,23 @@ struct ControlCenterTests {
     @Test func unreachableServerNamesTheServer() throws {
         let m = try model("cant-reach-server")
         #expect(m.title == "Can't reach example.longhouse.ai")
+        #expect(m.card?.detail == "Retrying…")
         #expect(m.card?.action == .showDetails)
         #expect(m.facts.first?.text == "Uploads stalled · last upload 21m ago")
         #expect(m.facts.first?.tone == .attention)
     }
 
+    @Test func unreachableWithAnEmptyQueueShowsOnlyTheLastUpload() throws {
+        let m = try model("retrying-no-backlog")
+        #expect(m.card?.detail == "Retrying…")
+        #expect(m.facts.first?.text == "Last upload 6m ago")
+        #expect(m.facts.first?.tone == .neutral)
+    }
+
     @Test func blockedUploadsShowDetails() throws {
         let m = try model("upload-blocked")
-        #expect(m.title == "Some history couldn't upload")
+        #expect(m.title == "Some uploads failed")
+        #expect(m.card?.detail == nil)
         #expect(m.card?.action == .showDetails)
     }
 
@@ -164,7 +174,7 @@ struct ControlCenterTests {
     @Test func unrecognizedReasonUsesTheEngineSummary() throws {
         let m = try model("unrecognized-reason")
         #expect(m.title == "Longhouse needs attention")
-        #expect(m.card?.detail.hasPrefix("Session discovery failed.") == true)
+        #expect(m.card?.detail == "Session discovery failed")
         #expect(m.card?.action == .showDetails)
     }
 
@@ -181,7 +191,7 @@ struct ControlCenterTests {
             load: .loaded(at: Date()), now: Date()
         )
         #expect(m.title == "Move Longhouse to Applications")
-        #expect(m.card?.detail.contains("/Users/example/Downloads/Longhouse.app") == true)
+        #expect(m.card?.detail?.contains("/Users/example/Downloads/Longhouse.app") == true)
         #expect(m.card?.action == .revealApp)
     }
 
@@ -202,7 +212,7 @@ struct ControlCenterTests {
         )
         #expect(m.title == "Can't read this Mac's status")
         #expect(m.card?.action == .refresh)
-        #expect(m.card?.detail.contains("/missing/longhouse") == true)
+        #expect(m.card?.detail?.contains("/missing/longhouse") == true)
         #expect(m.iconBadge == .attention)
     }
 

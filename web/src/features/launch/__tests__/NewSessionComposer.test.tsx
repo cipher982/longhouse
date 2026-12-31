@@ -1645,7 +1645,7 @@ describe("NewSessionComposer", () => {
     await screen.findByTestId("launch-waiting");
     expect(screen.getByTestId("launch-prompt")).toHaveValue("Half-written task");
     expect(screen.queryByTestId("launch-no-launchable")).not.toBeInTheDocument();
-    expect(screen.getByTestId("launch-waiting")).toBeInTheDocument();
+    expect(screen.getByTestId("launch-waiting")).toHaveTextContent("Waiting for an available machine…");
     expect(screen.getByTestId("launch-submit")).toBeDisabled();
     expect(screen.getByTestId("launch-machine-select").querySelector("summary")).toHaveTextContent("cinder");
 

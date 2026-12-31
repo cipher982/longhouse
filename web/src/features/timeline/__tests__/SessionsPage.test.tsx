@@ -354,7 +354,7 @@ describe("SessionsPage", () => {
     const details = screen.getByText("Details").closest("details");
     expect(details).not.toHaveAttribute("open");
     expect(details).toHaveTextContent("HTTP 503 · shadow_fact_head_limit_exceeded");
-    expect(screen.getByText(/Longhouse couldn't read your session list/)).not.toHaveTextContent("Canonical");
+    expect(screen.queryByText(/Canonical/, { selector: ":not(code)" })).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(refetch).toHaveBeenCalled();
@@ -378,9 +378,24 @@ describe("SessionsPage", () => {
     });
     renderSessionsPage();
 
-    expect(screen.getByTestId("sessions-catching-up")).toHaveTextContent("Catching up");
+    expect(screen.getByTestId("sessions-catching-up")).toHaveTextContent("Showing cached sessions. Retrying…");
     expect(screen.queryByText(/Unable to refresh/)).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Couldn't load your sessions" })).not.toBeInTheDocument();
+  });
+
+  it("offers Retry instead of claiming to retry after the catalog retry limit", () => {
+    const error = catalogWait();
+    mockUseAgentSessions.mockReturnValue({
+      data: makeSessionsResponse(),
+      isLoading: false,
+      error,
+      failureReason: error,
+      refetch: vi.fn(),
+    });
+    renderSessionsPage();
+
+    expect(screen.queryByTestId("sessions-catching-up")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
   });
 
   it("shows a calm waiting page, not an error, when there are no rows yet", () => {
@@ -393,7 +408,7 @@ describe("SessionsPage", () => {
     });
     renderSessionsPage();
 
-    expect(screen.getByRole("heading", { name: "Catching up" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Waiting for server…" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Couldn't load your sessions" })).not.toBeInTheDocument();
   });
 

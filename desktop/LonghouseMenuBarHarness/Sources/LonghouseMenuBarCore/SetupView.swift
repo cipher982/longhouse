@@ -22,15 +22,15 @@ struct SetupView: View {
         Group {
             switch setup.phase {
             case .address: AddressStep(setup: setup, back: back)
-            case .installing: WaitingStep(title: "Getting this Mac ready…", detail: "Nothing uploads until you choose projects.", cancel: setup.cancel)
+            case .installing: WaitingStep(title: "Installing Longhouse…", detail: "Nothing uploads until you choose projects.", cancel: setup.cancel)
             case .checking: WaitingStep(title: "Finding \(setup.server?.host ?? "your Longhouse")…", detail: nil, cancel: setup.cancel)
             case .approving:
                 WaitingStep(
                     title: "Approve this Mac in your browser",
-                    detail: "Sign in to \(setup.server?.host ?? "your Longhouse") if asked, then select “Connect this device”. You choose what to sync next.",
+                    detail: "Select “Connect this device” on \(setup.server?.host ?? "your Longhouse").",
                     cancel: setup.cancel, again: { setup.connect() }
                 )
-            case .loadingProjects: WaitingStep(title: "Listing your projects…", detail: "The list stays on this Mac.", cancel: nil)
+            case .loadingProjects: WaitingStep(title: "Finding projects on this Mac…", detail: nil, cancel: nil)
             case .choosing: ProjectsStep(setup: setup)
             case .saving: WaitingStep(title: "Starting…", detail: nil, cancel: nil)
             case .syncing: SyncingStep(setup: setup, health: health, done: done)
@@ -60,7 +60,7 @@ private struct AddressStep: View {
                     .buttonStyle(.borderedProminent).controlSize(.large)
                     .keyboardShortcut(.defaultAction).disabled(setup.address == nil)
                     .accessibilityIdentifier("setup.connect")
-                Text("This sends the name of this Mac, “\(setup.machineName)”, and nothing else. You choose what to sync next.")
+                Text("Connecting shares only this Mac’s name (“\(setup.machineName)”).")
                     .font(.callout).foregroundStyle(.secondary).frame(maxWidth: 400)
                 VStack(spacing: 10) {
                     Text("No Longhouse yet?").foregroundStyle(.secondary)
@@ -91,7 +91,7 @@ private struct WaitingStep: View {
             if let detail { Text(detail).foregroundStyle(.secondary).frame(maxWidth: 400) }
             HStack {
                 if let cancel { Button("Cancel", action: cancel).keyboardShortcut(.cancelAction) }
-                if let again { Button("Open the page again", action: again) }
+                if let again { Button("Reopen in browser", action: again) }
             }.padding(.top, 6)
         }
         .multilineTextAlignment(.center).padding(24)
@@ -104,16 +104,16 @@ private struct ProjectsStep: View {
     var body: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
-                Text(setup.server.map { "What should sync to \($0.host)?" } ?? "What should sync?").font(.title.bold())
-                Text("Projects you leave unticked never upload, old sessions or new. Transcripts can include code and secrets, and Longhouse does not remove them.")
+                Text(setup.server.map { "Projects to sync with \($0.host)" } ?? "Projects to sync").font(.title.bold())
+                Text("Only selected projects sync. Longhouse uploads transcripts as written, including any code and secrets.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     if !setup.list.projects.isEmpty {
-                        Button("Tick projects used in the last 30 days") { setup.tickRecent() }
+                        Button("Select active projects (last 30 days)") { setup.tickRecent() }
                     }
                     if !setup.ticked.isEmpty { Button("Clear") { setup.ticked = [] } }
                     Spacer()
-                    Link("How Longhouse stores them", destination: Links.security)
+                    Link("Data security", destination: Links.security)
                 }.buttonStyle(.link).font(.callout)
             }.padding([.horizontal, .top], 22).padding(.bottom, 12)
             Divider()
@@ -141,7 +141,7 @@ private struct ProjectsStep: View {
             Footer {
                 Toggle("Include past sessions", isOn: $setup.includePast).toggleStyle(.checkbox)
             } trailing: {
-                Text(summary).foregroundStyle(.secondary)
+                if let summary { Text(summary).foregroundStyle(.secondary) }
                 Button(setup.ticked.count == 1 ? "Sync 1 project" : "Sync \(setup.ticked.isEmpty ? "" : "\(setup.ticked.count) ")projects") { setup.sync() }
                     .buttonStyle(.borderedProminent).disabled(setup.ticked.isEmpty)
                     .accessibilityIdentifier("setup.sync")
@@ -163,9 +163,9 @@ private struct ProjectsStep: View {
         .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var summary: String {
+    private var summary: String? {
         let chosen = setup.tickedProjects
-        guard !chosen.isEmpty else { return "Tick at least one project" }
+        guard !chosen.isEmpty else { return nil }
         guard setup.includePast else { return "New sessions only" }
         let sessions = chosen.reduce(0) { $0 + $1.sessions }
         let bytes = chosen.reduce(Int64(0)) { $0 + $1.bytes }
@@ -221,17 +221,17 @@ private struct SyncingStep: View {
                     Text(title).font(.title.bold())
                     if let waiting, waiting > 0 {
                         ProgressView(value: Double(max(most - waiting, 0)), total: Double(max(most, 1)))
-                        Text("\(waiting.formatted()) conversations left, newest first. You can close this window.")
+                        Text("\(waiting.formatted()) \(waiting == 1 ? "session" : "sessions") left · newest first")
                     } else if hasUploaded {
-                        Label("Your sessions are up to date.", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                        Label("Up to date", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                     } else if setup.includePast {
-                        ProgressView().controlSize(.small)
-                        Text("Looking through your projects. You can close this window.")
+                        ProgressView("Scanning projects…").controlSize(.small)
                     } else {
-                        Text("Waiting for your next session. Start Claude Code or another agent in a project you chose and it appears in your timeline.")
+                        Text("Waiting for a new session in a selected project…")
                     }
-                    Text("The menu bar icon shows what is syncing and tells you when an agent starts in a new project.")
-                        .foregroundStyle(.secondary)
+                    if (waiting ?? 0) > 0 || !hasUploaded {
+                        Text("Sync continues in the background.").foregroundStyle(.secondary)
+                    }
                     if setup.syncedCount > 0 {
                         Button("Change projects") { setup.choose(server: nil) }.buttonStyle(.link)
                     }
@@ -243,10 +243,10 @@ private struct SyncingStep: View {
                             .padding(8).background(.white, in: RoundedRectangle(cornerRadius: 10))
                             .accessibilityLabel(Text("QR code for the iPhone app"))
                     }
-                    Text("Now on your phone").font(.headline)
-                    Text("Scan for the iPhone app, then sign in with \(setup.server?.host ?? "the same address"). Read any session and answer an agent while you are away.")
+                    Text("Longhouse for iPhone").font(.headline)
+                    Text("Sign in with \(setup.server?.host ?? "the same address").")
                         .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    Link("Open the link here", destination: Links.iPhone).font(.callout)
+                    Link("Open in TestFlight", destination: Links.iPhone).font(.callout)
                 }.frame(width: 210)
             }.padding(26)
             Footer { EmptyView() } trailing: {

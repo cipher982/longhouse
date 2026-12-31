@@ -1,0 +1,19 @@
+{
+  "collected_at": "2026-12-19T18:14:18Z",
+  "health_state": "degraded",
+  "severity": "yellow",
+  "reasons": ["connect_errors"],
+  "realtime": {
+    "machine_name": "laptop",
+    "runtime_url": "https://example.longhouse.ai"
+  },
+  "engine_status": {
+    "fresh": true,
+    "payload": {
+      "version": "0.1.108",
+      "last_ship_at": "2026-12-19T18:08:18Z",
+      "shipping_progress": { "pending_work": false, "stalled": false },
+      "archive_backlog": { "state": "complete", "pending_sessions": 0 }
+    }
+  }
+}

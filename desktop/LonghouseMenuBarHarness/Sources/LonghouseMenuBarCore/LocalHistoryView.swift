@@ -39,7 +39,7 @@ struct LocalHistoryView: View {
             if let opened, let sync {
                 Divider()
                 HStack {
-                    Label("Nothing has left this Mac.", systemImage: "lock").foregroundStyle(.secondary)
+                    Label("Local search", systemImage: "lock").foregroundStyle(.secondary)
                     Spacer()
                     Button(opened.conversation.folder == nil ? "Sync to your phone…" : "Sync \(opened.conversation.project) to your phone…") {
                         sync(opened.conversation.folder)
@@ -49,7 +49,7 @@ struct LocalHistoryView: View {
             if opened == nil && (history.counts != nil || history.reading || history.failure != nil) {
                 Divider()
                 HStack {
-                    Label("Nothing has left this Mac.", systemImage: "lock")
+                    Label("Local search", systemImage: "lock")
                         .foregroundStyle(.secondary)
                     Spacer()
                     if history.reading {
@@ -77,20 +77,17 @@ struct LocalHistoryView: View {
             } else if history.counts != nil {
                 Text("No Codex or Claude Code chats found").font(.title2.bold())
                 if history.total > 0 { Inventory(history: history) }
-                Text("Search works with conversations saved by Codex or Claude Code on this Mac.")
             } else if history.failure == nil {
-                Text("Find a past conversation").font(.largeTitle.bold())
-                Text("Search everything Claude Code and Codex did on this Mac.")
-                    .foregroundStyle(.secondary).frame(maxWidth: 390)
-                Button("Look on this Mac") { history.scan() }
+                Text("Search Claude Code and Codex history").font(.largeTitle.bold())
+                Button("Scan this Mac") { history.scan() }
                     .keyboardShortcut(.defaultAction).controlSize(.large)
                     .accessibilityIdentifier("history.scan")
-                Label("Stays on this Mac. Free, no account.", systemImage: "lock")
+                Label("Free local search · No account required", systemImage: "lock")
                     .foregroundStyle(.secondary)
                 if let sync {
-                    Text("Syncing to your phone is $20 a month, or free if you host it yourself.")
+                    Text("Phone sync costs $20/month with Longhouse Hosted. Self-hosting is free.")
                         .font(.callout).foregroundStyle(.secondary)
-                    Button("I already have a Longhouse") { sync(nil) }.buttonStyle(.link)
+                    Button("Connect to an existing server") { sync(nil) }.buttonStyle(.link)
                 }
             }
         }.multilineTextAlignment(.center).padding(24)
@@ -108,7 +105,7 @@ private struct Inventory: View {
         let list = { (agents: [(key: String, value: Int)]) in
             agents.map { "\(agentName($0.key)) \($0.value.formatted())" }.joined(separator: "   ·   ")
         }
-        Text([list(searchable), counted.isEmpty ? "" : "Also here, not searchable yet: " + list(counted)]
+        Text([list(searchable), counted.isEmpty ? "" : "Not searchable · " + list(counted)]
             .filter { !$0.isEmpty }.joined(separator: "\n"))
             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
@@ -130,7 +127,7 @@ private struct LocalResults: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(history.available == 1 ? "1 conversation to search" : "\(history.available.formatted()) conversations to search")
+            Text(history.available == 1 ? "1 conversation" : "\(history.available.formatted()) conversations")
                 .font(.title.bold())
             Inventory(history: history)
             TextField("Search Codex and Claude Code", text: $query)
@@ -140,7 +137,7 @@ private struct LocalResults: View {
                 .accessibilityIdentifier("history.search")
             Text(coverage).foregroundStyle(.secondary).font(.callout)
             if history.limited || history.skipped > 0 {
-                Text(history.limited ? "Only recent conversations fit in this preview." :
+                Text(history.limited ? "Recent conversations only." :
                      "\(history.skipped) skipped. Some sessions are too large, empty, nested or unreadable.")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -200,13 +197,13 @@ private struct LocalResults: View {
         let count = history.sessions.count
         let messages = history.messages == 1 ? "1 message" : "\(history.messages.formatted()) messages"
         if count == history.available {
-            return "\(messages) in \(count == 1 ? "1 searchable session" : "\(count.formatted()) searchable sessions")"
+            return messages
         }
         return "\(count.formatted()) of \(history.available.formatted()) sessions ready to search"
     }
 
     private var emptyLabel: String {
-        if history.reading || searching { return "Looking through your conversations…" }
+        if history.reading || searching { return "Searching…" }
         if history.sessions.isEmpty { return "No readable messages found." }
         return "No matches. Try a project name or a shorter phrase."
     }

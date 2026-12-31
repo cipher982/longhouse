@@ -98,7 +98,7 @@ public final class ActionRunner {
             ))
             return
         }
-        store.setFeedback(ActionFeedback(style: .info, title: "Repairing…", detail: "This takes up to two minutes."))
+        store.setFeedback(ActionFeedback(style: .info, title: "Repairing…"))
         let home = FileManager.default.homeDirectoryForCurrentUser
         Task {
             let feedback = await Task.detached(priority: .userInitiated) {
@@ -171,10 +171,7 @@ enum RepairResult {
             }
             return feedback(for: result.output)
         } catch HealthSourceError.timedOut {
-            return ActionFeedback(
-                style: .failure, title: "Repair took too long",
-                detail: "It was stopped after two minutes. Show details to see where this Mac stands."
-            )
+            return ActionFeedback(style: .failure, title: "Repair timed out after two minutes")
         } catch {
             return ActionFeedback(style: .failure, title: "Repair failed", detail: error.localizedDescription)
         }
@@ -191,7 +188,7 @@ enum RepairResult {
         case "service_recovered":
             return ActionFeedback(style: .success, title: "Repaired", detail: detail)
         case "recovery_pending":
-            return ActionFeedback(style: .info, title: "Repair is still finishing", detail: detail)
+            return ActionFeedback(style: .info, title: "Finishing repair…", detail: detail)
         case let state where state.hasPrefix("rejected_"):
             return ActionFeedback(style: .failure, title: "Repair refused", detail: detail)
         default:

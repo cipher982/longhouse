@@ -246,7 +246,7 @@ export default function SessionsPage() {
   const error = timelineResult.error;
   // A catalog that is still starting is a wait, not a failure: React Query keeps
   // asking on Retry-After's pace and the error stays unset until it gives up.
-  const catchingUp = isTransientCatalogError(error ?? timelineResult.failureReason);
+  const catchingUp = !error && isTransientCatalogError(timelineResult.failureReason);
   const refetch = timelineResult.refetch;
   const resumeRevalidating = useResumeRevalidation(documentVisible, refetch, {
     enabled: !isLoading && !!data,
@@ -407,12 +407,7 @@ export default function SessionsPage() {
       <PageShell size="wide" className="sessions-page-container" onScrollActivity={handleScrollActivity}>
         <EmptyState
           icon={<Spinner size="lg" />}
-          title={catchingUp ? "Catching up" : "Loading timeline..."}
-          description={
-            catchingUp
-              ? "Longhouse is still starting. Your sessions appear here as soon as it answers."
-              : "Fetching your timeline sessions."
-          }
+          title={catchingUp ? "Waiting for server…" : "Loading timeline…"}
         />
       </PageShell>
     );
@@ -425,7 +420,6 @@ export default function SessionsPage() {
         <EmptyState
           variant="error"
           title="Couldn't load your sessions"
-          description="Longhouse couldn't read your session list. Try again. If it keeps happening, the details below help us find the cause."
           action={
             <Button variant="primary" onClick={() => refetch()}>
               Try again
@@ -473,7 +467,7 @@ export default function SessionsPage() {
       >
         {catchingUp && sessions.length > 0 && (
           <div className="sessions-stale-banner" role="status" data-testid="sessions-catching-up">
-            <span>Catching up. This is the list from before the restart, and it refreshes on its own.</span>
+            <span>Showing cached sessions. Retrying…</span>
             <button type="button" className="sessions-stale-retry" onClick={() => refetch()}>
               Check now
             </button>
@@ -482,7 +476,7 @@ export default function SessionsPage() {
 
         {error && !catchingUp && sessions.length > 0 && (
           <div className="sessions-stale-banner" role="status">
-            <span>Couldn't refresh. Showing the last list that loaded.</span>
+            <span>Couldn't refresh sessions.</span>
             <button type="button" className="sessions-stale-retry" onClick={() => refetch()}>
               Retry
             </button>

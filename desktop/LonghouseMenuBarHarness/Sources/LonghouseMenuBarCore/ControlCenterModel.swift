@@ -48,7 +48,7 @@ public enum PanelAction: String, CaseIterable, Codable, Sendable {
         case .openStorageSettings: "Open Storage Settings"
         case .showDetails: "Show details"
         case .openLonghouse: "Open Longhouse"
-        case .searchHistory: "Search this Mac's history"
+        case .searchHistory: "Search local history"
         case .openLogs: "Open logs"
         case .copyDiagnostics: "Copy diagnostics"
         case .revealApp: "Show in Finder"
@@ -66,8 +66,8 @@ public struct PanelFact: Equatable, Identifiable, Sendable {
 
 /// What is wrong and the one button that fixes it.
 public struct PanelCard: Equatable, Sendable {
-    public let detail: String
-    public let action: PanelAction?
+    public let detail: String?
+    public let action: PanelAction
     /// Shown as a plain link next to the button.
     public let secondaryAction: PanelAction?
 }
@@ -134,7 +134,7 @@ public struct ControlCenterModel: Equatable, Sendable {
                 title: "Move Longhouse to Applications",
                 subtitle: nil,
                 card: PanelCard(
-                    detail: "Longhouse only runs from the Applications folder. It is open from \(path). Quit it, move it to Applications, and open it again.",
+                    detail: "Quit Longhouse, move the app, then reopen it.\n\(path)",
                     action: .revealApp,
                     secondaryAction: nil
                 ),
@@ -149,7 +149,7 @@ public struct ControlCenterModel: Equatable, Sendable {
                 title: "Not connected yet",
                 subtitle: nil,
                 card: PanelCard(
-                    detail: "Search this Mac's Claude Code and Codex conversations here, or sync the projects you choose to your phone.",
+                    detail: nil,
                     action: .connect,
                     secondaryAction: .searchHistory
                 ),
@@ -158,17 +158,16 @@ public struct ControlCenterModel: Equatable, Sendable {
             )
         }
 
-        let facts = [uploadsFact(snapshot, now: now), historyFact(snapshot)].compactMap { $0 }
         let server = snapshot.serverLabel ?? "your Longhouse"
         if snapshot.machineSetup?.chosenProjects == 0 {
             // Setup stopped before the choice: the service is not running
             // because there is nothing to run it for, which is not a fault.
             return ControlCenterModel(
                 tone: .info,
-                title: "Choose what to sync",
-                subtitle: nil,
+                title: "No projects selected",
+                subtitle: server,
                 card: PanelCard(
-                    detail: "This Mac is connected to \(server). Nothing syncs until you choose projects.",
+                    detail: nil,
                     action: .chooseProjects,
                     secondaryAction: .searchHistory
                 ),
@@ -187,6 +186,8 @@ public struct ControlCenterModel: Equatable, Sendable {
         if problem?.id == "unreachable", offline || updating {
             problem = nil
         }
+        let uploads = uploadsFact(snapshot, now: now, unreachable: problem?.id == "unreachable")
+        let facts = [uploads, historyFact(snapshot)].compactMap { $0 }
         if let problem {
             return ControlCenterModel(
                 tone: problem.tone(severity: snapshot.severity),
@@ -200,14 +201,14 @@ public struct ControlCenterModel: Equatable, Sendable {
         if offline {
             return ControlCenterModel(
                 tone: .info, title: "Offline",
-                subtitle: "History uploads when this Mac is back online",
+                subtitle: snapshot.serverLabel,
                 card: nil, facts: facts, footer: footer
             )
         }
         if updating {
             return ControlCenterModel(
                 tone: .info, title: "Server updating",
-                subtitle: "\(server) is restarting",
+                subtitle: snapshot.serverLabel,
                 card: nil, facts: facts, footer: footer
             )
         }
@@ -221,8 +222,7 @@ public struct ControlCenterModel: Equatable, Sendable {
                 title: "Longhouse needs attention",
                 subtitle: nil,
                 card: PanelCard(
-                    detail: engineSummary.map { "\($0). Details shows what Longhouse found." }
-                        ?? "Details shows what Longhouse found on this Mac.",
+                    detail: engineSummary,
                     action: .showDetails,
                     secondaryAction: nil
                 ),
@@ -238,9 +238,9 @@ public struct ControlCenterModel: Equatable, Sendable {
     private static func newProjectsCard(_ names: [String]) -> PanelCard? {
         guard let first = names.first else { return nil }
         let detail = switch names.count {
-        case 1: "\(first) is new here and isn’t syncing."
-        case 2: "\(first) and \(names[1]) are new here and aren’t syncing."
-        default: "\(first) and \(names.count - 1) other projects are new here and aren’t syncing."
+        case 1: "\(first) isn’t syncing"
+        case 2: "\(first) and \(names[1]) aren’t syncing"
+        default: "\(first) and \(names.count - 1) other projects aren’t syncing"
         }
         return PanelCard(detail: detail, action: .chooseProjects, secondaryAction: nil)
     }
@@ -268,10 +268,11 @@ public struct ControlCenterModel: Equatable, Sendable {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    private static func uploadsFact(_ snapshot: HealthSnapshot, now: Date) -> PanelFact? {
+    private static func uploadsFact(_ snapshot: HealthSnapshot, now: Date, unreachable: Bool) -> PanelFact? {
         guard snapshot.engineStatus != nil else { return nil }
         let payload = snapshot.engineStatus?.payload
-        let last = snapshot.lastUploadDate.map { "last upload \(AgeLabel.ago(now.timeIntervalSince($0)))" }
+        let age = snapshot.lastUploadDate.map { AgeLabel.ago(now.timeIntervalSince($0)) }
+        let last = age.map { "last upload \($0)" }
         // A status file the engine stopped writing says nothing about now.
         if snapshot.engineStatus?.fresh == false {
             return PanelFact(id: "uploads", text: ["Uploads stopped", last].compactMap { $0 }.joined(separator: " · "), tone: .problem)
@@ -284,6 +285,10 @@ public struct ControlCenterModel: Equatable, Sendable {
         }
         if payload?.shippingProgress?.pendingWork == true {
             return PanelFact(id: "uploads", text: ["Uploading", last].compactMap { $0 }.joined(separator: " · "), tone: .ok)
+        }
+        // An empty queue during a connection failure only tells us about the last upload.
+        if unreachable, let age {
+            return PanelFact(id: "uploads", text: "Last upload \(age)", tone: .neutral)
         }
         if let last {
             return PanelFact(id: "uploads", text: "Uploads up to date · \(last)", tone: .ok)
@@ -317,7 +322,7 @@ struct Problem: Equatable {
     let id: String
     let reasons: Set<String>
     let titleTemplate: String
-    let detail: String
+    let detail: String?
     let action: PanelAction
     /// Problems that stop syncing are red whatever the engine's severity.
     let blocksSync: Bool
@@ -347,22 +352,22 @@ struct Problem: Equatable {
         Problem(
             id: "identity",
             reasons: ["machine_identity_mismatch"],
-            titleTemplate: "Signed in as a different device",
-            detail: "This Mac's sign-in belongs to another device on your account. Details shows the command that fixes it.",
+            titleTemplate: "This Mac is signed in as another device",
+            detail: nil,
             action: .showDetails, blocksSync: true
         ),
         Problem(
             id: "workspace-deleted",
             reasons: ["workspace_deleted"],
-            titleTemplate: "{server} no longer exists",
-            detail: "The Longhouse this Mac synced to was deleted. Connect this Mac to another one, or uninstall Longhouse.",
+            titleTemplate: "{server} was deleted",
+            detail: "Connect to another server or uninstall Longhouse.",
             action: .connect, blocksSync: true
         ),
         Problem(
             id: "not-running",
             reasons: ["service_stopped", "service_not_installed", "sync_not_running", "engine_status_missing"],
             titleTemplate: "Longhouse isn't running",
-            detail: "History on this Mac is not syncing. Repair starts it again.",
+            detail: nil,
             action: .repair, blocksSync: true
         ),
         Problem(
@@ -372,36 +377,36 @@ struct Problem: Equatable {
                 "service_state_hash_mismatch", "engine_status_unreadable", "engine_status_stale",
                 "engine_projection_stale", "state_database_corrupt",
             ],
-            titleTemplate: "Longhouse needs a repair",
-            detail: "Its background service on this Mac is out of date or not answering. Repair fixes it in place.",
+            titleTemplate: "Sync needs repair",
+            detail: nil,
             action: .repair, blocksSync: true
         ),
         Problem(
             id: "engine-refused",
             reasons: ["engine_startup_refused"],
             titleTemplate: "Longhouse couldn't start",
-            detail: "Its background service on this Mac refused to start. Repair tries again; Details shows why.",
+            detail: nil,
             action: .repair, blocksSync: true
         ),
         Problem(
             id: "server-older",
             reasons: ["server_older_than_engine"],
-            titleTemplate: "{server} is older than this Mac's Longhouse",
-            detail: "Uploads that need the newer server wait until it updates. Nothing is lost.",
+            titleTemplate: "{server} needs an update",
+            detail: "Some uploads require a newer server version.",
             action: .showDetails, blocksSync: false
         ),
         Problem(
             id: "disk",
             reasons: ["disk_full", "disk_critically_low", "disk_low"],
-            titleTemplate: "This Mac is almost out of disk space",
-            detail: "Longhouse needs free space to keep recording this Mac's history.",
+            titleTemplate: "Low disk space",
+            detail: "Free up space to keep recording sessions.",
             action: .openStorageSettings, blocksSync: false
         ),
         Problem(
             id: "database",
             reasons: ["state_database_locked", "state_database_readonly", "state_database_unavailable"],
-            titleTemplate: "Longhouse can't open its database",
-            detail: "Its local database on this Mac is locked or read-only. Details shows which file.",
+            titleTemplate: "Can't open the local database",
+            detail: nil,
             action: .showDetails, blocksSync: true
         ),
         Problem(
@@ -411,8 +416,8 @@ struct Problem: Equatable {
                 "storage_v2_outbox_unreadable", "payload_rejected", "payload_too_large", "parse_errors",
                 "spool_dead", "spool_dead_letters", "outbox_stuck",
             ],
-            titleTemplate: "Some history couldn't upload",
-            detail: "It is kept on this Mac. Details shows which files and why.",
+            titleTemplate: "Some uploads failed",
+            detail: nil,
             action: .showDetails, blocksSync: false
         ),
         Problem(
@@ -423,28 +428,28 @@ struct Problem: Equatable {
                 "connect_errors", "ship_stalled", "rate_limited", "retryable_client_errors",
             ],
             titleTemplate: "Can't reach {server}",
-            detail: "Longhouse keeps retrying on its own. History stays on this Mac until it uploads.",
+            detail: "Retrying…",
             action: .showDetails, blocksSync: false
         ),
         Problem(
             id: "import-stopped",
             reasons: ["archive_dead_lettered", "archive_repair_paused"],
-            titleTemplate: "Importing older history stopped",
-            detail: "New conversations still sync. Details shows what stopped the import.",
+            titleTemplate: "History import stopped",
+            detail: "New sessions still sync.",
             action: .showDetails, blocksSync: false
         ),
         Problem(
             id: "record-skipped",
             reasons: ["transcript_records_skipped"],
-            titleTemplate: "A message was too large to sync",
-            detail: "The rest of its conversation synced, and the timeline marks where the message was.",
+            titleTemplate: "Message too large to sync",
+            detail: "The rest of the conversation synced.",
             action: .showDetails, blocksSync: false
         ),
         Problem(
             id: "events-behind",
             reasons: ["runtime_events_backlogged"],
-            titleTemplate: "Live updates from this Mac are behind",
-            detail: "Longhouse is working through them on its own. History is not affected.",
+            titleTemplate: "Live updates delayed",
+            detail: nil,
             action: .showDetails, blocksSync: false
         ),
         Problem(
@@ -453,15 +458,15 @@ struct Problem: Equatable {
                 "managed_session_control_degraded", "managed_session_detached", "managed_unknown_phase",
                 "managed_launch_recovery_exhausted", "managed_launch_recovery_active", "managed_launch_recovery_unreadable",
             ],
-            titleTemplate: "An agent session on this Mac needs a look",
-            detail: "Longhouse lost track of a session it started here. Open Longhouse to see which one.",
+            titleTemplate: "Session control interrupted",
+            detail: nil,
             action: .openLonghouse, blocksSync: false
         ),
         Problem(
             id: "leftover-process",
             reasons: ["orphaned_managed_bridge"],
-            titleTemplate: "A leftover agent process is running",
-            detail: "It is not attached to any session. Details lists it with the command that stops it.",
+            titleTemplate: "Agent running without a session",
+            detail: nil,
             action: .showDetails, blocksSync: false
         ),
         Problem(
@@ -470,8 +475,8 @@ struct Problem: Equatable {
                 "provider_cli_version_unknown", "provider_live_route_e2e_warning", "provider_release_blocked",
                 "provider_support_needs_attention",
             ],
-            titleTemplate: "A coding agent on this Mac needs a check",
-            detail: "Its installed version may not work fully with Longhouse. Details shows which one.",
+            titleTemplate: "Possible agent version mismatch",
+            detail: nil,
             action: .showDetails, blocksSync: false
         ),
     ]

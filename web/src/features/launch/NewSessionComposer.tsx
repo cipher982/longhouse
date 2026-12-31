@@ -557,8 +557,7 @@ function ComposerView({form, discard}: {form: ReturnType<typeof useLaunchForm>; 
 
         {composerShown && !ready ? (
           <p className="new-session__note" data-testid="launch-waiting" role="status">
-            No machine can start a session right now; it usually means Longhouse is updating or a machine is
-            reconnecting. Your draft stays here, and Start comes back when a machine does.
+            Waiting for an available machine…
           </p>
         ) : null}
 
@@ -634,7 +633,7 @@ function LaunchEmptyState({ machines }: { machines: MachineDirectoryEntry[] }) {
   if (machines.length === 0) {
     return (
       <div className="new-session__empty" data-testid="launch-no-machines">
-        <p>No machines connected yet. Connect one to start a session on it.</p>
+        <p>No machines connected</p>
         <ConnectMachine />
       </div>
     );
@@ -642,7 +641,6 @@ function LaunchEmptyState({ machines }: { machines: MachineDirectoryEntry[] }) {
   return (
     <div className="new-session__empty" data-testid="launch-no-launchable">
       <p><strong>No machines ready to launch</strong></p>
-      <p>A machine comes back when it reconnects.</p>
       <div className="launch-choice-panel is-static">
         <span className="launch-machine-group-label">Unavailable</span>
         {machines.map((machine) => (

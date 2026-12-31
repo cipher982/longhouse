@@ -486,27 +486,25 @@ export const TimelinePane = memo(function TimelinePane({
           {showScopedLoading ? (
             <EmptyState
               icon={<Spinner size="lg" />}
-              title="Loading timeline..."
-              description="Fetching the stitched thread timeline."
+              title="Loading messages…"
             />
           ) : showScopedError ? (
             <EmptyState
               variant="error"
               title="Couldn't load this conversation"
-              description="Longhouse couldn't read this session's messages. Reload the page to try again."
+              description="Reload the page to try again."
               details={errorDetails(error)}
             />
           ) : emptyTimeline ? (
             <EmptyState
-              title="No events"
-              description={
+              title={
                 debouncedSearch.trim()
-                  ? `No messages match "${debouncedSearch}".`
+                  ? `No matches for "${debouncedSearch}"`
                   : eventFilter !== "all"
-                    ? "No messages match the selected filter."
+                    ? "No messages match this filter"
                     : controlOnly
-                      ? "This live session is connected for control, but its provider does not expose transcript history yet."
-                      : "This session has no recorded messages."
+                      ? "This agent doesn’t share message history"
+                      : "No recorded messages"
               }
             />
           ) : (
