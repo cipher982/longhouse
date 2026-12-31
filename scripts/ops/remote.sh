@@ -47,7 +47,6 @@
 #
 # Environment:
 #   REMOTE_HOST      ssh host name of the build machine (default: ci, its MagicDNS name on the tailnet)
-#   REMOTE_KEY       private key the build host's `builds` user trusts (default: ~/.ssh/remote_builds_ed25519)
 #   REMOTE_SLOTS     concurrent runs (default: 3)
 #   REMOTE_TIMEOUT   per-run limit in seconds (default: 3600)
 set -euo pipefail
@@ -55,7 +54,6 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 NAME="$(basename "$ROOT_DIR" | tr -c 'A-Za-z0-9._\n-' '_')"
 HOST="${REMOTE_HOST:-ci}"
-KEY="${REMOTE_KEY:-$HOME/.ssh/remote_builds_ed25519}"
 SLOTS="${REMOTE_SLOTS:-3}"
 TIMEOUT="${REMOTE_TIMEOUT:-3600}"
 OUT_ROOT=/tmp/agents/remote
@@ -68,7 +66,6 @@ die() { echo "remote: $*" >&2; exit 1; }
 [[ "$TIMEOUT" =~ ^[0-9]+$ ]] || die "REMOTE_TIMEOUT must be seconds, digits only (got: $TIMEOUT)"
 
 write_ssh_config() {
-  [[ -f "$KEY" ]] || die "no key at $KEY (the build host trusts ~/.ssh/remote_builds_ed25519; see me kube/agent-builds/provision.sh)"
   mkdir -p "$OUT_ROOT" && chmod 700 "$OUT_ROOT"
   # One config per invocation, under the alias `remote-build` so the rsync/ssh lines below stay host-agnostic.
   # The build host's key is pinned on first use in its own file, never mixed into known_hosts.
@@ -76,8 +73,6 @@ write_ssh_config() {
 Host remote-build
   HostName $HOST
   User builds
-  IdentityFile $KEY
-  IdentitiesOnly yes
   BatchMode yes
   HostKeyAlias remote-build-$HOST
   UserKnownHostsFile $HOME/.ssh/known_hosts_remote_build
@@ -220,7 +215,6 @@ cmd_run() {
   local e
   for e in ${envs[@]+"${envs[@]}"}; do extra_env+="export $(printf '%q' "$e"); "; done
 
-  if ((no_wait)) && [[ ! -f "$KEY" ]]; then return 75; fi
   write_ssh_config
   if ((no_wait)); then
     # Avoid mirroring a tree when every slot is already taken. The guest still

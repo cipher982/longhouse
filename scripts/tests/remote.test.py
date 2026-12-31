@@ -35,8 +35,6 @@ class RemoteSettingsTests(unittest.TestCase):
             script = root / "scripts" / "ops" / "remote.sh"
             script.write_text(source)
             script.chmod(0o755)
-            key = root / "key"
-            key.write_text("not a key\n")
             bin_dir = root / "bin"
             bin_dir.mkdir()
             calls = root / "calls"
@@ -52,7 +50,6 @@ class RemoteSettingsTests(unittest.TestCase):
             environment = {
                 "PATH": f"{bin_dir}:{os.environ['PATH']}",
                 "HOME": str(root),
-                "REMOTE_KEY": str(key),
             }
             environment.update(env or {})
             result = subprocess.run(
@@ -82,8 +79,6 @@ class RemoteSettingsTests(unittest.TestCase):
         self.assertIn("ConnectTimeout=5", calls[0])
 
     def test_no_wait_defers_transport_failures_but_preserves_a_failed_test(self) -> None:
-        missing, calls = self.run_remote("run", "--no-wait", "true", env={"REMOTE_KEY": "/no/such/key"})
-        self.assertEqual((missing.returncode, calls), (75, []))
         for env, expected in [({"SYNC_CODE": "12"}, 75), ({"RUN_CODE": "255"}, 75), ({"RUN_CODE": "1"}, 1)]:
             with self.subTest(env=env):
                 result, calls = self.run_remote("run", "--no-wait", "true", guest_ok=True, env=env)
