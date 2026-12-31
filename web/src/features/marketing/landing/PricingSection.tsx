@@ -63,7 +63,20 @@ export function PricingSection({ standalone = false }: { standalone?: boolean })
         "Web UI, CLI, and machine API all included",
         "Apache-2.0, no account required",
       ],
-      note: "The Mac and iPhone apps connect to your server. Install the server separately.",
+      note: (
+        <>
+          The Mac and iPhone apps connect to your server. Install the server separately.{" "}
+          <a
+            href={`${SELF_HOST_GUIDE_PATH}#terminal-demo`}
+            onClick={() => trackAcquisitionEvent("self_host_cta_click", {
+              surface: "landing",
+              placement: "terminal_demo",
+            })}
+          >
+            Try a sample search in the terminal
+          </a>
+        </>
+      ),
       ctaText: "Read the self-host guide",
       ctaHref: SELF_HOST_GUIDE_PATH,
       onCtaClick: () =>

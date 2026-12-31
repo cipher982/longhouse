@@ -35,6 +35,10 @@ describe("PricingSection", () => {
     const selfHost = card("Self-Hosted");
     expect(selfHost.getByText("Free")).toBeInTheDocument();
     expect(selfHost.getByRole("link", { name: "Read the self-host guide" })).toHaveAttribute("href", "/docs/quickstart");
+    expect(selfHost.getByRole("link", { name: "Try a sample search in the terminal" })).toHaveAttribute(
+      "href",
+      "/docs/quickstart#terminal-demo",
+    );
     expect(selfHost.queryByRole("link", { name: /Mac app/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
