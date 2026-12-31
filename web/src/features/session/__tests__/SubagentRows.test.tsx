@@ -107,6 +107,12 @@ describe("subagent roster", () => {
     // It keeps its key when its transcript arrives.
     const arrived = subagentRoster([old, worker("new", { provider_session_id: "worker-1" })], [], delegation, Date.now(), "parent");
     expect(arrived.find(row => row.sessionId === "new")).toMatchObject({ key: "new", status: "running" });
+    // Neither has a transcript yet, and the new one no session either.
+    const before = subagentRoster([], [], {
+      ...delegation, items: [{ id: "worker-1", kind: "agent", status: "running" }],
+      recent_items: [{ id: "worker-1", session_id: "old", kind: "agent", status: "completed" }],
+    }, Date.now(), "parent");
+    expect(before.map(row => [row.key, row.status])).toEqual([["old", "done"], ["task:worker-1", "running"]]);
   });
 
   it("requires evidence of a later run to reopen a completed agent", () => {

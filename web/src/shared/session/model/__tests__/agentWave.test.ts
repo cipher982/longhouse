@@ -20,6 +20,8 @@ describe("rows of a fan-out", () => {
     // No one left to take it: it stays, and says it is back.
     expect(pickRows(["a", "b"], aIsBack.slice(0, 2), 2)).toEqual(["a", "b"]);
     expect(pickRows(["a", "b"], aIsBack.slice(1), 2)).toEqual(["b", "c"]);
+    // With room for all, no one gives way.
+    expect(pickRows(["a", "b"], aIsBack.slice(0, 3), 3)).toEqual(["a", "b", "c"]);
   });
 
   it("names what an agent waits on", () => {

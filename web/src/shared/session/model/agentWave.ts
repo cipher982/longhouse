@@ -79,19 +79,20 @@ export function inLaunchOrder(workers: readonly Worker[]): Worker[] {
 
 /**
  * Which rows a wide fan-out shows, by key. A row keeps its place while its
- * agent works; one that is back gives its place to the next agent still
- * working, so nothing moves and the list is mostly live.
+ * agent works; with no room for another, one that is back gives its place to
+ * the next agent still working, so nothing moves and the list is mostly live.
  */
 export function pickRows(shown: readonly string[], workers: readonly Worker[], most: number): string[] {
   const byKey = new Map(workers.map((worker) => [worker.key, worker] as const));
   const rows = shown.filter((key) => byKey.has(key)).slice(0, most);
   const waiting = workers.filter((worker) => !rows.includes(worker.key));
   const working = waiting.filter(isActiveWorker);
+  while (rows.length < most && working.length > 0) rows.push(working.shift()!.key);
   for (let at = 0; at < rows.length && working.length > 0; at += 1) {
     if (!isActiveWorker(byKey.get(rows[at])!)) rows[at] = working.shift()!.key;
   }
-  const rest = [...working, ...waiting.filter((worker) => !isActiveWorker(worker))].filter((worker) => !rows.includes(worker.key));
-  return [...rows, ...rest.slice(0, most - rows.length).map((worker) => worker.key)];
+  const back = waiting.filter((worker) => !isActiveWorker(worker));
+  return [...rows, ...back.slice(0, most - rows.length).map((worker) => worker.key)];
 }
 
 /** "waiting on a command": what an agent that stopped is waiting for, from its own transcript. */

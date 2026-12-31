@@ -114,7 +114,8 @@ function Branch({ worker, nowMs, wave, tail }: BranchProps & { tail: AgentTail }
   const wasDrawn = useRef(false);
   const { isOpen, isClosing } = tailState(wave, worker, wasDrawn.current);
   useEffect(() => {
-    if (isOpen && hasTail) wasDrawn.current = true;
+    // Closed, a tail loses its height, and the next one starts from nothing.
+    wasDrawn.current = isOpen && (hasTail || wasDrawn.current);
   }, [isOpen, hasTail]);
   const step = isOpen && hasTail ? null : agentStep(worker, tail);
   const startedMs = instantMs(worker.startedAt);
