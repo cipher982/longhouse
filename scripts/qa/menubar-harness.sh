@@ -165,7 +165,6 @@ import AppKit
 import Foundation
 
 let pngPath = CommandLine.arguments[1]
-let thresholdPercent = 5.0
 
 guard let data = try? Data(contentsOf: URL(fileURLWithPath: pngPath)),
       let rep = NSBitmapImageRep(data: data) else {
@@ -180,37 +179,23 @@ guard width > 0, height > 0 else {
     exit(1)
 }
 
+// A sparse setup window can be almost entirely light, and a blank dark
+// window used to pass. Require visible contrast in either appearance.
+let minimumPixels = 300
 var darkPixels = 0
+var lightPixels = 0
 for y in 0..<height {
     for x in 0..<width {
-        guard let color = rep.colorAt(x: x, y: y) else {
-            continue
-        }
-        let rgb = color.usingColorSpace(.deviceRGB) ?? color
-        let alpha = rgb.alphaComponent
-        let red = rgb.redComponent * 255.0
-        let green = rgb.greenComponent * 255.0
-        let blue = rgb.blueComponent * 255.0
-        if alpha > 0.01 && (red < 220.0 || green < 220.0 || blue < 220.0) {
-            darkPixels += 1
-        }
+        guard let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
+              color.alphaComponent > 0.5 else { continue }
+        let brightness = (color.redComponent + color.greenComponent + color.blueComponent) / 3
+        if brightness < 0.4 { darkPixels += 1 }
+        if brightness > 0.6 { lightPixels += 1 }
+        if darkPixels >= minimumPixels && lightPixels >= minimumPixels { exit(0) }
     }
 }
-
-let totalPixels = Double(width * height)
-let darkPercent = (Double(darkPixels) / totalPixels) * 100.0
-if darkPercent < thresholdPercent {
-    fputs(
-        String(
-            format: "PNG appears blank or near-blank (dark pixel rate %.2f%% < %.2f%%): %@\n",
-            darkPercent,
-            thresholdPercent,
-            pngPath
-        ),
-        stderr
-    )
-    exit(1)
-}
+fputs("PNG lacks visible contrast (\(darkPixels) dark, \(lightPixels) light): \(pngPath)\n", stderr)
+exit(1)
 SWIFT
 }
 

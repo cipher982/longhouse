@@ -105,7 +105,7 @@ private struct ProjectsStep: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
                 Text(setup.server.map { "Projects to sync with \($0.host)" } ?? "Projects to sync").font(.title.bold())
-                Text("Only selected projects sync. Longhouse uploads transcripts as written, including any code and secrets.")
+                Text("Sessions started through Longhouse sync even in unselected projects. Transcripts can include code and secrets.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     if !setup.list.projects.isEmpty {
