@@ -117,7 +117,8 @@ def upgrade_receipts(version: str, sha: str, *, store: Any, github: Callable[...
     """The newest upgrade receipt per platform."""
     return {platform: candidate_receipt(sha, store=store, github=github, kind=f"machine-upgrade-{platform}",
                                         workflow_path=UPGRADE_WORKFLOW_PATH, branches=("main", version),
-                                        accept=lambda r: r.get("result") == "passed")
+                                        accept=lambda r, p=platform: r.get("result") == "passed" and
+                                        (p != "linux" or r.get("onboarding") == "success"))
             for platform in UPGRADE_PLATFORMS}
 
 
@@ -137,6 +138,8 @@ def upgrade_problems(receipts: dict[str, dict[str, Any] | None] | None, version:
             problems.append(f"the {platform} upgrade check said {receipt.get('result')} ({receipt.get('reason', 'see the run')})")
             continue
         own: list[str] = []
+        if platform == "linux" and receipt.get("onboarding") != "success":
+            own.append(f"Linux onboarding has no successful result: {hint}")
         if receipt.get("kind") != "machine-upgrade" or receipt.get("platform") != platform:
             own.append(f"the {platform} upgrade receipt is for another check or platform")
         if receipt.get("to_tag") != version or receipt.get("source_sha") != sha:

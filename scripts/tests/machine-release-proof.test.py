@@ -77,7 +77,7 @@ class Bytes(unittest.TestCase):
 class Upgrade(unittest.TestCase):
     GOOD = {"result": "passed", "kind": "machine-upgrade", "to_tag": "v0.1.96", "from_tag": "v0.1.95", "source_sha": SHA, "restart_mode": "automatic"}
     BYTES = {
-        "linux": {"engine": {"asset": "longhouse-engine-linux-x64", "engine_sha256": "e" * 64}, "facade_sha256": "f" * 64},
+        "linux": {"onboarding": "success", "engine": {"asset": "longhouse-engine-linux-x64", "engine_sha256": "e" * 64}, "facade_sha256": "f" * 64},
         "macos": {"engine": {"asset": "longhouse-engine-darwin-arm64", "engine_sha256": "d" * 64}, "facade_sha256": "c" * 64},
     }
     MAC_MANIFEST = f"{'d' * 64}  longhouse-engine-darwin-arm64\n{'c' * 64}  longhouse-darwin-arm64\n"
@@ -127,6 +127,10 @@ class Upgrade(unittest.TestCase):
             self.assertEqual(len(problems), 2)
             self.assertIn("hand restart", problems[0])
 
+    def test_linux_needs_the_onboarding_step_even_when_upgrade_passed(self):
+        for outcome in (None, "failure", "skipped", "cancelled"):
+            self.assertIn("Linux onboarding", self.problems(self.receipts(onboarding=outcome))[0])
+
     def test_the_release_must_still_hold_the_upgraded_bytes(self):
         self.assertTrue(self.problems(self.receipts(), self.MANIFEST.replace("d" * 64, "9" * 64)))
         self.assertTrue(self.problems(self.receipts(), "0" * 64 + "  other\n"))
@@ -167,7 +171,7 @@ class UpgradeReceiptAuthenticity(unittest.TestCase):
 
     def test_a_later_failed_run_does_not_hide_an_earlier_pass(self):
         kind = "machine-upgrade-linux"
-        store = self.Store({kind: [self.Stored(2, {"result": "failed"}), self.Stored(1, {"result": "passed"})]})
+        store = self.Store({kind: [self.Stored(2, {"result": "failed"}), self.Stored(1, {"result": "passed", "onboarding": "success"})]})
         found = proof.upgrade_receipts("v0.1.96", SHA, store=store, github=lambda *a: self.RUN)
         self.assertEqual(found["linux"]["result"], "passed")
         only_failed = self.Store({kind: [self.Stored(2, {"result": "failed", "reason": "x"})]})

@@ -28,6 +28,41 @@ or `ship`. Receipts land in `artifacts/test-isolation/<run-id>/`. Details:
 Backend tests in `server/tests_lite/` have no shared conftest, one SQLite database per test,
 HTTP overrides on `api_app` (not `app`), and no environment or settings read at import time.
 
+## Self-host onboarding
+
+Run `make test-e2e-onboarding` in Longhouse for source changes. Check the Launch Gate for
+the installer and Verify Machine Upgrade for the signed Linux bundle. Linux needs an explicit
+onboarding success in its upgrade receipt. That test pairs a device, imports one project,
+restarts, searches and checks that the excluded project stayed local.
+
+After a release changes setup, docs or import, also try the published path as a first-time
+user. Run these commands in the paired control-plane checkout. See
+`scripts/ops/stranger_vision.py` there for Linux prerequisites and subscription routes.
+Check that paid overages and automatic balance use are off. Stop if you cannot establish that.
+The desktop check uses no model. Run it first and fix driver failures before spending quota.
+
+```sh
+make stranger-vision ARGS="--check-desktop"
+make stranger-vision ARGS="--model sol --seed vision-bb2e836bb697"
+```
+
+Sol is the default. Keep this walk manual and separate from CI. Use only synthetic data.
+Read the printed private directory's `result.json`. Require a matching installed version,
+`status=passed` and `teardown=true`. Inspect `final.png` for the requested conversation and
+first reply. A one-time import can pass. Use the multi-machine stranger run for ongoing sync
+and phone steering. Keep frames, typed commands and model logs private.
+
+If the observer failed, inspect `steps.json` and the adjacent frames for the first wrong turn.
+Distinguish a product failure from a model mistake or driver interruption. Keep failed
+attempts. Check cleanup after interruptions and remove only the run's own resources.
+
+For cost comparisons, run sequentially on the same release, runner commit, desktop image,
+effort and step budget. Rotate model order across at least three shared seeds. Report passes
+over attempts, actions, waits and elapsed time. Divide total estimated route cost across
+attempts by verified successes. With zero successes or missing costs, leave it unknown.
+`calls.jsonl` records each decision. `usage.list_usd` uses dated reference prices and includes
+CLI overhead. Reasoning is part of output. Never add it twice or report estimates as charges.
+
 ## Real-provider cells: `make prove`
 
 `make prove CELLS="claude/helm:tool pi_helm_steer_active" [SHA=<commit>]` runs real-provider
