@@ -30,7 +30,7 @@ export function FooterCTA() {
                 })
               }
             >
-              Get Hosted · $20/month
+              Join the free beta
             </a>
             <a
               href={SELF_HOST_GUIDE_PATH}

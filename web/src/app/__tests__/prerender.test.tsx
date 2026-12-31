@@ -179,7 +179,8 @@ describe("prerendered routes", () => {
     expect(html.indexOf('id="execution"')).toBeLessThan(html.indexOf("Search across agents"));
     expect(html).toContain('src="/images/landing/longhouse.webp');
     expect(html).not.toContain('src="/src/');
-    expect(html).toContain("Get Hosted · $20/month");
+    expect(html).toContain("Join the free beta");
+    expect(html).toContain("LONGHOUSEBETA");
     expect(html).toContain("https://longhouse.ai/signup");
     expect(html).toContain('<h2>How it works</h2>');
     expect(html).toContain("Sign up for Hosted");

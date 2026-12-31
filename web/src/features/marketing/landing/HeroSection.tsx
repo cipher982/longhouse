@@ -2,7 +2,7 @@ import { getSupportedProviderList } from "@/shared/lib/providers";
 import { ProviderGlyph } from "@/shared/ui/ProviderGlyph";
 import { trackAcquisitionEvent } from "../analytics";
 import { Cabin } from "./Cabin";
-import { SIGNUP_URL } from "./links";
+import { BETA_CODE, SIGNUP_URL } from "./links";
 
 export function HeroSection() {
   const providers = getSupportedProviderList();
@@ -22,12 +22,12 @@ export function HeroSection() {
                 surface: "landing", placement: "hero", plan: "hosted_starter",
               })}
             >
-              Get Hosted · $20/month
+              Join the free beta
             </a>
             <a href="#execution">How it works</a>
           </div>
           <p className="hero-beta">
-            <a href="#pricing">Free for beta testers</a>, no card needed.
+            Use <strong>{BETA_CODE}</strong> at checkout while seats last. No card needed. <a href="#pricing">See pricing</a>
           </p>
         </div>
         <Cabin />

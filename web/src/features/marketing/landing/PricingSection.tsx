@@ -43,7 +43,7 @@ export function PricingSection({ standalone = false }: { standalone?: boolean })
           You have 30 days to resubscribe before we erase your data.
         </>
       ),
-      ctaText: "Get Hosted",
+      ctaText: "Join the free beta",
       ctaHref: SIGNUP_URL,
       onCtaClick: () =>
         trackAcquisitionEvent("hosted_signup_click", {

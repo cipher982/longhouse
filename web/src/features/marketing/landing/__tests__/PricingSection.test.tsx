@@ -15,7 +15,7 @@ describe("PricingSection", () => {
   it("sends hosted to signup and self-hosted to the server guide, as links that work before hydration", () => {
     render(<PricingSection />);
 
-    expect(card("Hosted").getByRole("link", { name: "Get Hosted" })).toHaveAttribute(
+    expect(card("Hosted").getByRole("link", { name: "Join the free beta" })).toHaveAttribute(
       "href",
       "https://longhouse.ai/signup",
     );
