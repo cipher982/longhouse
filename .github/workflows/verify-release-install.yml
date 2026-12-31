@@ -119,3 +119,22 @@ jobs:
           # The terminal trial depends on searching the signed release by keyword.
           curl -fsS 'http://127.0.0.1:18080/api/agents/sessions?query=sliding-window&limit=1' |
             python3 -c 'import json,sys; s, = json.load(sys.stdin)["sessions"]; assert s["environment"] == "demo" and s["id"] == "10000000-0000-4000-8000-000000000002", s["id"]'
+
+      - name: Run the public terminal trial for the latest release
+        if: hashFiles('web/public/try.sh') != ''
+        run: |
+          set -euo pipefail
+          # The public trial always takes latest. A manual verification of an
+          # older release must only test the requested binaries above.
+          latest="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
+          if [[ "$latest" == "$RELEASE_TAG" ]]; then
+            bash web/public/try.sh > "$RUNNER_TEMP/trial.json"
+            python3 - "$RUNNER_TEMP/trial.json" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as result:
+              sample = json.load(result)
+          assert sample["environment"] == "demo"
+          assert sample["id"] == "10000000-0000-4000-8000-000000000002"
+          assert sample["title"] == "Tighten sliding-window rate limiter on auth routes"
+          PY
+          fi
