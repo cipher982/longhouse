@@ -35,7 +35,7 @@ pid=$!
 # Do not query another service if the port was taken.
 for ((i=0; i<100; i++)); do
     kill -0 "$pid" 2>/dev/null || break
-    if grep -q 'longhouse-server listening' server.log; then
+    if [[ -f server.log ]] && grep -q 'longhouse-server listening' server.log; then
         path='/api/agents/sessions?query=sliding-window&limit=1'
         base="http://127.0.0.1:$port"
         sample=10000000-0000-4000-8000-000000000002
