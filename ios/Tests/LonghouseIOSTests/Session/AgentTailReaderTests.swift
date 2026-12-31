@@ -89,17 +89,29 @@ struct AgentTailReaderTests {
         #expect(await eventually { await host.count("a") == 2 })
     }
 
-    @Test
-    func aFailedReadIsAskedAgainByTheNextList() async {
+    /// With or without a time it last wrote.
+    @Test(arguments: ["1", nil])
+    func aFailedReadIsAskedAgainByTheNextList(lastActivityAt: String?) async {
         let host = Host()
         await host.setFails(true)
         let reader = reader(host)
-        reader.follow([("a", "1")])
+        reader.follow([("a", lastActivityAt)])
         #expect(await eventually { await host.count("a") == 1 })
         await host.setFails(false)
         #expect(await eventually {
-            reader.follow([("a", "1")])
+            reader.follow([("a", lastActivityAt)])
             return reader.holds("a")
         })
+    }
+
+    @Test
+    func aListThatCameBeforeThereWasAnyoneToAskIsReadByTheNext() async {
+        let host = Host()
+        let reader = AgentTailReader(gap: .milliseconds(20))
+        reader.follow([("a", "1")])
+        #expect(reader.follows("a"))
+        reader.ask = { try await host.answer($0, $1) }
+        reader.follow([("a", "1")])
+        #expect(await eventually { reader.holds("a") })
     }
 }

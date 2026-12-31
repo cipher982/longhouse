@@ -180,6 +180,42 @@ struct SessionViewModelTests {
     }
 
 
+    /// What the agents wrote rides in every transcript payload, so it goes with
+    /// the turn, though the report of them stands as it was.
+    @Test
+    func agentTailsGoWhenTheTurnEnds() async throws {
+        let api = FakeSessionWorkspaceClient(workspaces: [try makeWorkspace(eventId: 10, content: "Load the workspace")])
+        let appState = AppState()
+        appState.serverURL = "https://example.longhouse.ai"
+        let model = SessionViewModel(apiFactory: { _ in api }, enableRealtime: false, pendingInputStore: Self.isolatedPendingInputStore())
+        await model.start(sessionId: "session-1", appState: appState)
+        recordCurrentTranscriptFrame(model)
+        model.transcriptFrameDidBecomeReady(sessionId: "session-1", appState: appState)
+        await waitForCount("subagent request count", atLeast: 1) { await api.subagentRequestCount() }
+        await waitForCondition("primary detail") { model.detail != nil }
+
+        func show(agent: String, turn: String) throws {
+            var detail = try #require(model.detail)
+            detail.stateFacts.turn = SessionTurnState(startedAt: "2026-12-09T19:00:00Z", activeCallCount: 0)
+            detail.stateFacts.signal = SessionStateSignal(state: turn, validUntil: "2099-01-01T00:00:00Z")
+            detail.stateFacts.delegation = SessionDelegationFacts(
+                state: "pending", count: 1, kinds: nil, source: nil, observedAt: "2026-12-09T19:23:00Z",
+                validUntil: "2099-01-01T00:00:00Z",
+                items: [SessionDelegationTask(
+                    id: "a", kind: "subagent", status: agent, description: "Agent a", firstObservedAt: nil,
+                    startedAt: "2026-12-09T19:10:00Z", lastActivityAt: nil, sessionId: "child-a"
+                )]
+            )
+            model.detail = detail
+        }
+        try show(agent: "running", turn: "working")
+        await waitForCondition("agent tail") { model.agentTails["child-a"] != nil }
+        try show(agent: "completed", turn: "working")
+        #expect(model.agentTails["child-a"] != nil)
+        try show(agent: "completed", turn: "quiet")
+        #expect(model.agentTails.isEmpty)
+    }
+
     @Test
     func coldStartPublishesPrimaryDetailBeforeTailCompletes() async throws {
         let workspace = try makeWorkspace(eventId: 10, content: "Load the workspace")

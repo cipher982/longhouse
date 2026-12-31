@@ -18,7 +18,8 @@ final class AgentTailReader {
     private var windows: [String: TranscriptWindow] = [:]
     private var reads: [String: Task<Void, Never>] = [:]
     private var again: Set<String> = []
-    /// When each followed agent had last written, as its newest read knew.
+    private var followed: Set<String> = []
+    /// When each had last written, as its newest read knew. One not in it is to be read.
     private var readFor: [String: String] = [:]
     private let gap: Duration
 
@@ -30,11 +31,17 @@ final class AgentTailReader {
 
     func holds(_ sessionId: String) -> Bool { windows[sessionId] != nil }
 
+    /// Held, or being read for the first time.
+    func follows(_ sessionId: String) -> Bool { followed.contains(sessionId) || holds(sessionId) }
+
     /// Follows these and no others. The list of agents is read on its own, and
     /// covers a wake that never came: one that wrote since is read again.
     func follow(_ agents: [(sessionId: String, lastActivityAt: String?)]) {
-        let followed = Set(agents.map(\.sessionId))
-        for id in Set(readFor.keys).union(windows.keys).subtracting(followed) { forget(id) }
+        let next = Set(agents.map(\.sessionId))
+        for id in followed.union(windows.keys).subtracting(next) { forget(id) }
+        followed = next
+        // The first list can come before there is anyone to ask.
+        guard ask != nil else { return }
         for (id, lastActivityAt) in agents where readFor[id] != (lastActivityAt ?? "") {
             readFor[id] = lastActivityAt ?? ""
             read(id)
@@ -43,7 +50,7 @@ final class AgentTailReader {
 
     /// The stream says these wrote. Those nobody looks at are not read.
     func wrote(_ sessionIds: [String]) {
-        for id in sessionIds where readFor[id] != nil { read(id) }
+        for id in sessionIds where followed.contains(id) { read(id) }
     }
 
     /// The screen left the front. What is held stays, and is asked about again.
@@ -51,6 +58,7 @@ final class AgentTailReader {
         reads.values.forEach { $0.cancel() }
         reads = [:]
         again = []
+        followed = []
         readFor = [:]
     }
 
@@ -94,7 +102,7 @@ final class AgentTailReader {
             guard !Task.isCancelled else { return }
             // The next change, or the next read of the list, starts afresh.
             windows[id] = nil
-            readFor[id] = ""
+            readFor[id] = nil
         }
     }
 }

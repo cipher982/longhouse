@@ -21,7 +21,12 @@ final class SessionViewModel: ObservableObject {
         didSet {
             refreshQueuedIndicator()
             refreshSubmittedInputReceipts()
-            if oldValue?.stateFacts.delegation != detail?.stateFacts.delegation { rebuildRoster() }
+            if oldValue?.stateFacts.delegation != detail?.stateFacts.delegation {
+                rebuildRoster()
+            } else if !agentTails.isEmpty {
+                // The turn may have ended, and its agents with it.
+                followAgents()
+            }
         }
     }
     /// Viewer transport only. A connected stream is not provider liveness.
@@ -101,7 +106,7 @@ final class SessionViewModel: ObservableObject {
         let branches = WebTranscriptView.TranscriptWork.branches(detail: detail, roster: roster, asOf: now)
         let working = branches.filter { $0.status(at: now).isActive }.prefix(AgentTailReader.mostAgents)
         // One that is back is read once more, for its answer.
-        let back = branches.filter { !$0.status(at: now).isActive && $0.sessionId.map(tailReader.holds) == true }
+        let back = branches.filter { !$0.status(at: now).isActive && $0.sessionId.map(tailReader.follows) == true }
         tailReader.follow((working + back).compactMap { entry in
             entry.sessionId.map { (sessionId: $0, lastActivityAt: entry.child?.lastActivityAt) }
         })
