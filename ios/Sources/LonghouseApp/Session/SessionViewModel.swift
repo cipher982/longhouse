@@ -23,7 +23,7 @@ final class SessionViewModel: ObservableObject {
             refreshSubmittedInputReceipts()
             if oldValue?.stateFacts.delegation != detail?.stateFacts.delegation {
                 rebuildRoster()
-            } else if !agentTails.isEmpty {
+            } else if !tailReader.isIdle {
                 // The turn may have ended, and its agents with it.
                 followAgents()
             }

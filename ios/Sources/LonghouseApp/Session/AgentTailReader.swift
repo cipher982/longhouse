@@ -31,6 +31,9 @@ final class AgentTailReader {
 
     func holds(_ sessionId: String) -> Bool { windows[sessionId] != nil }
 
+    /// Follows no one and holds nothing.
+    var isIdle: Bool { followed.isEmpty && windows.isEmpty }
+
     /// Held, or being read for the first time.
     func follows(_ sessionId: String) -> Bool { followed.contains(sessionId) || holds(sessionId) }
 

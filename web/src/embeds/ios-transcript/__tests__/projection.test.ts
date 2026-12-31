@@ -149,6 +149,33 @@ describe("renderTranscript with a served projection", () => {
         expect(rows()[0].querySelector(".agent-step")!.textContent).toBe("Both cases pass.");
       });
 
+      it("says the answer in the line of one that was put back to work and is back before its next tail drew", () => {
+        // Each row stands 30 px and a tail 20 of them, so a third row takes the room of a closing tail.
+        const isRow = (el: HTMLElement) => el.tagName === "LI" && el.classList.contains("agent");
+        const spies = [
+          vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+            if (this.classList.contains("live-agents")) return parseFloat(this.style.minHeight) || 30 * this.children.length;
+            return this.classList.contains("agent-tail") ? 20 : isRow(this) ? 30 : 0;
+          }),
+          vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
+            return isRow(this) ? 30 * [...this.parentElement!.children].indexOf(this) : 0;
+          }),
+        ];
+        const show = (agents: Worker[], rowsOf: AgentEvent[]) =>
+          render({ projection: { items: narrated, work: waits(agents), agentTails: rowsOf.length ? { "child-1": rowsOf } : {} } });
+        const back = agent(1, { status: "finished" as Worker["status"] });
+        const first = () => line().querySelector<HTMLElement>('.agent[data-key="task:1"]')!;
+        const answer = theirs(3, { content_text: "Both cases pass." });
+        show([agent(1), agent(2)], [answer]);
+        expect(first().querySelector(".agent-tail")).not.toBeNull();
+        show([back, agent(2), agent(3)], [answer]);
+        show([agent(1), agent(2), agent(3)], []);
+        show([back, agent(2), agent(3)], [answer]);
+        expect(first().querySelector(".agent-tail")).toBeNull();
+        expect(first().querySelector(".agent-step")!.textContent).toBe("Both cases pass.");
+        spies.forEach((spy) => spy.mockRestore());
+      });
+
       it("does not wait on one that is back while the parent's report still lists it", () => {
         const back = agent(1, { status: "finished" as Worker["status"] });
         const listed = { tasks: [{ id: "agent-1", status: "running", description: "Audit web" }], registryObservedAt: "2026-11-15T10:02:00Z" };

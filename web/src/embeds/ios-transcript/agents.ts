@@ -163,10 +163,15 @@ export function settleAgents(root: HTMLElement, spare: number): number {
   const isOver = list.hasAttribute("data-over");
   const settled = settleAgentList(list, root, room, { spare, view: window.innerHeight, isOver, hasRested: wave.hasRested });
   room = settled.room;
-  for (const key of settled.closed) wave.closed.add(key);
+  for (const key of settled.closed) {
+    wave.closed.add(key);
+    // The next tail of an agent put back to work starts from nothing.
+    grown.delete(key);
+  }
   if (settled.isGone) {
     wave = null;
     room = null;
+    grown.clear();
     list.remove();
     return 0;
   }
