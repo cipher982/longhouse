@@ -143,6 +143,8 @@ struct ControlCenterTests {
     @Test func blockedUploadsShowDetails() throws {
         let m = try model("upload-blocked")
         #expect(m.title == "Some uploads failed")
+        #expect(m.facts.first?.text == "Last upload 12s ago")
+        #expect(m.facts.first?.tone == .neutral)
         #expect(m.card?.detail == nil)
         #expect(m.card?.action == .showDetails)
     }

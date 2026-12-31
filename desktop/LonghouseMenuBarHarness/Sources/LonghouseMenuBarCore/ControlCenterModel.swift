@@ -186,7 +186,8 @@ public struct ControlCenterModel: Equatable, Sendable {
         if problem?.id == "unreachable", offline || updating {
             problem = nil
         }
-        let uploads = uploadsFact(snapshot, now: now, unreachable: problem?.id == "unreachable")
+        let canConfirmUploads = !offline && !updating && problem == nil
+        let uploads = uploadsFact(snapshot, now: now, canConfirmUploads: canConfirmUploads)
         let facts = [uploads, historyFact(snapshot)].compactMap { $0 }
         if let problem {
             return ControlCenterModel(
@@ -268,7 +269,7 @@ public struct ControlCenterModel: Equatable, Sendable {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    private static func uploadsFact(_ snapshot: HealthSnapshot, now: Date, unreachable: Bool) -> PanelFact? {
+    private static func uploadsFact(_ snapshot: HealthSnapshot, now: Date, canConfirmUploads: Bool) -> PanelFact? {
         guard snapshot.engineStatus != nil else { return nil }
         let payload = snapshot.engineStatus?.payload
         let age = snapshot.lastUploadDate.map { AgeLabel.ago(now.timeIntervalSince($0)) }
@@ -286,8 +287,8 @@ public struct ControlCenterModel: Equatable, Sendable {
         if payload?.shippingProgress?.pendingWork == true {
             return PanelFact(id: "uploads", text: ["Uploading", last].compactMap { $0 }.joined(separator: " · "), tone: .ok)
         }
-        // An empty queue during a connection failure only tells us about the last upload.
-        if unreachable, let age {
+        // A rejected upload can leave the queue empty even though it never arrived.
+        if !canConfirmUploads, let age {
             return PanelFact(id: "uploads", text: "Last upload \(age)", tone: .neutral)
         }
         if let last {
