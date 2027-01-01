@@ -234,7 +234,7 @@ pub async fn verify_agents_caller(
 }
 
 /// Verify an agent caller without spending the generic API bucket. Routes that
-/// own a dedicated lane (runtime events, heartbeat) enforce that lane themselves.
+/// own a dedicated lane (runtime events) enforce that lane themselves.
 ///
 /// Storage-v2 writes must stay on this path. A first import is thousands of
 /// small writes, and counting them against the 600 requests/60 s bucket held a

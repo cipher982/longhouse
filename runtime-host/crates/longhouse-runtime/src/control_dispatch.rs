@@ -11,8 +11,7 @@
 //! - [`spawn_console_background_tasks`]: per-tenant background loop driven by
 //!   `ControlRegistry::subscribe_connect_events()` + periodic recovery ticker, owned by
 //!   `state.lifecycle.tasks` and exiting promptly on `TenantCancel::cancelled()`.
-//! - [`router`]: Axum router registering the 12 HTTP endpoints with wire parity against
-//!   FastAPI (`schemas/routes.json`).
+//! - [`router`]: the HTTP endpoints of this module (`schemas/routes.json`).
 //! - Managed-session (`zst_`) token minting & verification matching
 //!   `server/zerg/auth/managed_session_tokens.py`.
 //! - Bounded preview-file path validation, size caps, and binary block frame decoder.

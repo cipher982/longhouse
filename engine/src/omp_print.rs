@@ -2136,8 +2136,9 @@ impl OmpStreamProjection {
             Some("prompt_result") => {
                 let refused = event.get("status").and_then(Value::as_str) == Some("error");
                 let flag = |name: &str| event.get(name).and_then(Value::as_bool);
-                // A prompt OMP answered itself (`/rename`) or refused. Any
-                // other goes on, to its `agent_end`.
+                // A prompt OMP answered itself (`/rename`) or refused (no API
+                // key, an unknown model). No `agent_end` follows these; any
+                // other prompt goes on to one.
                 self.prompt_ended = flag("agentInvoked") == Some(false)
                     || (refused && flag("sessionSettled") == Some(true));
                 if refused {
@@ -2338,13 +2339,6 @@ fn omp_job_updates(
     update.into_iter().collect()
 }
 
-/// OMP reports pre-invocation failures (missing API key, model resolution,
-/// bad prompt) as `prompt_result` with `status: "error"` and either
-/// `agentInvoked: false` or `sessionSettled: true`, without emitting
-/// `agent_end` or exiting the persistent RPC process.
-/// A prompt OMP answered without the model: a command with a text-mode
-/// handler (`/rename x`) reports `prompt_result` with `agentInvoked: false`
-/// and no error, and no `agent_end` follows. The turn is over.
 fn terminal_state_for_projection(
     projection: &OmpStreamProjection,
     cancel_requested: bool,
