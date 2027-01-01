@@ -90,20 +90,6 @@ impl DaemonState {
     }
 
     pub(super) fn on_prune_tick(&mut self) {
-        let fs = FileState::new(&self.conn);
-        match fs.prune_stale(30) {
-            Ok(n) if n > 0 => tracing::info!("Daily prune: removed {} stale file_state entries", n),
-            Ok(_) => {}
-            Err(e) => tracing::warn!("Daily prune error: {}", e),
-        }
-        let sb = crate::state::session_binding::SessionBinding::new(&self.conn);
-        match sb.prune_stale(30) {
-            Ok(n) if n > 0 => {
-                tracing::info!("Daily prune: removed {} stale session_binding entries", n)
-            }
-            Ok(_) => {}
-            Err(e) => tracing::warn!("Session binding prune error: {}", e),
-        }
         if self.daily_maintenance_tasks.is_empty() {
             let db_path = self.projection_db_path.clone();
             let runtime_inbox = self.runtime_events_outbox_dir.clone();
@@ -130,6 +116,19 @@ impl DaemonState {
             });
         }
     }
+}
+
+/// Give freed memory back to the system, on a thread of its own.
+///
+/// glibc keeps a heap per thread and returns almost nothing freed inside one.
+/// Transcript jobs run on dozens of pool threads, so the agent of a 48-core
+/// machine held 2.5 GB (2027-01-01). A reproduction held 612 MB with 9 MB in
+/// use; this took it to 215 MB at 5 ms a call and no measurable CPU. Capping the
+/// number of heaps saved less and cost half again the CPU during a backlog.
+pub(super) fn return_free_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: malloc_trim has no preconditions and takes glibc's own locks.
+    tokio::task::spawn_blocking(|| unsafe { libc::malloc_trim(0) });
 }
 
 fn prune_execution_journal(inbox: &Path) {

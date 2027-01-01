@@ -1957,7 +1957,6 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
                 state.on_disk_guard_tick(&config).await;
             }
 
-            // Daily: prune stale file_state and session_binding entries
             _ = state.update_check_timer.tick() => {
                 state.on_update_check_tick().await;
             }
@@ -1991,6 +1990,7 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
             // Periodic server heartbeat
             _ = state.heartbeat_timer.tick() => {
                 state.publish_heartbeat(HeartbeatTrigger::Periodic);
+                maintenance::return_free_memory();
             }
         }
     }
