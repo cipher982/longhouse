@@ -408,17 +408,21 @@ pub fn run(args: Args) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Fixture folders must not sit inside a repository, or `project_key` names
+    // the repository instead. CI mounts this checkout at `/work`.
+    const ROOT: &str = "/nonexistent";
+
     #[test]
     fn only_selected_projects_include_past_and_future_sessions() {
         let projects = ["garden", "private"].map(|name| Project {
-            path: PathBuf::from("/work").join(name),
+            path: PathBuf::from(ROOT).join(name),
             sessions: 4,
             exists: true,
         });
         let scope = choice("1, 1", &projects).unwrap();
-        assert!(scope.admits_folder(Some("/work/garden")));
-        assert!(!scope.admits_folder(Some("/work/private")));
-        assert!(!scope.admits_folder(Some("/work/unknown")));
+        assert!(scope.admits_folder(Some(&format!("{ROOT}/garden"))));
+        assert!(!scope.admits_folder(Some(&format!("{ROOT}/private"))));
+        assert!(!scope.admits_folder(Some(&format!("{ROOT}/unknown"))));
         assert!(!scope.admits_folder(None));
         assert_eq!(scope.selected.unwrap().len(), 1);
     }
@@ -427,7 +431,7 @@ mod tests {
     fn page_must_be_shown_before_a_number_can_select_it() {
         let projects: Vec<_> = (1..=11)
             .map(|i| Project {
-                path: format!("/work/{i}").into(),
+                path: format!("{ROOT}/{i}").into(),
                 sessions: 1,
                 exists: true,
             })
@@ -442,7 +446,7 @@ mod tests {
         .unwrap();
         let shown = String::from_utf8(output).unwrap();
         assert_eq!(shown.matches("Enter project numbers").count(), 2);
-        assert!(picked.admits_folder(Some("/work/11")));
+        assert!(picked.admits_folder(Some(&format!("{ROOT}/11"))));
     }
 
     #[test]
@@ -459,7 +463,7 @@ mod tests {
     #[test]
     fn no_implicit_consent_or_partial_selection() {
         let projects = [Project {
-            path: "/work/a".into(),
+            path: format!("{ROOT}/a").into(),
             sessions: 2,
             exists: true,
         }];
