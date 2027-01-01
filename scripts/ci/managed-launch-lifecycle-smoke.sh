@@ -1581,8 +1581,7 @@ def held_while_vouched():
             (root / "held-session").write_text(session_id)
             hold.unlink()
 
-# Releases up to v0.1.126 tell the host another way.
-if provider == "claude" and not os.environ.get("LIFECYCLE_PREVIOUS_RELEASE_DIR"):
+if provider == "claude":
     hold.touch()
 deadline = time.monotonic() + 60
 while True:
@@ -1615,10 +1614,8 @@ echo "ok: provider exit code propagates"
 
 # The other half of `held_while_vouched`. It is this late because a session is
 # vouched for until its process has gone unseen for `VOUCH_TOLERANCE`.
-if [[ -z "${LIFECYCLE_PREVIOUS_RELEASE_DIR:-}" ]]; then
-  wait_for_value "The ended Console session's vouch" no 30 vouched_for "$(cat "$TEST_ROOT/held-session")"
-  echo "ok: the host was told a session was running, and then that it was not"
-fi
+wait_for_value "The ended Console session's vouch" no 30 vouched_for "$(cat "$TEST_ROOT/held-session")"
+echo "ok: the host was told a session was running, and then that it was not"
 
 # ---------------------------------------------------------------------------
 # 5. The Runtime Host misbehaves and the agent still opens.

@@ -293,7 +293,6 @@ pub fn native_rust_routes() -> RouteInventory {
         .with_methods(&["GET", "PUT"], "/api/agents/storage/v2/sessions/{session_id}/native-state")
         .with_route("GET", "/api/agents/ingest-health")
         // Wave 4A: Unified Console Turn Dispatcher & Live Control (`control_dispatch.rs`)
-        .with_route("POST", "/api/agents/heartbeat")
         .with_route("POST", "/api/agents/presence")
         .with_route("POST", "/api/agents/machines/{device_id}/archive-backlog/control")
         .with_route("POST", "/api/timeline/machines/{device_id}/providers/{provider}/sign-in")

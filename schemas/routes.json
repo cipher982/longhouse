@@ -91,17 +91,6 @@
       "path": "/api/agents/directed-inputs/{directed_input_id}/reply"
     },
     {
-      "include_in_schema": false,
-      "kind": "http",
-      "methods": [
-        "POST"
-      ],
-      "names": [
-        "ingest_released_engine_report"
-      ],
-      "path": "/api/agents/heartbeat"
-    },
-    {
       "include_in_schema": true,
       "kind": "http",
       "methods": [

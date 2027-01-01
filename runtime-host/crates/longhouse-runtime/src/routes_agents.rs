@@ -1267,7 +1267,6 @@ mod tests {
         "/api/telemetry/",
         "/api/ops/",
         // What a machine reports about itself.
-        "/api/agents/heartbeat",
         "/api/agents/machine-presence",
         "/api/agents/machine-sleeps",
         "/api/agents/presence",

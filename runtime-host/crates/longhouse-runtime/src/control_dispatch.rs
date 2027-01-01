@@ -1623,10 +1623,6 @@ fn zstd_max_wire_bytes(raw_len: u64) -> u64 {
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route(
-            "/api/agents/heartbeat",
-            post(released_engine_report_handler),
-        )
         .route("/api/agents/presence", post(presence_handler))
         .route(
             "/api/agents/machines/{device_id}/archive-backlog/control",
@@ -1950,45 +1946,7 @@ pub(crate) async fn apply_machine_report(
     let report = tokio::task::spawn_blocking(move || decode_machine_report(&body))
         .await
         .map_err(|err| err.to_string())??;
-    apply_decoded_report(state, owner_id, device_id, &report).await
-}
-
-/// `POST /api/agents/heartbeat`: the same report from an engine released before
-/// it moved to the control channel (v0.1.126 and older). Such an engine cannot
-/// steer a session on a host without it, and a release reaches customers only
-/// while the previous engine still works (`make engine-compat`). Delete this
-/// once the previous release is a later one.
-async fn released_engine_report_handler(State(state): State<AppState>, req: Request) -> Response {
-    let principal = match verify_agents_caller_without_rate_limit(req.headers(), &state).await {
-        Ok(principal) => principal,
-        Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
-    };
-    let device_id = principal.device_id.unwrap_or_else(|| "unknown".to_string());
-    let Ok(body) = axum::body::to_bytes(req.into_body(), MAX_MACHINE_REPORT_BYTES).await else {
-        return json_err(StatusCode::PAYLOAD_TOO_LARGE, "the report is too large");
-    };
-    let report: Map<String, Value> = match serde_json::from_slice(&body) {
-        Ok(report) => report,
-        // The previous host accepted gzip. An engine still sending it goes back
-        // to plain JSON on a 400, and on no other answer this can give.
-        Err(err) => return json_err(StatusCode::BAD_REQUEST, err.to_string()),
-    };
-    match apply_decoded_report(&state, principal.owner_id, &device_id, &report).await {
-        Ok(evidence) => (
-            StatusCode::NO_CONTENT,
-            [("x-longhouse-machine-evidence", evidence)],
-        )
-            .into_response(),
-        Err(err) => json_err(StatusCode::SERVICE_UNAVAILABLE, err),
-    }
-}
-
-async fn apply_decoded_report(
-    state: &AppState,
-    owner_id: i64,
-    device_id: &str,
-    obj: &Map<String, Value>,
-) -> Result<String, String> {
+    let obj = &report;
     let now = Utc::now();
 
     // Health and evidence travel separately because their failure modes must
@@ -5422,31 +5380,6 @@ pub(crate) mod tests {
             .unwrap();
         }
         let app = router().with_state(tenant.app_state());
-
-        // POST /api/agents/heartbeat, as v0.1.126 sends it: 204 with the outcome,
-        // and 400 for the gzip it may still use, which makes it send plain JSON.
-        for (body, status) in [
-            (&br#"{"version":"0.1.126"}"#[..], StatusCode::NO_CONTENT),
-            (&[0x1f, 0x8b, 8, 0][..], StatusCode::BAD_REQUEST),
-        ] {
-            let resp = app
-                .clone()
-                .oneshot(
-                    HttpRequest::builder()
-                        .method(Method::POST)
-                        .uri("/api/agents/heartbeat")
-                        .header("content-type", "application/json")
-                        .body(Body::from(body))
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(resp.status(), status);
-            assert_eq!(
-                resp.headers().contains_key("x-longhouse-machine-evidence"),
-                status == StatusCode::NO_CONTENT
-            );
-        }
 
         // 3. POST /api/agents/presence (unknown state -> 204 silently; empty -> 422)
         let resp = app
