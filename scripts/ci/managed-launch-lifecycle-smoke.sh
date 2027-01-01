@@ -887,8 +887,8 @@ PY
 chmod 755 "$BIN_DIR/claude"
 
 
-# Fill the actual authenticated observation bucket. A real launcher and machine
-# heartbeat must retain admission while these background posts are refused.
+# Fill the actual authenticated observation bucket. A real launcher and the
+# machine's link must retain admission while these background posts are refused.
 SMOKE_API_URL="$BASE_URL" SMOKE_DEVICE_TOKEN="$DEVICE_TOKEN" SMOKE_SESSION_ID="$cursor_session_id" \
   "$ROOT_DIR/server/.venv/bin/python" - <<'PY'
 import datetime
@@ -897,6 +897,7 @@ import os
 import time
 
 import httpx
+from websockets.sync.client import connect
 
 started = time.monotonic()
 session_id = os.environ["SMOKE_SESSION_ID"]
@@ -953,14 +954,12 @@ with httpx.Client(
             raise SystemExit(f"observation flood returned HTTP {response.status_code}: {response.text}")
     else:
         raise SystemExit("authenticated observation flood was not limited")
-    heartbeat = post_with_backpressure(
-        client,
-        "/api/agents/heartbeat",
-        {"version": "lifecycle-admission", "daemon_pid": os.getpid(), "disk_free_bytes": 50_000_000_000},
-    )
-    if heartbeat.status_code != 204:
-        raise SystemExit(f"heartbeat starved by observations: HTTP {heartbeat.status_code}: {heartbeat.text}")
-print(json.dumps({"observation_status": 429, "heartbeat_status": 204, "elapsed_s": round(time.monotonic() - started, 3)}))
+# A machine whose observations are refused must still be able to connect: an HTTP
+# 429 here would raise before the WebSocket opens.
+link = os.environ["SMOKE_API_URL"].replace("http", "ws", 1) + "/api/agents/control/ws"
+with connect(link, additional_headers={"X-Agents-Token": os.environ["SMOKE_DEVICE_TOKEN"]}):
+    pass
+print(json.dumps({"observation_status": 429, "connected": True, "elapsed_s": round(time.monotonic() - started, 3)}))
 PY
 claude_out="$TEST_ROOT/claude-launch.out"
 set +e
@@ -979,7 +978,7 @@ claude_session_id="$(sed -n 's/^LONGHOUSE_FAKE_SESSION_ID=\([0-9a-f-]*\).*/\1/p'
 [[ -n "$claude_session_id" ]] || fail "Claude launch did not expose its owned session identity"
 [[ "$(launch_attempt_state "$claude_session_id")" == "adopted" ]] \
   || fail "observation saturation prevented the native Claude launch from confirming registration"
-echo "ok: authenticated observation saturation preserves native launch registration and heartbeat"
+echo "ok: authenticated observation saturation preserves native launch registration and the machine link"
 
 # ---------------------------------------------------------------------------
 # 3c. Codex launches through the actual native app-server bridge. This fake

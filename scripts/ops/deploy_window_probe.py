@@ -143,6 +143,20 @@ async def _health_channel(client: Any, recorder: JsonlRecorder, base_url: str, s
     await _periodic(stop, deadline, HEALTH_INTERVAL_S, poll)
 
 
+def _ignored_event(device_id: str) -> dict[str, Any]:
+    """An event of a kind the catalog ignores: it goes through the writer and changes nothing."""
+    return {
+        "runtime_key": DEVICE_ID,
+        "provider": "claude",
+        "device_id": device_id,
+        "source": DEVICE_ID,
+        "kind": "deploy_window_probe",
+        "occurred_at": _wall_time(),
+        "dedupe_key": DEVICE_ID,
+        "payload": {},
+    }
+
+
 async def _write_channel(
     client: Any,
     recorder: JsonlRecorder,
@@ -156,8 +170,8 @@ async def _write_channel(
         started = time.monotonic()
         try:
             response = await client.post(
-                _http_url(base_url, "/api/agents/heartbeat"),
-                json={},
+                _http_url(base_url, "/api/agents/runtime/events/batch"),
+                json={"events": [_ignored_event(device_id)]},
                 headers={"X-Agents-Token": token, "X-Longhouse-Machine-Id": device_id},
                 timeout=6.0,
             )

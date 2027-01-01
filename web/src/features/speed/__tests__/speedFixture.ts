@@ -386,7 +386,7 @@ export const SPEED_FIXTURE: SpeedResponse = {
           total_s: 9.2,
         },
         {
-          route: "/api/agents/heartbeat",
+          route: "/api/agents/machine-sleeps",
           method: "POST",
           n: 3253,
           rate_per_min: 3.606,

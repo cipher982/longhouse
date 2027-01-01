@@ -7,7 +7,7 @@ product thesis and invariants are in [`VISION.md`](VISION.md).
 
 | Component | What it is | Runs on |
 |---|---|---|
-| Machine Agent | Rust engine (`longhouse-engine`). Drains the hook output provider CLIs write, ships session events to the Runtime Host with durable retry, sends heartbeats | each machine where you work |
+| Machine Agent | Rust engine (`longhouse-engine`). Drains the hook output provider CLIs write, ships session events to the Runtime Host with durable retry, reports on its one control connection | each machine where you work |
 | Runtime Host | Pure-Rust `longhouse-server serve` (`runtime-host/`): Axum HTTP/WebSocket API, in-process `catalogd` and `searchd`, `NormalizerPool`, `HostEmbedder`, bundled web UI, SQLite state | an always-on box (VPS, homelab, Mac mini), or hosted |
 
 On a laptop both run together as a trial, and stop when the laptop sleeps.

@@ -1937,8 +1937,12 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
             _ = tokio::time::sleep_until(tokio::time::Instant::from_std(
                 truth_heartbeat_due_at(state.heartbeat_schedule.last_change_at, Instant::now()),
             )), if state.heartbeat_schedule.pending.is_some()
-                && state.heartbeat_post_tasks.is_empty() && !state.offline.is_offline() => {
+                && state.heartbeat_post_tasks.is_empty() && crate::control_channel::is_linked() => {
                 state.publish_heartbeat(HeartbeatTrigger::ChangeDue);
+            }
+            // The host may have restarted, and it has heard nothing since the last link.
+            _ = crate::control_channel::linked() => {
+                state.publish_heartbeat(HeartbeatTrigger::Periodic);
             }
             // Periodic server heartbeat
             _ = state.heartbeat_timer.tick() => {
@@ -2217,7 +2221,7 @@ fn maybe_start_unmanaged_binding_refresh(
 
 fn spawn_heartbeat_post(
     tasks: &mut JoinSet<HeartbeatPostResult>,
-    client: ShipperClient,
+    host_link: crate::host_link::HostLink,
     mut payload: heartbeat::HeartbeatPayload,
     reason: &'static str,
     acknowledged: &mut heartbeat::AcknowledgedEvidenceHashes,
@@ -2246,7 +2250,7 @@ fn spawn_heartbeat_post(
         let join_started = Instant::now();
         let heartbeat_task = tokio::spawn(async move {
             let task_started = Instant::now();
-            let attempt = heartbeat::send_heartbeat(&client, payload).await;
+            let attempt = heartbeat::send_heartbeat(&host_link, payload).await;
             (attempt, task_started.elapsed().as_millis() as u64)
         });
         let (attempt, task_elapsed_ms) = match heartbeat_task.await {
@@ -2255,7 +2259,7 @@ fn spawn_heartbeat_post(
                 let elapsed_ms = join_started.elapsed().as_millis() as u64;
                 (
                     heartbeat::HeartbeatSendAttempt {
-                        result: Err(format!("heartbeat POST worker task failed: {err}")),
+                        result: Err(format!("machine report task failed: {err}")),
                         metrics: heartbeat::HeartbeatPostMetrics {
                             latency_ms: elapsed_ms,
                             ..heartbeat::HeartbeatPostMetrics::default()

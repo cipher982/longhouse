@@ -448,12 +448,10 @@ impl FaultySimTransport {
             Some(FaultWindowKind::RateLimitStorm429) => Err(JsonPostError::Http {
                 status: 429,
                 body: "rate limited".to_string(),
-                retry_after: Some(Duration::from_secs(self.rng.gen_range_u64(2, 15))),
             }),
             Some(FaultWindowKind::Transient5xxStorm) => Err(JsonPostError::Http {
                 status: 503,
                 body: "service unavailable".to_string(),
-                retry_after: Some(Duration::from_secs(self.rng.gen_range_u64(1, 10))),
             }),
             None => {
                 if self.rng.chance(1, 4) {
@@ -1190,10 +1188,9 @@ fn run_simulation(seed: u64, bug: SimFaultBug) -> Result<SimReport> {
                         runtime_outbox_failures = runtime_outbox_failures.saturating_add(1);
                         runtime_outbox_retries += 1;
                         let backoff_mult = 1u32 << runtime_outbox_failures.min(4);
-                        let base = LIVE_LOCAL_RETRY_DELAY
+                        let delay = LIVE_LOCAL_RETRY_DELAY
                             .saturating_mul(backoff_mult)
                             .min(Duration::from_secs(LOCAL_RETRY_DELAY_SECS));
-                        let delay = err.retry_after().map_or(base, |ra| ra.max(base));
                         let delay_ms = delay.as_millis() as u64;
                         trace.push(format!(
                             "t={now_ms} runtime_outbox retry failures={runtime_outbox_failures} delay_ms={delay_ms}"

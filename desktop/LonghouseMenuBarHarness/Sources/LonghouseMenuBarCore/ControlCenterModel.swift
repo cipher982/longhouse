@@ -424,7 +424,7 @@ struct Problem: Equatable {
         Problem(
             id: "unreachable",
             reasons: [
-                "heartbeat_post_failed", "heartbeat_evidence_rejected", "heartbeat_evidence_partial", "heartbeat_stale",
+                "host_unreachable", "heartbeat_evidence_rejected", "heartbeat_evidence_partial", "heartbeat_stale",
                 "transport_unavailable", "runtime_unavailable", "runtime_protocol_unsupported", "server_errors",
                 "connect_errors", "ship_stalled", "rate_limited", "retryable_client_errors",
             ],

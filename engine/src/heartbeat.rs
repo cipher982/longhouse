@@ -37,25 +37,24 @@ static DAEMON_STARTED_AT: OnceLock<String> = OnceLock::new();
 
 use crate::config;
 use crate::error_tracker::RecentIssueTracker;
-use crate::shipping::client::ShipperClient;
 use crate::shipping_stats::RecentShipStatsTracker;
 use crate::shipping_stats::ShipLaneSummarySet;
 use crate::state::archive_backlog::ArchiveBacklogSnapshot;
 use crate::state::pending_source_envelope::{self, StorageV2OutboxSnapshot};
 use crate::state::session_phase::PhaseLedgerRow;
 
-const HEARTBEAT_POST_TIMEOUT: Duration = Duration::from_secs(6);
 const MAX_MACHINE_EVIDENCE_FACTS_PER_FAMILY: usize = 2_048;
-/// The Runtime Host reads machine evidence only through the rows a heartbeat's
-/// `identities` array names, so the engine ships just those rows (changed rows
-/// take slots first) and omits the rest. Omitting a row deletes nothing:
-/// freshness is a read-time lease on the host. Measured 2026-10: the full-state
-/// heartbeat was 2.09 MB (4,735 fact rows); referenced rows only came to 229 KB
-/// raw, 54 KB gzip. Server-side revisions and deltas were rejected: more
-/// protocol and server state to save bytes the host never used.
+/// Facts in one report. Only facts the host has not acknowledged as they now
+/// stand are sent: omitting one deletes nothing, because its freshness is a
+/// read-time lease on the host, and a lease that needs renewing is a changed
+/// fact. Filling the report up with unchanged ones instead cost an idle laptop
+/// 226 KB a minute (2026-12-31), enough to time out behind a backup.
 const MAX_REDUCER_EVIDENCE_FACTS: usize = 256;
-/// Keep a rotating repair slice available while changed facts churn.
-const ROTATING_EVIDENCE_REFRESH_BUDGET: usize = MAX_REDUCER_EVIDENCE_FACTS / 4;
+/// The Runtime Host offers Resume for 12 hours after a contract was last
+/// observed (`CONTINUATION_RETENTION_HOURS`), so an unchanged one is restated
+/// well inside that and no more. A heavily used machine retains thousands:
+/// restated every few minutes they filled every report by themselves.
+const CONTINUATION_RENEWAL: chrono::Duration = chrono::Duration::hours(4);
 const ANTIGRAVITY_READINESS_TTL_SECS: i64 = 120;
 
 /// Latest measurement of pending runtime-event files from one collection pass.
@@ -200,8 +199,7 @@ const HEARTBEAT_LATENCY_SAMPLE_CAPACITY: usize = 128;
 pub struct HeartbeatSendMetrics {
     pub window_start: Option<String>,
     pub sends_per_minute_by_reason: BTreeMap<String, u64>,
-    pub last_send_raw_bytes: Option<u64>,
-    pub last_send_wire_bytes: Option<u64>,
+    pub last_send_bytes: Option<u64>,
     pub post_latency_p50_ms: Option<u64>,
     pub post_latency_p95_ms: Option<u64>,
     pub post_latency_sample_count: usize,
@@ -218,8 +216,7 @@ impl Default for HeartbeatSendMetrics {
         Self {
             window_start: None,
             sends_per_minute_by_reason: BTreeMap::new(),
-            last_send_raw_bytes: None,
-            last_send_wire_bytes: None,
+            last_send_bytes: None,
             post_latency_p50_ms: None,
             post_latency_p95_ms: None,
             post_latency_sample_count: 0,
@@ -231,13 +228,7 @@ impl Default for HeartbeatSendMetrics {
 }
 
 impl HeartbeatSendMetrics {
-    pub fn record_send(
-        &mut self,
-        reason: &str,
-        raw_bytes: usize,
-        wire_bytes: usize,
-        latency_ms: u64,
-    ) {
+    pub fn record_send(&mut self, reason: &str, bytes: usize, latency_ms: u64) {
         let now = Utc::now();
         let minute = now.format("%Y-%m-%dT%H:%M").to_string();
         let current_minute = self
@@ -252,8 +243,7 @@ impl HeartbeatSendMetrics {
             .sends_per_minute_by_reason
             .entry(reason.to_string())
             .or_default() += 1;
-        self.last_send_raw_bytes = Some(raw_bytes as u64);
-        self.last_send_wire_bytes = Some(wire_bytes as u64);
+        self.last_send_bytes = Some(bytes as u64);
         self.latency_samples_ms[self.latency_sample_cursor] = latency_ms;
         self.latency_sample_cursor =
             (self.latency_sample_cursor + 1) % HEARTBEAT_LATENCY_SAMPLE_CAPACITY;
@@ -269,68 +259,20 @@ impl HeartbeatSendMetrics {
     }
 }
 
-const MAX_EVIDENCE_REFUSAL_HEADER_BYTES: usize = 4096;
-const MAX_EVIDENCE_REFUSAL_SUMMARY_CHARS: usize = 512;
-
-/// Render the server's refusal header (`{"refused":N,"groups":[...]}`) as one
-/// line a person can act on, e.g. `1 run fact refused (antigravity,
-/// source antigravity_hook_state): machine evidence run source is not ...`.
-fn evidence_refusal_summary(header: &str) -> Option<String> {
-    if header.len() > MAX_EVIDENCE_REFUSAL_HEADER_BYTES {
-        return None;
-    }
-    let body: serde_json::Value = serde_json::from_str(header).ok()?;
-    let refused = body.get("refused")?.as_u64()?;
-    let groups = body.get("groups")?.as_array()?;
-    let first = groups.first()?;
-    let text = |key: &str| first.get(key).and_then(serde_json::Value::as_str);
-    let family = text("family").unwrap_or("evidence");
-    let count = first
-        .get("count")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(refused);
-    let mut origin = Vec::new();
-    if let Some(provider) = text("provider") {
-        origin.push(provider.to_string());
-    }
-    if let Some(source) = text("source") {
-        origin.push(format!("source {source}"));
-    }
-    let origin = if origin.is_empty() {
-        String::new()
-    } else {
-        format!(" ({})", origin.join(", "))
-    };
-    let noun = if count == 1 { "fact" } else { "facts" };
-    let mut summary = format!(
-        "{count} {family} {noun} refused{origin}: {}",
-        text("reason").unwrap_or("invalid")
-    );
-    if refused > count {
-        summary.push_str(&format!("; {} more refused", refused - count));
-    }
-    Some(
-        summary
-            .chars()
-            .take(MAX_EVIDENCE_REFUSAL_SUMMARY_CHARS)
-            .collect(),
-    )
-}
-
 fn percentile(sorted: &[u64], percentile: usize) -> u64 {
     let rank = (sorted.len() * percentile).div_ceil(100);
     sorted[rank.saturating_sub(1)]
 }
 
-/// Local-only diagnostics for the daemon's heartbeat POST. This is deliberately
+/// Local-only diagnostics for the daemon's reports. This is deliberately
 /// outside `HeartbeatPayload`: Runtime Host heartbeats must not gain a field
 /// whose only consumer is the machine that sent it.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct HeartbeatTransportStatus {
     pub state: String,
     /// Latest server disposition for the machine-evidence envelope. This is
-    /// independent from `state`: a 204 proves heartbeat liveness even when the
-    /// catalog refused the bulk evidence.
+    /// independent from `state`: an answer proves the report arrived even when
+    /// the catalog refused the bulk evidence.
     pub evidence_state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_attempt_at: Option<String>,
@@ -340,10 +282,6 @@ pub struct HeartbeatTransportStatus {
     pub last_failure_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
-    /// Plain-English summary of the facts the server refused in the latest
-    /// `partial` or `rejected` acknowledgement, from its refusal header.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub evidence_refusal_summary: Option<String>,
     pub send_metrics: HeartbeatSendMetrics,
 }
 
@@ -368,7 +306,6 @@ impl Default for HeartbeatTransportStatus {
             last_success_at: None,
             last_failure_at: None,
             last_error: None,
-            evidence_refusal_summary: None,
             send_metrics: HeartbeatSendMetrics::default(),
         }
     }
@@ -378,15 +315,8 @@ impl HeartbeatTransportStatus {
     pub fn record_attempt(&mut self, at: String) {
         self.last_attempt_at = Some(at);
     }
-    pub fn record_send_metrics(
-        &mut self,
-        reason: &str,
-        raw_bytes: usize,
-        wire_bytes: usize,
-        latency_ms: u64,
-    ) {
-        self.send_metrics
-            .record_send(reason, raw_bytes, wire_bytes, latency_ms);
+    pub fn record_send_metrics(&mut self, reason: &str, bytes: usize, latency_ms: u64) {
+        self.send_metrics.record_send(reason, bytes, latency_ms);
     }
 
     /// Record the acknowledgement independently of HTTP transport health.
@@ -394,7 +324,7 @@ impl HeartbeatTransportStatus {
     /// Missing or unrecognized values are deliberately `unknown`; only the
     /// explicit `applied` disposition proves that the catalog accepted
     /// machine evidence.
-    pub fn record_evidence_ack(&mut self, value: Option<&str>, refused: Option<&str>) -> bool {
+    pub fn record_evidence_ack(&mut self, value: Option<&str>) -> bool {
         let normalized = value
             .map(str::trim)
             .filter(|value| MACHINE_EVIDENCE_DISPOSITIONS.contains(value))
@@ -403,11 +333,6 @@ impl HeartbeatTransportStatus {
         if changed {
             normalized.clone_into(&mut self.evidence_state);
         }
-        self.evidence_refusal_summary = if normalized == "applied" {
-            None
-        } else {
-            refused.and_then(evidence_refusal_summary)
-        };
         changed
     }
 
@@ -752,18 +677,19 @@ impl AcknowledgedEvidenceHashes {
         result: &std::result::Result<HeartbeatPostAck, String>,
         identities: &[EvidenceIdentity],
     ) {
-        if !matches!(
-            result,
-            Ok(ack)
-                // `partial` counts as answered. The header names refused facts
-                // only by group, so they are marked with the rest; the rotation
-                // re-offers acknowledged identities, so a fixed server still
-                // picks them up without an engine change.
-                if matches!(ack.evidence_ack.as_deref().map(str::trim), Some("applied" | "partial"))
-        ) {
-            return;
-        }
+        let Ok(ack) = result else { return };
+        let applied = match ack.evidence_ack.as_deref().map(str::trim) {
+            Some("applied") => true,
+            Some("partial") => false,
+            _ => return,
+        };
         for identity in identities {
+            // `partial` counts as answered, or one bad fact would hold up every
+            // good one sent with it: a fact that lapses comes back renewed. A
+            // run's exit is said once and never renewed, so it stays on offer.
+            if !applied && identity.fact_family == "run" {
+                continue;
+            }
             let fingerprint = evidence_identity_key_fingerprint(identity, self.hashes.hasher());
             let bucket = self.hashes.entry(fingerprint).or_default();
             if let Some((_, hash)) = bucket
@@ -781,11 +707,8 @@ impl AcknowledgedEvidenceHashes {
     }
 
     pub(crate) fn prioritize(&mut self, evidence: &mut MachineEvidence, rotation: usize) {
-        evidence.identities = changed_first_evidence_identities(
-            &evidence.candidate_identities,
-            &self.hashes,
-            rotation,
-        );
+        evidence.identities =
+            changed_evidence_identities(&evidence.candidate_identities, &self.hashes, rotation);
     }
 
     #[cfg(test)]
@@ -2029,26 +1952,12 @@ fn renewed_control_observed_at(
 }
 
 /// Hold a retained launch contract's `observed_at` and `valid_until` while it
-/// is unchanged, renewing a third of the way into its validity window.
-///
-/// The scan restamps every contract each pass. The Runtime Host already
-/// coalesces those renewals before they reach the catalog
-/// (`fact_reducer.coalesce_renewals`), but on the engine each one was still a
-/// changed fact that led the heartbeat's identity window and crowded out real
-/// changes. Readers keep a contract for 12 hours past `observed_at` and only
-/// rank fresh heads first, so a head renewed with two thirds of its window
-/// left serves the same as one restamped every scan.
+/// is unchanged. The scan restamps every contract each pass, and each restamp
+/// would otherwise be a changed fact that travels to the host.
 fn renew_continuation_times(machine_id: &str, fact: &mut ContinuationEvidence) {
-    let (Some(observed), Some(valid_until)) = (
-        parse_utc(Some(&fact.observed_at)),
-        parse_utc(Some(&fact.valid_until)),
-    ) else {
+    let Some(observed) = parse_utc(Some(&fact.observed_at)) else {
         return;
     };
-    let window = valid_until.signed_duration_since(observed);
-    if window <= chrono::Duration::zero() {
-        return;
-    }
     let content = serde_json::to_string(&ContinuationEvidence {
         observed_at: String::new(),
         valid_until: String::new(),
@@ -2063,7 +1972,7 @@ fn renew_continuation_times(machine_id: &str, fact: &mut ContinuationEvidence) {
         ),
         content,
         observed,
-        window / 3,
+        CONTINUATION_RENEWAL,
         vec![fact.observed_at.clone(), fact.valid_until.clone()],
     );
     fact.valid_until = times.pop().unwrap_or_default();
@@ -2897,13 +2806,15 @@ fn select_rotating_identity_refs<'a>(
     identities
 }
 
-fn changed_first_evidence_identities(
+/// The facts the host has not acknowledged as they now stand, at most
+/// `MAX_REDUCER_EVIDENCE_FACTS` of them. The rest wait for the next report; the
+/// rotation keeps facts that change every time from holding the others back.
+fn changed_evidence_identities(
     candidates: &[EvidenceIdentity],
     acknowledged: &HashMap<u64, Vec<(EvidenceIdentityKey, String)>>,
     rotation: usize,
 ) -> Vec<EvidenceIdentity> {
-    let mut changed_families: [Vec<&EvidenceIdentity>; 4] = std::array::from_fn(|_| Vec::new());
-    let mut unchanged_families: [Vec<&EvidenceIdentity>; 4] = std::array::from_fn(|_| Vec::new());
+    let mut families: [Vec<&EvidenceIdentity>; 4] = std::array::from_fn(|_| Vec::new());
     for identity in candidates {
         let Some(family_index) = evidence_family_index(&identity.fact_family) else {
             continue;
@@ -2911,66 +2822,18 @@ fn changed_first_evidence_identities(
         if acknowledged_evidence_hash(acknowledged, identity)
             != Some(identity.evidence_hash.as_str())
         {
-            changed_families[family_index].push(identity);
-        } else {
-            unchanged_families[family_index].push(identity);
+            families[family_index].push(identity);
         }
     }
-
-    let changed_count = changed_families.iter().map(Vec::len).sum::<usize>();
-    let unchanged_count = unchanged_families.iter().map(Vec::len).sum::<usize>();
-    let target_count = (changed_count + unchanged_count).min(MAX_REDUCER_EVIDENCE_FACTS);
-    let rotating_budget = ROTATING_EVIDENCE_REFRESH_BUDGET
-        .min(unchanged_count)
-        .min(target_count);
-    let changed_budget = changed_count.min(target_count - rotating_budget);
-    let changed_shares = family_shares_for_budget(&changed_families, changed_budget);
-    let mut selected =
-        select_rotating_identity_refs(&changed_families, rotation, changed_budget, &changed_shares);
-
-    // Changed facts lead, but reserve a rotating repair slice so timestamp
-    // churn cannot keep previously acknowledged stable facts out forever.
-    if selected.len() < target_count {
-        let remaining_budget = target_count - selected.len();
-        let unchanged_shares = family_shares_for_budget(&unchanged_families, remaining_budget);
-        selected.extend(select_rotating_identity_refs(
-            &unchanged_families,
-            rotation,
-            remaining_budget,
-            &unchanged_shares,
-        ));
-    }
-
-    if selected.len() < target_count {
-        let selected_keys = selected
-            .iter()
-            .map(|identity| evidence_identity_key_ref(identity))
-            .collect::<HashSet<_>>();
-        let mut remaining_changed_families: [Vec<&EvidenceIdentity>; 4] =
-            std::array::from_fn(|_| Vec::new());
-        for (family_index, family) in changed_families.iter().enumerate() {
-            remaining_changed_families[family_index].extend(
-                family.iter().copied().filter(|identity| {
-                    !selected_keys.contains(&evidence_identity_key_ref(identity))
-                }),
-            );
-        }
-        let remaining_budget = target_count - selected.len();
-        let remaining_shares =
-            family_shares_for_budget(&remaining_changed_families, remaining_budget);
-        selected.extend(select_rotating_identity_refs(
-            &remaining_changed_families,
-            rotation,
-            remaining_budget,
-            &remaining_shares,
-        ));
-    }
-
-    selected
+    let changed = families.iter().map(Vec::len).sum::<usize>();
+    let budget = changed.min(MAX_REDUCER_EVIDENCE_FACTS);
+    let shares = family_shares_for_budget(&families, budget);
+    select_rotating_identity_refs(&families, rotation, budget, &shares)
         .into_iter()
-        .map(|identity| (*identity).clone())
+        .cloned()
         .collect()
 }
+
 pub(crate) fn prepare_machine_evidence_for_send(
     payload: &mut HeartbeatPayload,
     acknowledged: &mut AcknowledgedEvidenceHashes,
@@ -4180,16 +4043,12 @@ impl EmptyStringFallback for String {
 #[derive(Debug, Clone)]
 pub struct HeartbeatPostAck {
     pub evidence_ack: Option<String>,
-    /// The server's refusal header, when it refused some or all facts.
-    pub evidence_refused: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct HeartbeatPostMetrics {
-    pub raw_bytes: usize,
-    pub wire_bytes: usize,
+    pub bytes: usize,
     pub latency_ms: u64,
-    pub retry_after: Option<Duration>,
 }
 
 #[derive(Debug)]
@@ -4199,92 +4058,49 @@ pub struct HeartbeatSendAttempt {
     pub sent_evidence_identities: Vec<EvidenceIdentity>,
 }
 
-/// Send heartbeat to server via the existing authenticated client and return
-/// the machine-evidence acknowledgement. A successful HTTP response without
-/// the acknowledgement is represented as `None` (unknown), never as applied.
+/// Send one report over the machine's link and return the host's evidence
+/// acknowledgement. An answer without one is `None` (unknown), never applied.
 #[tracing::instrument(
     level = "info",
     name = "engine.heartbeat.send",
-    skip(client, payload),
-    fields(
-        http.request.method = "POST",
-        http.route = "/api/agents/heartbeat",
-        longhouse.ship_attempts_1h = payload.ship_attempts_1h as u64,
-    )
+    skip(host_link, payload),
+    fields(longhouse.ship_attempts_1h = payload.ship_attempts_1h as u64)
 )]
 pub async fn send_heartbeat(
-    client: &ShipperClient,
+    host_link: &crate::host_link::HostLink,
     mut payload: HeartbeatPayload,
 ) -> HeartbeatSendAttempt {
-    const MACHINE_EVIDENCE_ACK_HEADER: &str = "X-Longhouse-Machine-Evidence";
-    const MACHINE_EVIDENCE_REFUSED_HEADER: &str = "X-Longhouse-Machine-Evidence-Refused";
-    const MACHINE_FRESH_HORIZON_HEADER: &str = "X-Longhouse-Machine-Fresh-Horizon";
     let started = Instant::now();
-    let json = match serde_json::to_vec(&payload) {
-        Ok(json) => json,
-        Err(error) => {
-            return HeartbeatSendAttempt {
-                result: Err(error.to_string()),
-                metrics: HeartbeatPostMetrics {
-                    latency_ms: started.elapsed().as_millis() as u64,
-                    ..HeartbeatPostMetrics::default()
-                },
-                sent_evidence_identities: Vec::new(),
-            };
-        }
-    };
+    let body = serde_json::to_vec(&payload)
+        .map_err(|error| error.to_string())
+        .and_then(|json| zstd::bulk::compress(&json, 3).map_err(|error| error.to_string()));
     let sent_evidence_identities = payload
         .machine_evidence
         .as_mut()
         .map(|evidence| std::mem::take(&mut evidence.identities))
         .unwrap_or_default();
     drop(payload);
-    match client
-        .post_heartbeat_json(json, Some(HEARTBEAT_POST_TIMEOUT))
-        .await
-    {
-        Ok(response) => {
-            let evidence_ack = response
-                .headers
-                .get(MACHINE_EVIDENCE_ACK_HEADER)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_string);
-            let evidence_refused = response
-                .headers
-                .get(MACHINE_EVIDENCE_REFUSED_HEADER)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_string);
-            let fresh_horizon_secs = response
-                .headers
-                .get(MACHINE_FRESH_HORIZON_HEADER)
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.trim().parse::<u64>().ok())
-                .filter(|value| *value > 0);
-            client.host_link().record_heartbeat_ack(fresh_horizon_secs);
-            HeartbeatSendAttempt {
-                result: Ok(HeartbeatPostAck {
-                    evidence_ack,
-                    evidence_refused,
-                }),
-                metrics: HeartbeatPostMetrics {
-                    raw_bytes: response.raw_bytes,
-                    wire_bytes: response.wire_bytes,
-                    latency_ms: started.elapsed().as_millis() as u64,
-                    retry_after: None,
-                },
-                sent_evidence_identities,
-            }
+    let bytes = body.as_ref().map_or(0, Vec::len);
+    let answer = match body {
+        Ok(body) => crate::control_channel::send_report(body).await,
+        Err(error) => Err(error),
+    };
+    let result = answer.and_then(|answer| match answer["error"].as_str() {
+        Some(error) => Err(error.to_string()),
+        None => {
+            host_link.record_heartbeat_ack();
+            Ok(HeartbeatPostAck {
+                evidence_ack: answer["evidence"].as_str().map(str::to_string),
+            })
         }
-        Err(error) => HeartbeatSendAttempt {
-            result: Err(error.to_string()),
-            metrics: HeartbeatPostMetrics {
-                raw_bytes: error.raw_bytes,
-                wire_bytes: error.wire_bytes,
-                latency_ms: started.elapsed().as_millis() as u64,
-                retry_after: error.error.retry_after(),
-            },
-            sent_evidence_identities,
+    });
+    HeartbeatSendAttempt {
+        result,
+        metrics: HeartbeatPostMetrics {
+            bytes,
+            latency_ms: started.elapsed().as_millis() as u64,
         },
+        sent_evidence_identities,
     }
 }
 
@@ -4345,7 +4161,7 @@ impl ProjectionReconciliation {
 #[derive(Debug, Clone)]
 pub struct StatusFileProjection {
     pub payload: HeartbeatPayload,
-    /// Local-only heartbeat POST diagnostics. Kept on the projection so every
+    /// Local-only report diagnostics. Kept on the projection so every
     /// status-file write carries the latest daemon-local transport state,
     /// including when an older projection build completes after the POST.
     pub heartbeat_transport: HeartbeatTransportStatus,
@@ -4813,9 +4629,9 @@ mod tests {
     fn heartbeat_send_metrics_report_per_minute_counts_bytes_and_percentiles() {
         let mut metrics = HeartbeatSendMetrics::default();
         for latency_ms in [100, 200, 300, 400] {
-            metrics.record_send("runtime_truth_change", 1_000, 200, latency_ms);
+            metrics.record_send("runtime_truth_change", 1_000, latency_ms);
         }
-        metrics.record_send("periodic_heartbeat", 2_000, 500, 100);
+        metrics.record_send("periodic_heartbeat", 2_000, 100);
 
         assert_eq!(
             metrics
@@ -4827,8 +4643,7 @@ mod tests {
             metrics.sends_per_minute_by_reason.get("periodic_heartbeat"),
             Some(&1)
         );
-        assert_eq!(metrics.last_send_raw_bytes, Some(2_000));
-        assert_eq!(metrics.last_send_wire_bytes, Some(500));
+        assert_eq!(metrics.last_send_bytes, Some(2_000));
         assert_eq!(metrics.post_latency_p50_ms, Some(200));
         assert_eq!(metrics.post_latency_p95_ms, Some(400));
         assert_eq!(metrics.post_latency_sample_count, 5);
@@ -4920,17 +4735,17 @@ mod tests {
 
         // A successful POST without the new response header is not evidence
         // acceptance.
-        status.record_evidence_ack(None, None);
+        status.record_evidence_ack(None);
         assert_eq!(status.evidence_state, "unknown");
         assert!(!status.evidence_refused());
 
-        status.record_evidence_ack(Some("rejected"), None);
+        status.record_evidence_ack(Some("rejected"));
         status.record_success("2026-09-18T12:00:01Z".to_string());
         assert_eq!(status.state, "healthy");
         assert_eq!(status.evidence_state, "rejected");
         assert!(status.evidence_refused());
 
-        status.record_evidence_ack(Some("applied"), None);
+        status.record_evidence_ack(Some("applied"));
         status.record_success("2026-09-18T12:00:02Z".to_string());
         assert_eq!(status.evidence_state, "applied");
         assert!(!status.evidence_refused());
@@ -7311,7 +7126,6 @@ mod tests {
             host.record_send_result(
                 &Ok(HeartbeatPostAck {
                     evidence_ack: Some("applied".to_string()),
-                    evidence_refused: None,
                 }),
                 std::slice::from_ref(identity),
             );
@@ -7321,7 +7135,7 @@ mod tests {
         assert_eq!(first.observed_at, start.to_rfc3339());
         ack(&mut host, &first_identity);
         let window = chrono::Duration::minutes(20);
-        let renewal_at = start + window / 3;
+        let renewal_at = start + CONTINUATION_RENEWAL;
 
         let mut at = start + chrono::Duration::seconds(60);
         while at < renewal_at {
@@ -7329,15 +7143,13 @@ mod tests {
             assert_eq!(unchanged.observed_at, first.observed_at, "at {at}");
             assert_eq!(unchanged.valid_until, first.valid_until, "at {at}");
             assert!(!host.identity_changed(&identity), "at {at}");
-            at += chrono::Duration::seconds(60);
+            at += chrono::Duration::minutes(10);
         }
 
-        // Renewed with two thirds of its window still left.
         let (renewed, renewed_identity) = beat(renewal_at, "valid");
         assert_eq!(renewed.observed_at, renewal_at.to_rfc3339());
         assert_eq!(renewed.valid_until, (renewal_at + window).to_rfc3339());
         assert!(host.identity_changed(&renewed_identity));
-        assert!(parse_utc(Some(&first.valid_until)).unwrap() > renewal_at);
         ack(&mut host, &renewed_identity);
 
         // A change is stamped with the scan that saw it.
@@ -7399,7 +7211,6 @@ mod tests {
             host.record_send_result(
                 &Ok(HeartbeatPostAck {
                     evidence_ack: Some("applied".to_string()),
-                    evidence_refused: None,
                 }),
                 std::slice::from_ref(identity),
             );
@@ -7865,56 +7676,48 @@ mod tests {
     fn applied_evidence_ack() -> std::result::Result<HeartbeatPostAck, String> {
         Ok(HeartbeatPostAck {
             evidence_ack: Some("applied".to_string()),
-            evidence_refused: None,
         })
     }
 
     #[test]
-    fn changed_evidence_is_selected_before_unchanged_rows() {
+    fn a_report_carries_only_what_the_host_has_not_acknowledged() {
         let mut candidates = (0..300)
             .map(|index| test_evidence_identity(index, &format!("hash-{index:04}")))
             .collect::<Vec<_>>();
         let mut acknowledged = AcknowledgedEvidenceHashes::default();
-        let applied = applied_evidence_ack();
-        acknowledged.record_send_result(&applied, &candidates);
+        acknowledged.record_send_result(&applied_evidence_ack(), &candidates);
         candidates[299].evidence_hash = "changed-hash".to_string();
 
-        let selected = changed_first_evidence_identities(&candidates, &acknowledged.hashes, 0);
+        let selected = changed_evidence_identities(&candidates, &acknowledged.hashes, 0);
+        assert_eq!(selected, candidates[299..]);
 
-        assert_eq!(selected.len(), MAX_REDUCER_EVIDENCE_FACTS);
-        assert_eq!(selected[0].subject_key, candidates[299].subject_key);
-        assert_eq!(
-            selected,
-            changed_first_evidence_identities(&candidates, &acknowledged.hashes, 0)
-        );
+        acknowledged.record_send_result(&applied_evidence_ack(), &selected);
+        assert!(changed_evidence_identities(&candidates, &acknowledged.hashes, 1).is_empty());
     }
 
     #[test]
-    fn partial_evidence_is_answered_and_names_what_was_refused() {
-        let identity = test_evidence_identity(0, "current");
+    fn a_partly_refused_report_is_answered_except_for_run_exits() {
+        // A refused lease comes back when it is renewed. An exit is said once.
+        let control = test_evidence_identity(0, "current");
+        let mut exit = test_evidence_identity(1, "current");
+        exit.fact_family = "run".to_string();
+        let sent = [control.clone(), exit.clone()];
         let mut acknowledged = AcknowledgedEvidenceHashes::default();
-        let header = r#"{"refused":3,"groups":[{"family":"run","provider":"antigravity","source":"antigravity_hook_state","reason":"machine evidence run source is not the provider execution-owner authority","count":2},{"family":"control","provider":null,"source":null,"reason":"x","count":1}]}"#;
         let partial = Ok(HeartbeatPostAck {
             evidence_ack: Some("partial".to_string()),
-            evidence_refused: Some(header.to_string()),
         });
-        acknowledged.record_send_result(&partial, std::slice::from_ref(&identity));
-        assert!(!acknowledged.identity_changed(&identity));
+        acknowledged.record_send_result(&partial, &sent);
+        assert!(!acknowledged.identity_changed(&control));
+        assert!(acknowledged.identity_changed(&exit));
+        acknowledged.record_send_result(&applied_evidence_ack(), &sent);
+        assert!(!acknowledged.identity_changed(&exit));
 
         let mut status = HeartbeatTransportStatus::default();
-        assert!(status.record_evidence_ack(Some("partial"), Some(header)));
+        assert!(status.record_evidence_ack(Some("partial")));
         assert_eq!(status.evidence_state, "partial");
         assert!(status.evidence_refused());
-        assert_eq!(
-            status.evidence_refusal_summary.as_deref(),
-            Some("2 run facts refused (antigravity, source antigravity_hook_state): machine evidence run source is not the provider execution-owner authority; 1 more refused")
-        );
-
-        status.record_evidence_ack(Some("applied"), None);
+        status.record_evidence_ack(Some("applied"));
         assert!(!status.evidence_refused());
-        assert_eq!(status.evidence_refusal_summary, None);
-        assert_eq!(evidence_refusal_summary("not json"), None);
-        assert_eq!(evidence_refusal_summary(&"x".repeat(5000)), None);
     }
 
     #[test]
@@ -7938,15 +7741,11 @@ mod tests {
 
         let rejected = Ok(HeartbeatPostAck {
             evidence_ack: Some("rejected".to_string()),
-            evidence_refused: None,
         });
         acknowledged.record_send_result(&rejected, std::slice::from_ref(&identity));
         assert!(acknowledged.identity_changed(&identity));
 
-        let unconfirmed = Ok(HeartbeatPostAck {
-            evidence_ack: None,
-            evidence_refused: None,
-        });
+        let unconfirmed = Ok(HeartbeatPostAck { evidence_ack: None });
         acknowledged.record_send_result(&unconfirmed, std::slice::from_ref(&identity));
         assert!(acknowledged.identity_changed(&identity));
     }
@@ -7968,63 +7767,27 @@ mod tests {
     }
 
     #[test]
-    fn acknowledged_unchanged_rows_still_rotate_to_every_family_row() {
-        let identities = (0..600)
-            .map(|index| test_evidence_identity(index, &format!("hash-{index:04}")))
+    fn facts_that_change_every_time_do_not_hold_back_the_others() {
+        // 300 facts change before every report, and 300 more changed once.
+        let mut facts = (0..600)
+            .map(|index| test_evidence_identity(index, "first"))
             .collect::<Vec<_>>();
         let mut acknowledged = AcknowledgedEvidenceHashes::default();
-        let applied = applied_evidence_ack();
-        acknowledged.record_send_result(&applied, &identities);
-        let mut seen = HashSet::new();
-
-        for rotation in 0..=identities.len().div_ceil(MAX_REDUCER_EVIDENCE_FACTS) {
-            let selected =
-                changed_first_evidence_identities(&identities, &acknowledged.hashes, rotation);
-            assert_eq!(selected.len(), MAX_REDUCER_EVIDENCE_FACTS);
-            seen.extend(selected.into_iter().map(|identity| identity.subject_key));
+        for rotation in 0..40 {
+            for fact in &mut facts[..300] {
+                fact.evidence_hash = format!("report-{rotation}");
+            }
+            let sent = changed_evidence_identities(&facts, &acknowledged.hashes, rotation);
+            assert_eq!(sent.len(), MAX_REDUCER_EVIDENCE_FACTS);
+            acknowledged.record_send_result(&applied_evidence_ack(), &sent);
+            if facts[300..]
+                .iter()
+                .all(|fact| !acknowledged.identity_changed(fact))
+            {
+                return;
+            }
         }
-
-        assert_eq!(seen.len(), identities.len());
-    }
-
-    #[test]
-    fn rotating_refresh_slice_covers_stable_rows_during_continuous_churn() {
-        let stable_count = 300;
-        let previous = (0..stable_count * 2)
-            .map(|index| test_evidence_identity(index, &format!("hash-{index:04}")))
-            .collect::<Vec<_>>();
-        let mut current = previous.clone();
-        let mut acknowledged = AcknowledgedEvidenceHashes::default();
-        let applied = applied_evidence_ack();
-        acknowledged.record_send_result(&applied, &previous);
-        for identity in current.iter_mut().skip(stable_count) {
-            identity.evidence_hash = format!("changed-{}", identity.fact_index);
-        }
-
-        let mut seen_stable = HashSet::new();
-        let rotations = stable_count.div_ceil(ROTATING_EVIDENCE_REFRESH_BUDGET) + 1;
-        for rotation in 0..rotations {
-            let selected =
-                changed_first_evidence_identities(&current, &acknowledged.hashes, rotation);
-            assert_eq!(selected.len(), MAX_REDUCER_EVIDENCE_FACTS);
-            assert!(
-                selected[..MAX_REDUCER_EVIDENCE_FACTS - ROTATING_EVIDENCE_REFRESH_BUDGET]
-                    .iter()
-                    .all(|identity| identity.evidence_hash.starts_with("changed-"))
-            );
-            assert!(
-                selected[MAX_REDUCER_EVIDENCE_FACTS - ROTATING_EVIDENCE_REFRESH_BUDGET..]
-                    .iter()
-                    .all(|identity| identity.evidence_hash.starts_with("hash-"))
-            );
-            seen_stable.extend(
-                selected[MAX_REDUCER_EVIDENCE_FACTS - ROTATING_EVIDENCE_REFRESH_BUDGET..]
-                    .iter()
-                    .map(|identity| identity.subject_key.clone()),
-            );
-        }
-
-        assert_eq!(seen_stable.len(), stable_count);
+        panic!("facts that changed once never reached the host");
     }
 
     #[test]
@@ -9065,7 +8828,7 @@ mod tests {
             .all(|id| id.fact_family == "control"));
 
         let selected =
-            changed_first_evidence_identities(&tick2.candidate_identities, &acknowledged.hashes, 1);
+            changed_evidence_identities(&tick2.candidate_identities, &acknowledged.hashes, 1);
         for changed in &changed_on_tick2 {
             assert!(
                 selected

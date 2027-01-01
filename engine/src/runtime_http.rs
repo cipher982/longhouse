@@ -35,7 +35,7 @@ mod tests {
             stream.write_all(reply.as_bytes()).unwrap();
         });
         let response = super::client()
-            .post(format!("http://{address}/api/agents/heartbeat"))
+            .post(format!("http://{address}/api/agents/runtime/events/batch"))
             .header("X-Agents-Token", "zdt_secret")
             .body("transcript")
             .send()

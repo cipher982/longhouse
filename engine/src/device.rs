@@ -201,8 +201,6 @@ struct NativeHeartbeatTransportStatus {
     last_failure_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_error: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    evidence_refusal_summary: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1161,9 +1159,14 @@ const UNCONFIGURED_CONSEQUENCE_REASONS: &[&str] = &[
     "engine_projection_stale",
     "engine_offline",
     "transport_unavailable",
-    "heartbeat_post_failed",
+    "host_unreachable",
     "heartbeat_stale",
 ];
+
+/// How long the link to the Runtime Host may be down before this machine says so.
+/// The Runtime Host calls the machine offline after the same time
+/// (`longhouse_core::machine_link::LINK_GRACE_SECONDS`).
+const LINK_GRACE_SECONDS: u64 = 120;
 
 /// How long after a transcript record was skipped local health still says so.
 const SKIPPED_RECORD_ATTENTION_SECONDS: u64 = 7 * 24 * 60 * 60;
@@ -2169,23 +2172,14 @@ fn native_health_from_parts(
         .as_ref()
         .is_some_and(|link| link.has_valid_claim_at(chrono::Utc::now()));
     let host_link_state = host_link_status.as_ref().map(|link| link.state_now());
-    let fresh_horizon_secs = host_link_status
-        .as_ref()
-        .and_then(|link| link.fresh_horizon_secs)
-        .filter(|seconds| *seconds > 0)
-        .unwrap_or(120);
-    let heartbeat_ack_at = host_link_status
-        .as_ref()
-        .and_then(|link| link.last_acknowledged_at.as_deref())
-        .or(heartbeat_transport.last_success_at.as_deref())
-        .or_else(|| {
-            object
-                .and_then(|value| value.get("daemon_started_at"))
-                .and_then(Value::as_str)
-        });
-    let heartbeat_is_stale = heartbeat_ack_at
+    // The same rule the Runtime Host serves: two minutes without the link. A
+    // machine with no token has no link to lose.
+    let link_lost = object
+        .and_then(|value| value.get("control_channel"))
+        .filter(|link| link["status"] == "disconnected")
+        .and_then(|link| link["last_disconnected_at"].as_str())
         .and_then(rfc3339_age_seconds)
-        .is_some_and(|age| age >= fresh_horizon_secs);
+        .is_some_and(|age| age >= LINK_GRACE_SECONDS);
     let managed_session_count = object
         .and_then(|value| value.get("managed_sessions"))
         .and_then(Value::as_array)
@@ -2219,8 +2213,8 @@ fn native_health_from_parts(
             Some("slow_update") => reasons.push("host_update_slow".to_string()),
             _ => {}
         }
-    } else if heartbeat_is_stale {
-        reasons.push("heartbeat_post_failed".to_string());
+    } else if link_lost {
+        reasons.push("host_unreachable".to_string());
     }
     if matches!(
         heartbeat_transport.evidence_state.as_str(),
@@ -2855,7 +2849,7 @@ fn native_desktop_suggested_action_ids(reasons: &[String]) -> Vec<String> {
             "storage_v2_outbox_unreadable" => "inspect_storage_outbox",
             "runtime_events_backlogged" => "inspect_runtime_event_outbox",
             "reported_offline"
-            | "heartbeat_post_failed"
+            | "host_unreachable"
             | "heartbeat_evidence_rejected"
             | "heartbeat_evidence_partial"
             | "heartbeat_stale"
@@ -5526,7 +5520,6 @@ fn native_heartbeat_transport_status(
         last_success_at: optional_string("last_success_at"),
         last_failure_at: optional_string("last_failure_at"),
         last_error: optional_string("last_error"),
-        evidence_refusal_summary: optional_string("evidence_refusal_summary"),
     }
 }
 
@@ -6576,7 +6569,6 @@ On the Runtime Host, run: uv tool upgrade longhouse",
             "claim": null,
             "claim_started_at": null,
             "last_acknowledged_at": null,
-            "fresh_horizon_secs": 120,
             "runtime_epoch": null,
             "workspace_gone": true
         });
@@ -6631,76 +6623,57 @@ On the Runtime Host, run: uv tool upgrade longhouse",
     }
 
     #[test]
-    fn native_health_waits_for_the_host_freshness_horizon_after_a_failed_post() {
+    fn a_machine_says_it_cannot_reach_its_host_when_the_host_would_call_it_offline() {
         let now = chrono::Utc::now().to_rfc3339();
-        let mut payload = json!({
-            "storage_v2_outbox": {"pending_count": 0},
-            "ship_attempts_10m": 1,
-            "daemon_started_at": now.clone(),
-            "shipping_progress": {
-                "pending_work": false,
-                "stalled": false,
-                "seconds_without_progress": 0,
-                "observed_at": now.clone()
-            },
-            "local_projection": {
-                "engine_pulse_at": now.clone(),
-                "generated_at": now.clone(),
-                "last_reconciled_at": now.clone(),
-                "reconciliation": {"state": "idle"}
-            },
-            "heartbeat_transport": {
-                "state": "degraded",
-                "last_attempt_at": now.clone(),
-                "last_failure_at": now.clone(),
-                "last_error": "POST returned 503: rejected"
-            }
-        });
-        let failure = native_health_from_parts(
-            Path::new("/tmp/engine-status.json"),
-            true,
-            Some(0),
-            Some(payload.clone()),
-            None,
-        );
-        assert_eq!(failure.heartbeat_transport.state, "degraded");
-        assert!(!failure
-            .reasons
-            .iter()
-            .any(|reason| reason == "heartbeat_post_failed"));
-        assert_eq!(
-            failure.heartbeat_transport.last_error.as_deref(),
-            Some("POST returned 503: rejected")
-        );
-
-        let old = (chrono::Utc::now() - chrono::Duration::seconds(121)).to_rfc3339();
-        payload["daemon_started_at"] = json!(old.clone());
+        let mut payload = quiet_native_payload();
+        // A refused report is not a lost host: the link it travelled on is up.
         payload["heartbeat_transport"] = json!({
             "state": "degraded",
             "last_failure_at": now.clone(),
-            "last_error": "POST returned 503: rejected"
+            "last_error": "catalog writer busy"
         });
-        payload["host_link"] = json!({
-            "state": "unreachable",
-            "since": old.clone(),
-            "claim": null,
-            "claim_started_at": null,
-            "last_acknowledged_at": old.clone(),
-            "fresh_horizon_secs": 120,
-            "runtime_epoch": "runtime-a"
-        });
-        let stale = native_health_from_parts(
-            Path::new("/tmp/engine-status.json"),
-            true,
-            Some(0),
-            Some(payload.clone()),
-            None,
-        );
-        assert!(stale
-            .reasons
-            .iter()
-            .any(|reason| reason == "heartbeat_post_failed"));
+        let ago = |seconds| (chrono::Utc::now() - chrono::Duration::seconds(seconds)).to_rfc3339();
+        for (link, unreachable) in [
+            (
+                json!({"status": "connected", "last_disconnected_at": ago(900)}),
+                false,
+            ),
+            (
+                json!({"status": "disconnected", "last_disconnected_at": ago(60)}),
+                false,
+            ),
+            (
+                json!({"status": "disconnected", "last_disconnected_at": ago(121)}),
+                true,
+            ),
+            (json!({"status": "disabled"}), false),
+        ] {
+            payload["control_channel"] = link.clone();
+            let health = native_health_from_parts(
+                Path::new("/tmp/engine-status.json"),
+                true,
+                Some(0),
+                Some(payload.clone()),
+                None,
+            );
+            assert_eq!(
+                health
+                    .reasons
+                    .iter()
+                    .any(|reason| reason == "host_unreachable"),
+                unreachable,
+                "{link}"
+            );
+            assert_eq!(
+                health.heartbeat_transport.last_error.as_deref(),
+                Some("catalog writer busy")
+            );
+        }
 
+        // An update the host announced explains the same silence.
+        payload["control_channel"] =
+            json!({"status": "disconnected", "last_disconnected_at": ago(121)});
+        let old = ago(121);
         let claim_expected = (chrono::Utc::now() + chrono::Duration::seconds(60)).to_rfc3339();
         let claim_deadline = (chrono::Utc::now() + chrono::Duration::seconds(120)).to_rfc3339();
         let claim_cutoff = (chrono::Utc::now() + chrono::Duration::seconds(300)).to_rfc3339();
@@ -6719,7 +6692,6 @@ On the Runtime Host, run: uv tool upgrade longhouse",
             },
             "claim_started_at": now.clone(),
             "last_acknowledged_at": old.clone(),
-            "fresh_horizon_secs": 120,
             "runtime_epoch": "runtime-b"
         });
         let updating = native_health_from_parts(
@@ -6736,7 +6708,7 @@ On the Runtime Host, run: uv tool upgrade longhouse",
         assert!(!updating
             .reasons
             .iter()
-            .any(|reason| reason == "heartbeat_post_failed"));
+            .any(|reason| reason == "host_unreachable"));
         assert!(native_desktop_suggested_action_ids(&updating.reasons).is_empty());
         assert_eq!(updating.host_link, Some(payload["host_link"].clone()));
         let updating_desktop = native_desktop_health_from_parts(
@@ -6764,7 +6736,7 @@ On the Runtime Host, run: uv tool upgrade longhouse",
         assert!(!slow
             .reasons
             .iter()
-            .any(|reason| reason == "heartbeat_post_failed"));
+            .any(|reason| reason == "host_unreachable"));
         assert!(native_desktop_suggested_action_ids(&slow.reasons).is_empty());
         assert_eq!(slow.host_link, Some(payload["host_link"].clone()));
         let slow_desktop = native_desktop_health_from_parts(

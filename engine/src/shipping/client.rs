@@ -11,12 +11,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use flate2::write::GzEncoder;
-use flate2::Compression;
 use reqwest::header::{HeaderMap, HeaderValue, CONTENT_ENCODING, CONTENT_TYPE, USER_AGENT};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
-use std::io::Write;
 
 use crate::config::ShipperConfig;
 use crate::host_link::HostLink;
@@ -250,27 +247,12 @@ const RETRYABLE_CLIENT_STATUS: &[u16] = &[
 #[derive(Debug)]
 pub enum JsonPostError {
     Transport(String),
-    Http {
-        status: u16,
-        body: String,
-        retry_after: Option<Duration>,
-    },
+    Http { status: u16, body: String },
 }
-
-#[derive(Debug)]
-pub struct HeartbeatPostResponse {
-    pub headers: HeaderMap,
-    pub raw_bytes: usize,
-    pub wire_bytes: usize,
-}
-
-const HEARTBEAT_ENCODING_HEADER: &str = "X-Longhouse-Request-Encodings";
-const MACHINE_FRESH_HORIZON_HEADER: &str = "X-Longhouse-Machine-Fresh-Horizon";
 
 #[derive(Debug)]
 struct JsonPostResponse {
     headers: HeaderMap,
-    wire_bytes: usize,
     /// The unread body.
     response: reqwest::Response,
 }
@@ -286,21 +268,6 @@ pub(crate) enum JournalReply {
     /// A host from before the journal: it committed, and confirms no event.
     LegacyCommit(u64),
 }
-#[derive(Debug)]
-pub struct HeartbeatPostFailure {
-    pub error: JsonPostError,
-    pub raw_bytes: usize,
-    pub wire_bytes: usize,
-}
-
-impl std::fmt::Display for HeartbeatPostFailure {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.error.fmt(formatter)
-    }
-}
-
-impl std::error::Error for HeartbeatPostFailure {}
-
 #[derive(Clone, Copy)]
 struct RetryAfterWindow {
     until: Instant,
@@ -309,13 +276,6 @@ struct RetryAfterWindow {
 }
 
 impl JsonPostError {
-    pub fn retry_after(&self) -> Option<Duration> {
-        match self {
-            Self::Http { retry_after, .. } => *retry_after,
-            Self::Transport(_) => None,
-        }
-    }
-
     /// A rejection is permanent only when retrying cannot change the outcome.
     ///
     /// Rate limits, auth refreshes, and request timeouts are 4xx but transient:
@@ -421,10 +381,6 @@ pub struct ShipperClient {
     /// from before them refuses every batch, and finding that out again costs
     /// eight refused requests per event.
     journal_batches: Arc<AtomicBool>,
-    /// Whether the Runtime Host explicitly advertised gzip for heartbeat requests.
-    heartbeat_gzip_negotiated: Arc<AtomicBool>,
-    /// A gzip 400, 413 or 415 permanently disables heartbeat gzip for this process.
-    heartbeat_gzip_disabled: Arc<AtomicBool>,
     host_link: HostLink,
     retry_after: Arc<Mutex<Option<RetryAfterWindow>>>,
     /// Caller-local `Retry-After` windows, keyed by request lane (path, plus
@@ -487,8 +443,6 @@ impl ShipperClient {
             runtime_batch_zstd: matches!(compression, CompressionAlgo::Zstd),
             runtime_batch_zstd_refused_at: Arc::new(AtomicU64::new(0)),
             journal_batches: Arc::new(AtomicBool::new(true)),
-            heartbeat_gzip_negotiated: Arc::new(AtomicBool::new(false)),
-            heartbeat_gzip_disabled: Arc::new(AtomicBool::new(false)),
             host_link: HostLink::new(),
             retry_after: Arc::new(Mutex::new(None)),
             lane_retry_after: Arc::new(Mutex::new(std::collections::HashMap::new())),
@@ -666,7 +620,7 @@ impl ShipperClient {
     /// Feed a non-2xx response to the host link and return its `Retry-After`.
     /// A host-wide K1 restart refusal pauses every request to this host; any
     /// other 429/503 `Retry-After` paces only the lane that received it, so it
-    /// can never stall heartbeat liveness or unrelated writes.
+    /// can never stall unrelated writes.
     fn note_rejection(
         &self,
         lane: &str,
@@ -726,116 +680,6 @@ impl ShipperClient {
             .map_err(anyhow::Error::new)
     }
 
-    /// Heartbeats use gzip only after this Runtime Host explicitly advertises it.
-    pub async fn post_heartbeat_json(
-        &self,
-        body: Vec<u8>,
-        request_timeout: Option<Duration>,
-    ) -> std::result::Result<HeartbeatPostResponse, HeartbeatPostFailure> {
-        let raw_bytes = body.len();
-        let path = "/api/agents/heartbeat";
-        if self.heartbeat_gzip_negotiated.load(Ordering::Relaxed)
-            && !self.heartbeat_gzip_disabled.load(Ordering::Relaxed)
-        {
-            let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-            if let Err(error) = encoder.write_all(&body) {
-                return Err(HeartbeatPostFailure {
-                    error: JsonPostError::Transport(format!("gzip encoding failed: {error}")),
-                    raw_bytes,
-                    wire_bytes: 0,
-                });
-            }
-            let encoded = match encoder.finish() {
-                Ok(encoded) => encoded,
-                Err(error) => {
-                    return Err(HeartbeatPostFailure {
-                        error: JsonPostError::Transport(format!("gzip encoding failed: {error}")),
-                        raw_bytes,
-                        wire_bytes: 0,
-                    });
-                }
-            };
-            let compressed_bytes = encoded.len();
-            match self
-                .post_json_response(path, encoded, "gzip", request_timeout)
-                .await
-            {
-                Ok(response) => {
-                    return Ok(HeartbeatPostResponse {
-                        headers: response.headers,
-                        raw_bytes,
-                        wire_bytes: response.wire_bytes,
-                    });
-                }
-                Err(JsonPostError::Http {
-                    status: 400 | 413 | 415,
-                    ..
-                }) => {
-                    self.heartbeat_gzip_negotiated
-                        .store(false, Ordering::Relaxed);
-                    self.heartbeat_gzip_disabled.store(true, Ordering::Relaxed);
-                    match self
-                        .post_json_response(path, body, "identity", request_timeout)
-                        .await
-                    {
-                        Ok(response) => {
-                            return Ok(HeartbeatPostResponse {
-                                headers: response.headers,
-                                raw_bytes,
-                                wire_bytes: compressed_bytes + response.wire_bytes,
-                            });
-                        }
-                        Err(error) => {
-                            return Err(HeartbeatPostFailure {
-                                error,
-                                raw_bytes,
-                                wire_bytes: compressed_bytes + raw_bytes,
-                            });
-                        }
-                    }
-                }
-                Err(error) => {
-                    return Err(HeartbeatPostFailure {
-                        error,
-                        raw_bytes,
-                        wire_bytes: compressed_bytes,
-                    });
-                }
-            }
-        }
-
-        match self
-            .post_json_response(path, body, "identity", request_timeout)
-            .await
-        {
-            Ok(response) => Ok(HeartbeatPostResponse {
-                headers: response.headers,
-                raw_bytes,
-                wire_bytes: response.wire_bytes,
-            }),
-            Err(error) => Err(HeartbeatPostFailure {
-                error,
-                raw_bytes,
-                wire_bytes: raw_bytes,
-            }),
-        }
-    }
-
-    fn update_gzip_negotiation(&self, headers: &HeaderMap) {
-        if self.heartbeat_gzip_disabled.load(Ordering::Relaxed) {
-            return;
-        }
-        let advertised = headers
-            .get(HEARTBEAT_ENCODING_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| {
-                value
-                    .split(',')
-                    .any(|encoding| encoding.trim().eq_ignore_ascii_case("gzip"))
-            });
-        self.heartbeat_gzip_negotiated
-            .store(advertised, Ordering::Relaxed);
-    }
     async fn post_json_response(
         &self,
         path_suffix: &str,
@@ -863,7 +707,6 @@ impl ShipperClient {
     ) -> std::result::Result<JsonPostResponse, JsonPostError> {
         self.wait_for_retry_after(retry_lane).await;
         let url = self.ingest_url.replace("/api/agents/ingest", path_suffix);
-        let wire_bytes = body.len();
         let mut request = self
             .client()
             .await
@@ -885,29 +728,15 @@ impl ShipperClient {
             .get("X-Longhouse-Runtime-Epoch")
             .and_then(|value| value.to_str().ok());
         self.host_link.note_runtime_epoch(runtime_epoch);
-        if path_suffix == "/api/agents/heartbeat" {
-            self.update_gzip_negotiation(&headers);
-            self.host_link.observe_fresh_horizon(
-                headers
-                    .get(MACHINE_FRESH_HORIZON_HEADER)
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|value| value.trim().parse::<u64>().ok()),
-            );
-        }
         if status.is_success() {
             self.host_link.observe_serving_evidence(runtime_epoch);
-            return Ok(JsonPostResponse {
-                headers,
-                wire_bytes,
-                response,
-            });
+            return Ok(JsonPostResponse { headers, response });
         }
         let body = response.text().await.unwrap_or_default();
-        let retry_after = self.note_rejection(retry_lane, status.as_u16(), &headers, &body);
+        self.note_rejection(retry_lane, status.as_u16(), &headers, &body);
         Err(JsonPostError::Http {
             status: status.as_u16(),
             body,
-            retry_after,
         })
     }
 
@@ -1700,84 +1529,12 @@ mod tests {
     use std::time::Duration;
 
     use reqwest::header::{HeaderMap, HeaderValue};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
 
     use super::{
         is_connect_error, parse_storage_v2_backpressure, parse_storage_v2_conflict, ShipperClient,
     };
 
-    async fn spawn_heartbeat_server(
-        statuses: Vec<u16>,
-    ) -> (String, tokio::task::JoinHandle<Vec<(String, usize)>>) {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let mut requests = Vec::with_capacity(statuses.len());
-            for status in statuses {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let mut bytes = Vec::new();
-                let mut chunk = [0_u8; 8192];
-                let header_end = loop {
-                    let read = stream.read(&mut chunk).await.unwrap();
-                    assert!(read > 0, "client closed before sending HTTP headers");
-                    bytes.extend_from_slice(&chunk[..read]);
-                    if let Some(index) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
-                        break index;
-                    }
-                };
-                let headers = String::from_utf8_lossy(&bytes[..header_end]).to_ascii_lowercase();
-                let content_length = headers
-                    .lines()
-                    .filter_map(|line| line.split_once(':'))
-                    .find(|(name, _)| name.trim() == "content-length")
-                    .and_then(|(_, value)| value.trim().parse::<usize>().ok())
-                    .unwrap_or_default();
-                assert!(
-                    headers.lines().any(|line| line
-                        .strip_prefix("x-longhouse-request-id: ")
-                        .is_some_and(|id| id.len() == 36)),
-                    "every shipped request carries a minted request id: {headers}"
-                );
-                let body_start = header_end + 4;
-                let mut remaining =
-                    content_length.saturating_sub(bytes.len().saturating_sub(body_start));
-                while remaining > 0 {
-                    let chunk_len = remaining.min(chunk.len());
-                    let read = stream.read(&mut chunk[..chunk_len]).await.unwrap();
-                    assert!(read > 0, "client closed before sending the HTTP body");
-                    remaining -= read;
-                }
-                let encoding = headers
-                    .lines()
-                    .filter_map(|line| line.split_once(':'))
-                    .find(|(name, _)| name.trim() == "content-encoding")
-                    .map(|(_, value)| value.trim().to_string())
-                    .unwrap_or_default();
-                requests.push((encoding, content_length));
-
-                let reason = match status {
-                    204 => "No Content",
-                    400 => "Bad Request",
-                    413 => "Payload Too Large",
-                    415 => "Unsupported Media Type",
-                    _ => "Test Response",
-                };
-                let response = format!(
-                    "HTTP/1.1 {status} {reason}\r\n\
-                     Content-Length: 0\r\n\
-                     X-Longhouse-Request-Encodings: gzip\r\n\
-                     X-Longhouse-Machine-Fresh-Horizon: 120\r\n\
-                     Connection: close\r\n\r\n"
-                );
-                stream.write_all(response.as_bytes()).await.unwrap();
-            }
-            requests
-        });
-        (format!("http://{address}"), server)
-    }
-
-    fn heartbeat_client(api_url: String) -> ShipperClient {
+    fn test_client(api_url: String) -> ShipperClient {
         let config = crate::config::ShipperConfig {
             api_url,
             ..Default::default()
@@ -1787,7 +1544,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn heartbeat_timeout_names_the_timeout_and_its_limit() {
+    async fn a_timeout_names_itself_and_its_limit() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         // Accept and hold the connection without ever answering.
@@ -1796,9 +1553,14 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(5)).await;
             drop(socket);
         });
-        let client = heartbeat_client(format!("http://{address}"));
+        let client = test_client(format!("http://{address}"));
         let error = client
-            .post_heartbeat_json(b"{}".to_vec(), Some(Duration::from_millis(300)))
+            .post_json_with_timeout_classified(
+                "/api/agents/runtime/events/batch",
+                "runtime",
+                b"{}".to_vec(),
+                Some(Duration::from_millis(300)),
+            )
             .await
             .unwrap_err()
             .to_string();
@@ -1806,7 +1568,7 @@ mod tests {
         assert_eq!(
             error,
             format!(
-                "POST failed: timed out: no response within 300ms ({}/api/agents/heartbeat)",
+                "POST failed: timed out: no response within 300ms ({}/api/agents/runtime/events/batch)",
                 address.ip()
             )
         );
@@ -1814,13 +1576,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn heartbeat_refused_connection_names_the_refusal() {
+    async fn a_refused_connection_names_the_refusal() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         drop(listener);
-        let client = heartbeat_client(format!("http://{address}"));
+        let client = test_client(format!("http://{address}"));
         let error = client
-            .post_heartbeat_json(b"{}".to_vec(), Some(Duration::from_secs(3)))
+            .post_json_with_timeout_classified(
+                "/api/agents/runtime/events/batch",
+                "runtime",
+                b"{}".to_vec(),
+                Some(Duration::from_secs(3)),
+            )
             .await
             .unwrap_err()
             .to_string();
@@ -1833,78 +1600,6 @@ mod tests {
         assert!(crate::host_link::restart_shaped_failure(&error));
     }
 
-    #[tokio::test]
-    async fn heartbeat_negotiates_gzip_then_disables_it_after_413_and_retries_identity() {
-        let (api_url, server) = spawn_heartbeat_server(vec![204, 413, 204, 204]).await;
-        let client = heartbeat_client(api_url);
-        client
-            .post_heartbeat_json(b"{}".to_vec(), None)
-            .await
-            .unwrap();
-
-        const DECODED_LIMIT_EXCEEDED_BYTES: usize = 9 * 1024 * 1024;
-        let mut oversized = Vec::with_capacity(DECODED_LIMIT_EXCEEDED_BYTES + 2);
-        oversized.push(b'"');
-        oversized.resize(DECODED_LIMIT_EXCEEDED_BYTES + 1, b' ');
-        oversized.push(b'"');
-        let raw_bytes = oversized.len();
-        let fallback = client
-            .post_heartbeat_json(oversized, Some(Duration::from_secs(10)))
-            .await
-            .unwrap();
-        assert_eq!(fallback.raw_bytes, raw_bytes);
-        assert!(fallback.wire_bytes > raw_bytes);
-        assert!(client
-            .heartbeat_gzip_disabled
-            .load(std::sync::atomic::Ordering::Relaxed));
-
-        client
-            .post_heartbeat_json(b"{}".to_vec(), None)
-            .await
-            .unwrap();
-        let requests = server.await.unwrap();
-        assert_eq!(
-            requests
-                .iter()
-                .map(|(encoding, _)| encoding.as_str())
-                .collect::<Vec<_>>(),
-            ["identity", "gzip", "identity", "identity"]
-        );
-        assert_eq!(requests[2].1, raw_bytes);
-        assert_eq!(requests[3].1, 2);
-    }
-
-    #[tokio::test]
-    async fn heartbeat_retries_400_and_415_gzip_refusals_as_identity_and_disables_gzip() {
-        for refusal in [400, 415] {
-            let (api_url, server) = spawn_heartbeat_server(vec![204, refusal, 204, 204]).await;
-            let client = heartbeat_client(api_url);
-            client
-                .post_heartbeat_json(b"{}".to_vec(), None)
-                .await
-                .unwrap();
-            client
-                .post_heartbeat_json(b"{\"refresh\":true}".to_vec(), None)
-                .await
-                .unwrap();
-            client
-                .post_heartbeat_json(b"{}".to_vec(), None)
-                .await
-                .unwrap();
-            assert!(client
-                .heartbeat_gzip_disabled
-                .load(std::sync::atomic::Ordering::Relaxed));
-
-            let requests = server.await.unwrap();
-            assert_eq!(
-                requests
-                    .iter()
-                    .map(|(encoding, _)| encoding.as_str())
-                    .collect::<Vec<_>>(),
-                ["identity", "gzip", "identity", "identity"]
-            );
-        }
-    }
     #[test]
     fn only_a_404_with_the_no_route_marker_means_the_workspace_is_gone() {
         let mut gone = HeaderMap::new();
@@ -1936,7 +1631,7 @@ mod tests {
             ("http://127.0.0.1:8080", false),
             ("http://192.168.1.20:8080", false),
         ] {
-            let client = heartbeat_client(url.to_string());
+            let client = test_client(url.to_string());
             assert_eq!(client.tailscale_route_url.is_some(), checked, "{url}");
             if !checked {
                 // Never blocks on a lookup or reads interfaces.

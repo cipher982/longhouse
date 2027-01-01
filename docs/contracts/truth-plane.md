@@ -125,34 +125,32 @@ The Machine Agent's five-second `status_assertion` says only that it can still r
 the previously observed state: it renews machine liveness without changing the
 provider observation, phase, or runtime revision. It cannot replace provider samples.
 
-The Machine Agent's heartbeat is a liveness exchange, separate from the semantic
-session snapshot. It keeps the periodic 60-second heartbeat; meaning changes
-trigger at most one immediate heartbeat per second, while observation timestamps
-do not. Gzip is used only after the host advertises it; a 400/415/413 refusal is
-retried once as identity and disables gzip until the engine process restarts.
+The control channel is the machine's only link, and being connected is the only
+evidence that a machine is there. The Machine Agent's periodic report travels on
+it: one every 60 seconds, and at most one a second when meaning changes, while
+observation timestamps alone trigger none. One report is in flight at a time, and
+the host answers each.
 
-The status file keeps the complete machine-evidence family arrays for local
-health. Each POST includes only the rows referenced by that send's identity
-budget, with `fact_index` remapped and row content (therefore canonical hashes)
-unchanged. Up to 64 of the 256 identities are reserved for a rotating refresh
-slice of previously acknowledged, unchanged rows; changed or never-applied rows
-fill the remaining slots first. Both slices use deterministic per-family
-rotation. Hashes advance only after a 2xx response with an explicit `applied`
-evidence disposition. Failed, rejected, and unconfirmed sends do not update
-remembered hashes, and hashes for disappeared rows are pruned.
+The status file keeps only the managed control rows, for local health. Each report
+carries only the facts the host has not acknowledged as they
+now stand, at most 256. Omitting a fact deletes nothing. Facts are marked
+acknowledged after an `applied` answer; after `partial`, all but run exits are.
+Failed, rejected, and unconfirmed reports mark nothing, and hashes for
+disappeared rows are pruned.
+
 `engine-status.json.host_link` records the host's planned-update claim. The
 engine derives `updating` before `expected_back_by`, `slow_update` until the
 lease `deadline` or attempt `cutoff`, and `unreachable` after expiry without a
 renewal. The `host_updating` and `host_update_slow` local-health reasons are
-informational and have no suggested action. `heartbeat_post_failed` appears
-only when no acknowledged heartbeat falls within the host's freshness horizon
-(120 seconds if unknown) and no valid claim remains.
+informational and have no suggested action. `host_unreachable` appears
+once the link has been down for 120 seconds, which is when the host calls the
+machine offline too, and no valid claim remains.
 
 The macOS menu bar decodes `host_link` from local health, keeps an update claim
 out of the headline until it reaches two seconds, then uses the copy in
 `schemas/host_link.yml`. A slow update stays amber and adds elapsed time since
 `claim_started_at`; Status reporting says `Paused · updating` while that claim
-is visible. Update-only heartbeat failures do not create trouble cards, while
+is visible. Reports that fail during an update do not create trouble cards, while
 independent repair and retry actions remain visible. Swift tests compare the
 rendered copy with the schema to catch drift.
 

@@ -21,7 +21,6 @@ base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
-flate2 = "1"
 futures-util = "0.3"
 libc = "0.2"
 longhouse-catalog-core = { path = "../longhouse-catalog-core" }

@@ -12,8 +12,7 @@ impl DaemonState {
             Some(Ok(result)) => {
                 self.heartbeat_transport.record_send_metrics(
                     result.reason,
-                    result.metrics.raw_bytes,
-                    result.metrics.wire_bytes,
+                    result.metrics.bytes,
                     result.metrics.latency_ms,
                 );
                 let local_join_delay_ms = result
@@ -26,7 +25,7 @@ impl DaemonState {
                             task_elapsed_ms = result.task_elapsed_ms,
                             join_elapsed_ms = result.join_elapsed_ms,
                             local_join_delay_ms,
-                            "Heartbeat POST was delayed during Runtime Host update"
+                            "Machine report was delayed during Runtime Host update"
                         );
                     } else {
                         tracing::warn!(
@@ -34,7 +33,7 @@ impl DaemonState {
                             task_elapsed_ms = result.task_elapsed_ms,
                             join_elapsed_ms = result.join_elapsed_ms,
                             local_join_delay_ms,
-                            "Heartbeat POST was slow"
+                            "Machine report was slow"
                         );
                     }
                 }
@@ -44,10 +43,9 @@ impl DaemonState {
                 match result.result {
                     Ok(ack) => {
                         let evidence_was_refused = self.heartbeat_transport.evidence_refused();
-                        let evidence_changed = self.heartbeat_transport.record_evidence_ack(
-                            ack.evidence_ack.as_deref(),
-                            ack.evidence_refused.as_deref(),
-                        );
+                        let evidence_changed = self
+                            .heartbeat_transport
+                            .record_evidence_ack(ack.evidence_ack.as_deref());
                         let evidence_refused = self.heartbeat_transport.evidence_refused();
                         let recovered = self
                             .heartbeat_transport
@@ -71,7 +69,7 @@ impl DaemonState {
                             tracing::info!("Heartbeat machine evidence recovered");
                         }
                         if recovered {
-                            tracing::info!("Heartbeat POST recovered");
+                            tracing::info!("Machine report recovered");
                         }
                     }
                     Err(err) => {
@@ -84,21 +82,19 @@ impl DaemonState {
                             tracing::debug!(
                                 reason = result.reason,
                                 error = %error,
-                                retry_after_secs = result.metrics.retry_after
-                                    .map(|delay| delay.as_secs_f64()),
-                                "Heartbeat POST deferred during Runtime Host update"
+                                "Machine report deferred during Runtime Host update"
                             );
                         } else if transitioned {
                             tracing::warn!(
                                 reason = result.reason,
                                 error = %error,
-                                "Heartbeat POST failed"
+                                "Machine report failed"
                             );
                         } else {
                             tracing::debug!(
                                 reason = result.reason,
                                 error = %error,
-                                "Heartbeat POST remains degraded"
+                                "Machine report remains degraded"
                             );
                         }
                     }
@@ -111,11 +107,11 @@ impl DaemonState {
                     .heartbeat_transport
                     .record_failure(chrono::Utc::now().to_rfc3339(), &error);
                 if self.host_link.explains_failure(&error) {
-                    tracing::debug!(error = %error, "Heartbeat POST task deferred during Runtime Host update");
+                    tracing::debug!(error = %error, "Machine report task deferred during Runtime Host update");
                 } else if transitioned {
-                    tracing::warn!(error = %error, "Heartbeat POST task failed");
+                    tracing::warn!(error = %error, "Machine report task failed");
                 } else {
-                    tracing::debug!(error = %error, "Heartbeat POST task remains degraded");
+                    tracing::debug!(error = %error, "Machine report task remains degraded");
                 }
             }
             None => return,
@@ -222,7 +218,7 @@ impl DaemonState {
             trigger,
             &projection.payload,
             Instant::now(),
-            !self.offline.is_offline() && self.heartbeat_post_tasks.is_empty(),
+            crate::control_channel::is_linked() && self.heartbeat_post_tasks.is_empty(),
         );
         if reason.is_some() {
             self.heartbeat_transport
@@ -233,7 +229,7 @@ impl DaemonState {
         if let (Some(reason), Some(projection)) = (reason, &self.last_status_projection) {
             spawn_heartbeat_post(
                 &mut self.heartbeat_post_tasks,
-                self.client.clone(),
+                self.host_link.clone(),
                 projection.payload.clone(),
                 reason,
                 &mut self.acknowledged_machine_evidence,
@@ -313,7 +309,7 @@ mod tests {
         }
         assert!(state.is_offline());
 
-        link.record_heartbeat_ack(Some(120));
+        link.record_heartbeat_ack();
         // A new failure beats the queued recovery notification to the daemon.
         let recovered = state.update(&link.snapshot(), Some(Instant::now()));
         assert!(recovered.is_some());

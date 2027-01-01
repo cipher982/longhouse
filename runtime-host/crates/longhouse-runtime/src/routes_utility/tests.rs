@@ -9,6 +9,7 @@ use axum::body::Body;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::Router;
 use chrono::{Duration as ChronoDuration, Utc};
+use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -18,6 +19,9 @@ use super::config::*;
 use super::*;
 use axum::body::to_bytes;
 use axum::http::{Method, Request};
+use std::future::IntoFuture;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tower::ServiceExt;
 
 use crate::auth::AuthConfig;
@@ -1535,19 +1539,36 @@ async fn consented_funnel_survives_reopen_and_records_only_committed_use() {
         .as_str()
         .unwrap()
         .to_owned();
-    let beat = |body: &'static str| {
-        Request::post("/api/agents/heartbeat")
-            .header("x-agents-token", &token)
-            .body(Body::from(body))
-            .unwrap()
-    };
-    assert!(send_req(&app, beat("[]")).await.0.is_client_error());
     let (_, _, body) = send_req(&app, read()).await;
     let before: Value = serde_json::from_slice(&body).unwrap();
     assert!(before["machines"]["first_token_at"].is_string(), "{before}");
     assert!(before["machines"]["first_connected_at"].is_null());
     assert_eq!(before["active_days"]["web"], json!([]));
-    assert_eq!(send_req(&app, beat("{}")).await.0, StatusCode::NO_CONTENT);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut connect = format!(
+        "ws://{}/api/agents/control/ws",
+        listener.local_addr().unwrap()
+    )
+    .into_client_request()
+    .unwrap();
+    let server = tokio::spawn(axum::serve(listener, app.clone()).into_future());
+    connect
+        .headers_mut()
+        .insert("x-agents-token", token.parse().unwrap());
+    let (mut machine, _) = tokio_tungstenite::connect_async(connect).await.unwrap();
+    machine
+        .send(WsMessage::text(r#"{"type":"hello"}"#))
+        .await
+        .unwrap();
+    while !machine
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .to_string()
+        .contains("hello_ack")
+    {}
+    machine.close(None).await.unwrap();
     let path = "/api/timeline/sessions?query=private-needle";
     let mut anonymous = web(Method::GET, path, "");
     anonymous
@@ -1560,8 +1581,15 @@ async fn consented_funnel_survives_reopen_and_records_only_committed_use() {
         "{status} {}",
         String::from_utf8_lossy(&response)
     );
-    let (_, _, body) = send_req(&app, read()).await;
-    let after: Value = serde_json::from_slice(&body).unwrap();
+    let after = loop {
+        let (_, _, body) = send_req(&app, read()).await;
+        let facts: Value = serde_json::from_slice(&body).unwrap();
+        if facts["machines"]["first_connected_at"].is_string() {
+            break facts;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    server.abort();
     assert!(
         after["machines"]["first_connected_at"].is_string(),
         "{after}"
@@ -1604,7 +1632,7 @@ async fn no_consent_means_no_funnel_file_or_beacons() {
     let app = crate::build_router(tenant.state.clone(), false);
     let (_, _, js) = send_req(&app, Request::get("/config.js").body(Body::empty()).unwrap()).await;
     assert!(String::from_utf8(js).unwrap().contains("__FUNNEL_USAGE__=false;"));
-    tenant.state.utility.funnel.heartbeat();
+    tenant.state.utility.funnel.machine_connected();
     tenant.state.utility.funnel.web("mac_download");
     assert!(tenant.state.utility.funnel.snapshot().await.is_none());
     let (status, _, _) = send_req(

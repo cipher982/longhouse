@@ -1222,7 +1222,6 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "clap",
- "flate2",
  "futures-util",
  "http-body",
  "libc",

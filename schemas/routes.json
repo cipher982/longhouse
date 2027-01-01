@@ -91,13 +91,13 @@
       "path": "/api/agents/directed-inputs/{directed_input_id}/reply"
     },
     {
-      "include_in_schema": true,
+      "include_in_schema": false,
       "kind": "http",
       "methods": [
         "POST"
       ],
       "names": [
-        "ingest_heartbeat"
+        "ingest_released_engine_report"
       ],
       "path": "/api/agents/heartbeat"
     },

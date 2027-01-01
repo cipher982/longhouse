@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::watch;
 
-const DEFAULT_FRESH_HORIZON_SECS: u64 = 120;
+/// How long the last proof that the host serves keeps counting. Twice the 60 s
+/// between reports.
+const FRESH_HORIZON_SECS: i64 = 120;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HostLifecycle {
@@ -36,7 +38,6 @@ pub struct HostLinkStatus {
     pub claim: Option<HostLifecycle>,
     pub claim_started_at: Option<String>,
     pub last_acknowledged_at: Option<String>,
-    pub fresh_horizon_secs: Option<u64>,
     /// Last time any serving evidence arrived: an accepted write, an open
     /// admission, a serving lifecycle frame or a heartbeat acknowledgement.
     #[serde(default)]
@@ -77,7 +78,6 @@ impl HostLink {
             claim: None,
             claim_started_at: None,
             last_acknowledged_at: None,
-            fresh_horizon_secs: None,
             last_serving_at: None,
             last_serving_instant: None,
             runtime_epoch: None,
@@ -252,26 +252,12 @@ impl HostLink {
             self.refresh();
         }
     }
-    pub fn observe_fresh_horizon(&self, fresh_horizon_secs: Option<u64>) {
-        let Some(seconds) = fresh_horizon_secs.filter(|seconds| *seconds > 0) else {
-            return;
-        };
-        let mut status = self.inner.lock();
-        if status.fresh_horizon_secs != Some(seconds) {
-            status.fresh_horizon_secs = Some(seconds);
-            self.changed.send_replace(status.clone());
-        }
-    }
-
-    pub fn record_heartbeat_ack(&self, fresh_horizon_secs: Option<u64>) {
+    pub fn record_heartbeat_ack(&self) {
         // observe_serving_evidence below clears workspace_gone.
         self.observe_serving_evidence(None);
         let now = Utc::now();
         let mut status = self.inner.lock();
         status.last_acknowledged_at = Some(now.to_rfc3339());
-        if fresh_horizon_secs.is_some_and(|seconds| seconds > 0) {
-            status.fresh_horizon_secs = fresh_horizon_secs;
-        }
         status.claim = None;
         status.claim_started_at = None;
         if status.state != "serving" {
@@ -390,10 +376,6 @@ fn state_at(status: &HostLinkStatus, now: DateTime<Utc>) -> String {
         return "unreachable".to_string();
     }
 
-    let horizon = status
-        .fresh_horizon_secs
-        .filter(|seconds| *seconds > 0)
-        .unwrap_or(DEFAULT_FRESH_HORIZON_SECS);
     // The freshest serving evidence counts. An old heartbeat acknowledgement
     // must never outvote a recovery (open admission, accepted write, serving
     // frame) observed just now.
@@ -406,7 +388,8 @@ fn state_at(status: &HostLinkStatus, now: DateTime<Utc>) -> String {
     .filter_map(parse_timestamp)
     .max()
     .or_else(|| parse_timestamp(&status.since));
-    if reference.is_some_and(|at| now.signed_duration_since(at).num_seconds() < horizon as i64) {
+    if reference.is_some_and(|at| now.signed_duration_since(at).num_seconds() < FRESH_HORIZON_SECS)
+    {
         if status.last_acknowledged_at.is_some() || status.state == "serving" {
             "serving".to_string()
         } else {
@@ -591,7 +574,7 @@ mod tests {
     }
 
     #[test]
-    fn serving_requires_open_admission_or_write_and_ack_horizon_is_retained() {
+    fn serving_requires_open_admission_or_write() {
         let link = HostLink::new();
         link.observe_claim(claim(30, 360, 960, "attempt"));
         link.observe_runtime_admission(Some("runtime-b"), Some("pending"));
@@ -600,15 +583,14 @@ mod tests {
         assert_eq!(link.snapshot().state, "serving");
 
         let ack = HostLink::new();
-        ack.record_heartbeat_ack(Some(240));
-        assert_eq!(ack.snapshot().fresh_horizon_secs, Some(240));
+        ack.record_heartbeat_ack();
         assert!(ack.snapshot().last_acknowledged_at.is_some());
     }
 
     #[test]
     fn fresh_serving_evidence_outvotes_an_expired_heartbeat_ack() {
         let link = HostLink::new();
-        link.record_heartbeat_ack(Some(120));
+        link.record_heartbeat_ack();
         let mut status = link.snapshot();
         let stale = (Utc::now() - Duration::seconds(600)).to_rfc3339();
         status.last_acknowledged_at = Some(stale.clone());

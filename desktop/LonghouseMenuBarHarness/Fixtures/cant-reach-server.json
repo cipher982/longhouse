@@ -44,7 +44,6 @@
   },
   "host_link": {
     "claim": null,
-    "fresh_horizon_secs": 120,
     "state": "serving"
   },
   "machine_setup": {

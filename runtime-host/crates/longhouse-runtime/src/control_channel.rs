@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -30,6 +31,8 @@ use longhouse_core::machine_link::LINK_GRACE_SECONDS;
 use longhouse_core::state_projector::project_catalog_session_facts;
 
 use crate::agent_auth::{verify_agents_caller, AgentAuthError};
+use crate::control_dispatch::{apply_machine_report, machine_report_frame};
+use crate::routes_auth::credential_revoked;
 use crate::AppState;
 
 const CONTROL_HELLO_TIMEOUT_SECS: u64 = 10;
@@ -630,12 +633,27 @@ pub async fn control_ws_handler(
     }
     let token_device_id = principal.device_id.clone();
     let owner_id = principal.owner_id;
+    // Everything a machine reports travels here, so a revoked token must lose
+    // the connection it opened, not only the next one.
+    let token = principal
+        .token_hash
+        .and_then(|_| req.headers().get("x-agents-token")?.to_str().ok())
+        .map(|token| token.trim().to_string());
+    let revoked = credential_revoked(state.clone(), token);
     let auth_disabled = state.auth.auth_disabled;
 
     let guard = state.lifecycle.acquire_in_flight();
     ws.on_upgrade(move |socket| async move {
         let _guard = guard;
-        handle_control_socket(socket, state, owner_id, token_device_id, auth_disabled).await
+        handle_control_socket(
+            socket,
+            state,
+            owner_id,
+            token_device_id,
+            auth_disabled,
+            revoked,
+        )
+        .await
     })
 }
 
@@ -677,6 +695,7 @@ async fn record_machine_link(
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     };
+    state.utility.funnel.machine_connected();
     record("machine.link.open.v2", Utc::now()).await;
     let Ok(at) = dropped.await else { return };
     record("machine.link.close.v2", at).await;
@@ -699,6 +718,7 @@ async fn handle_control_socket(
     owner_id: i64,
     token_device_id: Option<String>,
     auth_disabled: bool,
+    revoked: impl Future<Output = ()>,
 ) {
     let hello_msg = match tokio::time::timeout(
         Duration::from_secs(CONTROL_HELLO_TIMEOUT_SECS),
@@ -838,6 +858,11 @@ async fn handle_control_socket(
         preview_rx,
     ));
 
+    // Applying a report waits on the catalog's writer, and commands and
+    // heartbeats must not wait with it. Dropped with the connection: a machine
+    // that got no answer reports again on its next one.
+    let mut reports = tokio::task::JoinSet::new();
+    let mut revoked = std::pin::pin!(revoked);
     let mut drain_rx = state.admission.subscribe_drain();
     let cancel = state.lifecycle.cancel.clone();
     let heartbeat_timeout = Duration::from_secs(CONTROL_HEARTBEAT_TIMEOUT_SECS);
@@ -869,6 +894,23 @@ async fn handle_control_socket(
                         close_ws(&mut socket, CLOSE_SERVICE_RESTART, "host.lifecycle"),
                     )
                     .await;
+                    break;
+                }
+            }
+            () = &mut revoked => {
+                let _ = tokio::time::timeout(
+                    send_timeout,
+                    close_ws(&mut socket, CLOSE_UNAUTHORIZED, "Device token is no longer valid"),
+                )
+                .await;
+                break;
+            }
+            Some(Ok(ack)) = reports.join_next() => {
+                let ack: Value = ack;
+                if !matches!(
+                    tokio::time::timeout(send_timeout, socket.send(Message::Text(ack.to_string().into()))).await,
+                    Ok(Ok(()))
+                ) {
                     break;
                 }
             }
@@ -988,7 +1030,19 @@ async fn handle_control_socket(
                         }
                     }
                     Ok(Some(Ok(Message::Binary(bytes)))) => {
-                        if let Some(frame) = crate::control_dispatch::decode_inline_file_frame(&bytes) {
+                        if let Some((report_id, body)) = machine_report_frame(&bytes) {
+                            // The engine waits for an answer before it sends the
+                            // next one, so a second is not an engine of ours.
+                            if reports.is_empty() {
+                                reports.spawn(answer_machine_report(
+                                    state.clone(),
+                                    owner_id,
+                                    device_id.clone(),
+                                    report_id,
+                                    body.to_vec(),
+                                ));
+                            }
+                        } else if let Some(frame) = crate::control_dispatch::decode_inline_file_frame(&bytes) {
                             state
                                 .control_registry
                                 .resolve_command_binary(
@@ -1027,6 +1081,21 @@ async fn handle_control_socket(
     if held && !cancel.is_cancelled() && state.admission.is_open() {
         let _ = dropped.send(Utc::now());
     }
+}
+
+async fn answer_machine_report(
+    state: AppState,
+    owner_id: i64,
+    device_id: String,
+    report_id: u64,
+    body: Vec<u8>,
+) -> Value {
+    let mut ack = json!({"type": "machine_report_ack", "report_id": report_id});
+    match apply_machine_report(&state, owner_id, &device_id, body).await {
+        Ok(evidence) => ack["evidence"] = evidence.into(),
+        Err(error) => ack["error"] = error.into(),
+    }
+    ack
 }
 
 /// The catalog's view of a command result nothing waited for, or `None` when
@@ -1744,5 +1813,80 @@ mod readiness_tests {
             "cli_missing"
         );
         assert!(check_console_launch(Some(&machine), "claude").is_err());
+    }
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::*;
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+    #[tokio::test]
+    async fn a_machine_reports_on_its_connection_until_its_token_is_revoked() {
+        let root = std::env::temp_dir().join(format!("longhouse-report-{}", Uuid::new_v4()));
+        let tenant = crate::control_dispatch::tests::make_test_tenant(&root, "report");
+        let state = tenant.app_state();
+        let (revoke, revoked) = oneshot::channel::<()>();
+        let revoked = std::sync::Arc::new(std::sync::Mutex::new(Some(revoked)));
+        let connect = {
+            let state = state.clone();
+            move |ws: WebSocketUpgrade| async move {
+                let revoked = revoked.lock().unwrap().take().expect("one connection");
+                ws.on_upgrade(|socket| async move {
+                    let revoked = async { drop(revoked.await) };
+                    handle_control_socket(socket, state, 1, None, true, revoked).await;
+                })
+            }
+        };
+        let app = axum::Router::new().route("/", axum::routing::get(connect));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let (mut machine, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        machine
+            .send(WsMessage::text(r#"{"type":"hello","device_id":"laptop"}"#))
+            .await
+            .unwrap();
+        let report = |id: u64, json: &str| {
+            let body = zstd::encode_all(json.as_bytes(), 3).unwrap();
+            WsMessage::binary([&[0; 16], &id.to_be_bytes()[..], &body].concat())
+        };
+        let mut answers = Vec::new();
+        for (id, body) in [(1, r#"{"version":"0.1.99"}"#), (2, "[]")] {
+            machine.send(report(id, body)).await.unwrap();
+            answers.push(loop {
+                let message = machine.next().await.unwrap().unwrap();
+                let frame: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+                if frame["type"] == "machine_report_ack" {
+                    break frame;
+                }
+            });
+        }
+        assert_eq!(answers[0]["report_id"], 1);
+        assert_eq!(answers[0]["evidence"], "no_evidence", "{}", answers[0]);
+        assert!(answers[0]["error"].is_null());
+        assert_eq!(answers[1]["report_id"], 2);
+        assert!(answers[1]["error"].is_string(), "{}", answers[1]);
+        let version: String = rusqlite::Connection::open(root.join("report/live.db"))
+            .unwrap()
+            .query_row(
+                "SELECT version FROM live_heartbeat_stamps WHERE device_id = 'laptop'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(version, "0.1.99");
+
+        revoke.send(()).unwrap();
+        let close = machine.next().await.unwrap().unwrap();
+        assert!(
+            matches!(&close, WsMessage::Close(Some(frame)) if u16::from(frame.code) == CLOSE_UNAUTHORIZED),
+            "{close:?}"
+        );
+        server.abort();
+        state.lifecycle.cancel.cancel();
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

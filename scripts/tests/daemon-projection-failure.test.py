@@ -1,8 +1,8 @@
-"""Exercise transport, inventory and projection failure/recovery in a real daemon.
+"""Exercise inventory and projection failure/recovery in a real daemon.
 
 The Runtime Host is a loopback fixture. No provider or hosted session is created;
-HOME, heartbeat rejection, process inventory failure, projection-build failure,
-phase ledger, and logs are disposable.
+HOME, process inventory failure, projection-build failure, phase ledger, and
+logs are disposable.
 """
 
 import argparse
@@ -56,23 +56,10 @@ class RuntimeFixture(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length", "0")))
-        status = (
-            self.server.heartbeat_status
-            if self.path == "/api/agents/heartbeat"
-            else 200
-        )
-        body = json.dumps(
-            {"detail": "heartbeat fixture rejection"} if status != 200 else {}
-        ).encode()
-        self.send_response(status)
+        body = b"{}"
+        self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
-        if self.path == "/api/agents/heartbeat":
-            self.send_header("X-Longhouse-Request-Encodings", "gzip")
-            self.send_header(
-                "X-Longhouse-Machine-Fresh-Horizon",
-                str(self.server.machine_fresh_horizon),
-            )
         self.end_headers()
         self.wfile.write(body)
 
@@ -129,8 +116,6 @@ def exercise(engine):
         db = longhouse / "shipper.db"
         status_path = longhouse / "agent" / "engine-status.json"
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RuntimeFixture)
-        server.heartbeat_status = 503
-        server.machine_fresh_horizon = 1
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         child = None
@@ -259,51 +244,6 @@ def exercise(engine):
             assert not startup_projection.get("last_reconciled_at")
             fail_inventory.write_text("ok\n")
 
-            healthy = wait_for(
-                lambda projection: projection.get("reconciliation", {}).get("state")
-                == "idle"
-            )
-            heartbeat_failed = wait_for(
-                lambda transport: transport.get("state") == "degraded",
-                field="heartbeat_transport",
-            )
-            health_deadline = time.monotonic() + 10
-            while True:
-                failed_health = native_health()
-                assert_fresh_native_health(failed_health)
-                if "heartbeat_post_failed" in failed_health["reasons"]:
-                    break
-                assert time.monotonic() < health_deadline, failed_health
-                time.sleep(0.05)
-            assert failed_health["heartbeat_transport"]["state"] == "degraded", (
-                failed_health
-            )
-            assert failed_health["transport"]["status"] == "healthy", (
-                "heartbeat rejection must not invent an archive shipping failure"
-            )
-            # Only the rejection needs a short expiry. Give successful ACKs
-            # room for the normal 60-second interval during the remaining faults.
-            server.machine_fresh_horizon = 120
-            server.heartbeat_status = 200
-            heartbeat_recovered = wait_for(
-                lambda transport: transport.get("state") == "healthy",
-                timeout=90,
-                field="heartbeat_transport",
-            )
-            assert heartbeat_recovered["daemon_pid"] == child.pid
-            recovered_health = native_health()
-            assert "heartbeat_post_failed" not in recovered_health["reasons"], (
-                recovered_health
-            )
-            transport = heartbeat_recovered["heartbeat_transport"]
-            assert transport.get("last_success_at"), transport
-            assert not transport.get("last_error"), transport
-            receipt["heartbeat_transport"] = {
-                "rejected": heartbeat_failed["heartbeat_transport"],
-                "recovered": transport,
-                "native_reason_cleared": True,
-                "same_daemon_pid": True,
-            }
             healthy = wait_for(
                 lambda projection: projection.get("reconciliation", {}).get("state")
                 == "idle"
@@ -482,9 +422,6 @@ def exercise(engine):
                 )
                 recovery_health = native_health()
                 recovery_receipt = assert_fresh_native_health(recovery_health)
-                assert "heartbeat_post_failed" not in recovery_health["reasons"], (
-                    recovery_health
-                )
                 assert (
                     "engine_reconciliation_failed" not in recovery_health["reasons"]
                 ), f"native health retained projection-build failure: {recovery_health}"

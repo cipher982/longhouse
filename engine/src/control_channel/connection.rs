@@ -437,6 +437,11 @@ pub(super) async fn run_once(
     let (live_preview_tx, mut live_preview_rx) =
         mpsc::channel::<String>(super::live_previews::LIVE_PREVIEW_QUEUE_CAPACITY);
     let _live_preview_guard = super::live_previews::register_sender(live_preview_tx);
+    let (report_tx, mut report_rx) = mpsc::channel::<super::reports::Report>(1);
+    let mut report_link: Option<super::reports::LinkGuard> = None;
+    let mut reports_sent: u64 = 0;
+    let mut unanswered_report: Option<tokio::sync::oneshot::Sender<Value>> = None;
+    let mut last_heard = Instant::now();
     let mut in_flight_commands: HashSet<String> = HashSet::new();
     // Hello is a snapshot; without a refresh, signing in to a provider or
     // installing its CLI after connect stayed invisible until a reconnect.
@@ -465,6 +470,7 @@ pub(super) async fn run_once(
                     break;
                 };
                 let message = message.context("reading machine control websocket message")?;
+                last_heard = Instant::now();
                 let text = match message {
                     Message::Text(text) => text,
                     Message::Close(frame) => {
@@ -525,6 +531,17 @@ pub(super) async fn run_once(
                         if kind == "hello_ack" {
                             if let Some(capabilities) = after_hello.take() {
                                 let _ = capabilities_tx.send(capabilities);
+                            }
+                            report_link = Some(super::reports::linked_through(report_tx.clone()));
+                        }
+                        continue;
+                    }
+                    Some("machine_report_ack") => {
+                        // An answer to a report this engine stopped waiting for
+                        // is not the answer to the one after it.
+                        if frame["report_id"].as_u64() == Some(reports_sent) {
+                            if let Some(answer) = unanswered_report.take() {
+                                let _ = answer.send(frame);
                             }
                         }
                         continue;
@@ -692,6 +709,14 @@ pub(super) async fn run_once(
                 }
             }
             _ = heartbeat.tick() => {
+                // The host answers every heartbeat, so silence means this
+                // connection is gone even if the socket has not noticed, as
+                // after a network change.
+                if last_heard.elapsed() > Duration::from_secs(CONTROL_SILENCE_TIMEOUT_SECS) {
+                    return Err(anyhow!(
+                        "the Runtime Host sent nothing for {CONTROL_SILENCE_TIMEOUT_SECS} s"
+                    ));
+                }
                 if unconfirmed_serving_epoch.is_some() {
                     // The host never named its epoch on this socket, so the
                     // serving evidence cannot be matched to it: reconnect.
@@ -768,6 +793,18 @@ pub(super) async fn run_once(
                     .await?;
                     last_capabilities = capabilities;
                 }
+            }
+            Some(report) = report_rx.recv(), if report_link.is_some() => {
+                reports_sent += 1;
+                let frame = report.frame(reports_sent);
+                unanswered_report = Some(report.answer);
+                send_control_message(
+                    &mut stream,
+                    Message::Binary(frame.into()),
+                    "machine report",
+                    status,
+                )
+                .await?;
             }
             Some(preview_frame) = live_preview_rx.recv() => {
                 // Lowest priority on the control WS: ephemeral previews never

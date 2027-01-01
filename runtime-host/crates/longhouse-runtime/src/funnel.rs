@@ -213,7 +213,8 @@ impl Funnel {
             }));
         }
     }
-    pub fn heartbeat(&self) {
+    /// Stored as `heartbeat`, the name earlier rows have.
+    pub fn machine_connected(&self) {
         if self.extended {
             self.note("machine", "heartbeat", "ok");
         }

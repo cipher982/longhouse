@@ -35,7 +35,7 @@ needs only the device token at `~/.longhouse/machine/device-token`. Pass the ten
 | Slow `tool_result_to_next_assistant` | Provider or model-loop latency. Large `cache_read_input_tokens` alongside it points at a big thread, not Longhouse |
 | Long gap after `assistant_text` with no `tool_use`, `Stop` or `idle` phase | Stuck provider/TUI turn, not tool latency or ingest lag. On Bedrock Claude also check the channel patch (`private-claude-bedrock-channels`) |
 | provider to hosted-commit lag (`render_objects.created_at` minus the chunk's last event) | Steady state is 1-7 s. One chunk far above that is a write gap: the provider held the line (Claude buffers while a dialog is open) or the fsevent was late. Check whether other paths shipped normally in the same seconds |
-| Engine `queue_ms` / `ship_ms` (path-job log `~/.longhouse/agent/logs/engine.log.<utc-date>`) | Tens of ms is healthy. Seconds means a starved daemon; look for `Outbox collection was slow`, `Heartbeat POST was slow`, `Local status projection exceeded background budget` |
+| Engine `queue_ms` / `ship_ms` (path-job log `~/.longhouse/agent/logs/engine.log.<utc-date>`) | Tens of ms is healthy. Seconds means a starved daemon; look for `Outbox collection was slow`, `Machine report was slow`, `Local status projection exceeded background budget` |
 | WriteSerializer waits, high ingest/runtime request counts | Hosted UI or ingest lag, not local provider time (unless a synchronous local hook is slow) |
 | Legacy `sessions.ended_at` set, `terminal_state` null | A mismatch to explain, not a verdict. Served state and command authority come from catalogd fact snapshots (`live_sessions`, `live_runtime_state`); `session_runtime_state` is legacy evidence |
 
@@ -123,7 +123,7 @@ catalogd allows 10 s only for cold schema costs). Seconds in steady state is a
 write-path regression; do not fix it by widening a client deadline, and note that an
 abandoned request still occupies the writer.
 
-`Heartbeat POST was slow` logs only above 1000 ms, so those lines show the tail, not
+`Machine report was slow` logs only above 1000 ms, so those lines show the tail, not
 the distribution. Successful `Shipped storage-v2 source envelope` lines in the same
 window prove the host was up.
 

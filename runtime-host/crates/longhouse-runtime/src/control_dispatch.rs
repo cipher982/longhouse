@@ -45,7 +45,7 @@ use tokio::sync::{broadcast, mpsc, watch, Mutex as AsyncMutex};
 use uuid::Uuid;
 
 use crate::agent_auth::{
-    enforce_agents_lane, verify_agents_caller, verify_agents_caller_without_rate_limit,
+    verify_agents_caller, verify_agents_caller_without_rate_limit,
     AgentAuthError,
 };
 use crate::http_util::json_err;
@@ -84,9 +84,8 @@ const FILE_PREVIEW_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 const FILE_PREVIEW_RATE_LIMIT: usize = 60;
 const FILE_PREVIEW_RATE_WINDOW: Duration = Duration::from_secs(60);
 
-pub const MAX_HEARTBEAT_DECODED_BYTES: usize = 8 * 1024 * 1024;
+const MAX_MACHINE_REPORT_BYTES: usize = 8 * 1024 * 1024;
 const HEARTBEAT_RAW_JSON_MAX_BYTES: usize = 512 * 1024;
-const DEFAULT_MACHINE_HEARTBEAT_STALE_AFTER_SECS: &str = "120";
 const DEFAULT_MANAGED_SESSION_LEASE_TTL_MS: i64 = 15 * 60 * 1000;
 const MAX_MANAGED_SESSION_LEASE_TTL_MS: i64 = 60 * 60 * 1000;
 // A machine's process snapshot may support an absence claim ("no such process")
@@ -1619,41 +1618,15 @@ fn zstd_max_wire_bytes(raw_len: u64) -> u64 {
 }
 
 // ---------------------------------------------------------------------------
-// Bounded RFC 1952 GZIP Decoder (`flate2`)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, PartialEq, Eq)]
-enum GunzipError {
-    Corrupt(&'static str),
-    TooLarge,
-}
-
-fn gunzip_bounded(input: &[u8], max_bytes: usize) -> Result<Vec<u8>, GunzipError> {
-    use std::io::Read;
-
-    if input.is_empty() {
-        return Err(GunzipError::Corrupt("empty gzip input"));
-    }
-    let decoder = flate2::read::MultiGzDecoder::new(input);
-    let limit = (max_bytes as u64).saturating_add(1);
-    let mut out = Vec::new();
-    decoder
-        .take(limit)
-        .read_to_end(&mut out)
-        .map_err(|_| GunzipError::Corrupt("invalid or corrupt gzip stream"))?;
-    if out.len() > max_bytes {
-        return Err(GunzipError::TooLarge);
-    }
-    Ok(out)
-}
-
-// ---------------------------------------------------------------------------
-// Router Registration (12 Endpoints)
+// Router Registration
 // ---------------------------------------------------------------------------
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/agents/heartbeat", post(heartbeat_handler))
+        .route(
+            "/api/agents/heartbeat",
+            post(released_engine_report_handler),
+        )
         .route("/api/agents/presence", post(presence_handler))
         .route(
             "/api/agents/machines/{device_id}/archive-backlog/control",
@@ -1701,17 +1674,6 @@ pub fn router() -> Router<AppState> {
 // Shared Response & Auth Helpers
 // ---------------------------------------------------------------------------
 
-fn attach_heartbeat_headers(resp: &mut Response) {
-    resp.headers_mut().insert(
-        HeaderName::from_static("x-longhouse-request-encodings"),
-        HeaderValue::from_static("gzip"),
-    );
-    resp.headers_mut().insert(
-        HeaderName::from_static("x-longhouse-machine-fresh-horizon"),
-        HeaderValue::from_static(DEFAULT_MACHINE_HEARTBEAT_STALE_AFTER_SECS),
-    );
-}
-
 fn extract_x_agents_token(headers: &HeaderMap) -> Option<&str> {
     headers
         .get("x-agents-token")
@@ -1721,7 +1683,7 @@ fn extract_x_agents_token(headers: &HeaderMap) -> Option<&str> {
 }
 
 // ---------------------------------------------------------------------------
-// 1. POST /api/agents/heartbeat
+// 1. The machine's periodic report, off the control channel
 // ---------------------------------------------------------------------------
 
 fn machine_process_snapshot_complete(
@@ -1946,133 +1908,96 @@ fn build_managed_leases(
     out
 }
 
-pub async fn heartbeat_handler(State(state): State<AppState>, req: Request) -> Response {
-    let mut resp = heartbeat_handler_inner(state, req).await;
-    attach_heartbeat_headers(&mut resp);
-    resp
+/// A machine report on the control channel is a binary frame:
+/// `16 zero bytes + 8-byte big-endian report id + zstd JSON`. File previews use
+/// the same header with the command id they answer, which is never zero. The
+/// engine writes it in `control_channel/reports.rs`.
+pub(crate) fn machine_report_frame(frame: &[u8]) -> Option<(u64, &[u8])> {
+    let (header, body) = frame.split_at_checked(24)?;
+    (header[..16] == [0; 16]).then(|| {
+        let id = u64::from_be_bytes(header[16..].try_into().expect("eight bytes"));
+        (id, body)
+    })
 }
 
-async fn heartbeat_handler_inner(state: AppState, req: Request) -> Response {
+fn decode_machine_report(body: &[u8]) -> Result<Map<String, Value>, String> {
+    use std::io::Read;
+
+    let mut json = Vec::new();
+    zstd::stream::read::Decoder::with_buffer(body)
+        .and_then(|decoder| {
+            decoder
+                .take(MAX_MACHINE_REPORT_BYTES as u64 + 1)
+                .read_to_end(&mut json)
+        })
+        .map_err(|err| format!("the report could not be decompressed: {err}"))?;
+    if json.len() > MAX_MACHINE_REPORT_BYTES {
+        return Err(format!(
+            "the report is larger than {MAX_MACHINE_REPORT_BYTES} bytes"
+        ));
+    }
+    serde_json::from_slice(&json).map_err(|err| format!("the report is not a JSON object: {err}"))
+}
+
+/// Applies one report and returns what became of its evidence, which tells the
+/// engine which facts it need not repeat. An error means nothing was applied.
+pub(crate) async fn apply_machine_report(
+    state: &AppState,
+    owner_id: i64,
+    device_id: &str,
+    body: Vec<u8>,
+) -> Result<String, String> {
+    let report = tokio::task::spawn_blocking(move || decode_machine_report(&body))
+        .await
+        .map_err(|err| err.to_string())??;
+    apply_decoded_report(state, owner_id, device_id, &report).await
+}
+
+/// `POST /api/agents/heartbeat`: the same report from an engine released before
+/// it moved to the control channel (v0.1.126 and older). Such an engine cannot
+/// steer a session on a host without it, and a release reaches customers only
+/// while the previous engine still works (`make engine-compat`). Delete this
+/// once the previous release is a later one.
+async fn released_engine_report_handler(State(state): State<AppState>, req: Request) -> Response {
     let principal = match verify_agents_caller_without_rate_limit(req.headers(), &state).await {
-        Ok(p) => p,
+        Ok(principal) => principal,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
-    if let Err(retry_after) = enforce_agents_lane(&state, &principal, "liveness").await {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            [("Retry-After", retry_after.to_string())],
-            Json(json!({"detail": "Rate limit exceeded for agents API token."})),
+    let device_id = principal.device_id.unwrap_or_else(|| "unknown".to_string());
+    let Ok(body) = axum::body::to_bytes(req.into_body(), MAX_MACHINE_REPORT_BYTES).await else {
+        return json_err(StatusCode::PAYLOAD_TOO_LARGE, "the report is too large");
+    };
+    let report: Map<String, Value> = match serde_json::from_slice(&body) {
+        Ok(report) => report,
+        // The previous host accepted gzip. An engine still sending it goes back
+        // to plain JSON on a 400, and on no other answer this can give.
+        Err(err) => return json_err(StatusCode::BAD_REQUEST, err.to_string()),
+    };
+    match apply_decoded_report(&state, principal.owner_id, &device_id, &report).await {
+        Ok(evidence) => (
+            StatusCode::NO_CONTENT,
+            [("x-longhouse-machine-evidence", evidence)],
         )
-            .into_response();
+            .into_response(),
+        Err(err) => json_err(StatusCode::SERVICE_UNAVAILABLE, err),
     }
+}
 
-    let content_encoding = req
-        .headers()
-        .get(header::CONTENT_ENCODING)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "identity".to_string());
-    let explicit_machine_id = req
-        .headers()
-        .get("x-longhouse-machine-id")
-        .and_then(|v| v.to_str().ok())
-        .map(String::from);
-
-    let raw_body =
-        match axum::body::to_bytes(req.into_body(), MAX_HEARTBEAT_DECODED_BYTES + 1).await {
-            Ok(b) => b,
-            Err(_) => {
-                return json_err(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "Heartbeat body exceeds the decoded size limit",
-                );
-            }
-        };
-    let decoded_body: Vec<u8> = match content_encoding.as_str() {
-        "identity" => {
-            if raw_body.len() > MAX_HEARTBEAT_DECODED_BYTES {
-                return json_err(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "Heartbeat body exceeds the decoded size limit",
-                );
-            }
-            raw_body.to_vec()
-        }
-        "gzip" => match tokio::task::spawn_blocking(move || {
-            gunzip_bounded(&raw_body, MAX_HEARTBEAT_DECODED_BYTES)
-        })
-        .await
-        {
-            Ok(Ok(bytes)) => bytes,
-            Ok(Err(GunzipError::TooLarge)) => {
-                return json_err(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "Heartbeat body exceeds the decoded size limit",
-                );
-            }
-            Ok(Err(GunzipError::Corrupt(_))) => {
-                return json_err(StatusCode::BAD_REQUEST, "Corrupt gzip heartbeat body");
-            }
-            Err(_) => {
-                return json_err(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Heartbeat decompression worker failed",
-                );
-            }
-        },
-        _ => {
-            return json_err(
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "Unsupported heartbeat content encoding",
-            );
-        }
-    };
-
-    let parsed: Value = match serde_json::from_slice(&decoded_body) {
-        Ok(v @ Value::Object(_)) => v,
-        Ok(_) => {
-            return json_err(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Heartbeat payload must be a JSON object",
-            );
-        }
-        Err(err) => {
-            return json_err(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                format!("JSON decode error: {err}"),
-            );
-        }
-    };
-    let obj = parsed.as_object().unwrap();
-
-    let device_id = if let Some(dev) = principal.device_id.as_deref().filter(|s| !s.is_empty()) {
-        dev.to_string()
-    } else if let Some(explicit) = explicit_machine_id {
-        if explicit.is_empty() || explicit.len() > 255 {
-            return json_err(
-                StatusCode::BAD_REQUEST,
-                "machine_id must be 1 to 255 UTF-8 bytes",
-            );
-        }
-        explicit
-    } else {
-        "unknown".to_string()
-    };
-
+async fn apply_decoded_report(
+    state: &AppState,
+    owner_id: i64,
+    device_id: &str,
+    obj: &Map<String, Value>,
+) -> Result<String, String> {
     let now = Utc::now();
 
-    // Liveness and evidence travel separately because their failure modes must
-    // not be shared. The liveness stamp (device, received_at, ship counters,
-    // is_offline) is validated strictly by catalogd, and a rejected stamp makes
-    // the machine read offline to every client, so nothing variable-size rides
-    // inside it. Machine evidence has its own field and its own 4 MiB budget:
-    // bad or oversized evidence costs evidence, never the heartbeat. Incident
+    // Health and evidence travel separately because their failure modes must
+    // not be shared. The health stamp (device, received_at, ship counters) is
+    // validated strictly by catalogd, so nothing variable-size rides inside it.
+    // Machine evidence has its own field and its own 4 MiB budget: bad or
+    // oversized evidence costs evidence, never the stamp. Incident
     // 2026-09-17: evidence rode `raw_json`, one machine's grew past 512 KiB, and
-    // every heartbeat from it was refused with a non-retryable catalog error. The
-    // Machine Agent logged the failure at debug, so after the 120 s staleness
-    // window every session on a plainly online Mac read "the machine running
-    // this session is offline".
+    // every report from it was refused with a non-retryable catalog error.
     //
     // Evidence admission: shape + size budget before catalog RPC.
     let (pre_catalog_disposition, machine_evidence): (Option<&'static str>, Value) =
@@ -2100,7 +2025,7 @@ async fn heartbeat_handler_inner(state: AppState, req: Request) -> Response {
     let raw_json_str = serde_json::to_string(&Value::Object(retention)).ok();
     let raw_json = raw_json_str.filter(|s| s.len() <= HEARTBEAT_RAW_JSON_MAX_BYTES);
 
-    let managed_leases = build_managed_leases(obj, &device_id, now);
+    let managed_leases = build_managed_leases(obj, device_id, now);
     let has_lease_field = obj.contains_key("sessions") || obj.contains_key("managed_sessions");
     let managed_leases_present = has_lease_field
         && machine_process_snapshot_complete(
@@ -2157,52 +2082,22 @@ async fn heartbeat_handler_inner(state: AppState, req: Request) -> Response {
                 "machine_evidence": machine_evidence,
                 "managed_leases": managed_leases,
                 "managed_leases_present": managed_leases_present,
-                "owner_id": principal.owner_id,
+                "owner_id": owner_id,
             }),
         )
         .await
     {
         Ok(result) => {
-            state.utility.funnel.heartbeat();
-            let catalog_disp = result
+            let applied = result
                 .pointer("/shadow_reducer/status")
                 .and_then(Value::as_str)
                 .filter(|s| MACHINE_EVIDENCE_DISPOSITIONS.contains(s))
                 .unwrap_or("unknown");
-            let disposition = pre_catalog_disposition.unwrap_or(catalog_disp);
-            let mut resp = StatusCode::NO_CONTENT.into_response();
-            if let Ok(hv) = HeaderValue::from_str(disposition) {
-                resp.headers_mut()
-                    .insert(HeaderName::from_static("x-longhouse-machine-evidence"), hv);
-            }
-            resp
+            Ok(pre_catalog_disposition.unwrap_or(applied).to_string())
         }
         Err(err) => {
-            let status = if err.retryable {
-                StatusCode::SERVICE_UNAVAILABLE
-            } else {
-                StatusCode::INTERNAL_SERVER_ERROR
-            };
-            let code = if err.retryable {
-                "catalog_unavailable"
-            } else {
-                "catalog_operation_failed"
-            };
-            let msg = if err.retryable {
-                "Catalog mutation is temporarily unavailable."
-            } else {
-                "Catalog heartbeat mutation failed."
-            };
-            let mut resp = (
-                status,
-                Json(json!({"detail": {"code": code, "message": msg}})),
-            )
-                .into_response();
-            if err.retryable {
-                resp.headers_mut()
-                    .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
-            }
-            resp
+            tracing::warn!(%device_id, error = %err, "could not apply a machine report");
+            Err(err.to_string())
         }
     }
 }
@@ -5460,71 +5355,33 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn gunzip_bounded_decodes_stored_and_dynamic_huffman_and_enforces_limit() {
-        let sample = br#"{"version":"0.1.99","spool_pending_count":0,"is_offline":false}"#;
-        use std::io::Write;
-        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::none());
-        enc.write_all(sample).unwrap();
-        let stored_gz = enc.finish().unwrap();
-        let decoded = gunzip_bounded(&stored_gz, 1024).expect("decode stored gzip");
-        assert_eq!(decoded, sample);
+    fn a_machine_report_frame_is_told_from_a_file_preview_and_bounded() {
+        let frame = |id: [u8; 16], body: &[u8]| {
+            let mut frame = id.to_vec();
+            frame.extend(7u64.to_be_bytes());
+            frame.extend(body);
+            frame
+        };
+        let body = zstd::encode_all(br#"{"version":"1"}"#.as_slice(), 3).unwrap();
+        let report = frame([0; 16], &body);
+        let (id, read) = machine_report_frame(&report).unwrap();
+        assert_eq!((id, read), (7, body.as_slice()));
+        assert_eq!(decode_machine_report(read).unwrap()["version"], "1");
+        assert!(machine_report_frame(&frame(*Uuid::new_v4().as_bytes(), &body)).is_none());
+        assert!(machine_report_frame(&report[..23]).is_none());
 
-        // Real Python gzip.compress(..., compresslevel=9) dynamic-Huffman vector (680 bytes -> 143 bytes)
-        let dyn_hex = "1f8b0800000000000203edce4d0e82301040e1bbccba2114f1a7bdcc04cb5426d6b661061243bcbb2e74eb09d8bec5cbb7c14ab370c9e0a16d6ce31c18905a4ac24a79e47cc35096ace05b032c58624c9c097c1c92908191e58e7126c2eb5349c0dbeed01f4fe78bfb6c26ae38a8d2a3aaa09dc0f7ddb7ca120289d02fbfb6ddb13bfe38dea98c7e4da8020000";
-        let dyn_gz: Vec<u8> = (0..dyn_hex.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&dyn_hex[i..i + 2], 16).unwrap())
-            .collect();
-        let expected_dyn = br#"{"version":"0.1.99","spool_pending_count":0,"is_offline":false,"disk_free_bytes":123456789,"ship_attempts_1h":42,"ship_successes_1h":42}"#.repeat(5);
-        let dyn_decoded = gunzip_bounded(&dyn_gz, 4096).expect("decode dynamic huffman gzip");
-        assert_eq!(dyn_decoded, expected_dyn);
-
-        // Enforce size cap against dynamic Huffman expansion
-        assert_eq!(gunzip_bounded(&dyn_gz, 100), Err(GunzipError::TooLarge));
-        assert_eq!(gunzip_bounded(&stored_gz, 10), Err(GunzipError::TooLarge));
-
-        // Corrupt CRC rejected
-        let mut bad_crc = stored_gz.clone();
-        let last = bad_crc.len() - 5;
-        bad_crc[last] ^= 0xFF;
-        assert!(matches!(
-            gunzip_bounded(&bad_crc, 1024),
-            Err(GunzipError::Corrupt(_))
-        ));
-
-        // Exact boundary succeeds; one byte under returns TooLarge.
-        assert_eq!(
-            gunzip_bounded(&stored_gz, sample.len()),
-            Ok(sample.to_vec())
-        );
-        assert_eq!(
-            gunzip_bounded(&stored_gz, sample.len() - 1),
-            Err(GunzipError::TooLarge)
-        );
-
-        // Multi-member gzip concatenation decodes cleanly.
-        let mut multi = stored_gz.clone();
-        multi.extend_from_slice(&stored_gz);
-        let mut expected_multi = sample.to_vec();
-        expected_multi.extend_from_slice(sample);
-        assert_eq!(gunzip_bounded(&multi, 1024), Ok(expected_multi));
-
-        // Empty and truncated streams rejected as Corrupt.
-        assert!(matches!(
-            gunzip_bounded(&[], 1024),
-            Err(GunzipError::Corrupt(_))
-        ));
-        assert!(matches!(
-            gunzip_bounded(&stored_gz[..10], 1024),
-            Err(GunzipError::Corrupt(_))
-        ));
-
-        // Zip bomb (256 KiB of zeros compressed to ~300 bytes) stopped immediately at max_bytes.
-        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
-        enc.write_all(&vec![0u8; 256 * 1024]).unwrap();
-        let bomb = enc.finish().unwrap();
-        assert!(bomb.len() < 1024);
-        assert_eq!(gunzip_bounded(&bomb, 4096), Err(GunzipError::TooLarge));
+        // A small frame must not unpack into all of this host's memory.
+        let bomb = zstd::encode_all(
+            std::io::Read::take(std::io::repeat(b' '), 64 * 1024 * 1024),
+            3,
+        )
+        .unwrap();
+        assert!(bomb.len() < 64 * 1024);
+        for refused in [&bomb[..], &body[..4], b"", b"{}"] {
+            assert!(decode_machine_report(refused).is_err());
+        }
+        let list = zstd::encode_all(b"[]".as_slice(), 3).unwrap();
+        assert!(decode_machine_report(&list).is_err());
     }
 
     #[test]
@@ -5565,50 +5422,30 @@ pub(crate) mod tests {
         }
         let app = router().with_state(tenant.app_state());
 
-        // 1. POST /api/agents/heartbeat (identity) -> 204 + headers
-        let hb_body =
-            json!({"version": "0.1.99", "spool_pending_count": 0, "disk_free_bytes": 1000});
-        let resp = app
-            .clone()
-            .oneshot(
-                HttpRequest::builder()
-                    .method(Method::POST)
-                    .uri("/api/agents/heartbeat")
-                    .header("content-type", "application/json")
-                    .header("x-longhouse-machine-id", "mac-test-1")
-                    .body(Body::from(hb_body.to_string()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::NO_CONTENT);
-        assert_eq!(
-            resp.headers()
-                .get("x-longhouse-request-encodings")
-                .and_then(|v| v.to_str().ok()),
-            Some("gzip")
-        );
-        assert_eq!(
-            resp.headers()
-                .get("x-longhouse-machine-fresh-horizon")
-                .and_then(|v| v.to_str().ok()),
-            Some("120")
-        );
-
-        // 2. POST /api/agents/heartbeat (unsupported encoding) -> 415 + headers
-        let resp = app
-            .clone()
-            .oneshot(
-                HttpRequest::builder()
-                    .method(Method::POST)
-                    .uri("/api/agents/heartbeat")
-                    .header("content-encoding", "br")
-                    .body(Body::from("{}"))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        // POST /api/agents/heartbeat, as v0.1.126 sends it: 204 with the outcome,
+        // and 400 for the gzip it may still use, which makes it send plain JSON.
+        for (body, status) in [
+            (&br#"{"version":"0.1.126"}"#[..], StatusCode::NO_CONTENT),
+            (&[0x1f, 0x8b, 8, 0][..], StatusCode::BAD_REQUEST),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    HttpRequest::builder()
+                        .method(Method::POST)
+                        .uri("/api/agents/heartbeat")
+                        .header("content-type", "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), status);
+            assert_eq!(
+                resp.headers().contains_key("x-longhouse-machine-evidence"),
+                status == StatusCode::NO_CONTENT
+            );
+        }
 
         // 3. POST /api/agents/presence (unknown state -> 204 silently; empty -> 422)
         let resp = app

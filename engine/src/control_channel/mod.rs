@@ -56,6 +56,7 @@ mod follow_ups;
 pub(crate) mod live_previews;
 mod preview;
 mod receipts;
+mod reports;
 mod turn_start;
 
 use self::capabilities::*;
@@ -68,6 +69,7 @@ use self::turn_start::*;
 pub(crate) use self::capabilities::granted_control_operations;
 pub use self::connection::spawn_control_channel;
 pub(crate) use self::dispatch::steer_local_session;
+pub(crate) use self::reports::{is_linked, linked, send as send_report};
 
 const COMMAND_SEND_TEXT: &str = "session.send_text";
 /// The send result field naming the transcript event an owner send became.
@@ -141,6 +143,9 @@ const HEARTBEAT_INTERVAL_SECS: u64 = 10;
 /// Only a change is sent, so a quiet machine costs one probe pass a minute.
 const READINESS_REFRESH_SECS: u64 = 60;
 const CONTROL_CONNECT_TIMEOUT_SECS: u64 = 15;
+/// Three missed heartbeat answers and a little. The host drops a silent engine
+/// after the same time (`CONTROL_HEARTBEAT_TIMEOUT_SECS`).
+const CONTROL_SILENCE_TIMEOUT_SECS: u64 = 35;
 const CONTROL_UPDATE_CONNECT_TIMEOUT_SECS: u64 = 3;
 const CONTROL_UPDATE_RETRY_MILLIS: u64 = 500;
 const CONTROL_WRITE_TIMEOUT_SECS: u64 = 5;
@@ -290,12 +295,16 @@ impl ControlChannelStatus {
             .inner
             .lock()
             .expect("control channel status lock poisoned");
+        let was_up = inner.status == "connected";
         inner.enabled = true;
         inner.status = "disconnected".to_string();
         if let Some(ws_url) = ws_url {
             inner.ws_url = Some(ws_url.to_string());
         }
-        inner.last_disconnected_at = Some(timestamp_now());
+        // When the link was lost, not when it last failed to come back.
+        if was_up || inner.last_disconnected_at.is_none() {
+            inner.last_disconnected_at = Some(timestamp_now());
+        }
         inner.last_error_code = error_code.map(str::to_string);
         inner.last_error_message = error_message.map(str::to_string);
         inner.reconnect_backoff_seconds = reconnect_backoff_seconds;
@@ -1227,6 +1236,111 @@ mod tests {
             }
         });
         (format!("http://{addr}"), hellos, task)
+    }
+
+    /// A host that answers the first report on a connection with its JSON and
+    /// hangs up on the second without answering.
+    async fn spawn_host_that_answers_one_report() -> (String, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let Ok(mut websocket) = tokio_tungstenite::accept_async(stream).await else {
+                    continue;
+                };
+                let _hello = websocket.next().await;
+                let ack =
+                    json!({"type": "hello_ack", "runtime_epoch": "runtime-a", "admission": "open"});
+                let _ = websocket.send(Message::Text(ack.to_string().into())).await;
+                let mut answered = false;
+                while let Some(Ok(message)) = websocket.next().await {
+                    let Message::Binary(frame) = message else {
+                        continue;
+                    };
+                    if answered {
+                        break;
+                    }
+                    answered = true;
+                    assert_eq!(frame[..16], [0; 16]);
+                    let report_id = u64::from_be_bytes(frame[16..24].try_into().unwrap());
+                    let report = zstd::decode_all(&frame[24..]).unwrap();
+                    for (id, evidence) in [(report_id + 1, "not yours"), (report_id, "applied")] {
+                        let ack = json!({
+                            "type": "machine_report_ack",
+                            "report_id": id,
+                            "evidence": evidence,
+                            "echo": serde_json::from_slice::<Value>(&report).unwrap(),
+                        });
+                        let _ = websocket.send(Message::Text(ack.to_string().into())).await;
+                    }
+                }
+            }
+        });
+        (format!("http://{addr}"), task)
+    }
+
+    #[test]
+    fn a_report_travels_on_the_link_and_fails_with_it() {
+        let _guard = crate::console_adapter::agent_state_guard();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let empty_path = tempfile::tempdir().unwrap();
+        let vars = [
+            ("HOME", Some(temp.path().as_os_str())),
+            ("LONGHOUSE_HOME", Some(temp.path().as_os_str())),
+            ("PATH", Some(empty_path.path().as_os_str())),
+        ];
+        temp_env::with_vars(vars, || {
+            runtime.block_on(async {
+                let report = || zstd::encode_all(br#"{"version":"1"}"#.as_slice(), 3).unwrap();
+                let refused = send_report(report()).await.unwrap_err();
+                assert_eq!(refused, "not connected to the Runtime Host");
+
+                let (api_url, host_task) = spawn_host_that_answers_one_report().await;
+                let config = ShipperConfig {
+                    api_url,
+                    api_token: Some("fake-device-token".to_string()),
+                    machine_name: "fake-machine".to_string(),
+                    db_path: Some(temp.path().join("control.sqlite")),
+                    ..ShipperConfig::default()
+                };
+                let reconnect_task = tokio::spawn(run_reconnect_loop(
+                    config,
+                    new_control_channel_status(),
+                    crate::host_link::HostLink::new(),
+                ));
+                let soon = Duration::from_secs(10);
+                let link_up = async || {
+                    while !is_linked() {
+                        linked().await;
+                    }
+                };
+                tokio::time::timeout(soon, link_up()).await.expect("linked");
+                let answer = send_report(report()).await.unwrap();
+                assert_eq!(answer["evidence"], "applied");
+                assert_eq!(answer["echo"]["version"], "1");
+
+                // The wait ends with the link, long before its own limit, and
+                // the next link is announced so the report can go again.
+                let started = Instant::now();
+                let lost = send_report(report()).await.unwrap_err();
+                assert!(lost.contains("closed before it answered"), "{lost}");
+                assert!(started.elapsed() < soon);
+                tokio::time::timeout(soon, link_up())
+                    .await
+                    .expect("linked again");
+
+                reconnect_task.abort();
+                let _ = reconnect_task.await;
+                host_task.abort();
+                assert!(!is_linked());
+            });
+        });
     }
 
     #[test]
