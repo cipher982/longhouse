@@ -39,6 +39,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 from datetime import datetime
 from datetime import timezone
 from pathlib import Path
@@ -608,6 +609,20 @@ def _wait_for_log_contains(log_dir: Path, needle: str, *, timeout: float = 60.0)
             return last_text
         time.sleep(0.1)
     raise AssertionError(f"Timed out waiting for engine log to contain {needle!r}\n{last_text}")
+
+
+def _wait_for_journal_id(journal_path: Path) -> str:
+    """The engine creates the journal file before it commits the schema, so wait
+    for the row rather than the file. Read-only, so this never creates the file."""
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            with closing(sqlite3.connect(f"{journal_path.as_uri()}?mode=ro", uri=True, timeout=10)) as journal:
+                return journal.execute("SELECT id FROM meta").fetchone()[0]
+        except sqlite3.OperationalError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.1)
 
 
 def _wait_for_startup_scan(log_dir: Path) -> None:
@@ -1711,12 +1726,9 @@ def test_a_journal_backlog_reaches_the_host_in_order_and_in_few_requests(server,
         terminal = {"terminal_state": "run_completed", "execution_lifetime": "persistent"}
         bodies.append(json.dumps({**event, "kind": "terminal_signal", "dedupe_key": "end", "payload": terminal}))
         journal_path = agent_dir / "turn-claims" / "execution.sqlite3"
-        deadline = time.monotonic() + 30
-        while not journal_path.exists() and time.monotonic() < deadline:
-            time.sleep(0.1)
+        journal_id = _wait_for_journal_id(journal_path)
         now_ms = int(time.time() * 1000)
         with sqlite3.connect(journal_path, timeout=10) as journal:
-            journal_id = journal.execute("SELECT id FROM meta").fetchone()[0]
             journal.executemany(
                 "INSERT INTO events(session, identity, body, created) VALUES (?, ?, ?, ?)",
                 [(daemon["session_id"], str(n), body.encode(), now_ms) for n, body in enumerate(bodies)],
