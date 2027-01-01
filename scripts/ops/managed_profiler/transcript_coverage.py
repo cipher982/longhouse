@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Measure whether provider-native session content reached the served projection.
 
-This is the coverage half of the provider fidelity harness. Existing SLA
-metrics (``config/session-propagation-sla.toml``) measure how fast content that
+Latency measurements (``make transcript-latency``) say how fast content that
 arrived got painted; they cannot see a session that stopped propagating, because
-nothing asserts completeness. A session that serves 16% of its content and then
+nothing in them asserts completeness. A session that serves 16% of its content and then
 goes dark passes all of them. Coverage must be 1.0 before latency tuning means
 anything, and one provider's failure never yields an overall pass.
 

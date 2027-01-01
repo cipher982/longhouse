@@ -38,9 +38,6 @@
 # 2 s; all-history lexical search 5 s (target 1 s); one-day worklog export 5 s.
 # Cold-read 503s during maximum repair: none (0.1% fails). Acknowledged raw
 # loss after a restart: 0 bytes. Hosted off-host RPO: 5 min target, 15 min alert.
-#
-# The per-case probe budgets in session-propagation-sla.toml are a separate thing:
-# they bound scripted real-provider runs, not live traffic.
 
 [[route_group]]
 id = "interactive"

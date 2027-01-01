@@ -16,7 +16,6 @@ For "is the transcript shipping live?", read `~/.longhouse/agent/engine-status.j
 | Step | Command |
 |---|---|
 | Local truth | `longhouse local-health --json \| jq '.managed_sessions[]? \| select(.session_id=="<id>")'` |
-| Provider transcript timing | `scripts/ops/session-transcript-timing.mjs <id>` |
 | Hosted truth | `scripts/ops/hosted-session-debug.sh --subdomain <tenant> --session <id> --limit 20 --json` |
 | Every hop, post hoc | `python scripts/ops/session-realtime-trace.py --subdomain <tenant> --session <id> [--since <iso> --until <iso>] [--json]` |
 | Claude process and channel | `ps -axo pid,ppid,lstart,command \| rg '<id>\|claude-channel\|longhouse-channel'` and `jq . ~/.claude/channels/longhouse/sessions/<id>.json` |

@@ -1546,33 +1546,7 @@
       ]
     },
     {
-      "path": "scripts/managed-local/profile_longhouse_hooks.py",
-      "providers": [
-        "claude",
-        "codex"
-      ]
-    },
-    {
-      "path": "scripts/ops/coordination_metrics.py",
-      "providers": [
-        "claude",
-        "omp"
-      ]
-    },
-    {
       "path": "scripts/ops/launch_gates.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "cursor",
-        "omp",
-        "opencode",
-        "pi"
-      ]
-    },
-    {
-      "path": "scripts/ops/managed_profiler/sla_manifest.py",
       "providers": [
         "antigravity",
         "claude",
@@ -1591,16 +1565,6 @@
         "cursor",
         "omp",
         "pi"
-      ]
-    },
-    {
-      "path": "scripts/ops/profile-managed-session-propagation.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "cursor",
-        "omp"
       ]
     },
     {
@@ -1653,13 +1617,6 @@
       "providers": [
         "claude",
         "codex"
-      ]
-    },
-    {
-      "path": "scripts/qa/opencode-console-product-e2e.py",
-      "providers": [
-        "cursor",
-        "opencode"
       ]
     },
     {
@@ -1722,16 +1679,6 @@
       "providers": [
         "antigravity",
         "codex"
-      ]
-    },
-    {
-      "path": "scripts/tests/session-propagation-sla.test.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "cursor",
-        "omp"
       ]
     },
     {
@@ -1861,16 +1808,6 @@
       ]
     },
     {
-      "path": "server/tests_lite/test_conversation_reset.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "cursor",
-        "opencode"
-      ]
-    },
-    {
       "path": "server/tests_lite/test_live_session_toolkit.py",
       "providers": [
         "omp",
@@ -1901,14 +1838,6 @@
         "omp",
         "opencode",
         "pi"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_session_propagation_sla_manifest.py",
-      "providers": [
-        "claude",
-        "codex",
-        "opencode"
       ]
     },
     {

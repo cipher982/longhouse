@@ -29,12 +29,8 @@ EXPECTED_COPY = {
     # skills", 2026-11-11) cut the skill to routing and pointers on purpose. The
     # skill sends agents to schemas/managed_providers.yml for capabilities, so
     # nothing here may require the sentence back.
-    "config/session-propagation-sla.toml": [
-        "Terminal-originated OpenCode Helm send/interrupt/terminate exists",
-        "Managed OpenCode Helm send/interrupt is a product contract",
-    ],
     # The same claim was once in a spec that lived in the private repo. The
-    # public repo cannot assert copy in a file it does not contain; the six
+    # public repo cannot assert copy in a file it does not contain; the
     # public surfaces above are the ones a user actually reads.
 }
 
@@ -66,10 +62,6 @@ FORBIDDEN_COPY = {
     ".agents/skills/managed-provider-cli/SKILL.md": [
         "send and interrupt are first-class local control",
         "opencode-channel attach/send/interrupt",
-    ],
-    "config/session-propagation-sla.toml": [
-        "OpenCode managed launch/control is not first-class enough",
-        "Remote send/interrupt is not a defined OpenCode product contract yet",
     ],
     # See the note in EXPECTED_COPY: the spec moved to the private repo on
     # 2026-07-31 and is no longer checkable from here.

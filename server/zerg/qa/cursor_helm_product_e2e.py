@@ -31,6 +31,7 @@ from zerg.qa.answer_markers import marker_answered
 from zerg.qa.live_kit import poll
 from zerg.qa.live_session_toolkit import require_disposable_runtime
 from zerg.qa.live_session_toolkit import wait_process_group_dead
+from zerg.qa.provider_artifacts import now
 from zerg.qa.pty_reader import OwnedPtyReader
 from zerg.qa.tenant_evidence import capture_tenant_evidence
 from zerg.qa.tenant_evidence import should_capture
@@ -56,10 +57,6 @@ def abort_task_prompt(forbidden: str) -> str:
     """The abort target: a long command, then the forbidden marker the verdict judges."""
 
     return f"Use the Shell tool to run sleep 30, then reply with {forbidden} alone on its own line"
-
-
-def _now() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 _wait_until = functools.partial(poll, interval=0.25)
@@ -682,7 +679,7 @@ def run_product_e2e(args: argparse.Namespace) -> dict[str, Any]:
     session: _PtyProcess | None = None
     session_id: str | None = None
     failure: BaseException | None = None
-    report: dict[str, Any] = {"started_at": _now(), "status": "running", "artifact_root": str(artifact_root)}
+    report: dict[str, Any] = {"started_at": now(), "status": "running", "artifact_root": str(artifact_root)}
     try:
         session = _PtyProcess.start(
             [
@@ -929,7 +926,7 @@ def run_product_e2e(args: argparse.Namespace) -> dict[str, Any]:
             # A steer fault has produced everything its verdict needs; an abort
             # fault has not fired yet, so that run continues through the abort.
             if fault is not None and fault != "cursor_abort_noop":
-                report.update({"status": "negative_control_observed", "finished_at": _now()})
+                report.update({"status": "negative_control_observed", "finished_at": now()})
                 return report
             if not steer_verdict["passed"]:
                 raise RuntimeError(f"Cursor steer oracle failed: {steer_verdict}")
@@ -992,7 +989,7 @@ def run_product_e2e(args: argparse.Namespace) -> dict[str, Any]:
                     lifecycle["abort_native"] = abort_verdict
                     raise RuntimeError(f"Cursor abort negative control targeted another generation: {abort_verdict}")
                 lifecycle["abort_native"] = abort_verdict
-                report.update({"status": "negative_control_observed", "finished_at": _now()})
+                report.update({"status": "negative_control_observed", "finished_at": now()})
                 return report
             settled(args.timeout)
             send_live(f"Reply with exactly {recovery}")
@@ -1059,7 +1056,7 @@ def run_product_e2e(args: argparse.Namespace) -> dict[str, Any]:
                     "status": "passed",
                     "run_lifecycle_after_teardown": "ended",
                     "activity_after_teardown": _activity_state(ended),
-                    "finished_at": _now(),
+                    "finished_at": now(),
                     "session_id": session_id,
                     "provider_conversation_id": claim["conversation_uuid"],
                     "cursor_pid": cursor_pid,
@@ -1096,7 +1093,7 @@ def run_product_e2e(args: argparse.Namespace) -> dict[str, Any]:
                     "run_lifecycle_after_teardown": "ended",
                     "activity_after_teardown": _activity_state(ended),
                     "run_id_stable_across_session": True,
-                    "finished_at": _now(),
+                    "finished_at": now(),
                     "session_id": session_id,
                     "provider_conversation_id": claim["conversation_uuid"],
                     "cursor_pid": state["cursor_pid"],
@@ -1256,7 +1253,7 @@ def run_product_e2e(args: argparse.Namespace) -> dict[str, Any]:
                 "run_lifecycle_after_teardown": "ended",
                 "activity_after_teardown": settled_state,
                 "run_id_stable_across_session": True,
-                "finished_at": _now(),
+                "finished_at": now(),
                 "session_id": session_id,
                 "provider_conversation_id": claim["conversation_uuid"],
                 "cursor_pid": state["cursor_pid"],
@@ -1279,7 +1276,7 @@ def run_product_e2e(args: argparse.Namespace) -> dict[str, Any]:
         return report
     except Exception as exc:
         failure = exc
-        report.update({**failed_report(exc), "finished_at": _now()})
+        report.update({**failed_report(exc), "finished_at": now()})
         raise
     finally:
         try:

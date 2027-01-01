@@ -410,7 +410,7 @@ def test_the_launch_gate_release_check_runs_only_after_the_artifacts_exist() -> 
     assert workflow == "launch-gate.yml" and "release_tag={v}" in fields
     fake = FakeGitHub([[], [run_info("completed", "success")]])
     wait(fake, fields=fields)
-    assert fake.calls[0][-4:] == ["-f", "release_tag=v0.1.2", "-f", "run_ci_self_hosted=false"]
+    assert fake.calls[0][-2:] == ["-f", "release_tag=v0.1.2"]
     order = [WORKFLOW.index(step) for step in ("Tag, release and publish",
                                                "Verify assets, the checksum signature and notarization",
                                                "Publish the release",

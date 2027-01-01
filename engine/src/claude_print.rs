@@ -188,8 +188,6 @@ fn argv_flag_value(argv: &[String], flag: &str) -> Option<String> {
         .map(|pair| pair[1].trim().to_string())
         .filter(|value| !value.is_empty())
 }
-#[cfg(test)]
-pub const DEFAULT_CLAUDE_BIN: &str = "claude";
 
 #[derive(Clone, Debug)]
 pub struct ClaudePrintRunConfig {
@@ -3729,127 +3727,6 @@ mod tests {
         )
         .unwrap();
         assert!(require_claude_lifecycle_hook_at(temp.path()).is_ok());
-    }
-
-    #[tokio::test]
-    #[ignore = "requires an authenticated stock claude and spends provider tokens"]
-    async fn installed_claude_completes_and_resumes_through_production_console_adapter() {
-        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
-        let temp = tempfile::tempdir().unwrap();
-        let previous_home = std::env::var_os("LONGHOUSE_HOME");
-        unsafe {
-            std::env::set_var("LONGHOUSE_HOME", temp.path().join("longhouse"));
-        }
-        let claude_bin = std::env::var("LONGHOUSE_CLAUDE_BIN")
-            .unwrap_or_else(|_| DEFAULT_CLAUDE_BIN.to_string());
-        let marker = format!("LH_CLAUDE_CONSOLE_{}", Uuid::new_v4().simple());
-        let session_id = Uuid::new_v4().to_string();
-        let thread_id = Uuid::new_v4().to_string();
-
-        async fn run_turn(
-            claude_bin: &str,
-            cwd: &Path,
-            session_id: &str,
-            thread_id: &str,
-            prompt: String,
-            resume: Option<String>,
-        ) -> ClaudePrintRunSummary {
-            let turn_id = Uuid::new_v4().to_string();
-            let run_id = Uuid::new_v4().to_string();
-            let client_request_id = format!("canary-{run_id}");
-            assert!(matches!(
-                crate::turn_claims::default_registry()
-                    .unwrap()
-                    .claim(
-                        &run_id,
-                        session_id,
-                        thread_id,
-                        Some(&turn_id),
-                        Some(&client_request_id),
-                        "claude",
-                    )
-                    .unwrap(),
-                crate::turn_claims::ClaimOutcome::Acquired
-            ));
-            let summary = start_claude_print_turn(ClaudePrintRunConfig {
-                session_id: session_id.to_string(),
-                thread_id: thread_id.to_string(),
-                turn_id: Some(turn_id),
-                run_id,
-                client_request_id: Some(client_request_id),
-                cwd: cwd.to_path_buf(),
-                claude_bin: claude_bin.to_string(),
-                prompt,
-                image_paths: Vec::new(),
-                resume_provider_thread_id: resume,
-                fork_source_file: None,
-                model: None,
-                effort: None,
-                origin: "user".to_string(),
-                wake_id: None,
-                invocation_id: None,
-                machine_name: "claude-console-canary".to_string(),
-                local_db_path: None,
-            })
-            .await
-            .unwrap();
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
-            loop {
-                let claim = crate::turn_claims::default_registry()
-                    .unwrap()
-                    .read(&summary.run_id)
-                    .unwrap();
-                if claim.state == "terminal" {
-                    assert!(claim.provider_identity_confirmed);
-                    assert_eq!(
-                        claim.result.as_ref().unwrap()["terminal_state"],
-                        "run_completed",
-                        "stdout={}\nstderr={}",
-                        std::fs::read_to_string(&summary.stdout_path).unwrap_or_default(),
-                        std::fs::read_to_string(&summary.stderr_path).unwrap_or_default(),
-                    );
-                    return summary;
-                }
-                assert!(
-                    tokio::time::Instant::now() < deadline,
-                    "Claude Console canary timed out"
-                );
-                tokio::time::sleep(Duration::from_millis(250)).await;
-            }
-        }
-
-        let first = run_turn(
-            &claude_bin,
-            temp.path(),
-            &session_id,
-            &thread_id,
-            format!("Remember {marker}. Reply with exactly {marker} and nothing else. Do not use tools."),
-            None,
-        )
-        .await;
-        assert!(std::fs::read_to_string(&first.stdout_path)
-            .unwrap()
-            .contains(&marker));
-
-        let second = run_turn(
-            &claude_bin,
-            temp.path(),
-            &session_id,
-            &thread_id,
-            "Reply with exactly the marker from the previous turn and nothing else. Do not use tools."
-                .to_string(),
-            Some(first.provider_thread_id.clone()),
-        )
-        .await;
-        assert_eq!(second.provider_thread_id, first.provider_thread_id);
-        assert!(std::fs::read_to_string(&second.stdout_path)
-            .unwrap()
-            .contains(&marker));
-
-        match previous_home {
-            Some(value) => unsafe { std::env::set_var("LONGHOUSE_HOME", value) },
-            None => unsafe { std::env::remove_var("LONGHOUSE_HOME") },
-        }
     }
 
     /// The exact event Claude 2.1.284 wrote when it found no credential

@@ -430,9 +430,9 @@ jobs:
     # Desktop alone missed two mobile-only regressions on 2026-11-15 (the
     # evidence panel clipped at the left edge, the Jump to live pill over the
     # model chip). It runs for the web app and scripts/ui only (the ui_sweep
-    # path filter), not for every scripts/ change. provider-nightly.yml runs all
-    # four once a day whatever changed, where Sauron's ci-scheduled-red watches
-    # it; a manual run here also does all four.
+    # path filter), not for every scripts/ change. provider-nightly.yml runs desktop
+    # and wide once a day, where Sauron's ci-scheduled-red watches it; a manual
+    # run here does all four.
     strategy:
       fail-fast: false
       matrix:

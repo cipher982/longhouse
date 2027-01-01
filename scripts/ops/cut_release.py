@@ -83,7 +83,7 @@ MAC_WAIT = 6 * 3600
 # Installs the published release on Linux and macOS. It runs only after
 # the artifacts exist: started by the `release` event it gave up waiting while notarization ran (v0.1.87).
 # Its Linux lanes already ran for the candidate commit before the tag.
-RELEASE_CHECK = ("launch-gate.yml", MAC_WAIT, ("release_tag={v}", "run_ci_self_hosted=false"))
+RELEASE_CHECK = ("launch-gate.yml", MAC_WAIT, ("release_tag={v}",))
 # Verify the published native installer and demo on Linux and macOS.
 INSTALL_CHECK = ("verify-release-install.yml", MAC_WAIT, ("tag_name={v}",))
 # The Machine Agent's own self-update from the previous stable release to this candidate, on fresh macOS and Linux

@@ -3,8 +3,7 @@
 `_now`, `_sha256` and `_artifact_manifest` were re-typed in 17 modules with
 silent divergence -- three spellings of the timestamp, five of the digest, three
 of the manifest -- and two of the spellings produced *different evidence bytes*
-than their neighbours. The identical ones now live once, in `provider_artifacts`. These tests hold that line and record the
-divergences that were deliberately left alone.
+than their neighbours. They now live once, in `provider_artifacts`. These tests hold that line.
 """
 
 from __future__ import annotations
@@ -16,22 +15,12 @@ import re
 from datetime import UTC
 from datetime import datetime
 
-import pytest
-
 import zerg.qa
 from zerg.qa.provider_artifacts import artifact_manifest
 from zerg.qa.provider_artifacts import now
 from zerg.qa.provider_artifacts import sha256_file
 
 QA_DIR = pathlib.Path(zerg.qa.__file__).parent
-
-# Digest helpers that deliberately emit *bare hex* rather than the `sha256:`
-# prefix the evidence manifests use. Unifying them would rewrite the evidence
-# bytes of the conversation-reset lane, so it stays.
-BARE_HEX_SHA256_MODULES = {"claude_conversation_reset.py"}
-# Timestamp helpers that emit `+00:00` instead of `Z`. Same instant, different
-# serialized evidence, so migrating them is an evidence-format change.
-OFFSET_SUFFIX_NOW_MODULES = {"cursor_helm_gate0.py", "cursor_helm_product_e2e.py"}
 
 
 def _top_level_defs(name: str) -> dict[str, ast.FunctionDef]:
@@ -47,12 +36,12 @@ def test_artifact_manifest_is_defined_exactly_once() -> None:
     assert _top_level_defs("_artifact_manifest") == {}
 
 
-def test_only_the_documented_divergent_now_helpers_remain() -> None:
-    assert set(_top_level_defs("_now")) == OFFSET_SUFFIX_NOW_MODULES
+def test_now_is_defined_exactly_once() -> None:
+    assert _top_level_defs("_now") == {}
 
 
-def test_only_the_documented_divergent_sha256_helpers_remain() -> None:
-    assert set(_top_level_defs("_sha256")) == BARE_HEX_SHA256_MODULES
+def test_sha256_is_defined_exactly_once() -> None:
+    assert _top_level_defs("_sha256") == {}
 
 
 def test_shared_now_is_the_z_suffixed_spelling() -> None:
@@ -98,11 +87,3 @@ def test_no_module_reaches_through_to_a_migrated_private() -> None:
     pattern = re.compile(r"from zerg\.qa\.\w+ import (_now|_artifact_manifest)\b")
     offenders = [path.name for path in QA_DIR.glob("*.py") if pattern.search(path.read_text(encoding="utf-8"))]
     assert offenders == []
-
-
-@pytest.mark.parametrize("module_name", sorted(BARE_HEX_SHA256_MODULES))
-def test_bare_hex_sha256_divergence_is_real_and_intentional(module_name: str) -> None:
-    """Guard the reason these were not collapsed: they emit a different string."""
-    source = (QA_DIR / module_name).read_text(encoding="utf-8")
-    body = source[source.index("def _sha256(") :]
-    assert "sha256:" not in body[: body.index("\n\n\n")]

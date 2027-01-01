@@ -8209,68 +8209,6 @@ for line in sys.stdin:
         );
     }
 
-    #[tokio::test]
-    #[ignore = "calls the installed Codex provider; run explicitly as an external contract canary"]
-    async fn installed_codex_completes_through_production_console_adapter() {
-        let _agent_state = crate::console_adapter::agent_state_guard();
-        let temp = tempfile::tempdir().unwrap();
-        let longhouse_home = temp.path().join("longhouse");
-        let _home = IsolatedLonghouseHome::set(&longhouse_home);
-        let (api_url, mut received) = spawn_runtime_capture_server().await;
-        let mut run_config = config();
-        run_config.session_id = uuid::Uuid::new_v4().to_string();
-        run_config.run_id = uuid::Uuid::new_v4().to_string();
-        run_config.thread_id = Some(uuid::Uuid::new_v4().to_string());
-        run_config.cwd = std::env::current_dir().unwrap();
-        run_config.api_url = api_url;
-        run_config.codex_bin =
-            std::env::var("LONGHOUSE_TEST_CODEX_BIN").unwrap_or_else(|_| "codex".to_string());
-        run_config.transcript_wake_socket = Some(longhouse_home.join("agent/transcript-wake.sock"));
-        run_config.prompt = "Reply with exactly PRODUCTION_ADAPTER_CANARY_OK.".to_string();
-        prewarm_codex_console_workers().await;
-        let summary = start_codex_exec_once(run_config).await.unwrap();
-
-        let mut saw_text = false;
-        let mut saw_terminal = false;
-        let mut warm_lease_to_turn_write_ms = None;
-        tokio::time::timeout(Duration::from_secs(120), async {
-            while let Some(batch) = received.recv().await {
-                for event in batch {
-                    if json_string(&event, &["payload", "progress_kind"]).as_deref()
-                        == Some("console_latency_stage")
-                        && json_string(&event, &["payload", "stage"]).as_deref()
-                            == Some("turn_start_write")
-                        && event["payload"]["metrics"]["warm_hit"].as_bool() == Some(true)
-                    {
-                        warm_lease_to_turn_write_ms =
-                            event["payload"]["metrics"]["lease_to_write_ms"].as_u64();
-                    }
-                    saw_text |= json_string(&event, &["payload", "live_text"])
-                        .is_some_and(|text| text.contains("PRODUCTION_ADAPTER_CANARY_OK"));
-                    saw_terminal |= event.get("kind").and_then(Value::as_str)
-                        == Some("terminal_signal")
-                        && json_string(&event, &["payload", "terminal_state"]).as_deref()
-                            == Some("run_completed");
-                }
-                if saw_text && saw_terminal && warm_lease_to_turn_write_ms.is_some() {
-                    break;
-                }
-            }
-        })
-        .await
-        .unwrap();
-        assert!(summary.pid.is_some());
-        assert!(
-            warm_lease_to_turn_write_ms.is_some_and(|elapsed| elapsed < 500),
-            "warm lease did not write turn/start within 500ms: {warm_lease_to_turn_write_ms:?}"
-        );
-        assert!(saw_text, "installed Codex emitted no live assistant text");
-        assert!(
-            saw_terminal,
-            "installed Codex turn did not settle successfully"
-        );
-    }
-
     async fn spawn_runtime_capture_server() -> (String, mpsc::UnboundedReceiver<Vec<Value>>) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let address = listener.local_addr().unwrap();

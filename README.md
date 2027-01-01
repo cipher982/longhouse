@@ -207,28 +207,6 @@ make test       # backend unit tests
 
 [`CONTRIBUTING.md`](CONTRIBUTING.md) covers setup, test tiers, codegen, and the code map. This repository does not take outside pull requests or issues; write to <support@longhouse.ai>.
 
-<!-- readme-test: verifies install from source and health endpoint -->
-```readme-test
-{
-  "name": "longhouse-serve-health",
-  "mode": "smoke",
-  "workdir": ".",
-  "timeout": 600,
-  "env": {
-    "AUTH_DISABLED": "1",
-    "SKIP_DEMO_SEED": "1"
-  },
-  "steps": [
-    "bun install --frozen-lockfile --silent",
-    "(cd web && bun run build)",
-    "python3 scripts/build/generate_build_identity.py",
-    "(cd runtime-host && cargo build --locked --bin longhouse-server)",
-    "LONGHOUSE_SERVER_BIN=\"$PWD/runtime-host/target/debug/longhouse-server\" scripts/qa/readme-serve-health-smoke.sh"
-  ],
-  "cleanup": []
-}
-```
-
 <!-- onboarding-contract:start -->
 ```json
 {

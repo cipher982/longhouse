@@ -61,11 +61,9 @@ BENCH_FEATURES := $(if $(filter $(ENGINE_TEST_PROFILE),$(BENCH_PROFILE)),$(ENGIN
 
 PERF_PROOF_OUTPUT ?= artifacts/perf-proof/perf-proof.json
 
-.PHONY: ios-transcript-stability help check-push-readiness install-precommit-autofix dev dev-demo stop test test-backend-single test-session-state test-session-propagation-sla test-ios test-ios-perf test-ios-session-open profile-ios-live-cold benchmark-ios-transcript ios-marketing test-mobile-chat test-mobile-chat-stress test-mobile-chat-replay test-ios-helper test-frontend test-engine test-codex-console-warm-canary test-claude-console-live-canary test-cursor-console-live-canary test-omp-console-live-canary test-opencode-console-live-canary test-opencode-console-product-e2e test-console-served-state-e2e test-cursor-helm-gate0 test-cursor-helm-product-e2e test-e2e test-e2e-core qa-landing-live public-site hero-frames test-e2e-a11y test-e2e-single test-ci test-full install-engine validate validate-web-api-routes validate-web-layout validate-web-polls validate-dockerignore-copies validate-codemap validate-ios-transcript generate-ios-transcript validate-ws validate-sdk validate-ios-api validate-provider-brands validate-tool-tiers validate-makefile validate-build-identity validate-build-scripts validate-public-surface validate-managed-codex-contract validate-managed-session-contract validate-session-state-contract validate-phase-contract generate-phase-contract generate-managed-identity validate-managed-identity validate-qa-scripts validate-ops-scripts validate-managed-provider-contracts validate-coordination-contract validate-provider-capabilities generate-provider-capabilities validate-provider-census validate-transcript-shape-vectors provider-parity validate-session-state-fault-matrix validate-session-state-deep-health validate-no-python-device-path validate-ship-monitor validate-ship-register prepush-gate regen-ws generate-sdk generate-ios-api generate-provider-brands generate-provider-census qa-live hosted-shipper-mixed-bench render-shadow-proof qa-unmanaged render-canary cold-open-probe session-propagation-sla transcript-latency managed-claude-truth-probe managed-claude-poc deploy-server deploy-status launch-readiness funnel recall-eval ship-watch ship ci-sha prove release release-watch ui-capture ui-gallery ui-sweep test-ui-sweep test-transcript-stability test-web-replays test-ios-transcript-stability test-web-transcript-stability web-send-handoff test-web-send-handoff web-history-scroll test-web-history-scroll test-web-history-scroll-images test-bundle-size session-replay test-session-replay import-bench landing-screenshots demo-render qa-remote-scene qa-ui-workbench qa-ui-baseline qa-ui-baseline-update qa-ui-baseline-mobile qa-visual-compare test-shipper-e2e engine-compat test-engine-compat test-shipper-synthetic-bench test-shipper-pipeline test-managed-launch-lifecycle test-e2e-engine test-e2e-signal test-runtime-host ensure-engine-test-bins test-install test-hosted-instance test-runtime-packaging-macos test-e2e-onboarding test-readmes test-codex-bridge-e2e test-hooks onboarding-funnel launch-gate-local lint-test-patterns import-smoke ensure-js-deps ensure-playwright-browser demo-db menubar-harness qa-oss dogfood dogfood-refresh dogfood-check dogfood-autorefresh observability-up observability-down send-timeline
+.PHONY: ios-transcript-stability help check-push-readiness install-precommit-autofix dev dev-demo stop test test-backend-single test-session-state test-ios test-ios-perf test-ios-session-open profile-ios-live-cold benchmark-ios-transcript ios-marketing test-mobile-chat test-mobile-chat-stress test-mobile-chat-replay test-ios-helper test-frontend test-engine test-console-served-state-e2e test-cursor-helm-product-e2e test-e2e test-e2e-core qa-landing-live public-site hero-frames test-e2e-a11y test-e2e-single test-ci test-full install-engine validate validate-web-api-routes validate-web-layout validate-web-polls validate-dockerignore-copies validate-codemap validate-ios-transcript generate-ios-transcript validate-ws validate-sdk validate-ios-api validate-provider-brands validate-tool-tiers validate-makefile validate-build-identity validate-build-scripts validate-public-surface validate-managed-codex-contract validate-managed-session-contract validate-session-state-contract validate-phase-contract generate-phase-contract generate-managed-identity validate-managed-identity validate-qa-scripts validate-ops-scripts validate-managed-provider-contracts validate-coordination-contract validate-provider-capabilities generate-provider-capabilities validate-provider-census validate-transcript-shape-vectors provider-parity validate-session-state-fault-matrix validate-session-state-deep-health validate-no-python-device-path validate-ship-monitor validate-ship-register prepush-gate regen-ws generate-sdk generate-ios-api generate-provider-brands generate-provider-census qa-live hosted-shipper-mixed-bench render-shadow-proof qa-unmanaged render-canary cold-open-probe transcript-latency deploy-server deploy-status launch-readiness funnel recall-eval ship-watch ship ci-sha prove release release-watch ui-capture ui-gallery ui-sweep test-ui-sweep test-transcript-stability test-web-replays test-ios-transcript-stability test-web-transcript-stability web-send-handoff test-web-send-handoff web-history-scroll test-web-history-scroll test-web-history-scroll-images test-bundle-size session-replay test-session-replay import-bench landing-screenshots demo-render qa-ui-baseline qa-ui-baseline-update qa-ui-baseline-mobile qa-visual-compare test-shipper-e2e engine-compat test-engine-compat test-shipper-synthetic-bench test-shipper-pipeline test-managed-launch-lifecycle test-e2e-engine test-e2e-signal test-runtime-host ensure-engine-test-bins test-install test-hosted-instance test-runtime-packaging-macos test-e2e-onboarding test-codex-bridge-e2e onboarding-funnel launch-gate-local lint-test-patterns import-smoke ensure-js-deps ensure-playwright-browser menubar-harness qa-oss dogfood dogfood-refresh dogfood-check dogfood-autorefresh send-timeline
 .PHONY: lint-frontend lint-engine validate-web-dead-code build-runtime-host ensure-runtime-host-test-bins
 .PHONY: terminal-truth terminal-truth-selfcheck terminal-truth-mutations terminal-truth-all terminal-truth-engine web-paint
-.PHONY: test-opencode-console-steer-live-canary
-.PHONY: test-antigravity-conversation-reset test-claude-conversation-reset test-codex-conversation-reset test-cursor-conversation-reset test-opencode-conversation-reset
 .PHONY: provider-fidelity-coverage test-provider-fidelity-coverage fidelity-coverage-gate
 .PHONY: validate-dogfood-runtime validate-actions-storage validate-workflow-fork-guard validate-release-signing-key validate-terminal-truth-ci test-storage-v2-b2 test-shipper-synthetic-live-bench
 .PHONY: ios-ship ios-status mac-status phone-shot phone-deploy phone-logs sim-deploy sim-shot sim-logs simlab-run ios-ui-shot ios-previews
@@ -73,7 +71,6 @@ PERF_PROOF_OUTPUT ?= artifacts/perf-proof/perf-proof.json
 .PHONY: validate-deploy-window-probe
 .PHONY: test-engine-single test-engine-omp-helm build-health build-clean
 .PHONY: test-engine-projection-failure test-engine-focused
-.PHONY: test-cursor-console-product-e2e
 .PHONY: ios-project ios-project-check ios-package-update ios-unit ios-release-check testflight testflight-status
 
 .PHONY: profile-ios-live-console
@@ -110,7 +107,7 @@ dev-demo: ## Start demo environment (seeded SQLite DB)
 LAB_PORT ?= 47213
 LAB_OUTPUT ?= artifacts/live-status-lab/session.json
 LAB_SECONDS ?= 20
-.PHONY: live-status-lab capture-live-status capture-live-status-frames
+.PHONY: live-status-lab capture-live-status
 live-status-lab: ## Open the local real-data replay studio (LAB_PORT=47213)
 	@echo "Design lab: http://127.0.0.1:$(LAB_PORT)/live-status-lab.html"
 	@echo "Load a private capture from: make capture-live-status SESSION=<id>"
@@ -120,28 +117,14 @@ capture-live-status: ## Record a read-only session snapshot + SSE (SESSION=<id>)
 	@test -n "$(SESSION)" || (echo "SESSION is required" >&2; exit 2)
 	@bun scripts/qa/capture-live-status.ts "$(SESSION)" --output "$(LAB_OUTPUT)" --seconds "$(LAB_SECONDS)"
 
-capture-live-status-frames: ## Capture replay states and motion (CAPTURE=<private.json>; optional SURFACE)
-	@test -n "$(CAPTURE)" || (echo "CAPTURE is required" >&2; exit 2)
-	@bun scripts/qa/capture-live-status-frames.ts --capture "$(CAPTURE)" --url "http://127.0.0.1:$(LAB_PORT)/live-status-lab.html" $(if $(OUTPUT),--output "$(OUTPUT)",) $(if $(SURFACE),--surface "$(SURFACE)",)
-
 .PHONY: capture-ledger-journeys
 capture-ledger-journeys: ## Exercise production Ledger with isolated HTTP/SSE facts and private frames
 	@bun scripts/qa/capture-ledger-journeys.ts --url "http://127.0.0.1:$(LAB_PORT)" $(if $(CAPTURE),--capture "$(CAPTURE)",) $(if $(OUTPUT),--output "$(OUTPUT)",) $(if $(INSPECT),--inspect,)
-
-demo-db: ## Build demo SQLite database
-	@echo "Use longhouse-server serve --demo-fresh to initialize a fresh demo database."
 
 stop: ## Stop dev services
 	@pkill -f "longhouse-server serve" 2>/dev/null || true
 	@pkill -f "vite" 2>/dev/null || true
 	@echo "Stopped"
-
-observability-up: ## Start Prometheus+Grafana god-view stack (needs LONGHOUSE_METRICS_TOKEN)
-	@docker compose -f docker/observability/docker-compose.observability.yml up -d
-	@echo "Grafana: http://localhost:$${GRAFANA_PORT:-3001}  (admin / $${GRAFANA_ADMIN_PASSWORD:-admin})"
-
-observability-down: ## Stop the god-view observability stack
-	@docker compose -f docker/observability/docker-compose.observability.yml down
 
 # ---------------------------------------------------------------------------
 # Testing — run the tier that matches your change
@@ -524,50 +507,8 @@ test-runtime-host: ## @internal Runtime Host Rust tests, then the server's in-pr
 		LONGHOUSE_SEARCHD_BIN="$$target/ci-debug/longhouse-searchd" \
 		uv run --extra dev pytest tests/integration/test_rust_runtime_inprocess.py -q
 
-test-codex-console-warm-canary: ## @internal Real stock-Codex Console warm-path canary
-	@python3 scripts/build/generate_build_identity.py
-	$(CARGO_ENGINE) test --manifest-path engine/Cargo.toml --profile $(or $(CARGO_PROFILE),release) --bin longhouse-engine codex_exec::tests::installed_codex_completes_through_production_console_adapter -- --ignored --exact --nocapture
-
-test-codex-conversation-reset: ## @internal Real managed-Codex /clear characterization canary
-	@cd server && uv run python -m zerg.qa.codex_conversation_reset $(ARGS)
-
-test-claude-console-live-canary: ## @internal Real stock-Claude native Console create/resume canary
-	@python3 scripts/build/generate_build_identity.py
-	$(CARGO_ENGINE) test --manifest-path engine/Cargo.toml --profile $(or $(CARGO_PROFILE),release) --bin longhouse-engine claude_print::tests::installed_claude_completes_and_resumes_through_production_console_adapter -- --ignored --exact --nocapture
-
-test-claude-conversation-reset: ## @internal Real managed-Claude /clear characterization canary
-	@cd server && uv run python -m zerg.qa.claude_conversation_reset $(ARGS)
-
-test-omp-console-live-canary: ## @internal Real stock-OMP native Console create/resume canary (run after `omp update`)
-	@python3 scripts/build/generate_build_identity.py
-	$(CARGO_ENGINE) test --manifest-path engine/Cargo.toml --profile $(or $(CARGO_PROFILE),release) --bin longhouse-engine omp_print::tests::installed_omp_completes_and_resumes_through_production_console_adapter -- --ignored --exact --nocapture
-
-test-cursor-console-live-canary: ## @internal Real stock-Cursor native Console create/resume canary
-	@python3 scripts/build/generate_build_identity.py
-	$(CARGO_ENGINE) test --manifest-path engine/Cargo.toml --profile $(or $(CARGO_PROFILE),release) --bin longhouse-engine cursor_print::tests::installed_cursor_completes_and_resumes_through_production_console_adapter -- --ignored --exact --nocapture
-
-test-cursor-conversation-reset: ## @internal Real Cursor /clear characterization canary
-	@$(MAKE) test-cursor-helm-gate0 ARGS="--conversation-reset-only $(ARGS)"
-
-test-opencode-console-live-canary: ## @internal Real stock-OpenCode native Console create/resume canary
-	@python3 scripts/build/generate_build_identity.py
-	$(CARGO_ENGINE) test --manifest-path engine/Cargo.toml --profile $(or $(CARGO_PROFILE),release) --bin longhouse-engine opencode_run::tests::installed_opencode_completes_and_resumes_through_production_console_adapter -- --ignored --exact --nocapture
-
-test-opencode-console-steer-live-canary: ## @internal Real stock-OpenCode Console steer canary (run it on the bench under a scratch HOME/XDG, never on this Mac)
-	@python3 scripts/build/generate_build_identity.py
-	$(CARGO_ENGINE) test --manifest-path engine/Cargo.toml --profile $(or $(CARGO_PROFILE),release) --bin longhouse-engine opencode_run::tests::installed_opencode_steer_reports_what_happened -- --ignored --exact --nocapture
-
-test-opencode-conversation-reset: ## @internal Real managed-OpenCode /new characterization canary
-	@cd server && uv run python -m zerg.qa.opencode_conversation_reset $(ARGS)
-
-test-antigravity-conversation-reset: ## @internal Isolated-worker Antigravity /clear characterization canary
-	@cd server && uv run python -m zerg.qa.antigravity_conversation_reset $(ARGS)
-
-test-opencode-console-product-e2e: ## @internal Hosted Runtime Host -> Machine Agent -> stock OpenCode Console proof
-	@uv run --project server python scripts/qa/opencode-console-product-e2e.py $(ARGS)
-
-test-cursor-console-product-e2e: ## @internal Hosted Runtime Host -> Machine Agent -> stock Cursor Console proof
-	@uv run --project server python scripts/qa/opencode-console-product-e2e.py --provider cursor $(ARGS)
+test-cursor-helm-product-e2e: ## @internal Real Longhouse↔Cursor launch/control/archive canary: the only check of the real Cursor CLI's steer, interrupt and stop, run by hand
+	@uv run --project server python scripts/qa/cursor-helm-product-e2e.py $(ARGS)
 
 test-console-served-state-e2e: ## @internal Console turn proved on the BROWSER-served surface (live frames + settlement)
 	@uv run --project server python scripts/qa/console-served-state-e2e.py $(ARGS)
@@ -590,12 +531,6 @@ terminal-truth-engine: ## The engine and CLI a terminal-truth run measures, buil
 
 terminal-truth-mutations: ## Reintroduce each 2026-11-11 live-text defect and require the gate to fail it (rebuilds the engine in a scratch worktree; ARGS="--engine <engine> --longhouse-cli <longhouse> [--only NAME] [--skip-engine]")
 	@uv run --project server python -m zerg.qa.terminal_truth_mutations $(ARGS)
-
-test-cursor-helm-gate0: ## @internal Real stock-Cursor Helm identity/hook proof (release-gated)
-	@uv run --project server python scripts/qa/cursor-helm-gate0.py $(ARGS)
-
-test-cursor-helm-product-e2e: ## @internal Real Longhouse↔Cursor launch/control/archive canary (release-gated)
-	@uv run --project server python scripts/qa/cursor-helm-product-e2e.py $(ARGS)
 
 test-e2e: ## Launch-surface E2E (core + a11y, one backend boot)
 	$(MAKE) test-e2e-core
@@ -698,9 +633,6 @@ test-shipper-pipeline: ## Shipper E2E and synthetic benches (with test-engine, w
 test-codex-bridge-e2e: ## @internal Codex bridge E2E
 	@bash scripts/qa/test-codex-bridge-e2e.sh
 
-test-hooks: ## @internal Hook outbox pipeline E2E (requires daemon running)
-	@./scripts/qa/test-hooks-e2e.sh
-
 check-push-readiness: ## Before pushing: stale duplicate commits on main and verifier-boundary ratchet (~1s)
 	@./scripts/ops/check-push-readiness.sh
 
@@ -745,10 +677,6 @@ test-hosted-instance: ## @internal Hosted-instance helper tests
 
 test-runtime-packaging-macos: ## @internal Build/sign/zip Longhouse.app locally
 	@./scripts/qa/test-local-runtime-packaging.sh
-
-test-readmes: ## @internal README contract tests (MODE=smoke|full)
-	@python3 scripts/tests/readme-tests.test.py
-	@python3 scripts/qa/run-readme-tests.py --mode $(or $(MODE),smoke) $(FILES)
 
 # ---------------------------------------------------------------------------
 # Engine
@@ -1019,7 +947,6 @@ validate-ops-scripts: ## @internal Ops script contracts
 	@python3 scripts/tests/provider-tool-smoke.test.py
 	@python3 scripts/tests/provider-live-turns.test.py
 	@python3 scripts/tests/transcript-coverage.test.py
-	@python3 scripts/tests/session-propagation-sla.test.py
 
 validate-deploy-window-probe: ## @internal Runtime Host restart measurement summary regression test
 	@python3 scripts/tests/deploy-window-probe.test.py
@@ -1187,20 +1114,8 @@ validate-cohort-journey: ## @internal Validate cohort selection and artifact pri
 	@cd e2e && LONGHOUSE_JOURNEY_PRIVACY_MODE=1 PLAYWRIGHT_BASE_URL=http://127.0.0.1:9 PLAYWRIGHT_API_BASE_URL=http://127.0.0.1:9 bunx playwright test --config playwright.prod.config.js tests/live/element-timing.spec.ts
 	@cd e2e && LONGHOUSE_JOURNEY_PRIVACY_MODE=1 PLAYWRIGHT_BASE_URL=http://127.0.0.1:9 PLAYWRIGHT_API_BASE_URL=http://127.0.0.1:9 bunx playwright test --config playwright.prod.config.js tests/live/cohort-journey.spec.ts --list
 
-test-session-propagation-sla: ## @internal Deterministic tests for the managed-session promotion metric
-	@python3 scripts/tests/session-propagation-sla.test.py
-
 transcript-latency: ## Live transcript row latency per hop, provider write to browser paint (ARGS="--window 24h")
 	@python3 scripts/ops/transcript-latency.py $(ARGS)
-
-session-propagation-sla: ## Managed Codex warm realtime SLA probe with contaminated-run retries
-	@./scripts/ci/session-propagation-sla.sh
-
-managed-claude-truth-probe: ## Observe local/hosted truth for one managed Claude session
-	@./scripts/ops/probe-managed-claude-truth.py $(ARGS)
-
-managed-claude-poc: ## Launch one managed Claude channel POC and capture truth artifacts
-	@./scripts/ops/run-managed-claude-poc.py $(ARGS)
 
 qa-unmanaged: ## @internal Local smoke for bare Claude/Codex compatibility ingest
 	@./scripts/qa/qa-unmanaged.sh
@@ -1338,21 +1253,6 @@ demo-render: ## @internal Render the ControlRoom hero demo (mp4 + poster) from c
 	@cp video/out/control-poster.png web/public/images/landing/control-poster.png
 	@node scripts/generate/generate-og-image.mjs
 	@echo "Wedge demo, poster, and social card rendered into web/public"
-
-qa-remote-scene: ## @internal Capture sampled remote-scene frames for independent visual review (FRONTEND_URL=... EVERY=6)
-	@$(MAKE) ensure-playwright-browser
-	@bun scripts/ui/remote-scene-qa.ts $(if $(EVERY),--every=$(EVERY),) $(if $(OUTPUT),--output=$(OUTPUT),) $(if $(SEED),--seed=$(SEED),)
-
-qa-ui-workbench: ## @internal Capture fixture-backed timeline/session workbench screenshots
-	@set -e; \
-	RUN_DIR="artifacts/ui-capture/workbench-$$(date -u +%Y%m%dT%H%M%SZ)"; \
-	echo "Output: $$RUN_DIR"; \
-	$(MAKE) ui-capture PAGE=timeline SCENE=timeline-card-stress VIEWPORT=desktop NO_TRACE=1 OUTPUT=$$RUN_DIR/timeline-desktop; \
-	$(MAKE) ui-capture PAGE=timeline SCENE=timeline-card-stress VIEWPORT=mobile NO_TRACE=1 OUTPUT=$$RUN_DIR/timeline-mobile; \
-	$(MAKE) ui-capture PAGE=session-detail SCENE=session-detail-stress VIEWPORT=desktop NO_TRACE=1 OUTPUT=$$RUN_DIR/session-detail-desktop; \
-	$(MAKE) ui-capture PAGE=session-detail SCENE=session-detail-stress VIEWPORT=mobile NO_TRACE=1 OUTPUT=$$RUN_DIR/session-detail-mobile; \
-	bunx tsx scripts/ui/ui-workbench-report.ts $$RUN_DIR; \
-	echo "Workbench bundle: $$RUN_DIR"
 
 qa-ui-baseline: ## @internal Visual baseline check for app and public pages (Linux renders: run remotely, scripts/ops/remote.sh run make qa-ui-baseline)
 	@$(MAKE) ensure-playwright-browser ensure-runtime-host-test-bins

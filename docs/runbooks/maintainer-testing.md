@@ -70,8 +70,7 @@ approval, draft retention, completion, narrow layouts and reduced motion without
 issuing provider commands.
 
 For recorded transcript content, run `make capture-live-status SESSION=<id>`,
-then pass `CAPTURE=<private.json>` to the journey target or to
-`make capture-live-status-frames SURFACE=ledger`. Captures contain private
+then pass `CAPTURE=<private.json>` to the journey target. Captures contain private
 session content: keep frames, videos and manifests local and untracked. Look at
 the frames as well as the assertions, then stop the lab process you started.
 For native status layouts, use `make ios-previews` and `make ios-ui-shot`.

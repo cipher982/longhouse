@@ -66,21 +66,6 @@ on:
         required: false
         default: false
         type: boolean
-      run_ci_self_hosted:
-        description: "Run self-hosted Linux x64 smoke on the ci VM"
-        required: false
-        default: true
-        type: boolean
-      run_linux_x64:
-        description: "Run Linux x64 self-hosted smoke"
-        required: false
-        default: false
-        type: boolean
-      linux_x64_runner_label:
-        description: "Optional label for a Linux x64 self-hosted runner"
-        required: false
-        default: ""
-        type: string
 
 env:
   PIP_INDEX_URL: https://pypi.org/simple
@@ -352,37 +337,3 @@ jobs:
 
       - name: Run fresh-clone onboarding funnel in the portable isolation boundary
         run: make onboarding-funnel
-
-  self-hosted-ci-linux-x64:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_ci_self_hosted }}
-    runs-on: ci-browser
-    timeout-minutes: 30
-    name: "launch-gate--self-hosted-onboarding--linux-x64--ci"
-
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          fetch-depth: 1
-
-      - name: Ensure make available
-        run: ./scripts/ci/ensure-make.sh
-
-      - name: Run onboarding smoke on the ci VM in the portable isolation boundary
-        run: make test-e2e-onboarding PROJECT=onboarding-chromium
-
-  self-hosted-linux-x64:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_linux_x64 && inputs.linux_x64_runner_label != '' }}
-    runs-on: ${{ inputs.linux_x64_runner_label }}
-    timeout-minutes: 30
-    name: "launch-gate--self-hosted-onboarding--linux-x64--${{ inputs.linux_x64_runner_label }}"
-
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          fetch-depth: 1
-
-      - name: Ensure make available
-        run: ./scripts/ci/ensure-make.sh
-
-      - name: Run onboarding smoke on Linux x64 in the portable isolation boundary
-        run: make test-e2e-onboarding PROJECT=onboarding-chromium

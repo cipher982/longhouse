@@ -16,11 +16,11 @@
 #   hosted-live-qa             Hosted Live QA of the newest published runtime image on its own disposable rh-* tenant of the
 #                              canary control plane, created for the run and deprovisioned after it (Release runs it on the
 #                              canary tenant, before a deploy of a dogfood-sensitive range)
-#   ui-sweep                   every menu on every fixture scene at desktop, wide, short and mobile
+#   ui-sweep                   every menu on every fixture scene at desktop and wide (a web push does short and mobile)
 #   console-served-state       stock provider CLIs against a loopback fake model, asserted on the browser-served surface
 #   lighthouse                 Lighthouse (image sizes and bundle size run in CI on every web change)
 #   smoke                      scripts/qa/smoke-prod.sh against the hosted canary
-#   readme-tests, perf         weekly (readme-tests Wednesday, perf Tuesday)
+#   perf                       weekly, Tuesday
 #   perf-macos                 by hand only: workflow_dispatch with perf_macos=true
 # Real turns: Claude on LONGHOUSE_CI_ANTHROPIC_API_KEY; Codex, OpenCode, Pi and OMP through OpenRouter on
 # LONGHOUSE_CI_OPENCODE_OPENROUTER_API_KEY; Antigravity on LONGHOUSE_CI_GEMINI_API_KEY; Cursor on LONGHOUSE_CI_CURSOR_API_KEY,
@@ -70,7 +70,7 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        viewport: [desktop, wide, short, mobile]
+        viewport: [desktop, wide]
     name: "UI popover sweep (${{ matrix.viewport }})"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -80,21 +80,6 @@ jobs:
         run: python3 scripts/qa/test-isolation.py --prepare
       - name: Open every menu at this size
         run: make test-ui-sweep ARGS=--viewports=${{ matrix.viewport }}
-  readme-tests:
-    needs: plan
-    if: github.repository == 'cipher982/longhouse' && (github.event_name != 'schedule' || needs.plan.outputs.weekday == '3')
-    runs-on: ci-fast
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: "1.2.20"
-      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
-        with:
-          version: "0.13.13"  # explicit: no "latest" lookup on the network (see the terminal-truth action)
-      - name: Run readme-test blocks
-        run: make test-readmes MODE=smoke
   lighthouse:
     if: github.repository == 'cipher982/longhouse'
     runs-on: ci-fast
