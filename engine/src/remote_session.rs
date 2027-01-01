@@ -919,7 +919,7 @@ fn run_dtach_command(
         cmd.arg(prog);
         cmd.args(child_args);
     }
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     let viewer = std::process::id();
     #[cfg(unix)]
     unsafe {

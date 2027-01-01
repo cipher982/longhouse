@@ -598,7 +598,7 @@ fn antigravity_task_notice(text: &str) -> Option<AntigravityTaskNotice<'_>> {
     if body.starts_with("Background command is still running") {
         return None;
     }
-    let first = body.lines().next().unwrap_or(body);
+    let first = body.split('\n').next().unwrap_or(body);
     let event = if first.starts_with("Task id ") && first.ends_with("finished with result:") {
         AntigravityTaskEvent::Finished
     } else if first.starts_with("Task id ") && first.ends_with("was canceled with result:") {
