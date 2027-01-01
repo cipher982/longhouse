@@ -233,22 +233,6 @@ async fn wait_for_claim(claim_path: &Path, wait_claimed_secs: f64) -> Option<Str
     }
 }
 
-/// Enqueue `text` into the Antigravity hook inbox for `session_id` and wait
-/// up to `wait_claimed_secs` for the shipped hook or PTY launcher to claim it.
-/// Withdraws the message atomically via `rename` when unclaimed. Rename wins:
-/// the caller gets a retryable `input_not_claimed`, the receipt stays queued and
-/// nothing is delivered twice. If the file is already gone a claimer took it, so
-/// the outcome is polled briefly and otherwise reported `delivery_unknown`.
-/// (A send once expired unclaimed, then the claimer took it anyway: a double
-/// delivery or a lost receipt.)
-#[allow(dead_code)]
-pub async fn send_text(
-    session_id: &str,
-    text: &str,
-) -> std::result::Result<AntigravitySendOutcome, AntigravityControlError> {
-    send_text_with_wait(session_id, text, None).await
-}
-
 pub async fn send_text_with_wait(
     session_id: &str,
     text: &str,
@@ -268,7 +252,7 @@ pub async fn send_text_with_wait(
 /// PreInvocation hook returns the message as `injectSteps`, so it lands after
 /// the tool call in flight and before the next model call. That is bounded,
 /// not immediate: one long tool call delays it.
-#[allow(dead_code)]
+#[cfg(test)]
 pub async fn steer_text(
     session_id: &str,
     text: &str,

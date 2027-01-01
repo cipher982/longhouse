@@ -63,11 +63,6 @@ pub fn env_trimmed(name: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Return raw untrimmed value for `name`, or empty string when unset (useful for secrets/passwords).
-pub fn env_raw(name: &str) -> String {
-    std::env::var(name).unwrap_or_default()
-}
-
 /// Parse trimmed environment variable into `T`, returning `None` if unset or unparseable.
 pub fn env_parse<T: FromStr>(name: &str) -> Option<T> {
     std::env::var(name)

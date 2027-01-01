@@ -60,7 +60,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
 use chrono::Utc;
-use longhouse_catalog_core::writer_policy::EMBEDDING_PROJECTOR_ID;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -74,7 +73,6 @@ use crate::AppState;
 
 pub const SEARCH_PROJECTOR_ID: &str = "search-v2";
 pub const SEMANTIC_PROJECTOR_ID: &str = "semantic-v2";
-pub const DEFAULT_EMBEDDING_PROJECTOR_ID: &str = EMBEDDING_PROJECTOR_ID;
 
 pub const APNS_QUEUE_CAPACITY: usize = 256;
 pub const PUSH_RING_SESSIONS: usize = 512;

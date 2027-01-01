@@ -172,8 +172,6 @@ impl std::error::Error for StorageV2EnvelopeRejected {}
 #[derive(Debug, Clone)]
 pub struct StorageV2SessionDeleted {
     pub message: String,
-    #[allow(dead_code)]
-    pub response_body: String,
 }
 
 impl std::fmt::Display for StorageV2SessionDeleted {
@@ -1353,7 +1351,6 @@ fn parse_storage_v2_session_deleted(status: u16, body: &str) -> Option<StorageV2
     }
     Some(StorageV2SessionDeleted {
         message: parsed.detail.message,
-        response_body: body.to_string(),
     })
 }
 

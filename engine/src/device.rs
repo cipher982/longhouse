@@ -4300,16 +4300,6 @@ fn collect_native_repair_service_status(
     }
 }
 
-/// Path to the service definition actually installed on this machine.
-///
-/// Exposed so the update path can read the *installed* restart policy rather
-/// than assume the one this binary would generate. Duplicating the label
-/// literals at the call site is how those two drift apart.
-#[allow(dead_code)]
-pub(crate) fn installed_service_definition_path(home: &Path) -> Option<PathBuf> {
-    service_path(NativeServicePlatform::current(), home)
-}
-
 fn service_path(platform: NativeServicePlatform, home: &Path) -> Option<PathBuf> {
     match platform {
         NativeServicePlatform::Macos => Some(

@@ -146,11 +146,6 @@ impl HelmLive {
         }
     }
 
-    #[allow(dead_code)]
-    pub fn stop(mut self) {
-        self.shutdown();
-    }
-
     fn shutdown(&mut self) {
         let (lock, cvar) = &*self.wake;
         if let Ok(mut state) = lock.lock() {
@@ -313,12 +308,6 @@ fn response_texts(payload: &[u8]) -> Result<(Option<String>, Option<String>), Su
 #[cfg(test)]
 pub fn reply_text(payload: &[u8]) -> Result<Option<String>, Surprise> {
     response_texts(payload).map(|(reply, _)| reply)
-}
-
-/// The thinking so far of a model-response step payload.
-#[allow(dead_code)]
-pub fn thinking_text(payload: &[u8]) -> Result<Option<String>, Surprise> {
-    response_texts(payload).map(|(_, thinking)| thinking)
 }
 
 /// A tool call as a tool step records it.
@@ -1501,7 +1490,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         let stopping = Instant::now();
-        live.stop();
+        drop(live);
         assert!(stopping.elapsed() < Duration::from_secs(1));
         assert_eq!(
             outbox_events(&config)[0]["payload"]["live_text"],
@@ -1655,7 +1644,7 @@ mod tests {
         }
         let elapsed = notified_at.elapsed();
         let events = outbox_events(&config);
-        handle.stop();
+        drop(handle);
         assert_eq!(events.len(), 1, "expected immediate wake to emit preview");
         assert!(
             elapsed < Duration::from_millis(1200),

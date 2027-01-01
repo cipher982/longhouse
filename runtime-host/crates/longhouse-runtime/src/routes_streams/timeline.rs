@@ -52,8 +52,6 @@ pub struct TimelineStreamQuery {
     pub limit: Option<i64>,
     pub offset: Option<i64>,
     pub sort: Option<String>,
-    #[allow(dead_code)]
-    pub context_mode: Option<String>,
     pub skip_initial_replay: Option<bool>,
     #[serde(default)]
     pub snapshot: bool,

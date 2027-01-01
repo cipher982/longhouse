@@ -63,13 +63,6 @@ pub struct TimelineSessionsQuery {
     pub limit: Option<i64>,
     pub offset: Option<i64>,
     pub sort: Option<String>,
-    // Accepted and ignored: this route only runs the lexical lane. A parameter
-    // that reaches the handler and changes nothing is worse than no parameter,
-    // so do not read it without wiring a real lane choice.
-    #[allow(dead_code)]
-    pub mode: Option<String>,
-    #[allow(dead_code)]
-    pub context_mode: Option<String>,
 }
 
 pub(crate) fn build_timeline_card_from_catalog_row(

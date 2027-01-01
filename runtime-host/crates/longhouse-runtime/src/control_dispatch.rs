@@ -3966,8 +3966,6 @@ pub struct AgentSessionsListQuery {
     pub query: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
-    #[allow(dead_code)]
-    pub sort: Option<String>,
     pub context_mode: Option<String>,
 }
 

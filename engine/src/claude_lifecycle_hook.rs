@@ -55,7 +55,7 @@ fn handle_input(input: &Value) -> anyhow::Result<()> {
     result
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 fn evaluate_input(
     input: &Value,
     warp_enabled: bool,
@@ -1116,8 +1116,8 @@ fn warp_marker_for_event_at(
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn warp_marker_for_event(
     home: &Path,
     session_id: &str,

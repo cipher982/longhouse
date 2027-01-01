@@ -49,16 +49,6 @@ fn upload_timeout(base: Option<Duration>, byte_size: usize) -> Option<Duration> 
     Some(base + Duration::from_secs(transfer_seconds))
 }
 
-/// A preview plus the source's pixel size, which the timeline needs to reserve
-/// layout before the bytes arrive.
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct DerivedPreview {
-    pub bytes: Vec<u8>,
-    pub width: u32,
-    pub height: u32,
-}
-
 use crate::media_redaction::{decode_limits, flatten_onto_white};
 
 /// The pixel size of an image, read from its header alone.
@@ -79,14 +69,14 @@ fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 /// 8000-pixel-wide image that very much needs one. Decoding is CPU work over a
 /// possibly multi-megabyte buffer, so it runs on the blocking pool under a
 /// pixel and allocation bound.
-async fn derive_preview(bytes: Vec<u8>) -> Option<DerivedPreview> {
+async fn derive_preview(bytes: Vec<u8>) -> Option<Vec<u8>> {
     tokio::task::spawn_blocking(move || derive_preview_blocking(&bytes))
         .await
         .ok()
         .flatten()
 }
 
-fn derive_preview_blocking(bytes: &[u8]) -> Option<DerivedPreview> {
+fn derive_preview_blocking(bytes: &[u8]) -> Option<Vec<u8>> {
     let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -110,11 +100,7 @@ fn derive_preview_blocking(bytes: &[u8]) -> Option<DerivedPreview> {
             image::ExtendedColorType::Rgb8,
         )
         .ok()?;
-    Some(DerivedPreview {
-        bytes: out,
-        width,
-        height,
-    })
+    Some(out)
 }
 
 use crate::pipeline::parser::ParsedMediaObject;
@@ -314,11 +300,11 @@ async fn upload_preview(
         return None;
     }
     let preview = derive_preview(media.bytes.clone()).await?;
-    let preview_hash = format!("{:x}", Sha256::digest(&preview.bytes));
+    let preview_hash = format!("{:x}", Sha256::digest(&preview));
     let preview_path = capabilities
         .media_upload_path_template
         .replace("{sha256}", &preview_hash);
-    let preview_timeout = upload_timeout(request_timeout, preview.bytes.len());
+    let preview_timeout = upload_timeout(request_timeout, preview.len());
     match client
         .put_bytes_with_timeout(
             // The preview names the image it came from; the read requires the
@@ -326,7 +312,7 @@ async fn upload_preview(
             &format!("{preview_path}?derived_from={}", media.sha256),
             PREVIEW_MIME_TYPE,
             lane_headers.to_vec(),
-            preview.bytes,
+            preview,
             preview_timeout,
         )
         .await
@@ -399,13 +385,12 @@ mod tests {
 
         let preview = derive_preview(original.clone()).await.expect("a preview");
         assert!(
-            preview.bytes.len() < original.len() / 4,
+            preview.len() < original.len() / 4,
             "a preview must be a fraction of the original: {} vs {}",
-            preview.bytes.len(),
+            preview.len(),
             original.len()
         );
-        assert_eq!((preview.width, preview.height), (1200, 900));
-        let decoded = image::load_from_memory(&preview.bytes).expect("a decodable preview");
+        let decoded = image::load_from_memory(&preview).expect("a decodable preview");
         assert_eq!(decoded.width(), PREVIEW_MAX_EDGE);
         assert_eq!(decoded.height(), 384);
     }
@@ -420,8 +405,7 @@ mod tests {
             "fixture must be small on disk"
         );
         let preview = derive_preview(compact).await.expect("a preview");
-        assert_eq!((preview.width, preview.height), (2000, 1500));
-        let decoded = image::load_from_memory(&preview.bytes).expect("a decodable preview");
+        let decoded = image::load_from_memory(&preview).expect("a decodable preview");
         assert_eq!(decoded.width().max(decoded.height()), PREVIEW_MAX_EDGE);
     }
 
@@ -449,7 +433,7 @@ mod tests {
             .unwrap();
 
         let preview = derive_preview(png).await.expect("a preview");
-        let decoded = image::load_from_memory(&preview.bytes).expect("decodable");
+        let decoded = image::load_from_memory(&preview).expect("decodable");
         let rgb = decoded.to_rgb8();
         for pixel in rgb.pixels() {
             assert!(

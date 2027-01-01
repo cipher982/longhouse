@@ -67,9 +67,6 @@ struct ToolMeta {
     icon: String,
     label: String,
     color: String,
-    #[allow(dead_code)]
-    #[serde(default)]
-    status: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -86,9 +83,6 @@ struct ShellClassifierCfg {
 
 #[derive(Debug, Clone, Deserialize)]
 struct ToolTiersFile {
-    #[allow(dead_code)]
-    #[serde(default)]
-    labels: HashMap<String, String>,
     #[serde(default = "default_tier_str")]
     default_tier: String,
     #[serde(default)]

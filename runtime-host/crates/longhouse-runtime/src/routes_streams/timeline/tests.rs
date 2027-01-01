@@ -570,7 +570,6 @@ async fn timeline_sse_wakes_on_catalog_event_resyncs_on_lag_and_cancels_cleanly(
         limit: Some(20),
         offset: Some(0),
         sort: None,
-        context_mode: None,
         skip_initial_replay: Some(false),
         snapshot: false,
         batch_changes: false,

@@ -145,20 +145,15 @@ pub struct RecallMatch {
     pub project: Option<String>,
     pub provider: Option<String>,
     pub started_at: Option<String>,
-    pub chunk_index: i64,
     pub score: f64,
     pub evidence: Option<String>,
     pub retrieval_lanes: Vec<String>,
     pub lane_ranks: BTreeMap<String, usize>,
-    pub event_index_start: Option<i64>,
-    pub event_index_end: Option<i64>,
     pub total_events: i64,
     pub matched_role: Option<String>,
     pub matched_tool_name: Option<String>,
     pub match_event_id: Option<i64>,
     pub generation_id: Option<String>,
-    pub source_object_id: Option<String>,
-    pub record_ordinal: Option<i64>,
     pub evidence_status: String,
     pub evidence_reason: Option<String>,
     pub start_order_time_us: Option<i64>,
@@ -1086,16 +1081,10 @@ async fn run_lexical_lane(
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
                 .map(String::from),
-            chunk_index: row
-                .get("record_ordinal")
-                .and_then(Value::as_i64)
-                .unwrap_or(0),
             score: lexical_match_score(rank, title_match),
             evidence: snippet,
             retrieval_lanes: Vec::new(),
             lane_ranks: BTreeMap::new(),
-            event_index_start: None,
-            event_index_end: None,
             total_events: row.get("event_count").and_then(Value::as_i64).unwrap_or(0),
             matched_role: None,
             matched_tool_name: None,
@@ -1105,12 +1094,6 @@ async fn run_lexical_lane(
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
                 .map(String::from),
-            source_object_id: row
-                .get("source_object_id")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(String::from),
-            record_ordinal: row.get("record_ordinal").and_then(Value::as_i64),
             evidence_status: "unavailable".to_string(),
             evidence_reason: None,
             start_order_time_us: None,
@@ -1364,23 +1347,15 @@ async fn run_dense_lane(
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                     .map(String::from),
-                chunk_index: row
-                    .get("episode_ordinal")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(0),
                 score,
                 evidence: None,
                 retrieval_lanes: Vec::new(),
                 lane_ranks: BTreeMap::new(),
-                event_index_start: row.get("event_index_start").and_then(Value::as_i64),
-                event_index_end: row.get("event_index_end").and_then(Value::as_i64),
                 total_events: 0,
                 matched_role: None,
                 matched_tool_name: None,
                 match_event_id: None,
                 generation_id: Some(gen_id.to_string()),
-                source_object_id: None,
-                record_ordinal: None,
                 evidence_status: "unavailable".to_string(),
                 evidence_reason: None,
                 start_order_time_us: row.get("start_order_time_us").and_then(Value::as_i64),
@@ -1953,20 +1928,15 @@ mod tests {
             project: Some("longhouse".to_string()),
             provider: Some("claude".to_string()),
             started_at: Some("2026-12-14T12:00:00Z".to_string()),
-            chunk_index: 0,
             score,
             evidence: Some(format!("evidence for {sid}")),
             retrieval_lanes: Vec::new(),
             lane_ranks: BTreeMap::new(),
-            event_index_start: None,
-            event_index_end: None,
             total_events: 4,
             matched_role: Some("assistant".to_string()),
             matched_tool_name: None,
             match_event_id: event_id,
             generation_id: Some("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee".to_string()),
-            source_object_id: None,
-            record_ordinal: Some(0),
             evidence_status: "not_requested".to_string(),
             evidence_reason: None,
             start_order_time_us: start_us,

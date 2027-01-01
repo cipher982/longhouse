@@ -637,12 +637,6 @@ struct BridgeState {
     terminal_state: Option<String>,
     #[serde(default)]
     terminal_reason: Option<String>,
-    #[serde(default)]
-    #[allow(dead_code)]
-    terminal_event: Option<serde_json::Value>,
-    #[serde(default)]
-    #[allow(dead_code)]
-    terminal_dedupe_key: Option<String>,
 }
 
 /// `longhouse-engine claude-live-relay`, run beside Claude Helm for the

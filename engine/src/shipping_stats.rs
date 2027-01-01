@@ -46,8 +46,6 @@ impl ShipAttemptOutcome {
 pub enum ShipLane {
     Live,
     Repair,
-    Archive,
-    Unknown,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -159,8 +157,6 @@ pub struct ShipLaneStatsSummary {
 pub struct ShipLaneSummarySet {
     pub live: ShipLaneStatsSummary,
     pub repair: ShipLaneStatsSummary,
-    pub archive: ShipLaneStatsSummary,
-    pub unknown: ShipLaneStatsSummary,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -261,8 +257,6 @@ pub struct RecentShipStatsTracker {
     throughput: Arc<Mutex<EwmaThroughput>>,
     live_throughput: Arc<Mutex<EwmaThroughput>>,
     repair_throughput: Arc<Mutex<EwmaThroughput>>,
-    archive_throughput: Arc<Mutex<EwmaThroughput>>,
-    unknown_throughput: Arc<Mutex<EwmaThroughput>>,
 }
 
 impl RecentShipStatsTracker {
@@ -272,8 +266,6 @@ impl RecentShipStatsTracker {
             throughput: Arc::new(Mutex::new(EwmaThroughput::default())),
             live_throughput: Arc::new(Mutex::new(EwmaThroughput::default())),
             repair_throughput: Arc::new(Mutex::new(EwmaThroughput::default())),
-            archive_throughput: Arc::new(Mutex::new(EwmaThroughput::default())),
-            unknown_throughput: Arc::new(Mutex::new(EwmaThroughput::default())),
         }
     }
 
@@ -286,7 +278,7 @@ impl RecentShipStatsTracker {
     /// Call this AFTER `record(...)` for `ShipAttemptOutcome::Ok` ships.
     #[cfg(test)]
     pub fn record_events_shipped(&self, events: u32, latency_ms: u64) {
-        self.record_events_and_bytes_shipped(ShipLane::Unknown, events, 0, latency_ms);
+        self.record_events_and_bytes_shipped(ShipLane::Live, events, 0, latency_ms);
     }
 
     pub fn record_events_and_bytes_shipped(
@@ -303,8 +295,6 @@ impl RecentShipStatsTracker {
         let lane_throughput = match lane {
             ShipLane::Live => &self.live_throughput,
             ShipLane::Repair => &self.repair_throughput,
-            ShipLane::Archive => &self.archive_throughput,
-            ShipLane::Unknown => &self.unknown_throughput,
         };
         if let Ok(mut t) = lane_throughput.lock() {
             t.record(now, events, bytes, latency_ms);
@@ -323,7 +313,7 @@ impl RecentShipStatsTracker {
         self.record_at(
             Instant::now(),
             chrono::Utc::now().to_rfc3339(),
-            ShipLane::Unknown,
+            ShipLane::Live,
             outcome,
             latency_ms,
             http_status,
@@ -540,8 +530,6 @@ impl RecentShipStatsTracker {
 struct LaneAccumulators {
     live: LaneAccumulator,
     repair: LaneAccumulator,
-    archive: LaneAccumulator,
-    unknown: LaneAccumulator,
 }
 
 impl LaneAccumulators {
@@ -549,8 +537,6 @@ impl LaneAccumulators {
         match record.lane {
             ShipLane::Live => self.live.record(record, in_active_window),
             ShipLane::Repair => self.repair.record(record, in_active_window),
-            ShipLane::Archive => self.archive.record(record, in_active_window),
-            ShipLane::Unknown => self.unknown.record(record, in_active_window),
         }
     }
 
@@ -558,8 +544,6 @@ impl LaneAccumulators {
         ShipLaneSummarySet {
             live: self.live.finish(&tracker.live_throughput, now),
             repair: self.repair.finish(&tracker.repair_throughput, now),
-            archive: self.archive.finish(&tracker.archive_throughput, now),
-            unknown: self.unknown.finish(&tracker.unknown_throughput, now),
         }
     }
 }
@@ -735,7 +719,7 @@ mod tests {
         tracker.record_at(
             at,
             recorded_at.to_string(),
-            ShipLane::Unknown,
+            ShipLane::Live,
             outcome,
             latency_ms,
             http_status,
@@ -936,7 +920,7 @@ mod tests {
     fn lane_stats_count_archive_backpressure_without_poisoning_aggregate() {
         let tracker = RecentShipStatsTracker::new();
         tracker.record_with_lane_and_detail(
-            ShipLane::Archive,
+            ShipLane::Repair,
             ShipAttemptOutcome::Ok,
             100,
             Some(200),
@@ -947,7 +931,7 @@ mod tests {
             false,
         );
         tracker.record_with_lane_and_detail(
-            ShipLane::Archive,
+            ShipLane::Repair,
             ShipAttemptOutcome::ServerError,
             30,
             Some(503),
@@ -963,14 +947,14 @@ mod tests {
         assert_eq!(summary.ship_attempts_1h, 1);
         assert_eq!(summary.ship_successes_1h, 1);
         assert_eq!(summary.ship_server_errors_1h, 0);
-        assert_eq!(summary.lanes.archive.attempts_1h, 2);
-        assert_eq!(summary.lanes.archive.successes_1h, 1);
-        assert_eq!(summary.lanes.archive.server_errors_1h, 1);
-        assert_eq!(summary.lanes.archive.backpressure_1h, 1);
-        assert_eq!(summary.lanes.archive.events_1h, 50);
-        assert_eq!(summary.lanes.archive.bytes_1h, 5_000);
-        assert!(summary.lanes.archive.events_per_sec_ewma_10s.is_some());
-        assert!(summary.lanes.archive.bytes_per_sec_ewma_10s.is_some());
+        assert_eq!(summary.lanes.repair.attempts_1h, 2);
+        assert_eq!(summary.lanes.repair.successes_1h, 1);
+        assert_eq!(summary.lanes.repair.server_errors_1h, 1);
+        assert_eq!(summary.lanes.repair.backpressure_1h, 1);
+        assert_eq!(summary.lanes.repair.events_1h, 50);
+        assert_eq!(summary.lanes.repair.bytes_1h, 5_000);
+        assert!(summary.lanes.repair.events_per_sec_ewma_10s.is_some());
+        assert!(summary.lanes.repair.bytes_per_sec_ewma_10s.is_some());
     }
 
     #[test]

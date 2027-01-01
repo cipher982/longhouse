@@ -179,14 +179,6 @@ pub struct DrainedPresenceSignal {
 }
 
 #[derive(Debug, Default)]
-#[cfg_attr(not(test), allow(dead_code))]
-pub struct OutboxDrainResult {
-    pub sent: usize,
-    pub kept: usize,
-    pub signals: Vec<DrainedPresenceSignal>,
-}
-
-#[derive(Debug, Default)]
 pub struct OutboxLocalDrainResult {
     pub signals: Vec<DrainedPresenceSignal>,
     pub posts: Vec<PendingPresencePost>,
@@ -344,68 +336,9 @@ pub(crate) fn delegation_cleared_by(close: &Value) -> Value {
     Value::Object(event)
 }
 
-/// Drain all ready presence events from the outbox directory.
-///
-/// Returns `(sent, kept)`:
-/// - `sent`: number of events successfully POSTed (files deleted)
-/// - `kept`: number of files kept for retry (POST failed)
-#[cfg_attr(not(test), allow(dead_code))]
-pub async fn drain_outbox(dir: &Path, client: &ShipperClient) -> (usize, usize) {
-    let result = drain_outbox_impl(dir, client, None, false).await;
-    (result.sent, result.kept)
-}
-
-/// Same as `drain_outbox`, but also mirrors the latest coalesced phase into
-/// the local agent DB so local-health can render accurate per-session phase.
-#[cfg_attr(not(test), allow(dead_code))]
-pub async fn drain_outbox_with_local_state(
-    dir: &Path,
-    client: &ShipperClient,
-    db_path: Option<&Path>,
-) -> (usize, usize) {
-    let result = drain_outbox_impl(dir, client, db_path, true).await;
-    (result.sent, result.kept)
-}
-
-/// Drain outbox files and return locally valid phase signals so the daemon can
-/// schedule transcript catch-up work for the same sessions. Signals are returned
-/// even when the presence POST fails because transcript shipping is local truth
-/// and should not depend on the runtime accepting a presence update first.
-#[cfg_attr(not(test), allow(dead_code))]
-pub async fn drain_outbox_with_local_state_result(
-    dir: &Path,
-    client: &ShipperClient,
-    db_path: Option<&Path>,
-) -> OutboxDrainResult {
-    drain_outbox_impl(dir, client, db_path, true).await
-}
-
-async fn drain_outbox_impl(
-    dir: &Path,
-    client: &ShipperClient,
-    db_path: Option<&Path>,
-    persist_local_state: bool,
-) -> OutboxDrainResult {
-    let local = collect_outbox_impl(dir, db_path, persist_local_state);
-    let (sent, kept) = post_pending_presence_files(client, local.posts).await;
-    OutboxDrainResult {
-        sent,
-        kept,
-        signals: local.signals,
-    }
-}
-
 pub fn collect_outbox_with_local_state_result(
     dir: &Path,
     db_path: Option<&Path>,
-) -> OutboxLocalDrainResult {
-    collect_outbox_impl(dir, db_path, true)
-}
-
-fn collect_outbox_impl(
-    dir: &Path,
-    db_path: Option<&Path>,
-    persist_local_state: bool,
 ) -> OutboxLocalDrainResult {
     // Nothing to do if outbox doesn't exist yet.
     let entries = match std::fs::read_dir(dir) {
@@ -722,14 +655,13 @@ fn collect_outbox_impl(
 
     let mut result = OutboxLocalDrainResult::default();
     let mut local_state = LocalStatePass::default();
-    let local_phase_conn = if persist_local_state
-        && (!by_session.is_empty()
-            || !local_phase_by_session.is_empty()
-            || !delegation_by_session_run.is_empty()
-            || !delegation_updates.is_empty()
-            || !delegation_observe_by_agent.is_empty()
-            || !delegation_sync_agents_by_session_run.is_empty()
-            || !metadata_by_session_kind.is_empty())
+    let local_phase_conn = if !by_session.is_empty()
+        || !local_phase_by_session.is_empty()
+        || !delegation_by_session_run.is_empty()
+        || !delegation_updates.is_empty()
+        || !delegation_observe_by_agent.is_empty()
+        || !delegation_sync_agents_by_session_run.is_empty()
+        || !metadata_by_session_kind.is_empty()
     {
         match crate::state::db::resolve_db_path(db_path)
             .and_then(|path| crate::state::db::open_connection(&path))
@@ -904,11 +836,7 @@ fn collect_outbox_impl(
         }
     }
 
-    // A drain without local state (the one-shot CLI path) never persists
-    // bindings; its held-back intents wait for the daemon and are not a fault.
-    if persist_local_state {
-        local_state.report(local_phase_conn.is_some());
-    }
+    local_state.report(local_phase_conn.is_some());
     result
 }
 
@@ -1311,6 +1239,7 @@ fn note_waiting_since(oldest: &mut Option<SystemTime>, enqueued_at: Option<Syste
     }
 }
 
+#[cfg(test)]
 pub fn collect_runtime_event_outbox(dir: &Path) -> Vec<PendingRuntimeEventPost> {
     collect_runtime_event_outbox_pass(dir).posts
 }
@@ -2063,7 +1992,7 @@ pub(crate) fn sync_directory(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub async fn drain_runtime_event_outbox(dir: &Path, client: &ShipperClient) -> (usize, usize) {
     let posts = collect_runtime_event_outbox(dir);
     post_pending_runtime_event_files(client, posts).await
@@ -2432,6 +2361,25 @@ mod tests {
     use std::fs;
     use tempfile::TempDir;
 
+    /// Collect and post in one step, as the daemon does in two.
+    async fn drain_presence(
+        dir: &Path,
+        client: &ShipperClient,
+        db_path: &Path,
+    ) -> ((usize, usize), Vec<DrainedPresenceSignal>) {
+        let local = collect_outbox_with_local_state_result(dir, Some(db_path));
+        let counts = post_pending_presence_files(client, local.posts).await;
+        (counts, local.signals)
+    }
+
+    fn collect_outbox(dir: &Path) -> OutboxLocalDrainResult {
+        collect_outbox_with_local_state_result(dir, Some(&dir.join("absent.db")))
+    }
+
+    async fn drain_outbox(dir: &Path, client: &ShipperClient) -> (usize, usize) {
+        drain_presence(dir, client, &dir.join("absent.db")).await.0
+    }
+
     fn make_outbox() -> TempDir {
         tempfile::tempdir().expect("tempdir")
     }
@@ -2615,7 +2563,7 @@ mod tests {
             }),
         );
 
-        let result = collect_outbox_impl(dir.path(), None, false);
+        let result = collect_outbox(dir.path());
         let payloads = posted_payloads(&result);
         assert_eq!(payloads.len(), 2);
         let registry = payloads
@@ -2627,7 +2575,7 @@ mod tests {
             registry["delegation"]["observed_at"],
             "2026-09-25T16:39:00Z"
         );
-        let retry_payloads = posted_payloads(&collect_outbox_impl(dir.path(), None, false));
+        let retry_payloads = posted_payloads(&collect_outbox(dir.path()));
         let retry_registry = retry_payloads
             .iter()
             .find(|payload| payload.get("delegation").is_some())
@@ -2669,7 +2617,7 @@ mod tests {
             }),
         );
 
-        let payloads = posted_payloads(&collect_outbox_impl(dir.path(), None, false));
+        let payloads = posted_payloads(&collect_outbox(dir.path()));
         assert_eq!(payloads.len(), 2, "{payloads:?}");
         let failure = payloads
             .iter()
@@ -2708,7 +2656,7 @@ mod tests {
             }),
         );
 
-        let result = collect_outbox_impl(dir.path(), None, false);
+        let result = collect_outbox(dir.path());
         let payloads = posted_payloads(&result);
         assert_eq!(payloads.len(), 2);
         let registry = payloads
@@ -2753,7 +2701,7 @@ mod tests {
                 "delegation": {"items": [], "observed_at": "2026-09-30T15:00:10Z"}
             }),
         );
-        let drained = collect_outbox_impl(dir.path(), None, false);
+        let drained = collect_outbox(dir.path());
         assert_eq!(
             drained.posts.len(),
             2,
@@ -2837,7 +2785,7 @@ mod tests {
             }),
         );
 
-        let drained = collect_outbox_impl(dir.path(), None, false);
+        let drained = collect_outbox(dir.path());
         let paths: Vec<_> = drained.posts.iter().map(|post| post.path.clone()).collect();
         assert_eq!(paths, vec![start_a, stop_b, newest_pre]);
         assert!(
@@ -2892,7 +2840,7 @@ mod tests {
             }),
         );
 
-        let drained = collect_outbox_impl(dir.path(), None, false);
+        let drained = collect_outbox(dir.path());
         let paths: Vec<_> = drained.posts.iter().map(|post| post.path.clone()).collect();
         assert_eq!(paths, vec![stop_shell, newer_mod]);
         assert!(
@@ -2977,7 +2925,7 @@ mod tests {
             }),
         );
 
-        let result = collect_outbox_impl(dir.path(), None, false);
+        let result = collect_outbox(dir.path());
         let payloads = posted_payloads(&result);
         assert_eq!(payloads.len(), 3);
         let registry_runs: HashSet<String> = payloads
@@ -4309,17 +4257,16 @@ mod tests {
         );
         let client = ShipperClient::with_compression(&cfg, CompressionAlgo::Gzip).unwrap();
 
-        let result =
-            drain_outbox_with_local_state_result(dir.path(), &client, Some(db.path())).await;
+        let ((sent, kept), signals) = drain_presence(dir.path(), &client, db.path()).await;
 
-        assert_eq!(result.sent, 1);
-        assert_eq!(result.kept, 0);
-        assert_eq!(result.signals.len(), 1);
-        assert_eq!(result.signals[0].session_id, "sess-signal");
-        assert_eq!(result.signals[0].provider, "claude");
-        assert_eq!(result.signals[0].phase, "needs_user");
+        assert_eq!(sent, 1);
+        assert_eq!(kept, 0);
+        assert_eq!(signals.len(), 1);
+        assert_eq!(signals[0].session_id, "sess-signal");
+        assert_eq!(signals[0].provider, "claude");
+        assert_eq!(signals[0].phase, "needs_user");
         assert_eq!(
-            result.signals[0].transcript_path,
+            signals[0].transcript_path,
             Some(PathBuf::from("/tmp/transcript.jsonl"))
         );
 
@@ -4695,14 +4642,13 @@ mod tests {
         );
         let client = ShipperClient::with_compression(&cfg, CompressionAlgo::Gzip).unwrap();
 
-        let result =
-            drain_outbox_with_local_state_result(dir.path(), &client, Some(db.path())).await;
+        let ((sent, kept), signals) = drain_presence(dir.path(), &client, db.path()).await;
 
-        assert_eq!(result.sent, 0);
-        assert_eq!(result.kept, 1);
-        assert_eq!(result.signals.len(), 1);
-        assert_eq!(result.signals[0].session_id, "sess-local");
-        assert_eq!(result.signals[0].phase, "thinking");
+        assert_eq!(sent, 0);
+        assert_eq!(kept, 1);
+        assert_eq!(signals.len(), 1);
+        assert_eq!(signals[0].session_id, "sess-local");
+        assert_eq!(signals[0].phase, "thinking");
         assert!(
             f.exists(),
             "file must still be retried for presence delivery"
@@ -4910,8 +4856,7 @@ mod tests {
         );
         let client = ShipperClient::with_compression(&cfg, CompressionAlgo::Gzip).unwrap();
 
-        let (sent, kept) =
-            drain_outbox_with_local_state(dir.path(), &client, Some(db.path())).await;
+        let ((sent, kept), _) = drain_presence(dir.path(), &client, db.path()).await;
 
         assert_eq!(sent, 1);
         assert_eq!(kept, 0);

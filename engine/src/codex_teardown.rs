@@ -161,7 +161,7 @@ pub fn needs_terminal_reconciliation(state: &BridgeStateFile) -> bool {
 /// races the original enqueue collapses server-side.
 ///
 /// Returns the number of events republished.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn reconcile_terminal_events(state_dir: &Path, outbox_dir: &Path) -> usize {
     let entries = match std::fs::read_dir(state_dir) {
         Ok(entries) => entries,

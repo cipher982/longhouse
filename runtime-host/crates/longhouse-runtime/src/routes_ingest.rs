@@ -96,14 +96,10 @@ mod quota;
 // ---------------------------------------------------------------------------
 
 pub const MAX_WIRE_BODY_BYTES: usize = 48 * 1024 * 1024;
-#[allow(dead_code)]
-pub const MAX_RECORD_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_RECORDS: usize = 10_000;
 pub const MAX_MEDIA_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_MEDIA_CLAIMS: usize = 512;
 pub const MAX_MEDIA_REFS: usize = 1_000;
-#[allow(dead_code)]
-pub const MAX_RENDER_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_RENDER_COMPRESSED_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_RAW_COMPRESSED_BYTES: usize = 40 * 1024 * 1024;
 pub const MAX_RAW_EXPORT_PAGE_BYTES: usize = 4 * 1024 * 1024;
@@ -4216,43 +4212,6 @@ pub fn validate_native_state_headers(
     Ok((provider, thread_id, sha))
 }
 
-#[allow(dead_code)]
-pub fn validate_native_state_payload(
-    bytes: &[u8],
-    expected_sha256: &str,
-) -> Result<(), (StatusCode, &'static str, String)> {
-    if bytes.is_empty() {
-        return Err((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "invalid_native_state",
-            "Native state upload body is empty".to_string(),
-        ));
-    }
-    if bytes.len() > MAX_NATIVE_STATE_COMPRESSED_BYTES {
-        return Err((
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "native_state_too_large",
-            format!("Native state upload exceeds {MAX_NATIVE_STATE_COMPRESSED_BYTES} bytes"),
-        ));
-    }
-    if bytes.len() < ZSTD_MAGIC.len() || bytes[..ZSTD_MAGIC.len()] != ZSTD_MAGIC {
-        return Err((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "invalid_native_state",
-            "Native state upload must be a zstd-compressed archive".to_string(),
-        ));
-    }
-    let actual = sha256_hex_bytes(bytes);
-    if actual != expected_sha256 {
-        return Err((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "invalid_native_state",
-            "Native state SHA-256 mismatch".to_string(),
-        ));
-    }
-    Ok(())
-}
-
 pub(crate) fn native_state_session_dir(
     data_dir: &Path,
     owner_id: i64,
@@ -5095,21 +5054,6 @@ mod tests {
         assert!(validate_native_state_headers("claude", valid_thread, &valid_sha).is_err());
         assert!(validate_native_state_headers("antigravity", "not-a-uuid", &valid_sha).is_err());
         assert!(validate_native_state_headers("antigravity", valid_thread, "deadbeef").is_err());
-
-        // Payload validation
-        assert!(validate_native_state_payload(&valid_payload, &valid_sha).is_ok());
-
-        let empty_err = validate_native_state_payload(&[], &valid_sha).unwrap_err();
-        assert_eq!(empty_err.0, StatusCode::UNPROCESSABLE_ENTITY);
-
-        let non_zstd = b"not a zstd archive";
-        let non_zstd_sha = sha256_hex_bytes(non_zstd);
-        let magic_err = validate_native_state_payload(non_zstd, &non_zstd_sha).unwrap_err();
-        assert_eq!(magic_err.0, StatusCode::UNPROCESSABLE_ENTITY);
-
-        let bad_sha = "0".repeat(64);
-        let hash_err = validate_native_state_payload(&valid_payload, &bad_sha).unwrap_err();
-        assert_eq!(hash_err.0, StatusCode::UNPROCESSABLE_ENTITY);
 
         assert_eq!(MAX_NATIVE_STATE_COMPRESSED_BYTES, 96 * 1024 * 1024);
     }

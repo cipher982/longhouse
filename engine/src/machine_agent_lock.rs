@@ -12,7 +12,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 #[cfg(unix)]
 use std::time::{Duration, Instant};
 
@@ -32,8 +32,6 @@ const DEAD_HOLDER_GRACE: Duration = Duration::from_secs(2);
 #[derive(Debug)]
 pub struct MachineAgentLock {
     _file: File,
-    #[allow(dead_code)]
-    path: PathBuf,
 }
 
 /// What the lock found when it was taken.
@@ -43,13 +41,6 @@ pub enum Acquired {
     Fresh,
     /// The recorded agent is gone without letting go of its record.
     TookOverFrom(u32),
-}
-
-impl MachineAgentLock {
-    #[allow(dead_code)]
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
 }
 
 /// Take the lock for `agent_dir`, or fail naming the agent that holds it.
@@ -100,7 +91,7 @@ pub fn acquire(agent_dir: &Path) -> Result<(MachineAgentLock, Acquired)> {
         Some(pid) => Acquired::TookOverFrom(pid),
         None => Acquired::Fresh,
     };
-    Ok((MachineAgentLock { _file: file, path }, acquired))
+    Ok((MachineAgentLock { _file: file }, acquired))
 }
 
 #[cfg(not(unix))]
@@ -112,7 +103,7 @@ pub fn acquire(agent_dir: &Path) -> Result<(MachineAgentLock, Acquired)> {
         .create(true)
         .truncate(true)
         .open(&path)?;
-    Ok((MachineAgentLock { _file: file, path }, Acquired::Fresh))
+    Ok((MachineAgentLock { _file: file }, Acquired::Fresh))
 }
 
 fn recorded_pid(file: &mut File) -> Option<u32> {
@@ -162,10 +153,12 @@ mod tests {
         // released it with the process).
         std::fs::write(agent_dir.join(LOCK_FILE_NAME), "999999\n").unwrap();
 
-        let (lock, acquired) = acquire(&agent_dir).unwrap();
+        let (_lock, acquired) = acquire(&agent_dir).unwrap();
         assert_eq!(acquired, Acquired::TookOverFrom(999_999));
         assert_eq!(
-            std::fs::read_to_string(lock.path()).unwrap().trim(),
+            std::fs::read_to_string(agent_dir.join(LOCK_FILE_NAME))
+                .unwrap()
+                .trim(),
             std::process::id().to_string()
         );
     }

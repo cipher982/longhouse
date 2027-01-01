@@ -2067,8 +2067,6 @@ fn build_canary_sse_stream(
 #[derive(Debug, Deserialize, Default)]
 pub struct ClientWsQuery {
     pub initial_topics: Option<String>,
-    #[allow(dead_code)]
-    pub worker: Option<String>,
 }
 
 fn make_envelope(message_type: &str, topic: &str, data: Value, req_id: Option<&str>) -> Value {

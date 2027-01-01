@@ -25,12 +25,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 
-/// Bracketed-paste delimiters (xterm `?2004`). A TUI that enabled paste mode
-/// takes everything between them as pasted text, so a newline inside does
-/// not submit.
-pub const PASTE_START: &[u8] = b"\x1b[200~";
-pub const PASTE_END: &[u8] = b"\x1b[201~";
-
 /// Put `fd` in raw mode; the returned guard restores the saved state on drop.
 pub fn raw_mode(fd: RawFd) -> anyhow::Result<RawTerminal> {
     unsafe {
@@ -503,24 +497,6 @@ impl PtyWriter {
             .unwrap_or_else(|poison| poison.into_inner())
             .is_pending_at(now)
     }
-
-    // Reserved for a Claude Helm PTY route; Cursor's TUI writes do not wait.
-    #[allow(dead_code)]
-    /// Wait up to `timeout` for the user's draft to clear. True when it did
-    /// (or none was pending); false means the user is still typing and a
-    /// remote write would land inside their draft.
-    pub fn wait_for_clear_draft(&self, timeout: Duration) -> bool {
-        let deadline = Instant::now() + timeout;
-        loop {
-            if !self.local_draft_pending() {
-                return true;
-            }
-            if Instant::now() >= deadline {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
 }
 
 pub struct PtyWriteGuard<'a> {
@@ -531,18 +507,6 @@ pub struct PtyWriteGuard<'a> {
 impl PtyWriteGuard<'_> {
     pub fn write(&self, bytes: &[u8]) -> std::io::Result<()> {
         write_all(self.master, bytes)
-    }
-
-    // Reserved for a Claude Helm PTY route; Cursor sends its text unbracketed.
-    #[allow(dead_code)]
-    /// Write `text` as one bracketed paste, so newlines in it do not submit.
-    /// Only for a TUI that enabled paste mode; the caller sends the submit key.
-    pub fn write_paste(&self, text: &[u8]) -> std::io::Result<()> {
-        let mut bytes = Vec::with_capacity(text.len() + PASTE_START.len() + PASTE_END.len());
-        bytes.extend_from_slice(PASTE_START);
-        bytes.extend_from_slice(text);
-        bytes.extend_from_slice(PASTE_END);
-        write_all(self.master, &bytes)
     }
 }
 
@@ -917,43 +881,18 @@ mod tests {
         }
     }
 
-    /// A paste write wraps the text in the bracketed-paste delimiters,
-    /// newlines included, as one write.
+    /// Typing leaves a draft until the user submits, interrupts or kills the
+    /// line.
     #[test]
-    fn paste_write_wraps_multiline_text_in_bracketed_paste() {
+    fn a_local_draft_is_pending_until_it_clears() {
         let (read, write) = pipe();
         let writer = PtyWriter::new(write);
-        writer
-            .lock()
-            .write_paste(b"first line\nsecond line")
-            .unwrap();
-        let seen = read_until(read, PASTE_END, Duration::from_secs(2));
-        assert_eq!(seen, b"\x1b[200~first line\nsecond line\x1b[201~".to_vec());
-        unsafe {
-            libc::close(read);
-            libc::close(write);
-        }
-    }
-
-    /// Typing leaves a draft; a remote write waiting for it is held until the
-    /// user submits, interrupts or kills the line.
-    #[test]
-    fn a_pending_local_draft_holds_a_remote_write_until_it_clears() {
-        let (read, write) = pipe();
-        let writer = PtyWriter::new(write);
-        assert!(writer.wait_for_clear_draft(Duration::from_millis(10)));
+        assert!(!writer.local_draft_pending());
 
         writer.relay_local_input(b"half a thou").unwrap();
         assert!(writer.local_draft_pending());
-        assert!(!writer.wait_for_clear_draft(Duration::from_millis(60)));
-
-        let submitter = writer.clone();
-        let submit = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(80));
-            submitter.relay_local_input(b"ght\r").unwrap();
-        });
-        assert!(writer.wait_for_clear_draft(Duration::from_secs(2)));
-        submit.join().unwrap();
+        writer.relay_local_input(b"ght\r").unwrap();
+        assert!(!writer.local_draft_pending());
 
         // Backspacing a draft away empties it; escape sequences and other
         // control bytes never start one.

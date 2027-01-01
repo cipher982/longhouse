@@ -1,7 +1,6 @@
 //! Console session creation, managed-local launch, turn enqueueing, and
 //! console turn interruption handlers.
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -235,9 +234,6 @@ pub struct ManagedLocalThisDeviceLaunchRequest {
     machine_name: Option<String>,
     #[serde(default)]
     native_claude_channels_available: Option<bool>,
-    #[serde(default)]
-    #[allow(dead_code)]
-    claude_launch_env: Option<HashMap<String, String>>,
     #[serde(default = "default_permission_mode")]
     permission_mode: String,
     #[serde(default)]

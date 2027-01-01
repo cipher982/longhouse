@@ -46,8 +46,6 @@ pub(super) fn bug_report_root(state: &AppState) -> PathBuf {
 }
 
 struct ReportUpload {
-    #[allow(dead_code)]
-    filename: String,
     mime_type: String,
     data: Vec<u8>,
 }
@@ -164,7 +162,6 @@ fn parse_report_multipart(content_type: &str, body: &[u8]) -> Result<ParsedRepor
 
         let hdr_str = String::from_utf8_lossy(hdr_bytes);
         let mut field_name: Option<String> = None;
-        let mut filename: Option<String> = None;
         let mut part_ct = "application/octet-stream".to_string();
         for line in hdr_str.lines() {
             if let Some((k, v)) = line.split_once(':') {
@@ -172,7 +169,6 @@ fn parse_report_multipart(content_type: &str, body: &[u8]) -> Result<ParsedRepor
                 let vt = v.trim();
                 if kl == "content-disposition" {
                     field_name = extract_disposition_param(vt, "name");
-                    filename = extract_disposition_param(vt, "filename");
                 } else if kl == "content-type" {
                     part_ct = vt.to_string();
                 }
@@ -213,7 +209,6 @@ fn parse_report_multipart(content_type: &str, body: &[u8]) -> Result<ParsedRepor
                     ));
                 }
                 form.files.push(ReportUpload {
-                    filename: filename.unwrap_or_else(|| "image".to_string()),
                     mime_type: part_ct,
                     data: data_bytes.to_vec(),
                 });

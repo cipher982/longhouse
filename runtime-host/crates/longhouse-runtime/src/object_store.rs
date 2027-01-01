@@ -311,13 +311,6 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
-pub fn is_canonical_uuid(value: &str) -> bool {
-    match Uuid::parse_str(value) {
-        Ok(parsed) => parsed.hyphenated().to_string() == value,
-        Err(_) => false,
-    }
-}
-
 pub fn is_valid_provider_token(provider: &str) -> bool {
     let bytes = provider.as_bytes();
     if bytes.is_empty() || bytes.len() > MAX_PROVIDER_BYTES {
@@ -1161,10 +1154,6 @@ impl ImmutableObjectStore {
         Self { objects_root }
     }
 
-    pub fn root(&self) -> &Path {
-        &self.objects_root
-    }
-
     /// Compress and atomically seal a canonical `LHRAW2\x00\x00` raw payload
     /// under `raw/v2/{object_hash[..2]}/{object_hash}.zst`.
     pub fn seal_raw_object(
@@ -1338,6 +1327,7 @@ impl ImmutableObjectStore {
 
     /// Return `Ok(Some(byte_len))` if the content-addressed media blob exists on disk,
     /// or `Ok(None)` if absent.
+    #[cfg(test)]
     pub fn head_media_blob(&self, sha256: &str) -> Result<Option<u64>, ObjectStoreError> {
         let rel_path = media_object_relative_path(sha256)?;
         let path = match self.resolve_existing_path(&rel_path, sha256) {
@@ -2754,7 +2744,7 @@ mod tests {
 
         // Roundtrip directly through transcript_render::read_raw_object!
         let read_back = read_raw_object(
-            store.root(),
+            &store.objects_root,
             &sealed.object_path,
             &sealed.object_hash,
             Some("42"),
@@ -2774,7 +2764,7 @@ mod tests {
 
         // Cross-tenant read must fail closed
         assert!(read_raw_object(
-            store.root(),
+            &store.objects_root,
             &sealed.object_path,
             &sealed.object_hash,
             Some("other-tenant"),
@@ -2790,7 +2780,7 @@ mod tests {
         // File permissions on Unix are private 0600
         #[cfg(unix)]
         {
-            let mode = fs::metadata(store.root().join(&sealed.object_path))
+            let mode = fs::metadata(&store.objects_root.join(&sealed.object_path))
                 .unwrap()
                 .permissions()
                 .mode()
@@ -2878,7 +2868,7 @@ mod tests {
 
         // Roundtrip directly through transcript_render::read_render_object!
         let decoded =
-            read_render_object(store.root(), &sealed.object_path, &sealed.object_hash).unwrap();
+            read_render_object(&store.objects_root, &sealed.object_path, &sealed.object_hash).unwrap();
         assert_eq!(decoded.object_hash, sealed.object_hash);
         assert_eq!(decoded.payload_hash, sealed.payload_hash);
         assert_eq!(decoded.spec.format_version, 3);
@@ -3009,7 +2999,7 @@ mod tests {
         assert_eq!(duplicate, sealed);
 
         // Tampered on-disk file is caught by both read and duplicate PUT
-        let on_disk = store.root().join(&sealed.object_path);
+        let on_disk = &store.objects_root.join(&sealed.object_path);
         fs::write(&on_disk, b"tampered-bytes").unwrap();
         assert!(matches!(
             store.read_media_blob(&digest, MAX_MEDIA_BYTES),
@@ -3135,7 +3125,7 @@ mod tests {
             )
             .unwrap();
         let read_a = read_raw_object(
-            store_a.root(),
+            &store_a.objects_root,
             &sealed.object_path,
             &sealed.object_hash,
             Some("tenant-a"),
@@ -3183,7 +3173,7 @@ mod tests {
             )
             .unwrap();
         let read_empty = read_raw_object(
-            store_a.root(),
+            &store_a.objects_root,
             &sealed_empty.object_path,
             &sealed_empty.object_hash,
             Some("tenant-a"),

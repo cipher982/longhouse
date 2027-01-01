@@ -62,12 +62,6 @@ struct CursorHelmStateFile {
     socket_path: Option<String>,
     #[serde(default)]
     launcher_pid: Option<u32>,
-    #[serde(default)]
-    cursor_pid: Option<u32>,
-    #[serde(default)]
-    started_at: Option<String>,
-    #[serde(default)]
-    updated_at: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -396,18 +390,6 @@ pub async fn terminate(
     dispatch_command(session_id, CommandKind::Terminate, None, state_root).await
 }
 
-/// Helper for the heartbeat scanner: is a cursor-helm state file live?
-/// Mirrors the control-path liveness gate (state parses, launcher pid alive,
-/// socket present). Public so the scan module can reuse it without duplicating
-/// the rules.
-#[allow(dead_code)]
-pub fn state_is_live(session_id: &str, state_root: Option<&Path>) -> bool {
-    match load_state(session_id, state_root) {
-        Ok(state) => state.socket_path.exists(),
-        Err(_) => false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -647,7 +629,6 @@ mod tests {
         let session_id = "no-sock-session";
         let socket = root.join("does-not-exist.sock");
         write_state(&root, session_id, &socket, None);
-        assert!(!state_is_live(session_id, Some(&root)));
         let err = load_state(session_id, Some(&root)).unwrap();
         // load_state passes (state parses, no pid to check) but socket missing.
         assert!(err.socket_path.ends_with("does-not-exist.sock"));

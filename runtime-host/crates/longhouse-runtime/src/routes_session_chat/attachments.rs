@@ -455,18 +455,6 @@ fn set_dir_mode_0700(path: &Path) {
 #[cfg(not(unix))]
 fn set_dir_mode_0700(_path: &Path) {}
 
-#[cfg(unix)]
-#[allow(dead_code)]
-fn set_file_mode_0600(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-}
-
-#[cfg(not(unix))]
-fn set_file_mode_0600(_path: &Path) -> std::io::Result<()> {
-    Ok(())
-}
-
 /// Write attachment bytes atomically (temp write + 0600 + rename) under
 /// `{data_dir}/input-attachments/{owner_id}/{session_id}/{attach_id}.bin`
 /// and return `(relative_blob_path, absolute_blob_path, sha256)`.

@@ -226,7 +226,6 @@ pub(super) struct IoLedgerState {
 pub struct ProjectorsRuntimeState {
     config: ProjectorsConfig,
     start_id: String,
-    started_at_unix: i64,
     active_tasks: Arc<AtomicUsize>,
     pub(super) speed: Mutex<SpeedLedgerState>,
     pushes: Mutex<SessionPushRing>,
@@ -252,7 +251,6 @@ impl ProjectorsRuntimeState {
         Self {
             config,
             start_id,
-            started_at_unix: Utc::now().timestamp(),
             active_tasks: Arc::new(AtomicUsize::new(0)),
             speed: Mutex::new(SpeedLedgerState::default()),
             pushes: Mutex::new(SessionPushRing::default()),

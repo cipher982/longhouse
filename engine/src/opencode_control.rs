@@ -82,13 +82,8 @@ struct OpenCodeServerStateFile {
     username: Option<String>,
     password: Option<String>,
     pid: Option<u32>,
-    log_path: Option<String>,
-    config_content_path: Option<String>,
     process_start_time: Option<String>,
     process_command: Option<String>,
-    launch_mode: Option<String>,
-    owner_wrapper_pid: Option<u32>,
-    owner_wrapper_start_time: Option<String>,
 }
 
 pub async fn send_text(

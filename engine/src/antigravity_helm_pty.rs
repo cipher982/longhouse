@@ -39,6 +39,12 @@ use serde_json::{json, Value};
 
 use crate::pty_relay::{self, PtyCommand, PtyWriter};
 
+/// Bracketed-paste delimiters (xterm `?2004`). A TUI that enabled paste mode
+/// takes everything between them as pasted text, so a newline inside does
+/// not submit.
+const PASTE_START: &[u8] = b"\x1b[200~";
+const PASTE_END: &[u8] = b"\x1b[201~";
+
 /// How long the hook's idle state must have stood before the launcher may claim
 /// a message. A `Stop` that finds a message pending answers `continue` and the
 /// hook claims it at the next `PreInvocation`; this keeps the launcher from
@@ -266,14 +272,12 @@ fn type_message(writer: &PtyWriter, text: &str) -> Result<(), TypeError> {
         let guard = writer.lock();
         if text.contains('\n') {
             guard
-                .write(pty_relay::PASTE_START)
+                .write(PASTE_START)
                 .map_err(TypeError::NothingWritten)?;
             guard
                 .write(text.as_bytes())
                 .map_err(TypeError::PartialWrite)?;
-            guard
-                .write(pty_relay::PASTE_END)
-                .map_err(TypeError::PartialWrite)?;
+            guard.write(PASTE_END).map_err(TypeError::PartialWrite)?;
         } else {
             guard
                 .write(text.as_bytes())

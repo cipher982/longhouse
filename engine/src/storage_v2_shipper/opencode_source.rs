@@ -148,7 +148,7 @@ pub(crate) enum OpenCodePreparationOutcome {
 /// Walking an OpenCode database reads every session's every message and part.
 /// The scan does that to learn that nothing moved, so a database that has not
 /// moved since a walk found nothing to ship is not walked again.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn prepare_next_opencode_envelope(
     conn: &mut Connection,
     capabilities: &StorageV2Capabilities,

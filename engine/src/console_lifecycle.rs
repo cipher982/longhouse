@@ -619,14 +619,6 @@ impl ConsoleInvocation {
             .unwrap_or_else(|error| error.into_inner())
     }
 
-    #[allow(dead_code)]
-    pub fn replace_process(&self, pid: u32, process_group_id: i32) {
-        *self
-            .process
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = (pid, process_group_id);
-    }
-
     pub async fn send_user_input(
         &self,
         binding: TurnBinding,

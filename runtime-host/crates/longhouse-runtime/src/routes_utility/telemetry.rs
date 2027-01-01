@@ -734,12 +734,6 @@ struct TranscriptPaintSampleReq {
     /// The wake frame's `trace`, echoed (`transcript_latency::frame_trace`).
     #[serde(default)]
     trace: HashMap<String, Option<f64>>,
-    #[allow(dead_code)]
-    #[serde(default)]
-    server_fanout_at_ms: Option<i64>,
-    #[allow(dead_code)]
-    #[serde(default)]
-    frame_server_now_ms: Option<i64>,
     wake_to_rows_ms: f64,
     commit_to_paint_ms: f64,
 }
