@@ -53,31 +53,16 @@ def cache_entry(cache: Path) -> Path:
     return cache / mutations.engine_inputs_digest(flags=f"{FLAGS} | {FAULT_FLAGS}")[:24]
 
 
-def _without_package_version(manifest: str) -> str:
-    """Cargo.toml without ``version =`` in its [package] table, which every release bumps and no dependency depends on."""
-
-    lines, section = [], ""
-    for line in manifest.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("["):
-            section = stripped
-        elif section == "[package]" and mutations.re.match(r"version\s*=", stripped):
-            continue
-        lines.append(line)
-    return "\n".join(lines)
-
-
 def dependencies_key(repo_root: Path = REPO_ROOT) -> str:
-    """What the compiled dependencies in a cargo target are made of, and not the engine crate's own sources or version.
+    """What the compiled dependencies in a cargo target are made of, and not the engine crate's own sources.
 
-    Cargo.lock's packages that come from a registry or git (a path package, the engine itself, carries the release
-    version), the manifest without that version, the compiler, both sets of build flags and the checkout path a target
-    records (scripts/build/cargo.py refuses a target another checkout made).
+    Cargo.lock's packages that come from a registry or git, the manifest, the compiler, both sets of build flags and
+    the checkout path a target records (scripts/build/cargo.py refuses a target another checkout made).
     """
 
     lock = (repo_root / "engine" / "Cargo.lock").read_text()
     packages = [block for block in lock.split("[[package]]") if "\nsource = " in block]
-    manifest = _without_package_version((repo_root / "engine" / "Cargo.toml").read_text())
+    manifest = (repo_root / "engine" / "Cargo.toml").read_text()
     rustc = subprocess.run(["rustc", "--version"], capture_output=True, text=True, check=False, env=mutations._build_env()).stdout.strip()
     text = "\0".join(["".join(packages), manifest, rustc, FLAGS, FAULT_FLAGS, str(repo_root)])
     return hashlib.sha256(text.encode()).hexdigest()[:16]

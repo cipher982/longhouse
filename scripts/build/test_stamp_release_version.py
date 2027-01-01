@@ -29,6 +29,17 @@ def test_the_repo_manifests_agree_on_one_version() -> None:
     assert len(set(srv.current_versions(ROOT).values())) == 1
 
 
+def test_the_engine_manifest_never_carries_the_release_version() -> None:
+    """Cargo hashes it into the engine's crates, so each release recompiled all of them: 48 s on 8 CPUs, against 26 s
+    for the same version change through the build identity (2027-01-01). Engine code reads
+    env!("LONGHOUSE_BUILD_VERSION")."""
+    assert not [name for name in srv.OWN_VERSION if name.startswith("engine/")]
+    assert '\nversion = "0.0.0"\n' in (ROOT / "engine/Cargo.toml").read_text()
+    readers = [str(path.relative_to(ROOT)) for path in (ROOT / "engine").rglob("*.rs")
+               if "target" not in path.parts and "CARGO_PKG_VERSION" in path.read_text(encoding="utf-8")]
+    assert readers == [], "these would report 0.0.0"
+
+
 def test_stamp_moves_every_manifest_and_nothing_else(tree: Path) -> None:
     before = {name: (tree / name).read_text() for name in srv.OWN_VERSION}
 
@@ -46,11 +57,11 @@ def test_stamp_moves_every_manifest_and_nothing_else(tree: Path) -> None:
 
 def test_check_names_a_manifest_that_disagrees(tree: Path, capsys: pytest.CaptureFixture[str]) -> None:
     srv.stamp(tree, "1.2.3")
-    path = tree / "engine/Cargo.toml"
+    path = tree / "server/pyproject.toml"
     path.write_text(path.read_text().replace('version = "1.2.3"', 'version = "1.2.2"', 1))
 
     assert srv.main(["v1.2.3", "--root", str(tree), "--check"]) == 1
-    assert "engine/Cargo.toml: 1.2.2" in capsys.readouterr().err
+    assert "server/pyproject.toml: 1.2.2" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("bad", ["1.2", "v1.2.3.4", "latest", ""])
@@ -64,14 +75,10 @@ def test_a_dependency_pin_is_never_rewritten(tmp_path: Path) -> None:
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
     (tmp_path / "server/pyproject.toml").write_text('[project]\nname = "longhouse"\nversion = "0.1.0"\ndependencies = ["x==0.1.0"]\n')
     (tmp_path / "server/uv.lock").write_text('[[package]]\nname = "httpx"\nversion = "0.1.0"\n\n[[package]]\nname = "longhouse"\nversion = "0.1.0"\n')
-    (tmp_path / "engine/Cargo.toml").write_text('[package]\nname = "longhouse-engine"\nversion = "0.1.0"\n\n[dependencies]\nx = { version = "0.1.0" }\n')
-    (tmp_path / "engine/Cargo.lock").write_text('[[package]]\nname = "anyhow"\nversion = "0.1.0"\n\n[[package]]\nname = "longhouse-engine"\nversion = "0.1.0"\n')
     (tmp_path / "ios/XcodeHarness/Configs/Version.xcconfig").write_text("MARKETING_VERSION = 0.1.0\nCURRENT_PROJECT_VERSION = 1\n")
 
     srv.stamp(tmp_path, "0.2.0")
 
     assert '"x==0.1.0"' in (tmp_path / "server/pyproject.toml").read_text()
     assert 'name = "httpx"\nversion = "0.1.0"' in (tmp_path / "server/uv.lock").read_text()
-    assert 'x = { version = "0.1.0" }' in (tmp_path / "engine/Cargo.toml").read_text()
-    assert 'name = "anyhow"\nversion = "0.1.0"' in (tmp_path / "engine/Cargo.lock").read_text()
     assert "CURRENT_PROJECT_VERSION = 1" in (tmp_path / "ios/XcodeHarness/Configs/Version.xcconfig").read_text()

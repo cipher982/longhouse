@@ -328,7 +328,7 @@ pub async fn run(config: CanaryConfig) -> Result<CanarySummary> {
             "clientInfo": {
                 "name": "longhouse_canary",
                 "title": "Longhouse Codex App Server Canary",
-                "version": env!("CARGO_PKG_VERSION"),
+                "version": env!("LONGHOUSE_BUILD_VERSION"),
             },
             "capabilities": {
                 "experimentalApi": true,

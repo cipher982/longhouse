@@ -211,15 +211,13 @@ class ImagePreparation:
     source: str
 
 
-# `make release` rewrites the project's own version in five manifests. The
+# `make release` rewrites the project's own version in these manifests. The
 # fixture image holds dependencies only (the project is installed editable at
 # test time), so a bump must not change its key: it rebuilt both native images,
 # ~6 min on the critical path of every release's exact-SHA CI.
 OWN_VERSION_LINE = {
     "server/pyproject.toml": re.compile(rb'(?m)^(version = ")[^"\n]*(")'),
-    "engine/Cargo.toml": re.compile(rb'(?m)^(version = ")[^"\n]*(")'),
     "server/uv.lock": re.compile(rb'(?m)^(name = "longhouse"\nversion = ")[^"\n]*(")'),
-    "engine/Cargo.lock": re.compile(rb'(?m)^(name = "longhouse-engine"\nversion = ")[^"\n]*(")'),
 }
 
 

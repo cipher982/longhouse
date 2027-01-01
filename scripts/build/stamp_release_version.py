@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Write one release version into every manifest that carries Longhouse's own version.
 
+The engine's Cargo.toml is not one of them: it stays at 0.0.0, and the engine reads its version from the build
+identity (engine/build.rs). Cargo hashes a package's version into its crates, so a bump there threw away the
+compiler's incremental state and recompiled the whole engine after every release.
+
 The release tag is the version's authority. Main's manifests are not bumped before a release
 (that bump commit had to pass CI again and raced every other push to main), so a release build
 stamps the tag's version into its own checkout right before it builds:
@@ -30,8 +34,6 @@ VERSION_RE = re.compile(r"^\d+\.\d+\.\d+([-+][0-9A-Za-z.-]+)?$")
 OWN_VERSION = {
     "server/pyproject.toml": re.compile(r'(?m)^(version = ")([^"\n]*)(")'),
     "server/uv.lock": re.compile(r'(?m)^(name = "longhouse"\nversion = ")([^"\n]*)(")'),
-    "engine/Cargo.toml": re.compile(r'(?m)^(version = ")([^"\n]*)(")'),
-    "engine/Cargo.lock": re.compile(r'(?m)^(name = "longhouse-engine"\nversion = ")([^"\n]*)(")'),
     "ios/XcodeHarness/Configs/Version.xcconfig": re.compile(r"(?m)^(MARKETING_VERSION = )(\S+)()"),
 }
 

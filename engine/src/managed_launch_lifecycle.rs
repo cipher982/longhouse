@@ -202,7 +202,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 fn runtime_host_client() -> reqwest::Client {
     crate::runtime_http::client_builder()
         .connect_timeout(CONNECT_TIMEOUT)
-        .user_agent(concat!("longhouse-engine/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!(
+            "longhouse-engine/",
+            env!("LONGHOUSE_BUILD_VERSION")
+        ))
         .build()
         .expect("static managed-launch Runtime Host client configuration must be valid")
 }
@@ -1811,7 +1814,7 @@ mod tests {
         assert!(
             request.to_ascii_lowercase().contains(&format!(
                 "user-agent: longhouse-engine/{}",
-                env!("CARGO_PKG_VERSION")
+                env!("LONGHOUSE_BUILD_VERSION")
             )),
             "managed launch request omitted its owned client identity: {request}"
         );

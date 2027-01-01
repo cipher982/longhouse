@@ -1394,7 +1394,10 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
     // follow redirects without carrying any Longhouse credential.
     let update_http_client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::limited(5))
-        .user_agent(concat!("longhouse-engine/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!(
+            "longhouse-engine/",
+            env!("LONGHOUSE_BUILD_VERSION")
+        ))
         .build()
         .unwrap_or_default();
     // Keep the first immediate tick: a daemon that has just started is exactly

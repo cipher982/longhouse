@@ -119,7 +119,7 @@ pub(crate) fn initialize_params(name: &str, title: &str, capabilities: Value) ->
         "clientInfo": {
             "name": name,
             "title": title,
-            "version": env!("CARGO_PKG_VERSION"),
+            "version": env!("LONGHOUSE_BUILD_VERSION"),
         },
         "capabilities": capabilities,
     })

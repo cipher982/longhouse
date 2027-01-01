@@ -520,7 +520,7 @@ pub fn runtime_host_too_old_message(api_url: &str, reason: StorageV2Unavailable)
          stop with it. \
          Fix: upgrade the Runtime Host to {minimum} or newer, then start the Machine Agent again.",
         observed = reason.observed(),
-        engine = env!("CARGO_PKG_VERSION"),
+        engine = env!("LONGHOUSE_BUILD_VERSION"),
         minimum = STORAGE_V2_MINIMUM_RUNTIME_HOST,
     )
 }

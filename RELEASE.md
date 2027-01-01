@@ -107,9 +107,10 @@ never duplicated. A tag never moves.
 **Version stamping.** Release builds take their version from the tag:
 `generate_build_identity.py` reads it from the tag ref, and
 `scripts/build/stamp_release_version.py` writes it into `server/pyproject.toml`,
-`engine/Cargo.toml`, both lockfiles and `Version.xcconfig` in the build's own
+its lockfile and `Version.xcconfig` in the build's own
 checkout, after the identity, so the identity stays clean. The tagged commit's
-own manifests hold the previous release's version.
+own manifests hold the previous release's version. `engine/Cargo.toml` stays at 0.0.0: the engine
+reads its version from the build identity.
 
 **Automatic releases** are nightly: a scheduled Cut Release (08:17 UTC)
 releases main's head as the next patch when its range since the last tag

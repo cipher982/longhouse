@@ -29,8 +29,6 @@ WORKFLOW = (ROOT / ".github" / "workflows" / "cut-release.yml").read_text(encodi
 MANIFESTS = {
     "server/pyproject.toml": '[project]\nname = "longhouse"\nversion = "{v}"\n',
     "server/uv.lock": '[[package]]\nname = "longhouse"\nversion = "{v}"\n',
-    "engine/Cargo.toml": '[package]\nname = "longhouse-engine"\nversion = "{v}"\n',
-    "engine/Cargo.lock": '[[package]]\nname = "longhouse-engine"\nversion = "{v}"\n',
     "ios/XcodeHarness/Configs/Version.xcconfig": "MARKETING_VERSION = {v}\n",
 }
 

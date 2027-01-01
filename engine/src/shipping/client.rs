@@ -401,8 +401,11 @@ impl ShipperClient {
         // while curl to the same URL worked.
         default_headers.insert(
             USER_AGENT,
-            HeaderValue::from_str(&format!("longhouse-engine/{}", env!("CARGO_PKG_VERSION")))
-                .context("invalid user-agent header value")?,
+            HeaderValue::from_str(&format!(
+                "longhouse-engine/{}",
+                env!("LONGHOUSE_BUILD_VERSION")
+            ))
+            .context("invalid user-agent header value")?,
         );
         default_headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         default_headers.insert(

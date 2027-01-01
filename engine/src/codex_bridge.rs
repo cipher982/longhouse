@@ -1988,8 +1988,11 @@ pub async fn cmd_codex_bridge_run(config: BridgeRunConfig) -> Result<()> {
     let mut runtime_headers = HeaderMap::new();
     runtime_headers.insert(
         USER_AGENT,
-        HeaderValue::from_str(&format!("longhouse-engine/{}", env!("CARGO_PKG_VERSION")))
-            .context("invalid runtime user-agent header value")?,
+        HeaderValue::from_str(&format!(
+            "longhouse-engine/{}",
+            env!("LONGHOUSE_BUILD_VERSION")
+        ))
+        .context("invalid runtime user-agent header value")?,
     );
     let runtime_http = crate::runtime_http::client_builder()
         .default_headers(runtime_headers)

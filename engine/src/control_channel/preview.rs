@@ -353,7 +353,10 @@ pub(super) fn shared_http_client() -> Result<&'static reqwest::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
     match CLIENT.get_or_init(|| {
         crate::runtime_http::client_builder()
-            .user_agent(format!("longhouse-engine/{}", env!("CARGO_PKG_VERSION")))
+            .user_agent(format!(
+                "longhouse-engine/{}",
+                env!("LONGHOUSE_BUILD_VERSION")
+            ))
             .connect_timeout(CONNECT_TIMEOUT)
             .pool_idle_timeout(POOL_IDLE_TIMEOUT)
             .tcp_keepalive(TCP_KEEPALIVE)

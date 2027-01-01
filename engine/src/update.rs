@@ -451,7 +451,7 @@ pub async fn resolve_candidate_version(client: &reqwest::Client) -> Result<Strin
         .get(RELEASES_LIST_URL)
         .header(
             "User-Agent",
-            concat!("longhouse-engine/", env!("CARGO_PKG_VERSION")),
+            concat!("longhouse-engine/", env!("LONGHOUSE_BUILD_VERSION")),
         )
         .header("Accept", "application/vnd.github+json")
         .timeout(CHECK_TIMEOUT)

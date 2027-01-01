@@ -387,7 +387,7 @@ async fn handle_rpc_line(
                     },
                     "serverInfo": {
                         "name": if coordination { "longhouse-coordination" } else { "longhouse-channel" },
-                        "version": env!("CARGO_PKG_VERSION")
+                        "version": env!("LONGHOUSE_BUILD_VERSION")
                     },
                     "instructions": if coordination {
                         coordination_instructions()

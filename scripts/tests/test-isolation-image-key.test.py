@@ -40,12 +40,10 @@ def stage(root: Path, edit=None) -> Path:
 
 def bump(name: str, data: bytes) -> bytes:
     """What a version stamp does (scripts/build/stamp_release_version.py): every own-version line moves, nothing else."""
-    if name in ("server/pyproject.toml", "engine/Cargo.toml"):
+    if name == "server/pyproject.toml":
         return data.replace(b'\nversion = "', b'\nversion = "9.', 1)
     if name == "server/uv.lock":
         return data.replace(b'name = "longhouse"\nversion = "', b'name = "longhouse"\nversion = "9.', 1)
-    if name == "engine/Cargo.lock":
-        return data.replace(b'name = "longhouse-engine"\nversion = "', b'name = "longhouse-engine"\nversion = "9.', 1)
     return data
 
 
@@ -54,7 +52,7 @@ def test_release_version_bump_keeps_the_image_key() -> None:
         original = stage(Path(before))
         bumped = stage(Path(after), bump)
         assert (original / "server/pyproject.toml").read_bytes() != (bumped / "server/pyproject.toml").read_bytes()
-        assert (original / "engine/Cargo.lock").read_bytes() != (bumped / "engine/Cargo.lock").read_bytes()
+        assert (original / "server/uv.lock").read_bytes() != (bumped / "server/uv.lock").read_bytes()
         assert key_of(original) == key_of(bumped)
 
 
