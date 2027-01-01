@@ -245,9 +245,10 @@ pub fn oldest_undrained_epoch(
 /// rows (5.97GB) belonging to epochs that had been fully receipted and ended.
 ///
 /// The compact hash/position rows remain as the source's identity and logical
-/// length. Only `record_bytes` is emptied. Deleting the rows would make a live
-/// open epoch look truncated to capture, lose content-hash deduplication, and
-/// cause already-receipted Cursor snapshot records to be spooled again.
+/// length. Only `record_bytes` is emptied. Deleting the rows of an open epoch
+/// would make it look truncated to capture, lose content-hash deduplication, and
+/// cause already-receipted Cursor snapshot records to be spooled again. Once the
+/// epoch ends, [`forget_ended_epochs`] deletes them.
 ///
 /// The predicate is keyed on **positions, not row counts**. `last_position` is
 /// exclusive: envelopes cover `[range_start, range_end)` and a receipt advances
@@ -436,6 +437,34 @@ pub fn drain_receipted_cursor_records(conn: &Connection) -> Result<u64> {
         cleanup.commit()?;
     }
     Ok(drained_records)
+}
+
+/// Delete the rows of every ended epoch the host holds in full, and return how
+/// many went.
+///
+/// Rows outlive their bytes only so that capture can tell which records an epoch
+/// already holds. Capture reads the open epoch alone and an ended one never
+/// reopens, so its rows answer nothing. On one laptop (2026-12-31) they were 3.0
+/// of 3.3 million rows, about a gigabyte. Only the drain empties a record, and
+/// only once it is receipted, so a row with bytes left keeps its whole epoch.
+///
+/// One statement per epoch, so the writer is never held for all of them.
+pub fn forget_ended_epochs(conn: &Connection) -> Result<usize> {
+    let ended = conn
+        .prepare(
+            "SELECT source_epoch FROM source_epoch_registry AS epoch
+             WHERE ended_at IS NOT NULL
+               AND EXISTS (SELECT 1 FROM cursor_store_raw_record AS raw
+                           WHERE raw.source_epoch = epoch.source_epoch)
+               AND source_epoch NOT IN (SELECT source_epoch FROM cursor_store_raw_record
+                                        WHERE record_bytes_len > 0)",
+        )?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut forget = conn.prepare("DELETE FROM cursor_store_raw_record WHERE source_epoch = ?1")?;
+    ended
+        .iter()
+        .try_fold(0, |total, epoch| Ok(total + forget.execute([epoch])?))
 }
 
 /// Whether any epoch still holds live bytes for a content hash. Runs once per
@@ -1197,6 +1226,30 @@ mod tests {
         // Idempotent: empty payloads are not updated again, while the new
         // unshipped tail prevents the open epoch from qualifying.
         assert_eq!(drain_receipted_cursor_records(&conn).unwrap(), 0);
+    }
+
+    #[test]
+    fn only_an_ended_epoch_the_host_holds_in_full_is_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        let [received, unsent, open] = [(); 3].map(|()| Uuid::new_v4());
+        for epoch in [received, unsent, open] {
+            seed_epoch(&conn, epoch);
+            let records = [b"one", b"two"].map(|bytes| bytes.to_vec());
+            append_unseen_cursor_records(&mut conn, epoch, &records).unwrap();
+            set_durable_cursor(&conn, epoch, if epoch == unsent { 1 } else { 2 });
+        }
+        end_epoch(&conn, received);
+        end_epoch(&conn, unsent);
+
+        assert_eq!(forget_ended_epochs(&conn).unwrap(), 0, "nothing is drained");
+        while drain_receipted_cursor_records(&conn).unwrap() > 0 {}
+        assert_eq!(forget_ended_epochs(&conn).unwrap(), 2);
+
+        let rows = |epoch| cursor_record_count(&conn, epoch).unwrap();
+        assert_eq!([rows(received), rows(unsent), rows(open)], [0, 2, 2]);
+        let owed = cursor_records_from(&conn, unsent, 1, 10, 1024).unwrap();
+        assert_eq!(owed[0].bytes, b"two");
     }
 
     #[test]

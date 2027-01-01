@@ -1267,6 +1267,11 @@ fn run_daily_prunes(conn: &Connection) {
         Ok(_) => {}
         Err(err) => tracing::warn!("Session binding prune error: {}", err),
     }
+    match crate::state::cursor_store_records::forget_ended_epochs(conn) {
+        Ok(n) if n > 0 => tracing::info!("Daily prune: removed {n} Cursor rows of ended epochs"),
+        Ok(_) => {}
+        Err(err) => tracing::warn!("Cursor row prune error: {err:#}"),
+    }
 }
 
 /// Run one daily maintenance pass and record that it completed.

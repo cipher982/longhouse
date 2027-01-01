@@ -1640,6 +1640,16 @@ mod tests {
             Some(first.source_epoch.to_string())
         );
         assert_eq!(rewrite.range_start, 0);
+
+        acknowledge_prepared(&mut conn, &rewrite);
+        while cursor_store_records::drain_receipted_cursor_records(&conn).unwrap() > 0 {}
+        assert!(cursor_store_records::forget_ended_epochs(&conn).unwrap() > 0);
+        assert!(
+            prepare_next_cursor_envelope(&mut conn, &capabilities(), &path)
+                .unwrap()
+                .is_none(),
+            "forgetting the ended epoch must not send anything again"
+        );
     }
 
     #[test]
