@@ -3322,13 +3322,13 @@ mod tests {
         };
 
         let first = slot("run-1");
-        ledger.verified(&[first.clone()], at(0));
+        ledger.verified(std::slice::from_ref(&first), at(0));
         assert!(
             runs(&ledger, 0).is_empty(),
             "the host does not know the run"
         );
         accept(&mut ledger, &first);
-        ledger.verified(&[first.clone()], at(1));
+        ledger.verified(std::slice::from_ref(&first), at(1));
         assert_eq!(runs(&ledger, 1), ["run-1"]);
         assert_eq!(
             runs(&ledger, 15),
@@ -3339,7 +3339,7 @@ mod tests {
 
         ledger.verified(&[first], at(20));
         let second = slot("run-2");
-        ledger.verified(&[second.clone()], at(21));
+        ledger.verified(std::slice::from_ref(&second), at(21));
         assert_eq!(
             runs(&ledger, 21),
             ["run-1"],
