@@ -182,8 +182,8 @@ def is_release_input(path: str) -> bool:
 
 
 def is_refresh_input(path: str) -> bool:
-    """A development machine builds its agent, CLI and Mac app, and never a server."""
-    return is_release_input(path) and not path.startswith(("runtime-host/", "scripts/install.sh")) and not web_input(path)
+    """What a development machine builds: its agent, CLI and Mac app. A new app icon waits for the next of these."""
+    return is_release_input(path) and path.startswith(("engine/", "desktop/", "config/", "schemas/", ".cargo/"))
 
 
 def candidate_head(commit: str, cwd: Path = ROOT) -> str:

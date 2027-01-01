@@ -50,7 +50,7 @@ AUTO_INTERVAL_SECS="${LONGHOUSE_DOGFOOD_AUTO_INTERVAL_SECS:-60}"
 AUTO_RETRY_SECS="${LONGHOUSE_DOGFOOD_AUTO_RETRY_SECS:-7200}"
 # CI takes longer than this, and each look can spend a request of the GitHub budget every agent shares.
 AUTO_LOOK_MINS=5
-AUTO_TOOLS=(git uv cargo curl python3 gh)
+AUTO_TOOLS=(git cargo curl python3 gh)
 [[ "$(uname -s)" != "Darwin" ]] || AUTO_TOOLS+=(swift)
 
 cleanup_dogfood_scratch() {
