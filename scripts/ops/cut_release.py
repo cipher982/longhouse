@@ -310,6 +310,8 @@ def launch_gate(sha: str, ref: str) -> None:
 
 CI_DISPATCH_LIST_TIMEOUT = 300
 CI_DISPATCH_LIST_POLL = 10
+MAIN_CI_WAIT = 900  # A main CI run takes about 4 minutes; one still going after this is stuck, so dispatch anyway.
+MAIN_CI_POLL = 45
 
 
 def candidate_ci(sha: str, ref: str) -> None:
@@ -319,18 +321,32 @@ def candidate_ci(sha: str, ref: str) -> None:
     queued run and almost no commit gets a green CI of its own; v0.1.96 waited about two hours for one
     (2026-12-08). A run dispatched on `ref` (a branch at exactly `sha`) gets a per-SHA group instead, and
     launch-readiness reads the newest exact-SHA run. A finished green run, or a run already going on `ref`, is
-    enough; anything else gets a dispatched run. A main run still going is not: with a
-    failed job it cancels itself for a newer push (scripts/ci/yield_failed_main_run.py).
+    enough; anything else gets a dispatched run.
+
+    A main run still going is waited for, and is enough if it passes: every cut from a fresh push used to run the
+    whole suite twice at once, with the same verdict each time. It is not taken on trust, because with a failed job
+    it cancels itself for a newer push (scripts/ci/yield_failed_main_run.py); then the candidate gets its own run.
     """
     def ci_runs() -> list[dict[str, Any]]:
         return json.loads(gh_retry("run", "list", "-R", REPO, "--workflow", "contract-first-ci.yml", "--commit", sha,
                                    "--limit", "10", "--json", "databaseId,status,conclusion,headBranch"))
 
-    runs = ci_runs()
-    for item in runs:
-        if item.get("conclusion") == "success" or (item.get("status") == "in_progress" and item.get("headBranch") == ref):
-            print(f"CI already covers {sha[:12]} on its own: run {item['databaseId']} {item['status']}/{item.get('conclusion') or '-'}")
-            return
+    give_up = time.monotonic() + MAIN_CI_WAIT
+    following = None  # By id: a started run can read "queued" again while its jobs wait for runners.
+    while True:
+        runs = ci_runs()
+        for item in runs:
+            if item.get("conclusion") == "success" or (item.get("status") == "in_progress" and item.get("headBranch") == ref):
+                print(f"CI already covers {sha[:12]} on its own: run {item['databaseId']} {item['status']}/{item.get('conclusion') or '-'}")
+                return
+        going = next((item for item in runs if item.get("status") != "completed" and (
+            item["databaseId"] == following or (item.get("status") == "in_progress" and item.get("headBranch") == "main"))), None)
+        if going is None or time.monotonic() >= give_up:
+            break
+        if following is None:
+            print(f"Waiting for main's own CI run {going['databaseId']} on {sha[:12]}", flush=True)
+        following = going["databaseId"]
+        time.sleep(MAIN_CI_POLL)
     newest_before = max((int(item.get("databaseId") or 0) for item in runs), default=0)
     gh_retry("workflow", "run", "contract-first-ci.yml", "-R", REPO, "--ref", ref)
     # `gh workflow run` returns before the run is listed, and launch-readiness reads the newest exact-SHA run, so

@@ -735,8 +735,6 @@ def test_the_candidate_gets_a_ci_run_no_main_push_can_cancel() -> None:
     assert scenario([{"databaseId": "3", "status": "completed", "conclusion": "success"}]) == []
     running = {"databaseId": "4", "status": "in_progress", "conclusion": ""}
     assert scenario([{**running, "headBranch": "release-candidate/v0.1.2"}]) == []
-    # Main's own run may yet cancel itself for a newer push.
-    assert scenario([{**running, "headBranch": "main"}]) == dispatch
     # The iPhone app ships through TestFlight: its tests do not decide a CLI release.
     assert "runs-on: wisp" not in (ROOT / ".github" / "workflows" / "contract-first-ci.yml").read_text(encoding="utf-8")
     # The dispatched run is listed a few polls late: candidate_ci waits for it, so launch-readiness never reads the
@@ -760,6 +758,43 @@ def test_the_candidate_gets_a_ci_run_no_main_push_can_cancel() -> None:
     # The workflow asks for it right after pinning the candidate branch.
     workflow = (ROOT / ".github" / "workflows" / "cut-release.yml").read_text(encoding="utf-8")
     assert workflow.index('cut_release.py ci --sha "$SHA" --ref "$CANDIDATE_REF"') < workflow.index("launch-readiness.py")
+
+
+def test_a_release_waits_for_mains_ci_run_instead_of_starting_a_second_one() -> None:
+    """Cutting a commit right after its push ran the whole suite twice at once. Main's run may still cancel itself
+    for a newer push, so it counts only once it has passed."""
+    def main_run(status: str, conclusion: str = "") -> list[dict[str, str]]:
+        return [{"databaseId": "7", "status": status, "conclusion": conclusion, "headBranch": "main"}]
+
+    own = [{"databaseId": "8", "status": "queued", "conclusion": "", "headBranch": "release-candidate/v0.1.2"}]
+
+    def dispatches(*polls: list[dict[str, str]], wait: float = 60) -> int:
+        calls: list[tuple[str, ...]] = []
+        remaining = list(polls)
+
+        def fake(*args: str, **_: object) -> str:
+            calls.append(args[:2])
+            if args[:2] != ("run", "list"):
+                return ""
+            if ("workflow", "run") in calls:
+                return json.dumps(own + polls[-1])
+            return json.dumps(remaining.pop(0) if len(remaining) > 1 else remaining[0])
+
+        saved = cr.gh_retry, cr.MAIN_CI_POLL, cr.MAIN_CI_WAIT, cr.CI_DISPATCH_LIST_POLL
+        cr.gh_retry, cr.MAIN_CI_POLL, cr.MAIN_CI_WAIT, cr.CI_DISPATCH_LIST_POLL = fake, 0, wait, 0
+        try:
+            cr.candidate_ci("a" * 40, "release-candidate/v0.1.2")
+        finally:
+            cr.gh_retry, cr.MAIN_CI_POLL, cr.MAIN_CI_WAIT, cr.CI_DISPATCH_LIST_POLL = saved
+        return calls.count(("workflow", "run"))
+
+    going = main_run("in_progress")
+    assert dispatches(going, going, main_run("completed", "success")) == 0
+    assert dispatches(going, main_run("queued"), main_run("completed", "success")) == 0, "its jobs waited for runners"
+    assert dispatches(going, main_run("completed", "cancelled")) == 1
+    assert dispatches(going, main_run("completed", "failure")) == 1
+    assert dispatches(going, wait=0) == 1, "a stuck main run must not hold the release"
+    assert dispatches(main_run("queued")) == 1, "a queued main run is replaced by the next push"
 
 
 def test_release_ships_native_artifacts_without_wheel_or_pypi() -> None:

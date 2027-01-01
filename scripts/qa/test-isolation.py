@@ -913,14 +913,20 @@ def rust_state(target: str) -> Path | None:
 
 
 def settle_rust_state(name: str, target: str, state: Path, *, given: bool, passed: bool) -> None:
-    """After a main run: keep the state of a passing build once the kept one has aged, and drop one a failing build
-    used, in case it is what broke the compiler."""
+    """After a main run: keep the state of a passing build once the kept one has aged, and drop one that two failing
+    runs in a row used, in case it is what breaks them. One failure is nearly always the commit's own, and dropping
+    the state for it made every build until the next green main start cold (1.5 to 2 minutes instead of 0.5 to 1.5)."""
     if os.environ.get("LONGHOUSE_KEEP_RUST_STATE") != "1":
         return
+    failed_before = state.with_suffix(".failed")
     if not passed:
-        if given:
+        if given and failed_before.exists():
             state.unlink(missing_ok=True)
+            failed_before.unlink(missing_ok=True)
+        elif given:
+            failed_before.touch()
         return
+    failed_before.unlink(missing_ok=True)
     with contextlib.suppress(FileNotFoundError):
         if time.time() - state.stat().st_mtime < RUST_STATE_REFRESH_SECONDS:
             return
@@ -942,7 +948,7 @@ def keep_rust_state(name: str, target: str, state: Path) -> None:
             saved = docker("cp", f"{name}:{RUST_STATE[target]}/incremental", "-", check=False, stdout=output)
         if saved.returncode == 0:
             partial.rename(state)
-            for old in state.parent.glob(f"rust-state-{target}-*.tar"):
+            for old in state.parent.glob(f"rust-state-{target}-*"):
                 if old != state:
                     old.unlink(missing_ok=True)
     except OSError as error:

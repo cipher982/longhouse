@@ -87,7 +87,7 @@ def test_two_jobs_can_prune_at_once() -> None:
         assert sorted(path.name for path in root.iterdir() if path.is_dir()) == sorted(f"runtime-host-{age}" for age in range(kept))
 
 
-def test_the_kept_compiler_state_is_mains_and_is_dropped_by_a_failure() -> None:
+def test_the_kept_compiler_state_is_mains_and_is_dropped_by_two_failures_in_a_row() -> None:
     with tempfile.TemporaryDirectory() as temp:
         state = Path(temp) / "rust-state-test-engine-0123.tar"
         settle = isolation["settle_rust_state"]
@@ -108,7 +108,14 @@ def test_the_kept_compiler_state_is_mains_and_is_dropped_by_a_failure() -> None:
         os.utime(state, (0, 0))
         assert run(given=True, passed=True) == [state]
         run(given=True, passed=False)
-        assert not state.exists(), "a failing build must not leave the state it used to the next one"
+        assert state.exists(), "one failure is the commit's own: the next build still starts warm"
+        run(given=True, passed=True)
+        run(given=True, passed=False)
+        assert state.exists(), "a pass in between clears the earlier failure"
+        run(given=False, passed=False)
+        assert state.exists(), "a failure that did not use the state says nothing about it"
+        run(given=True, passed=False)
+        assert list(Path(temp).iterdir()) == [], "state that two failing runs in a row used is dropped"
 
 
 def test_one_job_builds_a_missing_runtime_host_and_the_others_wait() -> None:
@@ -137,7 +144,7 @@ def test_one_job_builds_a_missing_runtime_host_and_the_others_wait() -> None:
 
 
 if __name__ == "__main__":
-    test_the_kept_compiler_state_is_mains_and_is_dropped_by_a_failure()
+    test_the_kept_compiler_state_is_mains_and_is_dropped_by_two_failures_in_a_row()
     test_one_job_builds_a_missing_runtime_host_and_the_others_wait()
     test_two_jobs_can_prune_at_once()
     test_every_file_the_build_embeds_is_part_of_the_key()
