@@ -483,7 +483,13 @@ export default function SessionsPage() {
           </div>
         )}
 
-        {showingOlderHistory && (
+        {searchParams.get("setup") === "1" && hasRealSessions && sessions.length > 0 && !hasFilters && (
+          <div className="sessions-llm-hint" role="status">
+            Open a session or search for a phrase you remember. To control a new session later, start it from Longhouse.
+          </div>
+        )}
+
+        {showingOlderHistory && searchParams.get("setup") !== "1" && (
           <div className="sessions-llm-hint" role="status" data-testid="sessions-older-history-notice">
             Nothing in the last 14 days. Showing your most recent sessions.
           </div>

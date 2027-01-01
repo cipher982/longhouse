@@ -38,6 +38,8 @@ mod machine_uninstall;
 #[allow(dead_code)]
 #[path = "managed_identity.rs"]
 mod managed_identity;
+#[path = "setup.rs"]
+mod setup;
 #[allow(dead_code)]
 #[path = "spawn_responsibility.rs"]
 mod spawn_responsibility;
@@ -123,6 +125,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Choose projects, sign in and start syncing. Without --url, serve locally while this terminal stays open.
+    Setup(setup::Args),
     /// Print this facade's build identity and its paired engine path.
     BuildIdentity {
         #[arg(long)]
@@ -997,6 +1001,14 @@ fn resolve_runtime_url(
 }
 
 fn native_auth(args: AuthArgs) -> anyhow::Result<()> {
+    authenticate(args, None, None)
+}
+
+fn authenticate(
+    args: AuthArgs,
+    setup: Option<&AtomicUsize>,
+    scope: Option<&import_scope::ImportScope>,
+) -> anyhow::Result<()> {
     let machine_dir = longhouse_home()?.join("machine");
     let state_path = machine_dir.join("state.json");
     if args.clear {
@@ -1058,7 +1070,14 @@ fn native_auth(args: AuthArgs) -> anyhow::Result<()> {
     // inherit a LAN opt-in.
     existing[plaintext_http::STATE_FIELD] = json!(needs_opt_in);
     let store = |token: &str| {
-        store_device_credentials(&machine_dir, existing, &base, args.device.as_deref(), token)
+        store_device_credentials(
+            &machine_dir,
+            existing,
+            &base,
+            args.device.as_deref(),
+            token,
+            scope,
+        )
     };
     let machine_name = match std::env::var(&args.token_env) {
         Ok(token) => {
@@ -1071,7 +1090,7 @@ fn native_auth(args: AuthArgs) -> anyhow::Result<()> {
             // The approved token is named for this machine, so the name
             // proposed here is the one the Runtime Host binds it to.
             let proposed = args.device.clone().unwrap_or_else(native_machine_name);
-            browser_connect_device(&base, &proposed, store)?
+            browser_connect_device(&base, &proposed, setup, store)?
         }
     };
     println!("Stored native Longhouse credentials for {machine_name}");
@@ -1080,7 +1099,7 @@ fn native_auth(args: AuthArgs) -> anyhow::Result<()> {
         && machine_dir
             .parent()
             .is_some_and(|home| !home.join("agent").join("longhouse-shipper.db").exists());
-    if never_chose {
+    if never_chose && setup.is_none() {
         println!(
             "Only sessions that start after syncing begins will upload. For older ones: longhouse machine scope --since all (or a date, or --project FOLDER)"
         );
@@ -1110,6 +1129,7 @@ fn store_device_credentials(
     base: &str,
     requested_device: Option<&str>,
     token: &str,
+    scope: Option<&import_scope::ImportScope>,
 ) -> Result<String, ConnectFailure> {
     let runtime = tokio::runtime::Runtime::new()
         .map_err(anyhow::Error::from)
@@ -1154,6 +1174,11 @@ fn store_device_credentials(
     state["written_at"] = json!(chrono::Utc::now().to_rfc3339());
     (|| {
         std::fs::create_dir_all(machine_dir)?;
+        // A previously installed agent can wake up the instant it sees credentials.
+        // Publish the approved selection first, after validating the token and owner.
+        if let Some(scope) = scope {
+            scope.save(machine_dir)?;
+        }
         write_private_json(&machine_dir.join("state.json"), &state)?;
         write_private_text(&machine_dir.join("device-token"), token)
     })()
@@ -1294,6 +1319,7 @@ struct CallbackRequest {
 fn browser_connect_device<T>(
     runtime_url: &str,
     device: &str,
+    setup: Option<&AtomicUsize>,
     store: impl FnOnce(&str) -> Result<T, ConnectFailure>,
 ) -> anyhow::Result<T> {
     use base64::Engine as _;
@@ -1315,17 +1341,26 @@ fn browser_connect_device<T>(
         percent_encode(device),
         challenge,
     );
+    // Keep the long challenge and callback URL out of a terminal user's typing path.
+    // The listener redirects only to this run's fixed target. Approval still requires PKCE.
+    let start_path = format!("/start/{}", &state[..12]);
+    let short_url = format!("http://127.0.0.1:{port}{start_path}");
+    let display_url = if setup.is_some() {
+        &short_url
+    } else {
+        &connect_url
+    };
     let opened = match browser_unavailable_reason(|key| std::env::var_os(key)) {
         Some(reason) => Err(reason.to_string()),
         None => spawn_browser_opener(BROWSER_OPENER, &connect_url),
     };
     match opened {
         Ok(()) => println!(
-            "Finish connecting this device in your browser. If no browser opened, go to:\n\n  {connect_url}\n"
+            "Finish connecting this device in your browser. If no browser opened, go to:\n\n  {display_url}\n"
         ),
         Err(reason) => println!(
             "{}",
-            manual_browser_instructions(&reason, &connect_url, runtime_url, port)
+            manual_browser_instructions(&reason, display_url, runtime_url, port)
         ),
     }
     serve_callback(
@@ -1334,6 +1369,11 @@ fn browser_connect_device<T>(
         runtime_url,
         CALLBACK_READ_TIMEOUT,
         CALLBACK_WAIT_TIMEOUT,
+        setup.map(|stop| SetupCallback {
+            stop,
+            start_path: &start_path,
+            connect_url: &connect_url,
+        }),
         |code| finish_browser_connect(runtime_url, code, &verifier, store),
     )
 }
@@ -1388,11 +1428,17 @@ fn manual_browser_instructions(
     runtime_url: &str,
     port: u16,
 ) -> String {
+    let server_forward = reqwest::Url::parse(runtime_url)
+        .ok()
+        .filter(|url| matches!(url.host_str(), Some("127.0.0.1" | "localhost")))
+        .and_then(|url| url.port_or_known_default())
+        .map(|p| format!(" -L {p}:127.0.0.1:{p}"))
+        .unwrap_or_default();
     format!(
         "Cannot open a browser here: {reason}.\n\
 To approve this machine, open this address in a browser:\n\n  {connect_url}\n\n\
-Approving sends the browser to 127.0.0.1:{port} on this machine. From another computer, forward that port first:\n\n  \
-ssh -L {port}:127.0.0.1:{port} <this machine>\n\n\
+Approving sends the browser to 127.0.0.1:{port} on this machine. From another computer, forward the local ports first:\n\n  \
+ssh -L {port}:127.0.0.1:{port}{server_forward} <this machine>\n\n\
 Or skip the browser: create a server command at {runtime_url}/settings/devices and run it here.\n\
 Waiting up to {} minutes for approval. Press Ctrl-C to stop.",
         CALLBACK_WAIT_TIMEOUT.as_secs() / 60
@@ -1486,6 +1532,12 @@ fn revoke_unstored_token(runtime_url: &str, redeemed: &RedeemedToken) -> anyhow:
     })
 }
 
+struct SetupCallback<'a> {
+    stop: &'a AtomicUsize,
+    start_path: &'a str,
+    connect_url: &'a str,
+}
+
 /// Wait for the browser to arrive with this run's connect code, finish the
 /// connection, and send the browser back to the Runtime Host with the outcome.
 ///
@@ -1499,6 +1551,7 @@ fn serve_callback<T>(
     runtime_url: &str,
     read_timeout: Duration,
     wait_timeout: Duration,
+    setup: Option<SetupCallback<'_>>,
     finish: impl FnOnce(&str) -> Result<T, ConnectFailure>,
 ) -> anyhow::Result<T> {
     let deadline = std::time::Instant::now() + wait_timeout;
@@ -1506,6 +1559,12 @@ fn serve_callback<T>(
         .set_nonblocking(true)
         .context("configure local device-auth callback")?;
     loop {
+        if setup
+            .as_ref()
+            .is_some_and(|s| s.stop.load(Ordering::Relaxed) != 0)
+        {
+            anyhow::bail!("Setup cancelled");
+        }
         let mut stream = match listener.accept() {
             Ok((stream, _)) => stream,
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -1535,6 +1594,13 @@ fn serve_callback<T>(
         else {
             continue;
         };
+        if let Some(start) = setup
+            .as_ref()
+            .filter(|s| request.method == "GET" && request.path == s.start_path)
+        {
+            let _ = write!(stream, "HTTP/1.1 303 See Other\r\nLocation: {}\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", start.connect_url);
+            continue;
+        }
         let Ok(code) = callback_code(&request, state) else {
             let body = "This is not the Longhouse device connection this terminal is waiting for. Run longhouse auth again if you need a new one.\n";
             let response = format!(
@@ -1547,14 +1613,15 @@ fn serve_callback<T>(
         // The browser waits on this response while the token is redeemed,
         // validated and stored, so success is only claimed once it is true.
         let outcome = finish(&code);
-        let query = match &outcome {
-            Ok(_) => "connected=1".to_string(),
-            Err(failure) => format!("connected=0&reason={}", failure.reason),
+        let destination = match &outcome {
+            Ok(_) if setup.is_some() => "timeline?setup=1".to_string(),
+            Ok(_) => "settings/devices?connected=1".to_string(),
+            Err(failure) => format!("settings/devices?connected=0&reason={}", failure.reason),
         };
         // 303 back to a clean Runtime Host URL either way, so the browser's
         // history entry is that page, not the loopback URL the code rode on.
         let response = format!(
-            "HTTP/1.1 303 See Other\r\nLocation: {runtime_url}/settings/devices?{query}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            "HTTP/1.1 303 See Other\r\nLocation: {runtime_url}/{destination}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         );
         stream.write_all(response.as_bytes()).ok();
         stream.flush().ok();
@@ -5293,11 +5360,11 @@ fn terminate_child(child: &mut std::process::Child, _process_group: Option<libc:
     let _ = child.kill();
 }
 
-fn install_tui_signal_flag() -> anyhow::Result<Arc<AtomicUsize>> {
+fn install_signal_flag() -> anyhow::Result<Arc<AtomicUsize>> {
     let flag = Arc::new(AtomicUsize::new(0));
     for signal in [libc::SIGHUP, libc::SIGTERM, libc::SIGINT] {
         signal_hook::flag::register_usize(signal, Arc::clone(&flag), signal as usize)
-            .context("install managed Codex signal cleanup")?;
+            .context("install signal cleanup")?;
     }
     Ok(flag)
 }
@@ -5463,7 +5530,7 @@ fn run_foreground_command_after_spawn(
         libc::close(release_fds[0]);
     }
     release_fds[0] = -1;
-    let signal = match install_tui_signal_flag() {
+    let signal = match install_signal_flag() {
         Ok(signal) => signal,
         Err(error) => {
             unsafe {
@@ -5625,7 +5692,7 @@ fn run_foreground_command_after_spawn(
         let _ = child.wait();
         return Err(error);
     }
-    let signal = install_tui_signal_flag()?;
+    let signal = install_signal_flag()?;
     let notices = DeferredNotices::default();
     let status = wait_for_child_or_signal(&mut child, &signal, None, &notices);
     for message in notices.drain() {
@@ -6167,6 +6234,7 @@ fn main() -> anyhow::Result<()> {
                 pair.engine_path, pair.facade.commit_short
             );
         }
+        Commands::Setup(args) => setup::run(args)?,
         Commands::Auth(args) => native_auth(args)?,
         Commands::LocalHealth(args) => native_local_health(args)?,
         Commands::Shipping { command } => native_shipping(command)?,
@@ -6771,6 +6839,8 @@ mod tests {
         );
         assert!(text.contains("\n  https://example.invalid/settings/devices?connect=1\n"));
         assert!(text.contains("ssh -L 43210:127.0.0.1:43210"));
+        let local = manual_browser_instructions("SSH", "approval", "http://127.0.0.1:8080", 43210);
+        assert!(local.contains("-L 43210:127.0.0.1:43210 -L 8080:127.0.0.1:8080"));
         assert!(text.contains("https://example.invalid/settings/devices and run it here"));
         assert!(!text.contains("os error"));
     }
@@ -7275,6 +7345,7 @@ mod tests {
                 "https://longhouse.ai",
                 read_timeout,
                 Duration::from_secs(10),
+                None,
                 redeem,
             )
         });
@@ -7457,7 +7528,7 @@ mod tests {
         let failure = temp_env::with_var("NO_PROXY", Some("127.0.0.1"), || {
             finish_browser_connect(&url, "code", "verifier", |token| {
                 assert_eq!(token, "zdt_fresh");
-                store_device_credentials(&machine_dir, json!({}), &url, None, token)
+                store_device_credentials(&machine_dir, json!({}), &url, None, token, None)
             })
         })
         .unwrap_err();
@@ -7492,6 +7563,7 @@ mod tests {
             "https://longhouse.ai",
             Duration::from_secs(1),
             Duration::from_millis(300),
+            None,
             |_| -> Result<(), ConnectFailure> { panic!("nothing arrived to redeem") },
         )
         .unwrap_err();

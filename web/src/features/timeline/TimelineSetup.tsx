@@ -13,7 +13,8 @@ import { Button } from "@/shared/ui";
 export function TimelineSetup({ refreshSessions }: { refreshSessions: () => Promise<unknown> }) {
   const navigate = useNavigate();
   const location = useLocation();
-  const [showInstaller, setShowInstaller] = useState(location.state?.setupApproved !== true);
+  const fromSetup = new URLSearchParams(location.search).get("setup") === "1";
+  const [showInstaller, setShowInstaller] = useState(!fromSetup && location.state?.setupApproved !== true);
   const directory = useMachineDirectory();
   const machines = directory.data?.machines ?? [];
   const history = useImportStatus({ enabled: machines.length > 0 });
@@ -53,7 +54,9 @@ export function TimelineSetup({ refreshSessions }: { refreshSessions: () => Prom
     return (
       <section className="sessions-hero-empty">
         <h1>Waiting for your machine</h1>
-        <p>Finish setup in the app or terminal on your computer. This page updates when it connects.</p>
+        <p>{fromSetup
+          ? "Check the setup terminal for progress. Your first session will appear here as soon as it arrives."
+          : "Finish setup in the app or terminal on your computer. This page updates when it connects."}</p>
         <div className="sessions-guided-actions">
           {refresh}
           <Button variant="ghost" size="sm" onClick={() => setShowInstaller(true)}>Show setup instructions</Button>
@@ -100,6 +103,9 @@ export function TimelineSetup({ refreshSessions }: { refreshSessions: () => Prom
         </section>
       ) : !online ? (
         <p>{hint || "Open Longhouse on your computer to reconnect. Your sessions will appear here when they sync."}</p>
+      ) : fromSetup ? (
+        <p role="status">Waiting for the first session. If you chose only new sessions, start one on {machine.machine_name}.
+          Check your selection with <code>longhouse machine scope</code>.</p>
       ) : (
         <>
           <p>To check which sessions sync, run <code>longhouse machine scope</code> on {machine.machine_name}.

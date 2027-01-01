@@ -35,7 +35,20 @@ Longhouse is for Apple silicon Macs with macOS 14 or later. [Download Longhouse 
 
 **Coming from PyPI?** The Python package is retired. Use the Mac app or the native installer below for current releases. Check [what gets uploaded](#what-gets-uploaded) before connecting a machine.
 
-**Shell installer**
+**Self-host on this computer**
+
+On Linux or an Apple silicon Mac, run both lines in one terminal.
+
+```bash
+curl -fsSL https://get.longhouse.ai/install.sh | LONGHOUSE_OPEN_APP=0 bash &&
+"$HOME/.local/bin/longhouse" setup
+```
+
+Choose project numbers to sync only those folders, including past and future sessions. Type `new` for future sessions in every project or `all` for everything. Transcripts can contain secrets. Set a password, sign in and approve the computer in your browser. Search the timeline as soon as the first session arrives.
+
+Keep the terminal open. Ctrl-C stops the local server. Run `longhouse setup` to start it again with the same data and password. On Linux without a systemd user session, sync runs in this terminal too. To use a server that is already running, use `longhouse setup --url https://longhouse.example.com`.
+
+**Shell installer for an existing address**
 
 ```bash
 curl -fsSL https://get.longhouse.ai/install.sh | LONGHOUSE_URL='<your Longhouse address>' bash

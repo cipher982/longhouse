@@ -10,6 +10,7 @@
 #   LONGHOUSE_INSTALL_VERSION Pin the native release version (for release gates/debugging)
 #   LONGHOUSE_NATIVE_BIN_DIR  Explicit directory containing paired longhouse
 #                             and longhouse-engine binaries (local/dev only)
+#   LONGHOUSE_OPEN_APP=0 Keep the Mac app closed for terminal setup
 #   LONGHOUSE_MACOS_APP_INSTALL_DIR Explicit app destination directory
 #                                  (default: /Applications; disposable install QA)
 #
@@ -1130,7 +1131,7 @@ print_success() {
         echo "Next, connect this machine to ${CONNECT_PENDING_URL}:"
         echo "  On a desktop: longhouse auth --url ${CONNECT_PENDING_URL} && longhouse machine repair --repair-service"
         echo "  On a server:  run the command from ${CONNECT_PENDING_URL}/settings/devices"
-    elif [[ "$is_macos" == "1" && "$MACOS_APP_SKIPPED" != "1" ]]; then
+    elif [[ "$is_macos" == "1" && "$MACOS_APP_SKIPPED" != "1" && "${LONGHOUSE_OPEN_APP:-1}" != "0" ]]; then
         if [[ "$APP_OPENED" == "1" ]]; then
             echo "Longhouse.app is open. Continue there:"
         else
@@ -1141,17 +1142,14 @@ print_success() {
         echo ""
         echo "To look around with sample sessions instead: longhouse-server serve --demo"
     else
-        echo "Try it with sample sessions:"
-        echo "  longhouse-server serve --demo      then open http://127.0.0.1:8080"
-        echo ""
-        echo "Connect your own when you are ready. Nothing uploads until you do:"
-        echo "  1. Run longhouse auth --url <your Longhouse address>"
-        echo "  2. Run longhouse machine repair --repair-service"
-        echo "  Only sessions you start after that sync. For older ones: longhouse machine scope --since all"
+        echo "Run Longhouse here and choose which projects sync:"
+        echo '  "$HOME/.local/bin/longhouse" setup'
+        echo "Already have a server? Run longhouse setup --url <your Longhouse address>"
+        echo "To try sample sessions instead: longhouse-server serve --demo"
         if has_command claude; then
             # Claude Console turns stay unavailable until the native lifecycle
             # hook is installed; nothing else tells a Linux user that.
-            echo "  3. Run longhouse claude configure   (enables Claude Console sessions on this machine)"
+            echo "Optional: run longhouse claude configure   (enables Claude Console sessions on this machine)"
         fi
     fi
     if has_command claude; then
@@ -1316,6 +1314,7 @@ connect_this_machine() {
 # device token, not where the app could not be installed, and not on a Mac that
 # is already connected.
 app_finishes_setup() {
+    [[ "${LONGHOUSE_OPEN_APP:-1}" != "0" ]] || return 1
     [[ "$(uname -s)" == "Darwin" && "$MACOS_APP_SKIPPED" != "1" && -n "$INSTALL_RELEASE_VERSION" ]] || return 1
     [[ -z "${LONGHOUSE_DEVICE_TOKEN:-}" && -z "${LONGHOUSE_IMPORT_SCOPE:-}" ]] || return 1
     [[ ! -e "${LONGHOUSE_HOME:-$HOME/.longhouse}/machine/device-token" ]] || return 1

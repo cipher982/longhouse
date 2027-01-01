@@ -173,7 +173,7 @@ describe("DevicesPage device-auth callback", () => {
 
   it("reports the outcome the engine's 303 redirect carries back", async () => {
     const connected = renderDevicesPage("?connected=1");
-    expect(await screen.findByText(/device connected/i)).toBeInTheDocument();
+    expect(await screen.findByText(/device approved/i)).toBeInTheDocument();
 
     expect(screen.getByRole("link", { name: "Open timeline" })).toHaveAttribute("href", "/timeline");
     expect(deviceApiMocks.listDeviceTokens).not.toHaveBeenCalled();
@@ -196,7 +196,7 @@ describe("DevicesPage device-auth callback", () => {
     const { unmount } = renderDevicesPage("?connected=0&reason=identity_unresolved");
     expect(await screen.findByText(/device connection failed/i)).toBeInTheDocument();
     expect(screen.getByText(/could not say which device the new token belongs to/i)).toBeInTheDocument();
-    expect(screen.queryByText(/device connected/i)).toBeNull();
+    expect(screen.queryByText(/device approved/i)).toBeNull();
     unmount();
 
     const history = renderDevicesPage("?connected=0&reason=history_belongs_to_another_device");

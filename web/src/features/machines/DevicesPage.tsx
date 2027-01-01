@@ -189,12 +189,12 @@ export default function DevicesPage() {
       <PageShell size="narrow" className="devices-page-container">
         {connectOutcome && (
           <div className="device-setup" role="status">
-            <h1>{connectOutcome.ok ? "Device connected" : "Device connection failed"}</h1>
+            <h1>{connectOutcome.ok ? "Device approved" : "Device connection failed"}</h1>
             <p className="token-reveal-hint">
               {connectOutcome.ok
                 ? onMac
                   ? "Next, choose which projects sync in the Longhouse app. Nothing uploads until you do."
-                  : "Let setup finish on your computer. Open the timeline to see your sessions as they arrive or start a new one."
+                  : "Return to the terminal to finish setup. The timeline shows when the machine comes online and starts syncing."
                 : `${connectOutcome.reason ?? "The device could not finish connecting."} Check the terminal where you ran longhouse auth, then run it again.`}
             </p>
             {connectOutcome.ok && onMac && <a className="device-setup-link" href={CHOOSE_PROJECTS_IN_APP}>Choose projects in the app</a>}

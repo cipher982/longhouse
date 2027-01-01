@@ -22,4 +22,4 @@ export const TERMS_URL = "https://longhouse.ai/terms";
 export const PRIVACY_URL = "https://longhouse.ai/privacy";
 
 // The self-host path: install the server on your own machine.
-export const SELF_HOST_GUIDE_PATH = "/docs/quickstart";
+export const SELF_HOST_GUIDE_PATH = "/docs/quickstart#self-host";

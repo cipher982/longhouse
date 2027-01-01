@@ -6,53 +6,44 @@ import { BETA_CODE, BILLING_URL, MAC_DOWNLOAD_URL, SIGNUP_URL } from "../landing
 
 export default function QuickStartPage() {
   usePageMeta({
-    title: "Try Longhouse locally or install it on Mac and Linux",
-    description: "Search your past coding agent sessions on your Mac, then sync the projects you choose.",
+    title: "Set up Longhouse on Linux or Mac",
+    description: "Self-host Longhouse, choose which projects to sync and find your first coding session.",
   });
 
   return (
     <>
       <h1>Quick Start</h1>
       <p className="docs-subtitle">
-        Try a local search with sample data, then connect the computers you use.
-        You can self-host for free or use Longhouse Hosted.
+        <a href="#self-host">Use your own sessions</a> · <a href="#terminal-demo">Try sample data</a> · <a href="#hosted">Use Hosted</a>
+      </p>
+
+      <h2 id="self-host">Self-host for free</h2>
+      <p>On Linux or an Apple silicon Mac, paste this into one terminal on the computer where you use your coding agents.</p>
+      <CodeBlock title="Install and start Longhouse">{`curl -fsSL https://get.longhouse.ai/install.sh | LONGHOUSE_OPEN_APP=0 bash &&
+"$HOME/.local/bin/longhouse" setup`}</CodeBlock>
+      <ol>
+        <li>Choose project numbers to sync their history and future sessions. Type <code>new</code> for future sessions across all projects, or <code>all</code> for everything. Transcripts can contain code and secrets.</li>
+        <li>Set a password, sign in and approve this computer in your browser. If it doesn’t open, use the link in the terminal.</li>
+        <li>Open a session on the timeline or search for a phrase you remember. You can browse while the rest imports.</li>
+      </ol>
+      <p>
+        Your server listens only on <code>127.0.0.1:8080</code>. Keep the terminal open.
+        Ctrl-C stops the server. Run <code>longhouse setup</code> again to reopen it with the same password and projects.
+        Without a background service, closing the terminal also stops sync.
+      </p>
+      <p>
+        Already running a server? Use <code>longhouse setup --url https://your-server.example</code> instead.
+        See <Link to="/docs/configuration">Configuration</Link> for an always-on server.
+        To remove the install, preview <code>longhouse uninstall --dry-run</code> before running <code>longhouse uninstall</code>.
       </p>
 
       <TerminalDemo />
       <p>
-        Ready to <Link to="/docs/search">search your own session history</Link>?
-        The PyPI package is retired. Use the Mac app or the native installer below.
+        If you already installed Longhouse, run <code>longhouse-server serve --demo</code> to browse sample sessions
+        on port 8080 with no sign-in. Stop the local server first.
       </p>
 
-      <h2>0. Get a Longhouse address</h2>
-      <p>
-        <a href={SIGNUP_URL}>Sign up for Hosted</a>, verify your email and choose your
-        address at <code>yourname.longhouse.ai</code>. It costs $20 a month, paid at
-        checkout. Beta testers can enter code <code>{BETA_CODE}</code> there while seats last
-        and pay nothing, with no card. For the free beta, continue only if the total is $0. Then skip to step 1. You can cancel in{" "}
-        <a href={BILLING_URL}>Plan and billing</a>.
-      </p>
-      <h3 id="self-host">Self-host for free</h3>
-      <p>
-        This installs the server, the web app and the device commands, and on
-        a Mac it opens the Mac app. Try the server with sample sessions first. If you already have a hosted workspace, skip
-        to step 1.
-      </p>
-      <CodeBlock title="terminal">
-        {`curl -fsSL https://get.longhouse.ai/install.sh | bash
-export PATH="$HOME/.local/bin:$PATH"
-longhouse-server serve --demo`}
-      </CodeBlock>
-      <p>
-        Open <code>http://127.0.0.1:8080</code> to browse sample sessions.
-        The demo accepts connections only on this machine and needs no sign-in.
-        Press Ctrl-C to stop it. To remove a full install, preview the changes with{" "}
-        <code>longhouse uninstall --dry-run</code>, then run <code>longhouse uninstall</code>.
-        To use your own history, set a password and
-        start the server as described in <Link to="/docs/configuration">Configuration</Link>.
-      </p>
-
-      <h3>Your own always-on box, over Tailscale</h3>
+      <h2>Self-host over Tailscale</h2>
       <p>
         If the box and your laptop share a tailnet, you do not need a domain or
         https. Tailscale already encrypts the link, so native clients accept
@@ -65,21 +56,28 @@ longhouse-server serve --demo`}
         {`LONGHOUSE_PASSWORD='choose-a-strong-password' longhouse-server serve --host 0.0.0.0`}
       </CodeBlock>
       <CodeBlock title="on each dev machine">
-        {`curl -fsSL https://get.longhouse.ai/install.sh | bash
-export PATH="$HOME/.local/bin:$PATH"
-longhouse auth --url http://100.x.y.z:8080     # or http://my-box.your-tailnet.ts.net:8080
-longhouse machine repair --repair-service`}
+        {`curl -fsSL https://get.longhouse.ai/install.sh | LONGHOUSE_OPEN_APP=0 bash &&
+"$HOME/.local/bin/longhouse" setup --url http://100.x.y.z:8080`}
       </CodeBlock>
       <p>
         The macOS app and the iPhone app follow the same rule. A plain LAN
         address (<code>192.168.x</code>, <code>10.x</code>, <code>172.16-31.x</code>,{" "}
         <code>*.local</code>) is refused unless you opt in with{" "}
-        <code>--allow-insecure-http</code> (or{" "}
+        <code>longhouse setup --url http://your-host.local:8080 --allow-insecure-http</code> (or{" "}
         <code>LONGHOUSE_ALLOW_INSECURE_HTTP=1</code>; in the iPhone app, the
         switch in the server settings). The choice is remembered with the
         address and every use warns, because the device token and every
         transcript then cross that network unencrypted. Any other address needs{" "}
         <code>https://</code>.
+      </p>
+
+      <h2 id="hosted">Use Longhouse Hosted</h2>
+      <p>
+        <a href={SIGNUP_URL}>Sign up for Hosted</a>, verify your email and choose your
+        address at <code>yourname.longhouse.ai</code>. It costs $20 a month, paid at
+        checkout. Beta testers can enter code <code>{BETA_CODE}</code> there while seats last
+        and pay nothing, with no card. For the free beta, continue only if the total is $0. Then skip to step 1. You can cancel in{" "}
+        <a href={BILLING_URL}>Plan and billing</a>.
       </p>
 
       <h2>1. Install the Mac app</h2>
@@ -141,7 +139,7 @@ longhouse machine repair --repair-service`}
       <div className="docs-callout">
         <p>
           <strong>No sessions yet?</strong> An empty timeline fills when a
-          session starts in a project you chose, or an import finishes. Check
+          session starts in a project you chose, or the first import arrives. Check
           your choice with <strong>Choose projects</strong> in the menu bar.
         </p>
       </div>

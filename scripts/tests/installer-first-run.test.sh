@@ -214,6 +214,7 @@ seed_scope() { mkdir -p "$TEST_ROOT/home-$1/.longhouse/machine"; printf "$2" > "
 seed_scope demo "$SILENT_ALL"
 run_installer demo LONGHOUSE_NATIVE_BIN_DIR="$SOURCE_DIR" LONGHOUSE_TEST_REPAIR_VERDICT="$RECOVERED"
 [[ "$STATUS" == 0 ]] || fail "a plain install failed" demo
+grep -q 'longhouse" setup' "$TEST_ROOT/demo.log" || fail "missing local setup next step" demo
 ! grep -q "^machine scope" "$TEST_ROOT/home-demo/calls" || fail "an install that connects nothing recorded an import choice" demo
 [[ ! -e "$TEST_ROOT/home-demo/.longhouse/machine/import-scope.json" ]] || fail "kept an everything nobody chose" demo
 ! grep -qi "importing everything" "$TEST_ROOT/demo.log" || fail "announced an import before anything was connected" demo

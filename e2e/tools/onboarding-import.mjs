@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -29,10 +29,10 @@ const hostEnv = {
 };
 const id = randomUUID();
 const hidden = randomUUID();
-function history(session, project, question) {
-  const cwd = join(home, project);
-  const directory = join(home, ".claude/projects", cwd.replaceAll("/", "-"));
-  mkdirSync(cwd);
+function history(session, project, question, root = home) {
+  const cwd = join(root, project);
+  const directory = join(root, ".claude/projects", cwd.replaceAll("/", "-"));
+  mkdirSync(cwd, { recursive: true });
   mkdirSync(directory, { recursive: true });
   const lines = fixture.trim().split("\n").map(line => JSON.parse(line.replaceAll(fixtureId, session)));
   for (const line of lines) line.cwd = cwd;
@@ -49,6 +49,83 @@ async function stop(child) {
   const timer = setTimeout(() => child.kill("SIGKILL"), 5000);
   try { await exited; } finally { clearTimeout(timer); }
 }
+// On the release runner the full installer tree is available. Exercise the
+// documented command with a real terminal, a new database and no host services.
+async function setupJourney(browser) {
+  const root = mkdtempSync(join(tmpdir(), "first-session-"));
+  let terminal;
+  let screen = "";
+  function launch() {
+    screen = "";
+    terminal = spawn("script", ["-qefc", 'exec "$HOME/.local/bin/longhouse" setup --foreground', "/dev/null"], {
+      cwd: root, env: { HOME: root, PATH: "/usr/bin:/bin", LONGHOUSE_TELEMETRY: "0", TERM: "xterm" },
+      stdio: ["pipe", "pipe", "inherit"],
+    });
+    terminal.stdout.setEncoding("utf8").on("data", chunk => { screen += chunk; });
+  }
+  async function expectPrompt(pattern) {
+    for (let i = 0; i < 600; i++) {
+      const match = screen.match(pattern);
+      if (match) return match;
+      assert.equal(terminal.exitCode, null, "setup exited before " + pattern);
+      await delay(100);
+    }
+    // Never include the terminal buffer: it contains the private approval link.
+    throw Error("setup did not reach " + pattern);
+  }
+  async function interrupt() {
+    const exit = once(terminal, "exit", { signal: AbortSignal.timeout(15000) });
+    terminal.stdin.write("\x03");
+    assert.equal((await exit)[0], 0, "setup did not exit cleanly");
+  }
+  try {
+    symlinkSync(resolve(bin, ".."), join(root, ".local"), "dir");
+    const chosen = randomUUID();
+    const later = randomUUID();
+    const excluded = randomUUID();
+    history(chosen, "garden", "Set up the greenhouse", root);
+    history(excluded, "finance", "Private spending", root);
+    launch();
+    await expectPrompt(/Projects, all, new or quit/);
+    const number = screen.split("\n").find(line => line.includes("/garden\""))?.trim().split(/\s+/)[0];
+    assert.match(number ?? "", /^\d+$/, "missing garden choice");
+    terminal.stdin.write(number + "\n");
+    for (const prompt of [/New Longhouse password: /, /Confirm password: /]) {
+      await expectPrompt(prompt);
+      terminal.stdin.write(secret + "\n");
+    }
+    const [url] = await expectPrompt(/http:\/\/127\.0\.0\.1:\d+\/start\/[a-f0-9-]{12}/);
+    assert(!screen.includes(secret), "password echoed");
+    const page = await browser.newPage();
+    await page.goto(url);
+    await page.fill("#longhouse-password", secret);
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await page.getByRole("button", { name: "Connect this device" }).click();
+    await page.waitForURL("http://127.0.0.1:8080/timeline?setup=1");
+    const row = key => page.locator(`[data-session-id="${key}"]`).first();
+    await row(chosen).waitFor({ timeout: 90000 });
+    history(randomUUID(), "finance", "Another private entry", root);
+    history(later, "garden", "Another garden question", root);
+    await row(later).waitFor({ timeout: 90000 });
+    await interrupt();
+    launch();
+    await expectPrompt(/Keeping your sync choice/);
+    await expectPrompt(/Starting sync here/);
+    const token = readFileSync(join(root, ".longhouse/machine/device-token"), "utf8").trim();
+    const archive = await fetch("http://127.0.0.1:8080/api/agents/sessions/archive-manifest?days_back=3650&limit=200", {
+      signal: AbortSignal.timeout(10000), headers: { "X-Agents-Token": token },
+    });
+    assert(archive.ok);
+    assert.deepEqual((await archive.json()).sessions.map(item => item.id).sort(), [chosen, later].sort());
+    await interrupt();
+    await page.close();
+    console.log("Local setup, browser approval, continuous sync, exclusions, Ctrl-C and reopen passed");
+  } finally {
+    await stop(terminal);
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 let host, agent, browser;
 async function start() {
   host = spawn(server, ["serve", "--host", "127.0.0.1", "--port", String(port)], {
@@ -66,6 +143,7 @@ try {
   history(hidden, "finance", "Keep this private ledger local");
   await start();
   browser = await chromium.launch({ executablePath: process.env.ONBOARDING_CHROMIUM });
+  if (process.env.ONBOARDING_SETUP === "1") await setupJourney(browser);
   const page = await browser.newPage();
   await page.goto(origin);
   await page.fill("#longhouse-password", secret);

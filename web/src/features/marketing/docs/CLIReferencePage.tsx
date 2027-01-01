@@ -36,6 +36,17 @@ export default function CLIReferencePage() {
 
       <h2>Device CLI (<code>longhouse</code>)</h2>
 
+      <h3>longhouse setup</h3>
+      <p>
+        Run in a terminal to select projects, approve the machine and start sync.
+        Without an address, setup runs a password-protected local server in that terminal.
+        It stores a password hash under <code>~/.longhouse/data</code>. Run it again to
+        reuse your settings. Add <code>--choose</code> to change projects or <code>--foreground</code> to run sync in this terminal. With <code>--url</code>, it connects to an existing server.
+        Sync uses launchd or systemd when available. Otherwise it runs until you close the terminal.
+      </p>
+      <CodeBlock title="local server">{`longhouse setup`}</CodeBlock>
+      <CodeBlock title="existing server">{`longhouse setup --url https://your-server.example`}</CodeBlock>
+
       <h3>Managed provider sessions</h3>
       <p>
         Each of these launches the provider&apos;s own CLI in your terminal

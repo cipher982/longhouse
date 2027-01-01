@@ -196,7 +196,7 @@ run_installer mac-readonly "$mac_release" \
 installed mac-readonly || fail "no native pair on a non-admin Mac" mac-readonly
 grep -q "Longhouse.app was not installed" "$TEST_ROOT/mac-readonly.log" || fail "no note that Longhouse.app was skipped" mac-readonly
 grep -q "Longhouse-macos-arm64.dmg" "$TEST_ROOT/mac-readonly.log" || fail "the note does not say how to get Longhouse.app" mac-readonly
-grep -q "longhouse auth --url" "$TEST_ROOT/mac-readonly.log" || fail "no command-line next step without the app" mac-readonly
+grep -q "longhouse setup --url" "$TEST_ROOT/mac-readonly.log" || fail "no command-line next step without the app" mac-readonly
 ! grep -q "Open .*Longhouse.app" "$TEST_ROOT/mac-readonly.log" || fail "next steps point at an app that was not installed" mac-readonly
 ! grep -q "Longhouse-macos-arm64.zip" "$mac_release.requests" || fail "downloaded Longhouse.app although it cannot be installed" mac-readonly
 

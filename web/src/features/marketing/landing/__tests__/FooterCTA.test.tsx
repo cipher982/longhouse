@@ -20,7 +20,7 @@ describe("FooterCTA", () => {
     renderFooter();
 
     expect(screen.getByRole("link", { name: "Join the free beta" })).toHaveAttribute("href", "https://longhouse.ai/signup");
-    expect(screen.getByRole("link", { name: "Self-host guide" })).toHaveAttribute("href", "/docs/quickstart");
+    expect(screen.getByRole("link", { name: "Self-host guide" })).toHaveAttribute("href", "/docs/quickstart#self-host");
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
 

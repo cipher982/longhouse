@@ -67,7 +67,7 @@ export function PricingSection({ standalone = false }: { standalone?: boolean })
         <>
           The Mac and iPhone apps connect to your server. Install the server separately.{" "}
           <a
-            href={`${SELF_HOST_GUIDE_PATH}#terminal-demo`}
+            href="/docs/quickstart#terminal-demo"
             onClick={() => trackAcquisitionEvent("self_host_cta_click", {
               surface: "landing",
               placement: "terminal_demo",

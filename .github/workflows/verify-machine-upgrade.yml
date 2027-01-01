@@ -138,7 +138,7 @@ jobs:
           installed="$RECEIPT_DIR/evidence/runtime-host/.local"
           runtime="$installed/share/longhouse/runtime/current"
           python3 scripts/tests/onboarding-password.py "$runtime/longhouse-server" >/dev/null
-          node e2e/tools/onboarding-import.mjs "$runtime/longhouse-server" "$installed/bin" \
+          ONBOARDING_SETUP=1 node e2e/tools/onboarding-import.mjs "$runtime/longhouse-server" "$installed/bin" \
             "$runtime/longhouse-normalizer" "$runtime/web/dist"
 
       - name: Summary and receipt

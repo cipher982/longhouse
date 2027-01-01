@@ -809,6 +809,18 @@ describe("SessionsPage", () => {
     expect(screen.getByTestId("connect-machine-command")).toBeInTheDocument();
   });
 
+  it("takes the setup callback from waiting to a searchable first conversation", async () => {
+    const result = { data: { sessions: [] as ReturnType<typeof makeTimelineCard>[], total: 0, has_real_sessions: false }, isLoading: false, error: null, refetch: vi.fn() };
+    mockUseAgentSessions.mockReturnValue(result);
+    const { updatePage } = renderSessionsPage("/timeline?setup=1");
+    expect(await screen.findByText(/Check the setup terminal for progress/)).toBeInTheDocument();
+    expect(screen.queryByTestId("connect-machine-command")).toBeNull();
+    result.data = { sessions: [makeTimelineCard({ timeline_title: "Garden plan" })], total: 1, has_real_sessions: true };
+    updatePage();
+    expect(await screen.findByText("Garden plan")).toBeInTheDocument();
+    expect(screen.getByText(/search for a phrase you remember/)).toBeInTheDocument();
+  });
+
   it("replaces setup with progress on approval, then shows the first imported result without reloading", async () => {
     const result = { data: { sessions: [] as TimelineSessionCard[], total: 0, has_real_sessions: false }, isLoading: false, error: null, refetch: vi.fn() };
     mockUseAgentSessions.mockReturnValue(result);

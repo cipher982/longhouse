@@ -34,7 +34,7 @@ describe("PricingSection", () => {
     // The Mac app is a client; it cannot run the server the Self-Hosted card sells.
     const selfHost = card("Self-Hosted");
     expect(selfHost.getByText("Free")).toBeInTheDocument();
-    expect(selfHost.getByRole("link", { name: "Read the self-host guide" })).toHaveAttribute("href", "/docs/quickstart");
+    expect(selfHost.getByRole("link", { name: "Read the self-host guide" })).toHaveAttribute("href", "/docs/quickstart#self-host");
     expect(selfHost.getByRole("link", { name: "Try a sample search in the terminal" })).toHaveAttribute(
       "href",
       "/docs/quickstart#terminal-demo",
