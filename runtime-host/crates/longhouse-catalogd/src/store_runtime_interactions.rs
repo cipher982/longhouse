@@ -45,7 +45,6 @@ pub(crate) struct RuntimeStateRow {
     pub terminal_source: Option<String>,
     pub terminal_at: Option<DateTime<Utc>>,
     pub runtime_version: i64,
-    pub last_asserted_at: Option<DateTime<Utc>>,
     pub pending_interaction_id: Option<String>,
     pub pending_interaction_kind: Option<String>,
     pub pending_interaction_opened_at: Option<DateTime<Utc>>,
@@ -114,7 +113,7 @@ pub(crate) fn load_runtime_state(
                 phase, phase_source, active_tool, phase_started_at, execution_started_at, \
                 last_runtime_signal_at, last_progress_at, last_live_at, timeline_anchor_at, \
                 freshness_expires_at, terminal_state, terminal_reason, terminal_source, \
-                terminal_at, runtime_version, last_asserted_at, \
+                terminal_at, runtime_version, \
                 pending_interaction_id, pending_interaction_kind, \
                 pending_interaction_opened_at, pending_interaction_updated_at, \
                 pending_interaction_can_respond, pending_interaction_projection_json, \
@@ -144,7 +143,6 @@ pub(crate) fn load_runtime_state(
                 terminal_source: r.get("terminal_source")?,
                 terminal_at: parse_opt(r.get("terminal_at")?),
                 runtime_version: r.get::<_, Option<i64>>("runtime_version")?.unwrap_or(0),
-                last_asserted_at: parse_opt(r.get("last_asserted_at")?),
                 pending_interaction_id: r.get("pending_interaction_id")?,
                 pending_interaction_kind: r.get("pending_interaction_kind")?,
                 pending_interaction_opened_at: parse_opt(r.get("pending_interaction_opened_at")?),
@@ -177,7 +175,7 @@ pub(crate) fn save_runtime_state(
             phase, phase_source, active_tool, phase_started_at, execution_started_at, \
             last_runtime_signal_at, last_progress_at, last_live_at, timeline_anchor_at, \
             freshness_expires_at, terminal_state, terminal_reason, terminal_source, \
-            terminal_at, runtime_version, last_asserted_at, \
+            terminal_at, runtime_version, \
             pending_interaction_id, pending_interaction_kind, \
             pending_interaction_opened_at, pending_interaction_updated_at, \
             pending_interaction_can_respond, pending_interaction_projection_json, \
@@ -187,8 +185,8 @@ pub(crate) fn save_runtime_state(
             ?7, ?8, ?9, ?10, ?11, \
             ?12, ?13, ?14, ?15, \
             ?16, ?17, ?18, ?19, \
-            ?20, ?21, ?22, \
-            ?23, ?24, ?25, ?26, ?27, ?28, ?29 \
+            ?20, ?21, \
+            ?22, ?23, ?24, ?25, ?26, ?27, ?28 \
          ) ON CONFLICT(runtime_key) DO UPDATE SET \
             session_id = excluded.session_id, \
             thread_id = excluded.thread_id, \
@@ -210,7 +208,6 @@ pub(crate) fn save_runtime_state(
             terminal_source = excluded.terminal_source, \
             terminal_at = excluded.terminal_at, \
             runtime_version = excluded.runtime_version, \
-            last_asserted_at = excluded.last_asserted_at, \
             pending_interaction_id = excluded.pending_interaction_id, \
             pending_interaction_kind = excluded.pending_interaction_kind, \
             pending_interaction_opened_at = excluded.pending_interaction_opened_at, \
@@ -240,7 +237,6 @@ pub(crate) fn save_runtime_state(
             s.terminal_source,
             fmt_opt(s.terminal_at),
             s.runtime_version,
-            fmt_opt(s.last_asserted_at),
             s.pending_interaction_id,
             s.pending_interaction_kind,
             fmt_opt(s.pending_interaction_opened_at),

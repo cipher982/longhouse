@@ -9,6 +9,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, Duration, Utc};
+use longhouse_catalog_core::heads::VOUCH_SECS;
 use longhouse_catalog_core::launch::{canonical_json_compact, provider_control_contract};
 use longhouse_catalog_core::state_reducer::{
     heartbeat_request_sha256, lease_control_state, lease_evidence_signature,
@@ -900,6 +901,74 @@ fn mark_missing_live_sessions(
     Ok(touched)
 }
 
+/// The runs a machine says are running, each with the status it last sent.
+pub struct VouchedSessions {
+    /// Whether a run that is not listed is thereby withdrawn.
+    pub complete: bool,
+    /// `(session_id, run_id)`
+    pub sessions: Vec<(String, String)>,
+}
+
+/// Records which of the machine's sessions it vouches for. Only a change is
+/// written, apart from a renewal at half of `VOUCH_SECS`. A machine has a say
+/// only over the runs it hosts, so a session that moved is its new host's.
+fn apply_vouched_sessions(
+    conn: &Connection,
+    device_id: &str,
+    vouched: &VouchedSessions,
+    received_at: DateTime<Utc>,
+    commit_seq: i64,
+) -> Result<BTreeSet<String>, StoreError> {
+    let now = format_sqlite_naive_utc(received_at);
+    let since = |seconds| format_sqlite_naive_utc(received_at - Duration::seconds(seconds));
+    let mut changed = BTreeSet::new();
+    let mut vouch = conn.prepare_cached(
+        "UPDATE live_session_state \
+         SET activity_asserted_at = ?1, updated_commit_seq = ?2, updated_at = ?1 \
+         WHERE session_id = ?3 AND activity_run_id = ?4 \
+           AND (activity_asserted_at IS NULL OR activity_asserted_at < ?5) \
+           AND EXISTS (SELECT 1 FROM live_session_runs WHERE id = ?4 AND host_id = ?6)",
+    )?;
+    for (session_id, run_id) in &vouched.sessions {
+        let renewed_before = since(VOUCH_SECS / 2);
+        if vouch.execute(params![
+            now,
+            commit_seq,
+            session_id,
+            run_id,
+            renewed_before,
+            device_id
+        ])? > 0
+        {
+            changed.insert(session_id.clone());
+        }
+    }
+    if !vouched.complete {
+        return Ok(changed);
+    }
+    let standing: Vec<(String, String)> = conn
+        .prepare_cached(
+            "SELECT s.session_id, s.activity_run_id FROM live_session_state s \
+             JOIN live_session_runs r ON r.id = s.activity_run_id \
+             WHERE s.activity_asserted_at >= ?1 AND r.host_id = ?2",
+        )?
+        .query_map(params![since(VOUCH_SECS), device_id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    let listed: HashSet<&(String, String)> = vouched.sessions.iter().collect();
+    for standing in standing.iter().filter(|run| !listed.contains(run)) {
+        conn.execute(
+            "UPDATE live_session_state \
+             SET activity_asserted_at = NULL, updated_commit_seq = ?1, updated_at = ?2 \
+             WHERE session_id = ?3",
+            params![commit_seq, now, standing.0],
+        )?;
+        changed.insert(standing.0.clone());
+    }
+    Ok(changed)
+}
+
 impl CatalogWriteStore {
     pub fn apply_machine_heartbeat(
         &mut self,
@@ -908,6 +977,7 @@ impl CatalogWriteStore {
         managed_leases_present: bool,
         owner_id: Option<i64>,
         prepared_evidence: PreparedHeartbeatEvidence,
+        vouched_sessions: Option<VouchedSessions>,
     ) -> Result<Value, StoreError> {
         let leases_jsonable: Vec<Value> = managed_leases.iter().map(|l| l.as_jsonable()).collect();
         let request_sha256 = heartbeat_request_sha256(
@@ -1024,6 +1094,15 @@ impl CatalogWriteStore {
                 received_at,
                 commit_seq,
             )?;
+            if let Some(vouched) = &vouched_sessions {
+                touched.extend(apply_vouched_sessions(
+                    conn,
+                    &device_id,
+                    vouched,
+                    received_at,
+                    commit_seq,
+                )?);
+            }
 
             let result = json!({
                 "previous_sessions_digest": previous_sessions_digest,
@@ -1084,5 +1163,61 @@ impl CatalogWriteStore {
 
             Ok(result)
         })
+    }
+}
+
+#[cfg(test)]
+mod vouched_tests {
+    use super::*;
+
+    #[test]
+    fn a_machine_vouches_for_and_withdraws_only_the_runs_it_hosts() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::initialize_catalog_schema_on_conn(&conn).unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO live_session_runs (id, thread_id, provider, host_id, started_at)
+             VALUES ('r1', 't1', 'omp', 'mac', '2026-12-28'), ('r2', 't2', 'omp', 'mac', '2026-12-28'),
+                    ('r3', 't3', 'omp', 'server', '2026-12-28');
+             INSERT INTO live_session_state (session_id, updated_at, activity_run_id)
+             VALUES ('s1', '2026-12-28', 'r1'), ('s2', '2026-12-28', 'r2'), ('s3', '2026-12-28', 'r3');",
+        )
+        .unwrap();
+        let start = parse_sqlite_utc("2026-12-28T10:00:00Z").unwrap();
+        let report = |device: &str, minute: i64, complete: bool, runs: &[(&str, &str)]| {
+            let vouched = VouchedSessions {
+                complete,
+                sessions: runs.iter().map(|(s, r)| (s.to_string(), r.to_string())).collect(),
+            };
+            let at = start + Duration::minutes(minute);
+            let changed = apply_vouched_sessions(&conn, device, &vouched, at, 1).unwrap();
+            changed.into_iter().collect::<Vec<_>>().join(" ")
+        };
+        let standing = || -> String {
+            conn.prepare(
+                "SELECT session_id FROM live_session_state \
+                 WHERE activity_asserted_at IS NOT NULL ORDER BY session_id",
+            )
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect::<Vec<_>>()
+            .join(" ")
+        };
+        let (one, two, three) = (("s1", "r1"), ("s2", "r2"), ("s3", "r3"));
+
+        assert_eq!(report("server", 0, true, &[three]), "s3");
+        assert_eq!(report("mac", 0, true, &[one, two, three]), "s1 s2");
+        assert_eq!(report("mac", 1, true, &[one, two]), "", "nothing changed");
+        assert_eq!(report("mac", 6, true, &[one, two]), "s1 s2", "renewed");
+        // A daemon that has just started has not checked everything yet.
+        assert_eq!(report("mac", 7, false, &[one]), "");
+        assert_eq!(standing(), "s1 s2 s3");
+        assert_eq!(report("mac", 7, true, &[one]), "s2");
+        assert_eq!(standing(), "s1 s3", "the other machine's session stands");
+        // The host still holds the session's previous run.
+        assert_eq!(report("mac", 7, true, &[("s1", "newer"), two]), "s1 s2");
+        assert_eq!(standing(), "s2 s3");
     }
 }

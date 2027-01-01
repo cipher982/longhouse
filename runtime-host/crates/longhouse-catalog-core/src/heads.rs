@@ -21,6 +21,12 @@ pub const SHADOW_STATE_HEALTH_SAMPLE_LIMIT: usize = 100;
 pub const SHADOW_STATE_HEALTH_WINDOW_SECS: i64 = 15 * 60;
 pub const SESSION_CONNECTION_LIMIT: usize = 1;
 pub const CONTROL_LEASE_TTL_SECS: i64 = 15 * 60;
+/// How long a machine's word that a session is running counts
+/// (`live_session_state.activity_asserted_at`). It is withdrawn by the machine
+/// or ends with its connection long before this; the limit is for a claim both
+/// ends lost track of, and for readers whose stream has died. A report renews
+/// one at half of this.
+pub const VOUCH_SECS: i64 = 10 * 60;
 /// A vague terminal provider error written during a machine sleep, or within
 /// this long after its wake, is served as `machine_slept` and stamped when the
 /// machine slept rather than when the provider wrote the line (the 2026-12-09

@@ -158,7 +158,6 @@ fn ensure_runtime_state(
         terminal_source: None,
         terminal_at: None,
         runtime_version: 0,
-        last_asserted_at: None,
         pending_interaction_id: None,
         pending_interaction_kind: None,
         pending_interaction_opened_at: None,
@@ -310,34 +309,6 @@ fn reduce_runtime_event(
         let mut state = ensure_runtime_state(conn, event, now_ts)?;
         let changed = apply_live_interaction_event(conn, event, &mut state, now_ts)?;
         return Ok(if changed { "applied" } else { "ignored" });
-    }
-    if event.kind == "status_assertion" {
-        if event.session_id.is_none() {
-            return Ok("ignored");
-        }
-        let Some(mut state) = load_runtime_state(conn, &event.runtime_key)? else {
-            return Ok("ignored");
-        };
-        let existing_term = state.terminal_state.as_deref().unwrap_or("").trim();
-        if is_run_end_terminal(existing_term)
-            || is_run_terminal(existing_term)
-            || is_explicit_closed_terminal(existing_term)
-        {
-            return Ok("ignored");
-        }
-        if event.run_id.is_some() && state.run_id.is_some() && event.run_id != state.run_id {
-            return Ok("ignored");
-        }
-        if state
-            .last_asserted_at
-            .is_some_and(|la| la >= event.occurred_at)
-        {
-            return Ok("ignored");
-        }
-        state.last_asserted_at = Some(event.occurred_at);
-        state.updated_at = None;
-        save_runtime_state(conn, &state, now_ts)?;
-        return Ok("applied");
     }
     if event.kind == "binding_signal" {
         let Some(mut state) = load_runtime_state(conn, &event.runtime_key)? else {
@@ -3404,52 +3375,12 @@ impl CatalogWriteStore {
         all_facts.extend(delegation_facts);
         all_facts.extend(meta_facts);
 
-        let mut event_sids: Vec<String> = events
-            .iter()
-            .filter_map(|e| e.session_id.clone())
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
-        event_sids.sort();
-
-        let mut runtime_asserted: HashMap<String, DateTime<Utc>> = HashMap::new();
-        for chunk in event_sids.chunks(500) {
-            let ph: String = (1..=chunk.len())
-                .map(|i| format!("?{i}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let q = format!(
-                "SELECT session_id, last_asserted_at FROM live_runtime_state \
-                 WHERE session_id IN ({ph}) AND last_asserted_at IS NOT NULL"
-            );
-            let mut stmt = conn.prepare(&q).map_err(StoreError::from)?;
-            let rows = stmt
-                .query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                })
-                .map_err(StoreError::from)?;
-            for row in rows {
-                let (sid, raw_at) = row.map_err(StoreError::from)?;
-                if let Some(dt) = parse_sqlite_utc(&raw_at) {
-                    runtime_asserted
-                        .entry(sid)
-                        .and_modify(|prev| {
-                            if dt > *prev {
-                                *prev = dt;
-                            }
-                        })
-                        .or_insert(dt);
-                }
-            }
-        }
-
-        let written = if !all_facts.is_empty() || !runtime_asserted.is_empty() {
+        let written = if !all_facts.is_empty() {
             apply_state_from_facts(
                 conn,
                 &all_facts,
                 observed_at,
                 commit_seq,
-                Some(&runtime_asserted),
                 None,
             )?
         } else {
@@ -3934,7 +3865,6 @@ mod tests {
                 &facts,
                 parse_sqlite_utc(at).unwrap(),
                 commit,
-                None,
                 None,
             )
             .unwrap();

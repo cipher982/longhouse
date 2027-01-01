@@ -23,14 +23,11 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// How long a re-asserted activity observation stays served: 15 s from the
-/// newest of its receipt and the engine's last `status_assertion`. Short on
-/// purpose, because freshness is "is the machine still reporting", not "how long
-/// should a phase last". A lease renewed only by hook events would have served
-/// `unknown` for 34% of in-turn time at 15 s (25% at 60 s, 11% at 300 s) across
-/// 58,533 Claude turns, because hook gaps are median 7 s, p90 30 s, 23% over
-/// 15 s. The engine therefore re-asserts every `STATUS_ASSERTION_INTERVAL` (5 s)
-/// without changing phase. Expiry is `activity unknown`, never Idle or Ended.
+/// How long an activity observation is served on its own, from its receipt.
+/// Past that it takes the machine's word that the session is still running
+/// (`VOUCH_SECS`), which it gives within a second of starting to run one:
+/// hooks alone are silent too long for a lease (median gap 7 s, p90 30 s, across
+/// 58,533 Claude turns). Expiry is `activity unknown`, never Idle or Ended.
 const ACTIVITY_OBSERVATION_LEASE_SECONDS: i64 = 15;
 // Bound cold starts without extending ordinary activity evidence.
 const STARTUP_GRACE_SECONDS: i64 = 60;
@@ -46,7 +43,7 @@ const PHASE_SUPERSEDED_SKEW_SECONDS: i64 = 30;
 /// is continuation input, never liveness or control proof.
 const CONTINUATION_RETENTION_HOURS: i64 = 12;
 
-use longhouse_catalog_core::heads::SLEEP_ERROR_AFTER_WAKE_SECS;
+use longhouse_catalog_core::heads::{SLEEP_ERROR_AFTER_WAKE_SECS, VOUCH_SECS};
 use longhouse_catalog_core::provider_failure::{
     describe_failure, failure_badge_key, failure_headline,
 };
@@ -744,7 +741,7 @@ fn select_effective_head<'a>(
     require_run_binding: bool,
     retain_expired: bool,
     now: DateTime<Utc>,
-    asserted_at: Option<DateTime<Utc>>,
+    vouched_until: Option<DateTime<Utc>>,
     allowed_control_coords: Option<&HashSet<(String, String, String)>>,
     control_assertions: Option<&HashMap<(String, String, String), (String, DateTime<Utc>)>>,
 ) -> Option<WinningHead<'a>> {
@@ -870,7 +867,7 @@ fn select_effective_head<'a>(
             }
         }
 
-        let mut effective_asserted_at = asserted_at;
+        let mut control_seen_at = None;
         if family == "control" {
             let coord = (
                 val_run_id.clone().unwrap_or_default(),
@@ -882,21 +879,19 @@ fn select_effective_head<'a>(
                     continue;
                 }
             }
-            if effective_asserted_at.is_none() {
-                if let Some(map) = control_assertions {
-                    if let Some((conn_state, last_health)) = map.get(&coord) {
-                        let head_state = val_obj
-                            .get("state")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .trim()
-                            .to_ascii_lowercase();
-                        if conn_state == &head_state
-                            && matches!(head_state.as_str(), "attached" | "degraded")
-                        {
-                            effective_asserted_at = Some(*last_health);
-                        }
-                    }
+            if let Some((conn_state, last_health)) =
+                control_assertions.and_then(|map| map.get(&coord))
+            {
+                let head_state = val_obj
+                    .get("state")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                if conn_state == &head_state
+                    && matches!(head_state.as_str(), "attached" | "degraded")
+                {
+                    control_seen_at = Some(*last_health);
                 }
             }
         }
@@ -905,7 +900,7 @@ fn select_effective_head<'a>(
             let Some(ttl_ms) = i64_field(Some(val_obj), "lease_ttl_ms").filter(|v| *v > 0) else {
                 continue;
             };
-            let anchor = match effective_asserted_at {
+            let anchor = match control_seen_at {
                 Some(a) if a > observed_at => a,
                 _ => observed_at,
             };
@@ -919,20 +914,12 @@ fn select_effective_head<'a>(
                 continue;
             };
             if family == "activity" {
-                let mut anchors: Vec<DateTime<Utc>> = Vec::new();
-                if let Some(recv) = head_receipt(head) {
-                    if recv - observed_at <= Duration::seconds(MAX_OBSERVATION_DELAY_SECONDS) {
-                        anchors.push(recv);
-                    }
-                }
-                if let Some(a) = effective_asserted_at {
-                    anchors.push(a);
-                }
-                if let Some(max_anchor) = anchors.into_iter().max() {
-                    max_anchor + Duration::seconds(ACTIVITY_OBSERVATION_LEASE_SECONDS)
-                } else {
-                    observed_at
-                }
+                let received = head_receipt(head)
+                    .filter(|at| {
+                        *at - observed_at <= Duration::seconds(MAX_OBSERVATION_DELAY_SECONDS)
+                    })
+                    .map(|at| at + Duration::seconds(ACTIVITY_OBSERVATION_LEASE_SECONDS));
+                received.max(vouched_until).unwrap_or(observed_at)
             } else {
                 declared
             }
@@ -1529,25 +1516,18 @@ pub fn project_catalog_session_facts(
     // binds to the latest run, not the open one, so the gap between wakes keeps
     // the main loop's last observation instead of discarding it (a Console row
     // once read `Idle 6h ago` mid-turn, 2026-12-04). Helm and Shadow bind to the
-    // open run only, and a machine assertion renews only an open run's evidence
-    // (`runtime_asserted_at` below).
+    // open run only, and a machine's word holds up only an open run's evidence.
     let activity_run_id = if mode == "console" {
         latest_run_id.as_deref()
     } else {
         durable_run_id.as_deref()
     };
-    let runtime_asserted_at = if durable_run_id.is_some() || mode != "console" {
-        let typed = opt_wire_dt(facts.and_then(|f| f.get("activity_asserted_at")));
-        let legacy = opt_wire_dt(runtime.and_then(|r| r.get("last_asserted_at")));
-        match (typed, legacy) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        }
-    } else {
-        None
-    };
+    // A machine that is reconnecting said nothing new, so its word stands for the
+    // grace: a restart on either side must not blank what every session is doing.
+    let vouched_until = opt_wire_dt(facts.and_then(|f| f.get("activity_asserted_at")))
+        .filter(|_| durable_run_id.is_some() || mode != "console")
+        .filter(|_| matches!(link.state, machine_link::ONLINE | machine_link::RECONNECTING))
+        .map(|at| at + Duration::seconds(VOUCH_SECS));
 
     let mut allowed_control_coords: HashSet<(String, String, String)> = HashSet::new();
     let mut control_assertions: HashMap<(String, String, String), (String, DateTime<Utc>)> =
@@ -1587,7 +1567,7 @@ pub fn project_catalog_session_facts(
         true,
         true,
         now,
-        runtime_asserted_at,
+        vouched_until,
         None,
         None,
     );
@@ -3306,6 +3286,8 @@ mod tests {
         assert_eq!(closed.working_set, "history");
         assert_eq!(closed.delegation.count, 0);
         row["facts"]["activity_asserted_at"] = json!("2026-12-24T19:31:00Z");
+        row["facts"]["machine_link"] =
+            json!({"connected": true, "changed_at": "2026-12-24T00:00:00Z"});
         let awake = project(&row, "2026-12-24T19:31:01Z");
         assert_eq!(
             awake.timeline_anchor_at.as_deref(),
@@ -3347,9 +3329,8 @@ mod tests {
                     "started_at": "2026-12-04T02:02:46Z",
                     "ended_at": null
                 },
-                "runtime": {
-                    "last_asserted_at": "2026-12-04T02:02:50Z"
-                }
+                "machine_link": {"connected": true, "changed_at": "2026-12-03T00:00:00Z"},
+                "activity_asserted_at": "2026-12-04T02:02:50Z"
             },
             "heads": [
                 {
@@ -3434,8 +3415,8 @@ mod tests {
     }
 
     #[test]
-    fn activity_asserted_at_extends_lease_without_legacy_runtime_assertion() {
-        let row = json!({
+    fn a_running_session_is_held_by_its_machines_word_and_its_link() {
+        let mut row = json!({
             "facts": {
                 "catalog": {
                     "session_id": "s-3",
@@ -3449,7 +3430,8 @@ mod tests {
                     "started_at": "2026-12-04T01:00:00Z",
                     "ended_at": null
                 },
-                "activity_asserted_at": "2026-12-04T02:14:00Z"
+                "machine_link": {"connected": true, "changed_at": "2026-12-04T00:00:00Z"},
+                "activity_asserted_at": "2026-12-04T02:05:00Z"
             },
             "heads": [
                 {
@@ -3477,8 +3459,42 @@ mod tests {
             ],
             "heads_truncated": false
         });
-        let proj = project_catalog_session_facts(&row, 100, "2026-12-04T02:14:10Z");
-        assert_eq!(proj.session_state.activity.state, "executing");
+        let dropped = |at: &str| json!({"connected": false, "changed_at": at});
+        let mut activity = |link: Option<Value>, vouched: Value, now: &str| {
+            if let Some(link) = link {
+                row["facts"]["machine_link"] = link;
+            }
+            row["facts"]["activity_asserted_at"] = vouched;
+            project_catalog_session_facts(&row, 100, now)
+                .session_state
+                .activity
+                .state
+        };
+        let vouched = json!("2026-12-04T02:05:00Z");
+        // Nothing was heard from the provider for fourteen minutes.
+        let now = "2026-12-04T02:14:10Z";
+        assert_eq!(activity(None, vouched.clone(), now), "executing");
+        assert_eq!(activity(None, Value::Null, now), "unknown", "withdrawn");
+        assert_eq!(
+            activity(None, vouched.clone(), "2026-12-04T02:15:00Z"),
+            "unknown",
+            "nobody has renewed it"
+        );
+        assert_eq!(
+            activity(Some(dropped("2026-12-04T02:13:00Z")), vouched.clone(), now),
+            "executing",
+            "reconnecting"
+        );
+        assert_eq!(
+            activity(Some(dropped("2026-12-04T02:12:00Z")), vouched.clone(), now),
+            "unknown",
+            "offline"
+        );
+        assert_eq!(
+            activity(Some(Value::Null), vouched, now),
+            "unknown",
+            "a machine never seen here"
+        );
     }
 
     #[test]
@@ -3643,9 +3659,8 @@ mod tests {
                     "started_at": "2026-12-04T01:00:00Z",
                     "ended_at": null
                 },
-                "runtime": {
-                    "last_asserted_at": "2026-12-04T02:00:30Z"
-                }
+                "machine_link": {"connected": true, "changed_at": "2026-12-03T00:00:00Z"},
+                "activity_asserted_at": "2026-12-04T02:00:30Z"
             },
             "heads": [
                 {
@@ -3696,9 +3711,8 @@ mod tests {
                     "started_at": "2026-12-04T01:00:00Z",
                     "ended_at": null
                 },
-                "runtime": {
-                    "last_asserted_at": "2026-12-04T02:00:30Z"
-                }
+                "machine_link": {"connected": true, "changed_at": "2026-12-03T00:00:00Z"},
+                "activity_asserted_at": "2026-12-04T02:00:30Z"
             },
             "heads": [
                 {
@@ -3738,9 +3752,7 @@ mod tests {
     fn open_helm_session_with_terminal_provider_fact_error_surfaces_blocked_attention_and_clears_on_recovery(
     ) {
         let base_row = |extra_facts: Value, last_user_input_at: Option<&str>| {
-            let mut runtime = json!({
-                "last_asserted_at": "2026-12-17T22:18:35Z"
-            });
+            let mut runtime = json!({});
             if let Some(ts) = last_user_input_at {
                 runtime["last_user_input_at"] = json!(ts);
             }
@@ -3785,6 +3797,8 @@ mod tests {
                         }
                     ],
                     "runtime": runtime,
+                    "machine_link": {"connected": true, "changed_at": "2026-12-17T18:00:00Z"},
+                    "activity_asserted_at": "2026-12-17T22:18:35Z",
                     "provider_facts": extra_facts,
                     "machine_sleeps": []
                 },

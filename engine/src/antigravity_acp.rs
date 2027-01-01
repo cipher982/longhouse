@@ -1954,7 +1954,7 @@ async fn monitor_acp_turn(
             }
         }
         if verdict == Verdict::Pending {
-            // The daemon renews the slot with status_assertion. Reposting
+            // The daemon vouches for the slot while its owner lives. Reposting
             // an unchanged phase here would forge a new observation on wake.
             if !stream.foreground_call_open() {
                 let parent = stream.session_id.clone();

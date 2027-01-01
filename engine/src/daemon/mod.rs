@@ -11,7 +11,7 @@
 //! managed wake signals enqueue `WorkPriority::Live` immediately. Retries come
 //! from storage-v2 pending envelopes; there is no separate retry store.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -568,7 +568,7 @@ struct StatusSlotResult {
 }
 #[derive(Debug, Default)]
 struct StatusPostResult {
-    accepted: Vec<(String, (String, u64))>,
+    accepted: Vec<(String, AcceptedStatusSlot)>,
     rejected: Vec<StatusPostRejection>,
     /// The preview each accepted post left the host holding.
     previews: Vec<(String, crate::status_slot::PreviewIdentity)>,
@@ -578,34 +578,47 @@ struct StatusPostResult {
 struct StatusPostRejection {
     session_id: String,
     version: (String, u64),
-    changed: bool,
 }
 
 #[derive(Debug, Clone)]
 struct RejectedStatusSlot {
     version: (String, u64),
-    changed: bool,
     retry_at: Instant,
+}
+
+const STATUS_REJECTION_RETRY: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone)]
+struct AcceptedStatusSlot {
+    version: (String, u64),
+    run_id: String,
 }
 
 /// One session's status, and what the host already holds of it.
 struct PendingStatus {
     slot: crate::status_slot::StatusSlot,
-    changed: bool,
     /// The preview the host last accepted for this session. A slot still
     /// carrying it restates the phase without restating the preview.
     stated_preview: Option<crate::status_slot::PreviewIdentity>,
 }
+
+/// How long a session keeps being vouched for after its last successful check.
+/// Owners are checked a few at a time and a process listing can fail, so one
+/// pass that says nothing about a session says nothing against it. It is also
+/// how long a daemon that just started waits before its list counts as whole.
+const VOUCH_TOLERANCE: Duration = Duration::from_secs(15);
 
 /// What the Runtime Host has accepted of each session's status. Nothing is
 /// queued: an unsent or failed slot is simply sent again, with whatever value
 /// it holds by then.
 #[derive(Default)]
 struct StatusLedger {
-    /// The accepted version, and when the host accepted it.
-    sent: HashMap<String, ((String, u64), Instant)>,
+    accepted: HashMap<String, AcceptedStatusSlot>,
+    /// When each session and run was last found to have a live owner and a
+    /// current status.
+    verified: BTreeMap<heartbeat::VouchedSession, Instant>,
     /// Rejected observations remain durable slots; only their exact version
-    /// waits for the assertion interval before retrying.
+    /// waits for `STATUS_REJECTION_RETRY` before retrying.
     rejected: HashMap<String, RejectedStatusSlot>,
     /// The live preview the host last accepted. The slot version says the
     /// status was rewritten, not that its preview changed: a provider
@@ -619,7 +632,7 @@ impl StatusLedger {
     /// remember it. A newer slot observation replaces a rejected one, while an
     /// unchanged rejection remains suppressed until its bounded retry time.
     fn retain_live(&mut self, slots: &[crate::status_slot::StatusSlot]) {
-        self.sent
+        self.accepted
             .retain(|session_id, _| slots.iter().any(|slot| &slot.session_id == session_id));
         self.previews
             .retain(|session_id, _| slots.iter().any(|slot| &slot.session_id == session_id));
@@ -630,10 +643,8 @@ impl StatusLedger {
         });
     }
 
-    /// A slot the host has already accepted is not resent as a change.
-    /// Everything else is sent as it stands now, not as it stood when it
-    /// changed, and a slot the host has accepted is still asserted on an
-    /// interval.
+    /// Everything the host has not accepted, as it stands now and not as it
+    /// stood when it changed.
     fn pending(
         &self,
         slots: Vec<crate::status_slot::StatusSlot>,
@@ -642,26 +653,58 @@ impl StatusLedger {
         slots
             .into_iter()
             .filter_map(|slot| {
-                let changed = status_slot_pending(
+                status_slot_pending(
                     &slot,
-                    self.sent.get(&slot.session_id),
+                    self.accepted.get(&slot.session_id),
                     self.rejected.get(&slot.session_id),
                     now,
-                )?;
-                let stated_preview = self.previews.get(&slot.session_id).cloned();
-                Some(PendingStatus {
+                )
+                .then(|| PendingStatus {
+                    stated_preview: self.previews.get(&slot.session_id).cloned(),
                     slot,
-                    changed,
-                    stated_preview,
                 })
             })
             .collect()
     }
 
+    /// `slots` are the ones this pass found a live owner for. The host is told
+    /// about a session only after it accepted that run's status: a claim that
+    /// arrived first would name a run it does not know yet.
+    fn verified(&mut self, slots: &[crate::status_slot::StatusSlot], now: Instant) {
+        self.verified
+            .retain(|_, at| now.saturating_duration_since(*at) < VOUCH_TOLERANCE);
+        for slot in slots {
+            if self
+                .accepted
+                .get(&slot.session_id)
+                .is_some_and(|accepted| accepted.run_id == slot.run_id)
+            {
+                let session = heartbeat::VouchedSession {
+                    session_id: slot.session_id.clone(),
+                    run_id: slot.run_id.clone(),
+                };
+                self.verified.insert(session, now);
+            }
+        }
+    }
+
+    fn vouched(&self, started_at: Instant, now: Instant) -> heartbeat::VouchedSessions {
+        let recent = |at: Instant| now.saturating_duration_since(at) < VOUCH_TOLERANCE;
+        heartbeat::VouchedSessions {
+            complete: !recent(started_at),
+            sessions: self
+                .verified
+                .iter()
+                .filter(|(_, at)| recent(**at))
+                .map(|(session, _)| session.clone())
+                .collect(),
+        }
+    }
+
     fn settle(&mut self, result: StatusPostResult, now: Instant) {
-        for (session_id, version) in result.accepted {
+        for (session_id, accepted) in result.accepted {
             self.rejected.remove(&session_id);
-            self.sent.insert(session_id, (version, now));
+            self.accepted.insert(session_id, accepted);
         }
         for (session_id, preview) in result.previews {
             self.previews.insert(session_id, preview);
@@ -671,8 +714,7 @@ impl StatusLedger {
                 rejection.session_id,
                 RejectedStatusSlot {
                     version: rejection.version,
-                    changed: rejection.changed,
-                    retry_at: now + crate::status_slot::STATUS_ASSERTION_INTERVAL,
+                    retry_at: now + STATUS_REJECTION_RETRY,
                 },
             );
         }
@@ -970,6 +1012,7 @@ struct DaemonState {
     opencode_title_refresh_tasks: JoinSet<Result<()>>,
     last_managed_observations: ManagedObservationSnapshot,
     last_reconcile_started_at: Instant,
+    started_at: Instant,
     reconcile_tasks: JoinSet<ReconcileScanResult>,
     managed_observation_scan_tasks: JoinSet<ManagedObservationScanResult>,
     open_history_reconciliation: Option<OpenHistoryReconciliation>,
@@ -1587,6 +1630,7 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
         opencode_title_refresh_tasks,
         last_managed_observations,
         last_reconcile_started_at,
+        started_at: Instant::now(),
         reconcile_tasks,
         managed_observation_scan_tasks,
         open_history_reconciliation,
@@ -2105,12 +2149,13 @@ fn advance_evidence_rotation() {
 }
 
 fn runtime_truth_signature(payload: &heartbeat::HeartbeatPayload) -> String {
+    let vouched = serde_json::to_string(&payload.vouched_sessions).unwrap_or_default();
     let session_digest = payload
         .sessions_digest
         .clone()
         .unwrap_or_else(|| heartbeat::session_snapshot_digest(payload));
     let continuation_digest = heartbeat::continuation_evidence_digest(payload);
-    format!("sessions={session_digest}|continuation={continuation_digest}")
+    format!("sessions={session_digest}|continuation={continuation_digest}|vouched={vouched}")
 }
 
 const TRUTH_HEARTBEAT_COALESCE_WINDOW: Duration = Duration::from_secs(1);
@@ -2564,7 +2609,7 @@ mod tests {
             super::StatusLedger::default()
                 .pending(closed, std::time::Instant::now())
                 .is_empty(),
-            "a closed fake run cannot be reasserted"
+            "a closed fake run is not sent again"
         );
     }
 
@@ -3088,7 +3133,7 @@ mod tests {
         );
         assert!(
             unknown.is_empty(),
-            "failed inventory is not a live assertion"
+            "a failed inventory proves nothing alive"
         );
         assert!(crate::status_slot::slot_path(&status_dir, "session-omp").exists());
         assert!(super::StatusLedger::default()
@@ -3097,8 +3142,7 @@ mod tests {
     }
 
     #[test]
-    fn degraded_or_keepalive_stalled_omp_helm_slot_withholds_status_assertion_without_retiring_run()
-    {
+    fn degraded_or_keepalive_stalled_omp_helm_slot_is_not_vouched_for_but_its_run_stays() {
         let temp = tempfile::tempdir().expect("tempdir");
         let status_dir = crate::status_slot::status_slot_dir(temp.path());
         let mut process_facts = std::collections::HashMap::new();
@@ -3159,7 +3203,7 @@ mod tests {
         );
         assert!(
             stalled.is_empty(),
-            "an OMP thinking slot that missed >4 keepalives must stop re-asserting active status"
+            "an OMP thinking slot that missed >4 keepalives must no longer be vouched for"
         );
         assert!(
             crate::status_slot::slot_path(&status_dir, "session-omp").exists(),
@@ -3186,50 +3230,128 @@ mod tests {
             producer_epoch: "epoch-1".into(),
             seq,
         };
-        let current = slot(1);
+        let (current, newer) = (slot(1), slot(2));
         let now = Instant::now();
-        let accepted = (current.version(), now);
-        assert_eq!(
-            super::status_slot_pending(&current, None, None, now),
-            Some(true),
-            "a transient failure does not advance the accepted watermark"
-        );
-        assert_eq!(
-            super::status_slot_pending(&current, Some(&accepted), None, now),
-            None,
-            "an accepted slot is not resent before its assertion interval"
-        );
-
-        let suppressed = super::RejectedStatusSlot {
+        let accepted = super::AcceptedStatusSlot {
             version: current.version(),
-            changed: true,
-            retry_at: now + Duration::from_secs(5),
+            run_id: current.run_id.clone(),
         };
-        assert_eq!(
-            super::status_slot_pending(&current, Some(&accepted), Some(&suppressed), now),
-            None,
-            "a permanent rejection is bounded rather than retried every tick"
-        );
-        assert_eq!(
-            super::status_slot_pending(
+        let rejected = |retry_at| super::RejectedStatusSlot {
+            version: current.version(),
+            retry_at,
+        };
+        let later = rejected(now + Duration::from_secs(5));
+        let due = rejected(now - Duration::from_secs(1));
+        let accepted = Some(&accepted);
+        for (slot, accepted, rejected, sends, why) in [
+            (
                 &current,
-                Some(&accepted),
-                Some(&super::RejectedStatusSlot {
-                    retry_at: now - Duration::from_secs(1),
-                    ..suppressed.clone()
-                }),
-                now,
+                None,
+                None,
+                true,
+                "a transient failure leaves it unsent",
             ),
-            Some(true),
-            "the same rejected observation remains retryable"
-        );
+            (
+                &current,
+                accepted,
+                None,
+                false,
+                "the host holds it, however old",
+            ),
+            (
+                &current,
+                accepted,
+                Some(&later),
+                false,
+                "a rejection is bounded",
+            ),
+            (&current, accepted, Some(&due), true, "and retried"),
+            (
+                &newer,
+                accepted,
+                Some(&later),
+                true,
+                "a newer one replaces it",
+            ),
+        ] {
+            let pending = super::status_slot_pending(slot, accepted, rejected, now);
+            assert_eq!(pending, sends, "{why}");
+        }
+    }
 
-        let newer = slot(2);
-        assert_eq!(
-            super::status_slot_pending(&newer, Some(&accepted), Some(&suppressed), now),
-            Some(true),
-            "a newer observation replaces a rejected version immediately"
+    #[test]
+    fn a_session_is_vouched_for_once_accepted_and_until_it_goes_unchecked() {
+        use std::time::{Duration, Instant};
+
+        let slot = |run_id: &str| crate::status_slot::StatusSlot {
+            schema: crate::status_slot::STATUS_SLOT_SCHEMA,
+            session_id: "session-1".into(),
+            provider: "omp".into(),
+            runtime_key: "omp:session-1".into(),
+            run_id: run_id.into(),
+            source: "omp_helm_channel".into(),
+            phase: "thinking".into(),
+            tool_name: None,
+            observed_at: "2026-09-17T15:00:01Z".into(),
+            payload: serde_json::json!({}),
+            preview: None,
+            producer_epoch: run_id.into(),
+            seq: 1,
+        };
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut ledger = super::StatusLedger::default();
+        let runs = |ledger: &super::StatusLedger, seconds| {
+            ledger
+                .vouched(start, at(seconds))
+                .sessions
+                .into_iter()
+                .map(|session| session.run_id)
+                .collect::<Vec<_>>()
+        };
+        let accept = |ledger: &mut super::StatusLedger, slot: &crate::status_slot::StatusSlot| {
+            let accepted = super::AcceptedStatusSlot {
+                version: slot.version(),
+                run_id: slot.run_id.clone(),
+            };
+            let result = super::StatusPostResult {
+                accepted: vec![(slot.session_id.clone(), accepted)],
+                ..Default::default()
+            };
+            ledger.settle(result, start);
+        };
+
+        let first = slot("run-1");
+        ledger.verified(&[first.clone()], at(0));
+        assert!(
+            runs(&ledger, 0).is_empty(),
+            "the host does not know the run"
         );
+        accept(&mut ledger, &first);
+        ledger.verified(&[first.clone()], at(1));
+        assert_eq!(runs(&ledger, 1), ["run-1"]);
+        assert_eq!(
+            runs(&ledger, 15),
+            ["run-1"],
+            "one missed check is not an end"
+        );
+        assert!(runs(&ledger, 16).is_empty(), "a killed agent drops out");
+
+        ledger.verified(&[first], at(20));
+        let second = slot("run-2");
+        ledger.verified(&[second.clone()], at(21));
+        assert_eq!(
+            runs(&ledger, 21),
+            ["run-1"],
+            "the new run is not accepted yet"
+        );
+        accept(&mut ledger, &second);
+        ledger.verified(&[second], at(36));
+        assert_eq!(runs(&ledger, 36), ["run-2"]);
+
+        // Before every session has been checked the list withdraws nothing.
+        assert!(!ledger.vouched(start, at(14)).complete);
+        assert!(ledger.vouched(start, at(15)).complete);
     }
 
     /// Serves the runtime-events endpoint and records, per request, the kind
@@ -4152,6 +4274,7 @@ mod tests {
             managed_sessions: Vec::new(),
             unmanaged_session_bindings: Vec::new(),
             machine_evidence: None,
+            vouched_sessions: None,
             sessions: Vec::new(),
             sessions_digest: None,
             sessions_sequence: None,

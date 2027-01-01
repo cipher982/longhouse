@@ -210,10 +210,27 @@ impl DaemonState {
         }
     }
 
+    /// Queue a report when the sessions this machine vouches for have changed.
+    /// A session also drops out by time alone, so this runs on every tick.
+    pub(super) fn report_vouched_change(&mut self) {
+        let vouched = self.status_ledger.vouched(self.started_at, Instant::now());
+        if self
+            .last_status_projection
+            .as_ref()
+            .is_some_and(|projection| {
+                projection.payload.vouched_sessions.as_ref() != Some(&vouched)
+            })
+        {
+            self.publish_heartbeat(HeartbeatTrigger::Projection);
+        }
+    }
+
     pub(super) fn publish_heartbeat(&mut self, trigger: HeartbeatTrigger) {
-        let Some(projection) = self.last_status_projection.as_ref() else {
+        let vouched = self.status_ledger.vouched(self.started_at, Instant::now());
+        let Some(projection) = self.last_status_projection.as_mut() else {
             return;
         };
+        projection.payload.vouched_sessions = Some(vouched);
         let reason = self.heartbeat_schedule.plan(
             trigger,
             &projection.payload,

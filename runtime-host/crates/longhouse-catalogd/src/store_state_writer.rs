@@ -547,7 +547,6 @@ pub fn apply_state_from_facts(
     facts: &[ReducerFact],
     received_at: DateTime<Utc>,
     commit_seq: i64,
-    runtime_asserted_by_session: Option<&HashMap<String, DateTime<Utc>>>,
     prefetched_connections: Option<&HashMap<(String, String, String), PrefetchedConnRow>>,
 ) -> Result<StateWriteResult, StoreError> {
     let mut result = StateWriteResult::default();
@@ -576,14 +575,11 @@ pub fn apply_state_from_facts(
     apply_continuation_facts(conn, &continuation_facts, received_at, commit_seq, &mut result)?;
     apply_control_facts(conn, &control_facts, &mut result, prefetched_connections)?;
 
-    let mut touched_set: BTreeSet<String> = session_facts.keys().cloned().collect();
-    if let Some(ra) = runtime_asserted_by_session {
-        touched_set.extend(ra.keys().cloned());
-    }
-    if touched_set.is_empty() {
+    if session_facts.is_empty() {
         return Ok(result);
     }
-    let touched_sessions: Vec<String> = touched_set.into_iter().collect();
+    let mut touched_sessions: Vec<String> = session_facts.keys().cloned().collect();
+    touched_sessions.sort();
 
     struct StoredState {
         activity_run_id: Option<String>,
@@ -677,15 +673,6 @@ pub fn apply_state_from_facts(
         let mut activity_dirty = false;
         let mut delegation_dirty = false;
 
-        if let Some(incoming_asserted) =
-            runtime_asserted_by_session.and_then(|m| m.get(session_id))
-        {
-            if activity_asserted_at.is_none_or(|cur| *incoming_asserted > cur) {
-                activity_asserted_at = Some(*incoming_asserted);
-                dirty = true;
-            }
-        }
-
         if let Some(sfacts) = session_facts.get(session_id) {
             for &fact in sfacts {
                 let Some(obs_aware) = fact.observed_at.or_else(|| {
@@ -714,6 +701,8 @@ pub fn apply_state_from_facts(
                         if activity_run_id.as_deref() != Some(run_id) {
                             activity_run_id = Some(run_id.to_string());
                             activity_clips.clear();
+                            // The machine vouched for the previous run.
+                            activity_asserted_at = None;
                         }
                         if let Some(prev) = activity_clips.get(&fact.source).and_then(Value::as_object)
                         {
@@ -1491,7 +1480,6 @@ pub fn apply_shadow_reducer(
             &served_facts,
             received_at,
             commit_seq,
-            None,
             Some(&prefetched_connections),
         )?;
         Ok(json!({

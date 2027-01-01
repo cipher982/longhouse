@@ -484,6 +484,7 @@ impl DaemonState {
         mut phase_projection_timer: std::pin::Pin<&mut tokio::time::Sleep>,
         force_scan: bool,
     ) {
+        self.report_vouched_change();
         // The hook outbox is only one of five phase-ledger writers. The
         // Codex bridge, both Console adapters, and OpenCode all run as
         // separate processes and write the shared ledger directly, so

@@ -95,28 +95,19 @@ static STATUS_SLOT_PHASE_ERRORS: std::sync::LazyLock<crate::error_tracker::Error
     std::sync::LazyLock::new(crate::error_tracker::ErrorTracker::new);
 
 /// Select the current slot observation for delivery without confusing a
-/// permanent rejection with an accepted watermark. Rejected versions retry at
-/// the assertion cadence; a newer version always replaces the marker.
+/// permanent rejection with an accepted watermark. Rejected versions retry
+/// after `STATUS_REJECTION_RETRY`; a newer version always replaces the marker.
 pub(super) fn status_slot_pending(
     slot: &crate::status_slot::StatusSlot,
-    sent: Option<&((String, u64), Instant)>,
+    accepted: Option<&AcceptedStatusSlot>,
     rejected: Option<&RejectedStatusSlot>,
     now: Instant,
-) -> Option<bool> {
+) -> bool {
     let version = slot.version();
     if let Some(rejected) = rejected.filter(|rejected| rejected.version == version) {
-        return (rejected.retry_at <= now).then_some(rejected.changed);
+        return rejected.retry_at <= now;
     }
-    match sent {
-        None => Some(true),
-        Some((sent_version, _)) if sent_version != &version => Some(true),
-        Some((_, sent_at))
-            if sent_at.elapsed() >= crate::status_slot::STATUS_ASSERTION_INTERVAL =>
-        {
-            Some(false)
-        }
-        Some(_) => None,
-    }
+    accepted.is_none_or(|accepted| accepted.version != version)
 }
 
 pub(super) fn status_owner_key(
@@ -526,8 +517,8 @@ fn status_owner_process_facts(
 /// (`KEEPALIVE_INTERVAL_MS = 20_000`), and `record_keepalive_with_policy`
 /// republishes the phase slot on every keepalive even while `thinking` or
 /// `running`. 90 seconds allows 4 missed 20s keepalives plus a 10s scheduler
-/// and disk-flush margin before withholding `status_assertion` on a non-idle
-/// slot so a wedged OMP runtime stops pinning "Thinking" indefinitely.
+/// and disk-flush margin before this machine stops vouching for a non-idle
+/// slot, so a wedged OMP runtime stops pinning "Thinking" indefinitely.
 const OMP_STATUS_KEEPALIVE_HORIZON: std::time::Duration = std::time::Duration::from_secs(90);
 
 fn omp_status_slot_keepalive_expired(
@@ -609,30 +600,18 @@ pub(super) async fn post_status_slots(
     let outcomes = futures_util::stream::iter(slots.into_iter().map(
         |PendingStatus {
              slot,
-             changed,
              stated_preview,
          }| async move {
-            let events: Vec<outbox::PendingRuntimeEventPost> = if changed {
+            let events: Vec<outbox::PendingRuntimeEventPost> =
                 crate::status_slot::runtime_events_since(&slot, stated_preview.as_ref())
-            } else {
-                // Unchanged: the machine is restating, not reporting. A phase
-                // shipped again would bump the host's runtime revision and
-                // re-anchor the phase for a statement that says nothing new about
-                // the provider.
-                vec![crate::status_slot::assertion_runtime_event(
-                    &slot,
-                    chrono::Utc::now(),
-                )]
-            }
-            .into_iter()
-            .map(outbox::PendingRuntimeEventPost::from_event)
-            .collect();
+                    .into_iter()
+                    .map(outbox::PendingRuntimeEventPost::from_event)
+                    .collect();
             let expected = events.len();
             let version = slot.version();
             // What the host holds of this session's preview once the post
-            // lands: the one this slot carries, sent now or already stated. An
-            // assertion says nothing about the preview, so it leaves it be.
-            let preview = changed.then(|| slot.preview_identity()).flatten();
+            // lands: the one this slot carries, sent now or already stated.
+            let preview = slot.preview_identity();
             let outcome =
                 outbox::post_pending_runtime_event_files_with_outcome(client, events).await;
             if outcome.sent == expected && outcome.kept == 0 {
@@ -641,7 +620,13 @@ pub(super) async fn post_status_slots(
                         .map(|preview| (slot.session_id.clone(), preview))
                         .into_iter()
                         .collect(),
-                    accepted: vec![(slot.session_id, version)],
+                    accepted: vec![(
+                        slot.session_id,
+                        AcceptedStatusSlot {
+                            version,
+                            run_id: slot.run_id,
+                        },
+                    )],
                     rejected: Vec::new(),
                 }
             } else if outcome
@@ -654,7 +639,6 @@ pub(super) async fn post_status_slots(
                     rejected: vec![StatusPostRejection {
                         session_id: slot.session_id,
                         version,
-                        changed,
                     }],
                     previews: Vec::new(),
                 }
@@ -1135,6 +1119,8 @@ impl DaemonState {
                 self.status_recorded
                     .retain(|session_id, _| live.contains(session_id));
                 self.status_ledger.retain_live(&result.slots);
+                self.status_ledger.verified(&result.slots, Instant::now());
+                self.report_vouched_change();
                 let pending = self.status_ledger.pending(result.slots, Instant::now());
                 if !pending.is_empty() && self.status_post_tasks.is_empty() {
                     let client = self.client.clone();

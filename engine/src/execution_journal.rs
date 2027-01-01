@@ -616,7 +616,7 @@ pub fn prune_settled(inbox: &Path, now: chrono::DateTime<Utc>) -> Result<usize> 
 
 pub fn durable(event: &Value) -> bool {
     match event["kind"].as_str() {
-        Some("phase_signal" | "status_assertion" | "title_signal") => false,
+        Some("phase_signal" | "title_signal") => false,
         // Only the delivery receipt, which also carries a slash command's answer.
         // A live tool preview has a `command` too (its shell line). Its events
         // go out one at a time per session, so a chatty command journaled here

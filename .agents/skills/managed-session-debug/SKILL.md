@@ -47,9 +47,9 @@ none; use the local `session_phase_state` ledger (engine section) and the served
 
 Timeline rows come from the transcript and are near real time. The badge
 (`presentation.primary`) comes from a separate axis: provider observations
-with a short lease (15 s from the newest of receipt and the engine's
-`status_assertion`, which restates a live slot every 5 s without changing
-phase). When the lease passes the served activity is `unknown` and the label
+that stand for 15 s from receipt, and after that for as long as the machine's
+report lists the run in `vouched_sessions` and its link is online or
+reconnecting. Otherwise the served activity is `unknown` and the label
 reads "Last observed ...", never Idle or Ended. A session working for minutes
 can still read `Idle`, or "Last observed idle".
 

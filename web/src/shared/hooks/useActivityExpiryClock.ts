@@ -19,8 +19,8 @@ function earliestFutureDeadlineMs(windows: readonly (string | null | undefined)[
 /**
  * A clock that ticks when the earliest activity or delegation window among
  * `cards` expires, so a working flame goes out when its evidence does instead
- * of at the next minute tick. Silence cannot be pushed: the server stops
- * re-asserting work and the reader's clock retires the claim at `valid_until`.
+ * of at the next minute tick. The server pushes a claim's end when it can; the
+ * reader's clock retires it at `valid_until` when the stream has died.
  *
  * Returns a timestamp; combine with a wall clock as `Math.max(wall, expiry)`.
  */

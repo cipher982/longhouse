@@ -75,6 +75,25 @@ pub struct RuntimeEventOutboxSnapshot {
     pub observed_at: Option<String>,
 }
 
+/// The runs whose process this machine has checked is alive and whose status
+/// the host holds. The host shows such a session's last status for as long as it
+/// is listed and the machine is connected, so a ten-minute tool call stays
+/// "Running a command" and a killed agent does not. The list is always whole,
+/// and goes out when it changes: nothing is renewed per session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VouchedSessions {
+    /// False right after a start, before every session has been checked: the
+    /// host then adds what is listed and withdraws nothing.
+    pub complete: bool,
+    pub sessions: Vec<VouchedSession>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct VouchedSession {
+    pub session_id: String,
+    pub run_id: String,
+}
+
 /// Heartbeat payload sent to the server and written locally.
 #[derive(Debug, Serialize, Clone)]
 pub struct HeartbeatPayload {
@@ -157,6 +176,9 @@ pub struct HeartbeatPayload {
     /// yet; legacy lease/session fields remain the compatibility authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine_evidence: Option<MachineEvidence>,
+    /// Filled in when the report is planned (`DaemonState::publish_heartbeat`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vouched_sessions: Option<VouchedSessions>,
     /// Resolved local session/execution view. This is the canonical local
     /// identity graph projection for menu bar and local-health consumers:
     /// managed/unmanaged presentation state is derived after joining raw
@@ -1060,6 +1082,7 @@ impl HeartbeatPayload {
             managed_sessions: Vec::new(),
             unmanaged_session_bindings: Vec::new(),
             machine_evidence: None,
+            vouched_sessions: None,
             sessions: Vec::new(),
             sessions_digest: None,
             sessions_sequence: None,
@@ -4804,6 +4827,7 @@ mod tests {
             managed_sessions: Vec::new(),
             unmanaged_session_bindings: Vec::new(),
             machine_evidence: None,
+            vouched_sessions: None,
             sessions: Vec::new(),
             sessions_digest: None,
             sessions_sequence: None,
@@ -5148,6 +5172,7 @@ mod tests {
             }],
             unmanaged_session_bindings: Vec::new(),
             machine_evidence: None,
+            vouched_sessions: None,
             sessions: Vec::new(),
             sessions_digest: None,
             sessions_sequence: None,
@@ -6399,6 +6424,7 @@ mod tests {
             managed_sessions: Vec::new(),
             unmanaged_session_bindings: Vec::new(),
             machine_evidence: None,
+            vouched_sessions: None,
             sessions: Vec::new(),
             sessions_digest: None,
             sessions_sequence: None,
@@ -8186,6 +8212,7 @@ mod tests {
             managed_sessions: Vec::new(),
             unmanaged_session_bindings: Vec::new(),
             machine_evidence: None,
+            vouched_sessions: None,
             sessions: Vec::new(),
             sessions_digest: None,
             sessions_sequence: None,
@@ -8398,6 +8425,7 @@ mod tests {
             managed_sessions: Vec::new(),
             unmanaged_session_bindings: Vec::new(),
             machine_evidence: None,
+            vouched_sessions: None,
             sessions: Vec::new(),
             sessions_digest: None,
             sessions_sequence: None,
@@ -8505,6 +8533,7 @@ mod tests {
             managed_sessions: Vec::new(),
             unmanaged_session_bindings: Vec::new(),
             machine_evidence: None,
+            vouched_sessions: None,
             sessions: Vec::new(),
             sessions_digest: None,
             sessions_sequence: None,

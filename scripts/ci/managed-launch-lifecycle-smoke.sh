@@ -429,6 +429,12 @@ launch_attempt_state() {
     "SELECT state FROM live_session_launch_attempts WHERE session_id = '$1' ORDER BY id DESC LIMIT 1;"
 }
 
+# Whether the host holds the machine's word that this session is running.
+vouched_for() {
+  sqlite3 "$TEST_ROOT/longhouse.db" \
+    "SELECT IIF(activity_asserted_at IS NULL, 'no', 'yes') FROM live_session_state WHERE session_id = '$1';"
+}
+
 # Only meaningful while launches run one at a time; the concurrent fault matrix
 # below reads each launch's own session identity from its output instead.
 latest_launch_session_id() {
@@ -1324,7 +1330,7 @@ cursor_control_session_id="$(basename "$cursor_phase" .phase.json)"
 mkdir -p "$TEST_ROOT/console-bin"
 cat > "$TEST_ROOT/console-bin/claude" <<'PY'
 #!/usr/bin/env python3
-import json, sys
+import json, os, sys, time
 args = sys.argv[1:]
 if args[:1] == ["auth"]:
     print('{"loggedIn": true}')
@@ -1343,6 +1349,9 @@ def emit(value):
 emit({"type": "system", "subtype": "init", "session_id": session_id})
 request = json.loads(sys.stdin.readline())
 emit({"type": "user", "message": request["message"], "isReplay": True})
+# A turn that says nothing for a while, for as long as the test wants one.
+while os.path.exists(os.path.expanduser("~/hold-console-turn")):
+    time.sleep(0.05)
 emit({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "console fake answer"}]}})
 emit({"type": "result", "subtype": "success", "is_error": False})
 for _ in sys.stdin:
@@ -1530,9 +1539,9 @@ echo "ok: Cursor send, interrupt, terminate, and canonical owned run reached ter
 # ---------------------------------------------------------------------------
 console_turn() {
   local provider="$1"
-  DEVICE_ID="$DEVICE_ID" BASE_URL="$BASE_URL" DEVICE_TOKEN="$DEVICE_TOKEN" HOME_DIR="$HOME_DIR" \
+  DEVICE_ID="$DEVICE_ID" BASE_URL="$BASE_URL" DEVICE_TOKEN="$DEVICE_TOKEN" HOME_DIR="$HOME_DIR" TEST_ROOT="$TEST_ROOT" \
     python3 - "$provider" <<'PY' || return 1
-import json, os, sys, time, urllib.error, urllib.request, uuid
+import json, os, pathlib, sqlite3, sys, time, urllib.error, urllib.request, uuid
 
 provider = sys.argv[1]
 base, token = os.environ["BASE_URL"], os.environ["DEVICE_TOKEN"]
@@ -1562,9 +1571,24 @@ while True:
     sys.exit(f"{provider}: Console session create returned {status}: {created}")
 session_id, request_id = created["session_id"], str(uuid.uuid4())
 message = {"message": "CONSOLE_COMPAT_TURN", "client_request_id": request_id}
+root, hold = pathlib.Path(os.environ["TEST_ROOT"]), pathlib.Path(os.environ["HOME_DIR"], "hold-console-turn")
+
+def held_while_vouched():
+    """Let a silent turn finish once the machine has told the host it is running."""
+    with sqlite3.connect(f"file:{root}/longhouse.db?mode=ro", uri=True) as catalog:
+        query = "SELECT 1 FROM live_session_state WHERE session_id = ? AND activity_asserted_at IS NOT NULL"
+        if catalog.execute(query, (session_id,)).fetchone():
+            (root / "held-session").write_text(session_id)
+            hold.unlink()
+
+# Releases up to v0.1.126 tell the host another way.
+if provider == "claude" and not os.environ.get("LIFECYCLE_PREVIOUS_RELEASE_DIR"):
+    hold.touch()
 deadline = time.monotonic() + 60
 while True:
     status, turn = call("POST", f"/api/agents/sessions/{session_id}/turns", message)
+    if hold.exists():
+        held_while_vouched()
     if status == 202 and turn.get("state") == "completed":
         print(f"{provider}: Console turn {turn.get('turn_id')} completed")
         break
@@ -1588,6 +1612,13 @@ cursor_exit=$?
 set -e
 [[ "$cursor_exit" == "7" ]] || fail "provider exit code was $cursor_exit, expected 7"
 echo "ok: provider exit code propagates"
+
+# The other half of `held_while_vouched`. It is this late because a session is
+# vouched for until its process has gone unseen for `VOUCH_TOLERANCE`.
+if [[ -z "${LIFECYCLE_PREVIOUS_RELEASE_DIR:-}" ]]; then
+  wait_for_value "The ended Console session's vouch" no 30 vouched_for "$(cat "$TEST_ROOT/held-session")"
+  echo "ok: the host was told a session was running, and then that it was not"
+fi
 
 # ---------------------------------------------------------------------------
 # 5. The Runtime Host misbehaves and the agent still opens.

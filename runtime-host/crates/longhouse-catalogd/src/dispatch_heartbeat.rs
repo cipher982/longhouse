@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 
 use crate::dispatch::{error_response, error_response_with_details, ok_response};
 use crate::dispatch_writer::{map_writer_err, WriterContext};
-use crate::store_heartbeat::{HeartbeatStampInput, ManagedLeaseInput};
+use crate::store_heartbeat::{HeartbeatStampInput, ManagedLeaseInput, VouchedSessions};
 
 const HEARTBEAT_FIELDS: &[&str] = &[
     "device_id",
@@ -226,6 +226,19 @@ pub async fn try_dispatch_heartbeat_request(
     Some(dispatch_apply_machine_heartbeat(ctx, req, deadline_mono_ns).await)
 }
 
+fn parse_vouched_sessions(value: &Value) -> Option<VouchedSessions> {
+    let text = |row: &Value, key: &str| row.get(key)?.as_str().map(str::to_string);
+    Some(VouchedSessions {
+        complete: value.get("complete")?.as_bool()?,
+        sessions: value
+            .get("sessions")?
+            .as_array()?
+            .iter()
+            .map(|row| Some((text(row, "session_id")?, text(row, "run_id")?)))
+            .collect::<Option<_>>()?,
+    })
+}
+
 async fn dispatch_apply_machine_heartbeat(
     ctx: Arc<WriterContext>,
     req: &CatalogRpcRequest,
@@ -250,7 +263,7 @@ async fn dispatch_apply_machine_heartbeat(
     if !required.iter().all(|k| params.contains_key(*k))
         || !params
             .keys()
-            .all(|k| required.contains(&k.as_str()) || k == "machine_evidence")
+            .all(|k| required.contains(&k.as_str()) || k == "machine_evidence" || k == "vouched_sessions")
     {
         return error_response(
             id,
@@ -335,6 +348,22 @@ async fn dispatch_apply_machine_heartbeat(
         }
     }
 
+    let vouched_sessions = match params.get("vouched_sessions") {
+        None | Some(Value::Null) => None,
+        Some(vouched) => match parse_vouched_sessions(vouched) {
+            Some(vouched) => Some(vouched),
+            None => {
+                return error_response(
+                    id,
+                    "invalid_request",
+                    "vouched_sessions must be {complete, sessions: [{session_id, run_id}]}",
+                    false,
+                    None,
+                )
+            }
+        },
+    };
+
     // Prepare evidence off the writer thread (matching Python's asyncio.to_thread).
     let ev_owned = evidence.filter(|v| !v.is_null()).cloned();
     let prepared = match tokio::task::spawn_blocking(move || {
@@ -361,6 +390,7 @@ async fn dispatch_apply_machine_heartbeat(
                     snapshot_present,
                     owner_id,
                     prepared,
+                    vouched_sessions,
                 )
             },
         )

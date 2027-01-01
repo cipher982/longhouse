@@ -1919,7 +1919,7 @@ impl OmpHelmServer {
     /// they preserve the current phase and refresh the provider's live
     /// observation. A terminal latch settles only on an idle sample.
     /// OMP samples `ctx.isIdle()` on each keepalive. That is new provider
-    /// evidence, unlike the daemon's phase-less assertion of machine liveness.
+    /// evidence, unlike the daemon vouching that the process is alive.
     fn record_keepalive(&self, provider_idle: bool) {
         self.record_keepalive_with_policy(provider_idle);
     }

@@ -121,9 +121,15 @@ and closed-session precedence remain independent.
 
 OMP's twenty-second extension keepalive samples the provider's `ctx.isIdle()`.
 Its phase signal is fresh provider evidence even when the sampled phase is unchanged.
-The Machine Agent's five-second `status_assertion` says only that it can still report
-the previously observed state: it renews machine liveness without changing the
-provider observation, phase, or runtime revision. It cannot replace provider samples.
+
+Between observations the Machine Agent vouches for the sessions it runs. Its report
+lists every run whose process it has checked is alive and whose status the host
+already holds, and goes out when that list changes. While a run is listed and the
+machine is online or reconnecting, its last activity stands, however long the
+provider is quiet. A run that is dropped from the list reads `unknown`, not ended.
+Vouching never changes the observation, phase, or runtime revision, and cannot
+replace provider samples. The host keeps it in `live_session_state.activity_asserted_at`
+and stops believing one that nobody has renewed for ten minutes (`VOUCH_SECS`).
 
 The control channel is the machine's only link, and being connected is the only
 evidence that a machine is there. The Machine Agent's periodic report travels on

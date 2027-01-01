@@ -2082,6 +2082,7 @@ async fn apply_decoded_report(
                 "machine_evidence": machine_evidence,
                 "managed_leases": managed_leases,
                 "managed_leases_present": managed_leases_present,
+                "vouched_sessions": obj.get("vouched_sessions"),
                 "owner_id": owner_id,
             }),
         )

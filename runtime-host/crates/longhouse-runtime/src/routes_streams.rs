@@ -3971,7 +3971,9 @@ mod tests {
                         "source_position": 1, "payload": {"permission_mode": "plan"}
                     }],
                     "latest_run": {"id": "run-1", "started_at": "2026-12-14T19:59:00Z"},
-                    "runtime": {"runtime_version": 7, "last_asserted_at": "2026-12-14T19:59:55Z"}
+                    "runtime": {"runtime_version": 7},
+                    "machine_link": {"connected": true, "changed_at": "2026-12-14T19:00:00Z"},
+                    "activity_asserted_at": "2026-12-14T19:59:55Z"
                 },
                 "heads": [{
                     "family": "activity", "session_id": sid, "subject_key": "run:run-1",

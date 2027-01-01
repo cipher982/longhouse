@@ -54,7 +54,7 @@ scenarios:
   - id: F08
     fault: stale_pid_or_state_file
     deterministic:
-      - runtime-host/crates/longhouse-core/src/state_projector.rs::activity_asserted_at_extends_lease_without_legacy_runtime_assertion
+      - runtime-host/crates/longhouse-core/src/state_projector.rs::a_running_session_is_held_by_its_machines_word_and_its_link
     live: optional
     expect: [old_identity_cannot_grant_control, residue_localized]
   - id: F09
@@ -87,7 +87,7 @@ scenarios:
     deterministic:
       - runtime-host/crates/longhouse-runtime/src/control_dispatch.rs::http_endpoints_wire_parity_smoke
       - runtime-host/crates/longhouse-catalog-core/src/transcript/tests.rs::lite_projection_slices_tool_bodies_and_deduplicates_presentations
-      - runtime-host/crates/longhouse-core/src/state_projector.rs::activity_asserted_at_extends_lease_without_legacy_runtime_assertion
+      - runtime-host/crates/longhouse-core/src/state_projector.rs::a_running_session_is_held_by_its_machines_word_and_its_link
     live: required
     expect: [canonical_ingest_always_on, legacy_identity_never_authorizes]
 

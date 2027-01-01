@@ -69,7 +69,6 @@ pub fn is_known_runtime_event_kind(kind: &str) -> bool {
             | "progress_signal"
             | "terminal_signal"
             | "binding_signal"
-            | "status_assertion"
             | "pause_request"
             | "pause_resolution"
     )

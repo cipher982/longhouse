@@ -15,7 +15,7 @@ use std::collections::HashMap;
 const CURRENT_RUNTIME: &str =
     "SELECT runtime_key, session_id, thread_id, run_id, provider, device_id, phase,
            phase_source, active_tool, phase_started_at, execution_started_at,
-           last_runtime_signal_at, last_progress_at, last_live_at, last_asserted_at,
+           last_runtime_signal_at, last_progress_at, last_live_at,
            timeline_anchor_at, freshness_expires_at, terminal_state, terminal_reason,
            terminal_source, terminal_at, pending_interaction_id, pending_interaction_kind,
            pending_interaction_opened_at, pending_interaction_updated_at,
@@ -37,7 +37,7 @@ pub(super) fn runtime_state(
     let mut stmt = conn.prepare_cached(CURRENT_RUNTIME)?;
     let rows = stmt.query_map([ids], |r| {
         let sid: String = r.get(1)?;
-        let proj_raw = row_opt_str(r, 25)?;
+        let proj_raw = row_opt_str(r, 24)?;
         let bounded_proj = proj_raw
             .as_deref()
             .and_then(|s| serde_json::from_str::<Value>(s).ok())
@@ -58,21 +58,20 @@ pub(super) fn runtime_state(
             "last_runtime_signal_at": encode_opt_dt(row_opt_str(r, 11)?.as_deref()),
             "last_progress_at": encode_opt_dt(row_opt_str(r, 12)?.as_deref()),
             "last_live_at": encode_opt_dt(row_opt_str(r, 13)?.as_deref()),
-            "last_asserted_at": encode_opt_dt(row_opt_str(r, 14)?.as_deref()),
-            "timeline_anchor_at": encode_opt_dt(row_opt_str(r, 15)?.as_deref()),
-            "freshness_expires_at": encode_opt_dt(row_opt_str(r, 16)?.as_deref()),
-            "terminal_state": opt_trunc(row_opt_str(r, 17)?.as_deref(), 32),
-            "terminal_reason": opt_trunc(row_opt_str(r, 18)?.as_deref(), 64),
-            "terminal_source": opt_trunc(row_opt_str(r, 19)?.as_deref(), 64),
-            "terminal_at": encode_opt_dt(row_opt_str(r, 20)?.as_deref()),
-            "pending_interaction_id": opt_trunc(row_opt_str(r, 21)?.as_deref(), 255),
-            "pending_interaction_kind": opt_trunc(row_opt_str(r, 22)?.as_deref(), 32),
-            "pending_interaction_opened_at": encode_opt_dt(row_opt_str(r, 23)?.as_deref()),
-            "pending_interaction_updated_at": encode_opt_dt(row_opt_str(r, 24)?.as_deref()),
+            "timeline_anchor_at": encode_opt_dt(row_opt_str(r, 14)?.as_deref()),
+            "freshness_expires_at": encode_opt_dt(row_opt_str(r, 15)?.as_deref()),
+            "terminal_state": opt_trunc(row_opt_str(r, 16)?.as_deref(), 32),
+            "terminal_reason": opt_trunc(row_opt_str(r, 17)?.as_deref(), 64),
+            "terminal_source": opt_trunc(row_opt_str(r, 18)?.as_deref(), 64),
+            "terminal_at": encode_opt_dt(row_opt_str(r, 19)?.as_deref()),
+            "pending_interaction_id": opt_trunc(row_opt_str(r, 20)?.as_deref(), 255),
+            "pending_interaction_kind": opt_trunc(row_opt_str(r, 21)?.as_deref(), 32),
+            "pending_interaction_opened_at": encode_opt_dt(row_opt_str(r, 22)?.as_deref()),
+            "pending_interaction_updated_at": encode_opt_dt(row_opt_str(r, 23)?.as_deref()),
             "pending_interaction_projection_json": bounded_proj,
-            "pending_interaction_can_respond": row_i64_or(r, 26, 0)?,
-            "runtime_version": row_i64_or(r, 27, 0)?,
-            "updated_at": encode_opt_dt(row_opt_str(r, 28)?.as_deref()),
+            "pending_interaction_can_respond": row_i64_or(r, 25, 0)?,
+            "runtime_version": row_i64_or(r, 26, 0)?,
+            "updated_at": encode_opt_dt(row_opt_str(r, 27)?.as_deref()),
         });
         Ok((sid, val))
     })?;

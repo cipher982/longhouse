@@ -173,7 +173,6 @@ pub(crate) fn open_run_holds_live_ownership(
                AND ( \
                    freshness_expires_at > ?2 \
                    OR last_runtime_signal_at > ?3 \
-                   OR last_asserted_at > ?3 \
                    OR updated_at > ?3 \
                ) \
              LIMIT 1",
