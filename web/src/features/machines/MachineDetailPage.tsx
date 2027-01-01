@@ -22,6 +22,12 @@ import { useMachineDirectoryForSummary, useMachineSummaries } from "./useMachine
 import "./MachinesPage.css";
 import { errorDetails } from "@/shared/ui/errorDetails";
 
+const REMOTE_CONTROL_LABELS: Record<MachineDirectoryEntry["control_channel_status"], string> = {
+  connected: "Connected",
+  reconnecting: "Reconnecting",
+  disconnected: "Disconnected",
+};
+
 function shortDate(isoDate: string): string {
   // A calendar day from the server, not an instant: render it without a timezone shift.
   const [year, month, day] = isoDate.split("-").map(Number);
@@ -74,7 +80,7 @@ function Sync({ summary }: { summary: MachineSummary }) {
         <div className="machine-kv">
           <span>Remote control</span>
           <span className={machine.online ? "machine-kv-value--live" : "machine-kv-value--muted"}>
-            {machine.online ? "Connected" : "Disconnected"}
+            {REMOTE_CONTROL_LABELS[machine.control_channel_status]}
           </span>
         </div>
         <p className="machine-empty-line">No upload reports from this machine in the last 30 days.</p>
@@ -110,7 +116,7 @@ function Sync({ summary }: { summary: MachineSummary }) {
       <div className="machine-kv">
         <span>Remote control</span>
         <span className={machine.online ? "machine-kv-value--live" : "machine-kv-value--muted"}>
-          {machine.online ? "Connected" : "Disconnected"}
+          {REMOTE_CONTROL_LABELS[machine.control_channel_status]}
         </span>
       </div>
       {sync.stale && (

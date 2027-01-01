@@ -2745,7 +2745,7 @@
       "HostState": {
         "enum": [
           "online",
-          "stale",
+          "reconnecting",
           "offline",
           "unknown"
         ],
@@ -3371,9 +3371,10 @@
             "title": "Connected Since"
           },
           "control_channel_status": {
-            "description": "Primitive live-control channel status: connected or disconnected.",
+            "description": "connected: the machine can take a command now. reconnecting: its connection dropped less than two minutes ago. disconnected: it is offline.",
             "enum": [
               "connected",
+              "reconnecting",
               "disconnected"
             ],
             "title": "Control Channel Status",
@@ -3560,14 +3561,6 @@
           "history_import": {
             "$ref": "#/components/schemas/HistoryImportSnapshot"
           },
-          "is_offline": {
-            "title": "Is Offline",
-            "type": "boolean"
-          },
-          "is_stale": {
-            "title": "Is Stale",
-            "type": "boolean"
-          },
           "last_heartbeat_at": {
             "format": "date-time",
             "title": "Last Heartbeat At",
@@ -3651,6 +3644,9 @@
               }
             ],
             "title": "Last Ship Result"
+          },
+          "link_state": {
+            "$ref": "#/components/schemas/HostState"
           },
           "parse_errors_1h": {
             "title": "Parse Errors 1H",
@@ -3824,10 +3820,6 @@
             "title": "Spool Pending",
             "type": "integer"
           },
-          "stale_after_seconds": {
-            "title": "Stale After Seconds",
-            "type": "integer"
-          },
           "status": {
             "enum": [
               "healthy",
@@ -3870,8 +3862,7 @@
           "device_id",
           "last_heartbeat_at",
           "heartbeat_age_seconds",
-          "stale_after_seconds",
-          "is_stale",
+          "link_state",
           "status",
           "status_reason",
           "status_summary",
@@ -3887,8 +3878,7 @@
           "spool_pending",
           "spool_dead",
           "parse_errors_1h",
-          "disk_free_bytes",
-          "is_offline"
+          "disk_free_bytes"
         ],
         "title": "MachineHealthItemResponse",
         "type": "object"
@@ -5842,6 +5832,7 @@
             "type": "string"
           },
           "stale": {
+            "description": "The machine is not connected, so these numbers are from its last report.",
             "title": "Stale",
             "type": "boolean"
           },
@@ -9213,6 +9204,7 @@
                 "enum": [
                   "session_closed",
                   "machine_offline",
+                  "machine_reconnecting",
                   "adapter_unavailable",
                   "execution_target_missing"
                 ],
@@ -10834,9 +10826,10 @@
             "title": "Observed At"
           },
           "state": {
+            "description": "Whether the session's machine is connected. reconnecting: the connection dropped less than two minutes ago, so its work may be running and nothing may move elsewhere. offline: it did not come back in that time. unknown: it has never connected.",
             "enum": [
               "online",
-              "stale",
+              "reconnecting",
               "offline",
               "unknown"
             ],
@@ -21072,20 +21065,6 @@
               "title": "Limit",
               "type": "integer"
             }
-          },
-          {
-            "description": "Treat heartbeats older than this as offline",
-            "in": "query",
-            "name": "stale_after_seconds",
-            "required": false,
-            "schema": {
-              "default": 120,
-              "description": "Treat heartbeats older than this as offline",
-              "maximum": 86400,
-              "minimum": 60,
-              "title": "Stale After Seconds",
-              "type": "integer"
-            }
           }
         ],
         "responses": {
@@ -26454,20 +26433,6 @@
               "maximum": 100,
               "minimum": 1,
               "title": "Limit",
-              "type": "integer"
-            }
-          },
-          {
-            "description": "Treat heartbeats older than this as offline",
-            "in": "query",
-            "name": "stale_after_seconds",
-            "required": false,
-            "schema": {
-              "default": 120,
-              "description": "Treat heartbeats older than this as offline",
-              "maximum": 86400,
-              "minimum": 60,
-              "title": "Stale After Seconds",
               "type": "integer"
             }
           },

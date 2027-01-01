@@ -1033,7 +1033,11 @@ export function SessionChat({
             composerDisabledTitle={composerDisabledTitle}
             composerDisabledReason={composerDisabledReason}
             composerDisabledAction={composerDisabledAction}
-            otherAvailableTargets={otherAvailableTargets}
+            // The server refuses to move a session off a machine that dropped a
+            // moment ago: its agent may still be working.
+            otherAvailableTargets={
+              session.session_state?.host.state === "reconnecting" ? [] : otherAvailableTargets
+            }
             onSelectTarget={selectContinuationTarget}
           />
         ) : (

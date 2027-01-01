@@ -1173,7 +1173,7 @@ mod tests {
 
     /// A host whose first control socket is taken by another agent for this
     /// machine (closed with 4409 after hello); later sockets are accepted.
-    /// Records every hello it was sent.
+    /// Records every frame it was sent.
     async fn spawn_host_whose_machine_is_taken_once() -> (
         String,
         Arc<std::sync::Mutex<Vec<Value>>>,
@@ -1214,8 +1214,13 @@ mod tests {
                     let ack = json!({"type": "hello_ack", "runtime_epoch": "runtime-a", "admission": "open"});
                     let _ = websocket.send(Message::Text(ack.to_string().into())).await;
                     while let Some(message) = websocket.next().await {
-                        if matches!(message, Ok(Message::Close(_)) | Err(_)) {
-                            break;
+                        match message {
+                            Ok(Message::Text(frame)) => recorded
+                                .lock()
+                                .unwrap()
+                                .push(serde_json::from_str(&frame).unwrap()),
+                            Ok(Message::Close(_)) | Err(_) => break,
+                            _ => {}
                         }
                     }
                 });
@@ -1283,12 +1288,25 @@ mod tests {
                     );
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
-                let hellos = hellos.lock().unwrap().clone();
-                assert_eq!(hellos[0]["yield"], false);
+                while hellos.lock().unwrap().len() < 3 {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the model list never followed the hello"
+                    );
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let frames = hellos.lock().unwrap().clone();
+                assert_eq!(frames[0]["yield"], false);
                 assert_eq!(
-                    hellos[1]["yield"], true,
+                    frames[1]["yield"], true,
                     "the recheck must not take the machine back"
                 );
+                // The model list is most of a hello's bytes, and the host waits
+                // only seconds for one: it follows once the host has answered.
+                assert!(frames[1]["supports"].is_array());
+                assert!(frames[1].get("provider_models").is_none());
+                assert_eq!(frames[2]["type"], "readiness_update");
+                assert!(!frames[2]["provider_models"].as_object().unwrap().is_empty());
                 reconnect_task.abort();
                 host_task.abort();
             });

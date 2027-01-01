@@ -4665,7 +4665,7 @@ export interface components {
          * HostState
          * @enum {string}
          */
-        HostState: "online" | "stale" | "offline" | "unknown";
+        HostState: "online" | "reconnecting" | "offline" | "unknown";
         /**
          * ImportIndexing
          * @description Host-side catch-up after shipping: sessions searchable now, and how many are still queued.
@@ -4968,10 +4968,10 @@ export interface components {
             connected_since?: string | null;
             /**
              * Control Channel Status
-             * @description Primitive live-control channel status: connected or disconnected.
+             * @description connected: the machine can take a command now. reconnecting: its connection dropped less than two minutes ago. disconnected: it is offline.
              * @enum {string}
              */
-            control_channel_status: "connected" | "disconnected";
+            control_channel_status: "connected" | "reconnecting" | "disconnected";
             /**
              * Control Operations By Provider
              * @description Live Machine Agent operations by provider, derived from supports[]. Empty when offline.
@@ -5061,10 +5061,6 @@ export interface components {
             /** Heartbeat Age Seconds */
             heartbeat_age_seconds: number;
             history_import?: components["schemas"]["HistoryImportSnapshot"];
-            /** Is Offline */
-            is_offline: boolean;
-            /** Is Stale */
-            is_stale: boolean;
             /**
              * Last Heartbeat At
              * Format: date-time
@@ -5084,6 +5080,7 @@ export interface components {
             last_ship_latency_ms?: number | null;
             /** Last Ship Result */
             last_ship_result?: string | null;
+            link_state: components["schemas"]["HostState"];
             /** Parse Errors 1H */
             parse_errors_1h: number;
             /** Reasons */
@@ -5131,8 +5128,6 @@ export interface components {
             spool_dead: number;
             /** Spool Pending */
             spool_pending: number;
-            /** Stale After Seconds */
-            stale_after_seconds: number;
             /**
              * Status
              * @enum {string}
@@ -5974,7 +5969,10 @@ export interface components {
              * @description When the Runtime Host received the latest shipping heartbeat.
              */
             reported_at: string;
-            /** Stale */
+            /**
+             * Stale
+             * @description The machine is not connected, so these numbers are from its last report.
+             */
             stale: boolean;
             /**
              * Status
@@ -7297,7 +7295,7 @@ export interface components {
              * Start Turn Blocked By
              * @description Stable reason Console cannot accept a normal message
              */
-            start_turn_blocked_by?: ("session_closed" | "machine_offline" | "adapter_unavailable" | "execution_target_missing") | null;
+            start_turn_blocked_by?: ("session_closed" | "machine_offline" | "machine_reconnecting" | "adapter_unavailable" | "execution_target_missing") | null;
             /**
              * Target Machine Name
              * @description Friendly name of the machine that executes turns for this session.
@@ -7886,9 +7884,10 @@ export interface components {
             observed_at?: string | null;
             /**
              * State
+             * @description Whether the session's machine is connected. reconnecting: the connection dropped less than two minutes ago, so its work may be running and nothing may move elsewhere. offline: it did not come back in that time. unknown: it has never connected.
              * @enum {string}
              */
-            state: "online" | "stale" | "offline" | "unknown";
+            state: "online" | "reconnecting" | "offline" | "unknown";
         };
         /** SessionInputAttachmentSummary */
         SessionInputAttachmentSummary: {
@@ -12275,8 +12274,6 @@ export interface operations {
                 status?: ("healthy" | "degraded" | "offline" | "broken" | "unknown") | null;
                 /** @description Max machine rows to return */
                 limit?: number;
-                /** @description Treat heartbeats older than this as offline */
-                stale_after_seconds?: number;
             };
             header?: never;
             path?: never;
@@ -15357,8 +15354,6 @@ export interface operations {
                 status?: ("healthy" | "degraded" | "offline" | "broken" | "unknown") | null;
                 /** @description Max machine rows to return */
                 limit?: number;
-                /** @description Treat heartbeats older than this as offline */
-                stale_after_seconds?: number;
                 /** @description Only include machines with a heartbeat in this recent window */
                 recent_within_hours?: number;
             };

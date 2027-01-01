@@ -16,10 +16,7 @@ use crate::http_util::{bool_field, i64_field, json_err, str_field};
 use crate::AppState;
 
 use super::machines::derive_machine_health;
-use super::{
-    authorize_browser, DEFAULT_HEARTBEAT_STALE_SECS, IMPORT_RATE_MAX_SAMPLES,
-    IMPORT_RATE_WINDOW_SECS,
-};
+use super::{authorize_browser, IMPORT_RATE_MAX_SAMPLES, IMPORT_RATE_WINDOW_SECS};
 
 /// Per-tenant bounded in-memory import rate tracker (replaces process-global static).
 const IMPORT_RATE_MAX_KEYS: usize = 256;
@@ -181,7 +178,7 @@ async fn machines_import_status_impl(state: AppState, owner_id: i64) -> Response
         .into_iter()
         .flatten()
     {
-        let h = derive_machine_health(row, DEFAULT_HEARTBEAT_STALE_SECS, now);
+        let h = derive_machine_health(row, now);
         let machine_name = name_by_device
             .get(&h.device_id)
             .cloned()
@@ -231,7 +228,7 @@ async fn machines_import_status_impl(state: AppState, owner_id: i64) -> Response
             .get("state")
             .and_then(Value::as_str)
             .unwrap_or("unavailable");
-        let away = h.is_stale || h.is_offline;
+        let away = h.link_state != longhouse_core::machine_link::ONLINE;
         let import_state = map_import_state(raw_hist_state, away);
         if import_state != "running" {
             rate = None;

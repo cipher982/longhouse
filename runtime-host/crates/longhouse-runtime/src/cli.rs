@@ -37,7 +37,9 @@ use crate::routes_auth::{
     hash_pbkdf2_sha256, DEFAULT_PBKDF2_ITERATIONS, OSS_DEFAULT_EMAIL, PASSWORD_AUTH_DEFAULT_EMAIL,
 };
 use crate::routes_health::{load_build_info, BuildInfo};
-use crate::{build_router, control_dispatch, routes_session_chat, shutdown_signal, AppState};
+use crate::{
+    build_router, control_channel, control_dispatch, routes_session_chat, shutdown_signal, AppState,
+};
 
 const MIN_SQLITE_VERSION: (i32, i32, i32) = (3, 51, 0);
 const DEFAULT_SERVE_PORT: u16 = 8080;
@@ -1037,6 +1039,11 @@ async fn cmd_serve(args: ServeArgs) -> Result<()> {
     }
     projectors::spawn_tenant_projectors(state.clone());
     control_dispatch::spawn_console_background_tasks(state.clone());
+    // The machines the last process was holding get their grace from this start.
+    state.lifecycle.spawn_task({
+        let state = state.clone();
+        async move { control_channel::announce_lapsed_links(&state).await }
+    });
     routes_session_chat::spawn_queued_input_recovery(state.clone());
 
     let shutdown_state = state.clone();

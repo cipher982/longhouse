@@ -8,18 +8,19 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
+use longhouse_core::machine_link::{self, MachineLink};
 use longhouse_core::state_projector::{format_utc, parse_dt, project_catalog_session_facts};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use crate::agent_auth::{verify_agents_caller, AgentAuthError};
 use crate::control_channel::ConnectedMachine;
-use crate::http_util::{bool_field, i64_field, json_err, str_field};
+use crate::http_util::{i64_field, json_err, str_field};
 use crate::routes_auth::authenticate_user;
 use crate::AppState;
 
 use super::launch_defaults::{starting_model, LaunchHistory};
-use super::{authorize_browser, normalize_iso_dt, DEFAULT_HEARTBEAT_STALE_SECS};
+use super::{authorize_browser, normalize_iso_dt};
 
 #[derive(Debug, Deserialize)]
 pub struct MachinesSummaryQuery {
@@ -33,7 +34,6 @@ pub struct MachinesHealthQuery {
     pub device_id: Option<String>,
     pub status: Option<String>,
     pub limit: Option<usize>,
-    pub stale_after_seconds: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -75,9 +75,9 @@ pub struct DerivedMachineHealth {
     pub version: Option<String>,
     pub last_heartbeat_at: DateTime<Utc>,
     pub heartbeat_age_seconds: i64,
-    pub stale_after_seconds: i64,
-    pub is_stale: bool,
-    pub is_offline: bool,
+    /// `machine_link` state. The report below is the last one received, and
+    /// how old it is never decides whether the machine is there.
+    pub link_state: &'static str,
     pub status: String,
     pub status_reason: String,
     pub status_summary: String,
@@ -153,11 +153,7 @@ fn heartbeat_report(row: &Value) -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
-pub fn derive_machine_health(
-    row: &Value,
-    stale_after_seconds: i64,
-    now: DateTime<Utc>,
-) -> DerivedMachineHealth {
+pub fn derive_machine_health(row: &Value, now: DateTime<Utc>) -> DerivedMachineHealth {
     let device_id = str_field(row, "device_id").unwrap_or("unknown").to_string();
     let version = str_field(row, "version").map(String::from);
     let last_hb = row
@@ -165,8 +161,7 @@ pub fn derive_machine_health(
         .and_then(|v| parse_dt(v, true))
         .unwrap_or(now);
     let age_secs = (now - last_hb).num_seconds().max(0);
-    let is_stale = age_secs > stale_after_seconds;
-    let is_offline = bool_field(row, "is_offline") || is_stale;
+    let link = MachineLink::from_fact(row.get("link").and_then(Value::as_object), now);
 
     // A catalog heartbeat row holds the scalar columns; everything else the
     // engine reported rides in `raw_json`, the bounded projection readers use.
@@ -203,73 +198,75 @@ pub fn derive_machine_health(
 
     let mut reasons = Vec::new();
     let mut actions = Vec::new();
-    let (status, status_reason, status_summary) = if is_offline {
-        reasons.push("heartbeat_stale".to_string());
-        actions.push("check_machine_agent".to_string());
-        (
-            "offline".to_string(),
-            "heartbeat_stale".to_string(),
-            format!("No heartbeat in {}s", age_secs),
-        )
-    } else if let Some(err) = outbox_error {
-        reasons.push("storage_v2_outbox_unreadable".to_string());
-        actions.push("inspect_storage_outbox".to_string());
-        (
-            "broken".to_string(),
-            "storage_v2_outbox_unreadable".to_string(),
-            format!("Durable upload queue unreadable: {err}"),
-        )
-    } else if spool_dead > 0 {
-        reasons.push("spool_dead_letters".to_string());
-        actions.push("inspect_spool".to_string());
-        (
-            "broken".to_string(),
-            "spool_dead_letters".to_string(),
-            format!("{spool_dead} failed upload(s) in dead-letter queue"),
-        )
-    } else if ship_stalled {
-        reasons.push("ship_stalled".to_string());
-        actions.push("inspect_transport".to_string());
-        (
-            "degraded".to_string(),
-            "ship_stalled".to_string(),
-            if stalled_secs > 0 {
-                format!("No upload progress for {stalled_secs}s")
-            } else {
-                "Transcript uploads are stalled".to_string()
-            },
-        )
-    } else if ship_server_errors_10m > 0 || ship_connect_errors_10m > 0 {
-        reasons.push("recent_ship_errors".to_string());
-        actions.push("check_network".to_string());
-        (
-            "degraded".to_string(),
-            "recent_ship_errors".to_string(),
-            "Recent transcript upload errors".to_string(),
-        )
-    } else if ship_rate_limited_10m > 0 {
-        reasons.push("rate_limited".to_string());
-        (
-            "degraded".to_string(),
-            "rate_limited".to_string(),
-            "Uploads temporarily rate limited".to_string(),
-        )
-    } else {
-        (
-            "healthy".to_string(),
-            "ok".to_string(),
-            "Shipping normally".to_string(),
-        )
-    };
+    let (status, status_reason, status_summary) =
+        if matches!(link.state, machine_link::OFFLINE | machine_link::UNKNOWN) {
+            reasons.push("not_connected".to_string());
+            actions.push("check_machine_agent".to_string());
+            (
+                "offline".to_string(),
+                "not_connected".to_string(),
+                link.changed_at.map_or_else(
+                    || "Not connected".to_string(),
+                    |at| format!("Not connected since {}", format_utc(at)),
+                ),
+            )
+        } else if let Some(err) = outbox_error {
+            reasons.push("storage_v2_outbox_unreadable".to_string());
+            actions.push("inspect_storage_outbox".to_string());
+            (
+                "broken".to_string(),
+                "storage_v2_outbox_unreadable".to_string(),
+                format!("Durable upload queue unreadable: {err}"),
+            )
+        } else if spool_dead > 0 {
+            reasons.push("spool_dead_letters".to_string());
+            actions.push("inspect_spool".to_string());
+            (
+                "broken".to_string(),
+                "spool_dead_letters".to_string(),
+                format!("{spool_dead} failed upload(s) in dead-letter queue"),
+            )
+        } else if ship_stalled {
+            reasons.push("ship_stalled".to_string());
+            actions.push("inspect_transport".to_string());
+            (
+                "degraded".to_string(),
+                "ship_stalled".to_string(),
+                if stalled_secs > 0 {
+                    format!("No upload progress for {stalled_secs}s")
+                } else {
+                    "Transcript uploads are stalled".to_string()
+                },
+            )
+        } else if ship_server_errors_10m > 0 || ship_connect_errors_10m > 0 {
+            reasons.push("recent_ship_errors".to_string());
+            actions.push("check_network".to_string());
+            (
+                "degraded".to_string(),
+                "recent_ship_errors".to_string(),
+                "Recent transcript upload errors".to_string(),
+            )
+        } else if ship_rate_limited_10m > 0 {
+            reasons.push("rate_limited".to_string());
+            (
+                "degraded".to_string(),
+                "rate_limited".to_string(),
+                "Uploads temporarily rate limited".to_string(),
+            )
+        } else {
+            (
+                "healthy".to_string(),
+                "ok".to_string(),
+                "Shipping normally".to_string(),
+            )
+        };
 
     DerivedMachineHealth {
         device_id,
         version,
         last_heartbeat_at: last_hb,
         heartbeat_age_seconds: age_secs,
-        stale_after_seconds,
-        is_stale,
-        is_offline,
+        link_state: link.state,
         status,
         status_reason,
         status_summary,
@@ -329,11 +326,7 @@ impl DerivedMachineHealth {
             "heartbeat_age_seconds".to_string(),
             json!(self.heartbeat_age_seconds),
         );
-        out.insert(
-            "stale_after_seconds".to_string(),
-            json!(self.stale_after_seconds),
-        );
-        out.insert("is_stale".to_string(), json!(self.is_stale));
+        out.insert("link_state".to_string(), json!(self.link_state));
         out.insert("status".to_string(), json!(self.status));
         out.insert("status_reason".to_string(), json!(self.status_reason));
         out.insert("status_summary".to_string(), json!(self.status_summary));
@@ -440,7 +433,6 @@ impl DerivedMachineHealth {
         out.insert("resource_usage".to_string(), self.resource_usage.clone());
         out.insert("parse_errors_1h".to_string(), json!(self.parse_errors_1h));
         out.insert("disk_free_bytes".to_string(), json!(self.disk_free_bytes));
-        out.insert("is_offline".to_string(), json!(self.is_offline));
         Value::Object(out)
     }
 }
@@ -600,11 +592,16 @@ pub(crate) fn build_machine_directory_entry(
             },
         })
     } else {
+        let link = MachineLink::from_fact(
+            enrollment.and_then(|e| e.get("link")?.as_object()),
+            Utc::now(),
+        );
+        let reconnecting = link.state == machine_link::RECONNECTING;
         json!({
             "device_id": device_id,
             "machine_name": machine_name,
             "online": false,
-            "control_channel_status": "disconnected",
+            "control_channel_status": if reconnecting { "reconnecting" } else { "disconnected" },
             "supports": [],
             "control_operations_by_provider": {},
             "last_seen_at": last_seen_at,
@@ -621,7 +618,7 @@ pub(crate) fn build_machine_directory_entry(
             },
             "status": {
                 "tone": "off",
-                "label": "Offline",
+                "label": if reconnecting { "Reconnecting" } else { "Offline" },
                 "hint": Value::Null,
                 "quiet": false,
             },
@@ -763,16 +760,6 @@ pub async fn agents_machines_health_handler(
             "limit must be between 1 and 100",
         );
     }
-    let stale_after = query
-        .stale_after_seconds
-        .unwrap_or(DEFAULT_HEARTBEAT_STALE_SECS);
-    if !(60..=86_400).contains(&stale_after) {
-        return json_err(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "stale_after_seconds must be between 60 and 86400",
-        );
-    }
-
     let payload = match state
         .catalog
         .call(
@@ -802,7 +789,7 @@ pub async fn agents_machines_health_handler(
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .map(|row| derive_machine_health(row, stale_after, now))
+        .map(|row| derive_machine_health(row, now))
         .filter(|h| {
             query
                 .status
@@ -946,7 +933,7 @@ async fn machines_summary_impl(
         .into_iter()
         .flatten()
     {
-        let h = derive_machine_health(row, DEFAULT_HEARTBEAT_STALE_SECS, observed_at);
+        let h = derive_machine_health(row, observed_at);
         sync_by_device.insert(h.device_id.clone(), h);
     }
 
@@ -1117,7 +1104,7 @@ async fn machines_summary_impl(
             json!({
                 "reported_at": format_utc(h.last_heartbeat_at),
                 "report_age_seconds": h.heartbeat_age_seconds,
-                "stale": h.is_stale,
+                "stale": h.link_state != machine_link::ONLINE,
                 "status": h.status,
                 "status_reason": h.status_reason,
                 "status_summary": h.status_summary,
@@ -2582,8 +2569,7 @@ pub async fn agents_machine_archive_backlog_handler(
         );
     };
 
-    let archive_repair =
-        derive_machine_health(row, DEFAULT_HEARTBEAT_STALE_SECS, Utc::now()).archive_repair;
+    let archive_repair = derive_machine_health(row, Utc::now()).archive_repair;
 
     (
         StatusCode::OK,

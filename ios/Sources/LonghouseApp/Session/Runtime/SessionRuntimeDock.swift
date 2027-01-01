@@ -671,9 +671,8 @@ struct SessionRuntimeDock<Content: View>: View {
             // clock retired, and a host we observed go quiet -- and each one
             // names itself. The transport is not one of them; it is an icon in the
             // toolbar.
-            let hostState = detail.runtimeDisplay.hostState
-            if hostState == "offline" || hostState == "stale" {
-                return "The host is \(hostState). The agent may still be working."
+            if detail.runtimeDisplay.hostState == "offline" {
+                return "The host is offline. The agent may still be working."
             }
             return "No fresh provider evidence. The agent may still be working."
         default:

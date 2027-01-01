@@ -18,7 +18,7 @@ use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use futures_util::stream::Stream;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -26,6 +26,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch, RwLock};
 use uuid::Uuid;
 
 use longhouse_catalogd::events::{CatalogStreamItem, CatalogTryRecv};
+use longhouse_core::machine_link::LINK_GRACE_SECONDS;
 use longhouse_core::state_projector::project_catalog_session_facts;
 
 use crate::agent_auth::{verify_agents_caller, AgentAuthError};
@@ -302,7 +303,9 @@ impl ControlRegistry {
         }
     }
 
-    pub async fn unregister(&self, owner_id: i64, device_id: &str, connection_id: &str) {
+    /// True when this connection still held the machine, false when another had
+    /// already replaced it.
+    pub async fn unregister(&self, owner_id: i64, device_id: &str, connection_id: &str) -> bool {
         let mut guard = self.channels.write().await;
         let key = (owner_id, device_id.to_string());
         let removed = if let Some(existing) = guard.get(&key) {
@@ -322,6 +325,7 @@ impl ControlRegistry {
                 .connect_events
                 .send((owner_id, device_id.to_string(), false));
         }
+        removed
     }
 
     pub async fn broadcast_lifecycle(&self, frame: Value) {
@@ -382,7 +386,8 @@ impl ControlRegistry {
             return;
         }
         let changed = machine.supports != supports
-            || machine.provider_readiness != frame["provider_readiness"];
+            || machine.provider_readiness != frame["provider_readiness"]
+            || machine.provider_models != frame["provider_models"];
         machine.supports = supports;
         machine.provider_models = frame["provider_models"].take();
         machine.provider_readiness = frame["provider_readiness"].take();
@@ -643,6 +648,51 @@ async fn close_ws(socket: &mut WebSocket, code: u16, reason: &str) {
         .await;
 }
 
+/// One connection's life in the catalog: opened, dropped, and the end of the
+/// grace after it, each waking every open page. One task, so the close can
+/// never land before the open it ends. `dropped` carries when the connection
+/// was lost; it is discarded instead when the connection was replaced (the new
+/// one owns the row) or this host is stopping (the next process gives every
+/// machine a full grace from its own start).
+async fn record_machine_link(
+    state: AppState,
+    owner_id: i64,
+    device_id: String,
+    connection_id: String,
+    dropped: oneshot::Receiver<DateTime<Utc>>,
+) {
+    let record = async |method: &str, at: DateTime<Utc>| {
+        let params = json!({
+            "owner_id": owner_id,
+            "device_id": device_id,
+            "connection_id": connection_id,
+            "at": at.to_rfc3339(),
+        });
+        // A row left open would read as online with nobody there.
+        while let Err(err) = state.catalog.call(method, params.clone()).await {
+            tracing::warn!(%device_id, method, error = %err, "could not record a machine link");
+            if !err.retryable {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    };
+    record("machine.link.open.v2", Utc::now()).await;
+    let Ok(at) = dropped.await else { return };
+    record("machine.link.close.v2", at).await;
+    announce_lapsed_links(&state).await;
+}
+
+/// Nothing else happens when a grace runs out, so this is what turns
+/// "Reconnecting" into "Offline" on a page that is already open.
+pub async fn announce_lapsed_links(state: &AppState) {
+    tokio::time::sleep(Duration::from_secs(LINK_GRACE_SECONDS as u64 + 1)).await;
+    let now = json!({"at": Utc::now().to_rfc3339()});
+    if let Err(err) = state.catalog.call("machine.link.lapse.v2", now).await {
+        tracing::warn!(error = %err, "could not announce lapsed machine links");
+    }
+}
+
 async fn handle_control_socket(
     mut socket: WebSocket,
     state: AppState,
@@ -770,6 +820,15 @@ async fn handle_control_socket(
             .await;
         return;
     }
+
+    let (dropped, dropped_rx) = oneshot::channel();
+    state.lifecycle.spawn_task(record_machine_link(
+        state.clone(),
+        owner_id,
+        device_id.clone(),
+        conn_id.clone(),
+        dropped_rx,
+    ));
 
     let (preview_tx, preview_rx) = mpsc::channel::<Vec<Value>>(CONTROL_LIVE_PREVIEW_QUEUE_MAX);
     let preview_task = tokio::spawn(run_control_preview_worker(
@@ -961,10 +1020,13 @@ async fn handle_control_socket(
     drop(preview_tx);
     preview_task.abort();
     let _ = preview_task.await;
-    state
+    let held = state
         .control_registry
         .unregister(owner_id, &device_id, &conn_id)
         .await;
+    if held && !cancel.is_cancelled() && state.admission.is_open() {
+        let _ = dropped.send(Utc::now());
+    }
 }
 
 /// The catalog's view of a command result nothing waited for, or `None` when

@@ -199,6 +199,9 @@ struct SessionDetail: Codable, Identifiable, Sendable {
         case launching
         /// The machine running this session is unreachable.
         case machineOffline
+        /// Its connection dropped less than two minutes ago and is expected
+        /// back. Nothing to do, and nothing may move to another machine yet.
+        case machineReconnecting
         /// Helm holds a control lease and it is not answering.
         case controlUnhealthy
         /// Control evidence expired; Longhouse does not know.
@@ -240,6 +243,7 @@ struct SessionDetail: Codable, Identifiable, Sendable {
         if stateFacts.mode == "console" {
             switch stateFacts.startTurn?.reason {
             case "machine_offline": return .machineOffline
+            case "machine_reconnecting": return .machineReconnecting
             case "adapter_unavailable": return .noTurnPath
             case "execution_target_missing", "native_thread_missing": return .noExecutionTarget
             // Never .readOnly: Console has no typed-input path to be read-only
@@ -260,7 +264,8 @@ struct SessionDetail: Codable, Identifiable, Sendable {
         // — a stale row would otherwise offer "Reattach" for a run that is over.
         // This is the same order the server uses in
         // `_control_unavailable_sentence`.
-        if ["offline", "stale"].contains(runtimeDisplay.hostState) { return .machineOffline }
+        if runtimeDisplay.hostState == "offline" { return .machineOffline }
+        if runtimeDisplay.hostState == "reconnecting" { return .machineReconnecting }
         if stateFacts.mode == "helm" && stateFacts.runLifecycle == "ended" { return .runEnded }
         if stateFacts.reattach.isAvailable { return .reattachable }
         switch stateFacts.controlConnection {
@@ -302,6 +307,7 @@ struct SessionDetail: Codable, Identifiable, Sendable {
     var controlBlockIcon: String {
         switch controlBlock {
         case .machineOffline: return "wifi.slash"
+        case .machineReconnecting: return "arrow.triangle.2.circlepath"
         case .controlUnhealthy, .controlUnknown: return "exclamationmark.triangle"
         case .closed: return "archivebox"
         case .launching: return "hourglass"
@@ -464,7 +470,7 @@ extension SessionDetail {
     /// The session-level presentation verdict, plus a host observation
     /// that may retract a work claim whose owning window has not expired.
     ///
-    /// A host we positively observed offline or stale outranks a work claim, but
+    /// A host we positively observed offline outranks a work claim, but
     /// it may never *add* an alarm: an idle session stays idle rather than
     /// reading "Activity uncertain" because the laptop is asleep. The warm
     /// escalation for an unreachable machine belongs to the control/access
@@ -475,7 +481,7 @@ extension SessionDetail {
             hasPendingInteraction: activePauseRequest?.canRespond == true,
             asOf: now
         )
-        if base == .working, ["offline", "stale"].contains(runtimeDisplay.hostState) {
+        if base == .working, runtimeDisplay.hostState == "offline" {
             return .uncertain
         }
         return base

@@ -775,7 +775,7 @@ pub(super) async fn read_speed_handler(
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .map(|r| derive_machine_health(r, 3600, now))
+            .map(|r| derive_machine_health(r, now))
             .collect();
         let p50s: Vec<i64> = derived
             .iter()

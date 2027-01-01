@@ -198,31 +198,38 @@ fn startup_context_sanitizes_control_chars_and_renders_block() {
 #[test]
 fn derive_machine_health_classifies_healthy_degraded_broken_and_offline() {
     let now = Utc::now();
-    let fresh = format_utc(now - ChronoDuration::seconds(10));
-    let stale = format_utc(now - ChronoDuration::seconds(600));
+    // The report is an hour old throughout: only the connection says whether the
+    // machine is there.
+    let reported = format_utc(now - ChronoDuration::seconds(3600));
+    let link = |connected: bool, seconds_ago: i64| {
+        json!({"connected": connected,
+            "changed_at": format_utc(now - ChronoDuration::seconds(seconds_ago))})
+    };
+    let (fresh, blip, gone) = (link(true, 7200), link(false, 74), link(false, 600));
 
-    let row = |received_at: &str, spool_dead: i64, report: Value| {
-        json!({"device_id": "cinder", "received_at": received_at, "spool_dead": spool_dead,
-            "raw_json": report.to_string()})
+    let row = |link: &Value, spool_dead: i64, report: Value| {
+        json!({"device_id": "cinder", "received_at": reported, "spool_dead": spool_dead,
+            "link": link, "raw_json": report.to_string()})
     };
 
-    let healthy = derive_machine_health(&row(&fresh, 0, json!({})), 180, now);
+    let healthy = derive_machine_health(&row(&fresh, 0, json!({})), now);
     assert_eq!(healthy.status, "healthy");
 
-    let degraded = derive_machine_health(
-        &row(&fresh, 0, json!({"ship_server_errors_10m": 2})),
-        180,
-        now,
-    );
+    let degraded =
+        derive_machine_health(&row(&fresh, 0, json!({"ship_server_errors_10m": 2})), now);
     assert_eq!(degraded.status, "degraded");
     assert_eq!(degraded.status_reason, "recent_ship_errors");
 
-    let broken = derive_machine_health(&row(&fresh, 3, json!({})), 180, now);
+    let broken = derive_machine_health(&row(&fresh, 3, json!({})), now);
     assert_eq!(broken.status, "broken");
 
-    let offline = derive_machine_health(&row(&stale, 0, json!({})), 180, now);
+    let reconnecting = derive_machine_health(&row(&blip, 0, json!({})), now);
+    assert_eq!(reconnecting.status, "healthy");
+    assert_eq!(reconnecting.link_state, "reconnecting");
+
+    let offline = derive_machine_health(&row(&gone, 0, json!({})), now);
     assert_eq!(offline.status, "offline");
-    assert!(offline.is_offline);
+    assert_eq!(offline.status_reason, "not_connected");
 
     let stalled = derive_machine_health(
         &row(
@@ -230,7 +237,6 @@ fn derive_machine_health_classifies_healthy_degraded_broken_and_offline() {
             0,
             json!({"shipping_progress": {"stalled": true, "seconds_without_progress": 95}}),
         ),
-        180,
         now,
     );
     assert_eq!(stalled.status, "degraded");
@@ -242,7 +248,6 @@ fn derive_machine_health_classifies_healthy_degraded_broken_and_offline() {
             0,
             json!({"storage_v2_outbox": {"error": "sqlite corrupt"}}),
         ),
-        180,
         now,
     );
     assert_eq!(unreadable.status, "broken");
@@ -255,11 +260,12 @@ fn session_sync_warning_only_surfaces_active_faults_with_openapi_shape() {
     let fresh = format_utc(now - ChronoDuration::seconds(10));
     let row = |spool_dead: i64, report: Value| {
         json!({"device_id": "cube-ws", "received_at": fresh, "spool_dead": spool_dead,
+            "link": {"connected": true, "changed_at": fresh},
             "raw_json": report.to_string()})
     };
 
     // Recovered transient connect/server errors in the 10m window must not flash "Sync stalled".
-    let transient = derive_machine_health(&row(0, json!({"ship_connect_errors_10m": 6})), 180, now);
+    let transient = derive_machine_health(&row(0, json!({"ship_connect_errors_10m": 6})), now);
     assert!(session_sync_warning_from_health(&transient).is_none());
 
     let stalled = derive_machine_health(
@@ -267,7 +273,6 @@ fn session_sync_warning_only_surfaces_active_faults_with_openapi_shape() {
             0,
             json!({"shipping_progress": {"stalled": true, "seconds_without_progress": 120}}),
         ),
-        180,
         now,
     );
     let stalled_warn = session_sync_warning_from_health(&stalled).expect("stalled warning");
@@ -283,7 +288,7 @@ fn session_sync_warning_only_surfaces_active_faults_with_openapi_shape() {
     );
     assert_eq!(stalled_warn["detail"], "No upload progress for 120s");
 
-    let broken = derive_machine_health(&row(2, json!({})), 180, now);
+    let broken = derive_machine_health(&row(2, json!({})), now);
     let broken_warn = session_sync_warning_from_health(&broken).expect("broken warning");
     assert_eq!(broken_warn["status"], "broken");
     assert_eq!(broken_warn["device_id"], "cube-ws");
@@ -310,7 +315,7 @@ fn derive_machine_health_reads_the_engine_report_from_raw_json() {
     });
     let row = json!({"device_id": "cinder", "received_at": format_utc(Utc::now()),
         "spool_pending": 2, "raw_json": report.to_string()});
-    let h = derive_machine_health(&row, 180, Utc::now());
+    let h = derive_machine_health(&row, Utc::now());
     assert_eq!(h.runtime_event_outbox, outbox);
     assert_eq!(h.history_import["state"], "complete");
     assert_eq!(h.resource_usage["rss_bytes"], 1024);
@@ -320,7 +325,7 @@ fn derive_machine_health_reads_the_engine_report_from_raw_json() {
     assert_eq!(h.spool_pending, 2);
 
     // An engine that never measured the outbox reports null, not an empty object.
-    let bare = derive_machine_health(&json!({"device_id": "old"}), 180, Utc::now());
+    let bare = derive_machine_health(&json!({"device_id": "old"}), Utc::now());
     assert!(bare.runtime_event_outbox.is_null());
     assert!(bare.resource_usage.is_null());
 }
@@ -722,12 +727,12 @@ fn summary_projects_the_update_report_from_catalog_heartbeat_json() {
     let raw = json!({"update":{"apply_blocked_reason":"non_release_build","restart_required":true,
         "update_available":true,"private_field":"omitted","policy":"apply"}});
     let row = json!({"device_id":"sample", "version":"0.1.105", "raw_json":raw.to_string()});
-    let h = derive_machine_health(&row, 180, Utc::now());
+    let h = derive_machine_health(&row, Utc::now());
     assert_eq!(h.update_status["blocked_reason"], "non_release_build");
     assert_eq!(h.update_status["state"], "restart_pending");
     assert_eq!(h.update_status["installed_version"], "0.1.105");
     assert!(h.update_status.get("private_field").is_none());
-    assert!(derive_machine_health(&json!({}), 180, Utc::now())
+    assert!(derive_machine_health(&json!({}), Utc::now())
         .update_status
         .is_null());
 }

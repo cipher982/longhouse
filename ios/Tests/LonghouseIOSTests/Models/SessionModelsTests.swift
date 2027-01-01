@@ -2176,9 +2176,38 @@ struct SessionModelsTests {
 
         let idle = try makeDetail(
             facts: makeSessionStateFacts(activity: "quiescent", activityValidUntil: nil),
-            json: hostDetailJSON("stale")
+            json: hostDetailJSON("offline")
         )
         #expect(idle.ledgerEvidence(asOf: Date()) == .quiet)
+    }
+
+    /// A dropped connection says nothing about the work, and nobody has
+    /// anything to do about it: no retraction, no alarm.
+    @Test
+    func aReconnectingMachineKeepsItsWorkClaimAndRaisesNoAlarm() throws {
+        let working = try makeDetail(
+            facts: makeSessionStateFacts(
+                activity: "executing",
+                activityValidUntil: "2030-01-01T00:00:00Z"
+            ),
+            json: hostDetailJSON("reconnecting")
+        )
+        #expect(working.ledgerEvidence(asOf: Date()) == .working)
+
+        let console = try makeConsoleDetail(
+            startTurnReason: "machine_reconnecting",
+            controlConnection: "disconnected",
+            accessLabel: SessionStateLabel(
+                key: "machine_reconnecting",
+                label: "Reconnecting",
+                tone: "inactive",
+                observedAt: nil
+            ),
+            servedReason: "Longhouse just lost its connection to this machine. The agent may still be working."
+        )
+        #expect(console.controlBlock == .machineReconnecting)
+        #expect(!console.isControlOffline)
+        #expect(console.runtimeCapabilityLabel == "Reconnecting")
     }
 
     @Test

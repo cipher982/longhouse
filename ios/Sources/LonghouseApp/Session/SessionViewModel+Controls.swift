@@ -73,8 +73,11 @@ extension SessionViewModel {
         return "\(label) is offline or unavailable"
     }
 
+    /// None while the session's machine is reconnecting: its agent may still be
+    /// working, and the server refuses to start a second one beside it.
     var otherAvailableContinuationTargets: [SessionContinuationTarget] {
-        continuationTargets.filter { !$0.isOrigin && $0.providerAvailable }
+        if detail?.controlBlock == .machineReconnecting { return [] }
+        return continuationTargets.filter { !$0.isOrigin && $0.providerAvailable }
     }
 
     func loadContinuationTargets(sessionId: String, appState: AppState) async {

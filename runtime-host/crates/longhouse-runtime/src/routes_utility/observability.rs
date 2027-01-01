@@ -21,7 +21,7 @@ use crate::routes_auth::authenticate_user;
 use crate::routes_workspace::{derive_machine_health, DerivedMachineHealth};
 use crate::AppState;
 
-use super::config::{DEFAULT_HEARTBEAT_RECENT_HOURS, DEFAULT_HEARTBEAT_STALE_SECS};
+use super::config::DEFAULT_HEARTBEAT_RECENT_HOURS;
 use super::{ct_eq_secret, is_direct_loopback_request, require_single_tenant_cfg};
 
 // ---------------------------------------------------------------------------
@@ -322,7 +322,6 @@ pub(super) struct ObservabilityMachinesHealthQuery {
     device_id: Option<String>,
     status: Option<String>,
     limit: Option<usize>,
-    stale_after_seconds: Option<i64>,
     recent_within_hours: Option<i64>,
 }
 
@@ -332,8 +331,7 @@ fn derived_machine_health_to_json(h: &DerivedMachineHealth) -> Value {
         "version": h.version,
         "last_heartbeat_at": h.last_heartbeat_at.to_rfc3339(),
         "heartbeat_age_seconds": h.heartbeat_age_seconds,
-        "stale_after_seconds": h.stale_after_seconds,
-        "is_stale": h.is_stale,
+        "link_state": h.link_state,
         "status": h.status,
         "status_reason": h.status_reason,
         "status_summary": h.status_summary,
@@ -371,7 +369,6 @@ fn derived_machine_health_to_json(h: &DerivedMachineHealth) -> Value {
         "resource_usage": h.resource_usage,
         "parse_errors_1h": h.parse_errors_1h,
         "disk_free_bytes": h.disk_free_bytes.unwrap_or(0),
-        "is_offline": h.is_offline,
     })
 }
 
@@ -393,15 +390,6 @@ pub(super) async fn observability_machines_health_handler(
         return json_err(
             StatusCode::UNPROCESSABLE_ENTITY,
             "limit must be between 1 and 100",
-        );
-    }
-    let stale_after = query
-        .stale_after_seconds
-        .unwrap_or(DEFAULT_HEARTBEAT_STALE_SECS);
-    if !(60..=86_400).contains(&stale_after) {
-        return json_err(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "stale_after_seconds must be between 60 and 86400",
         );
     }
     let recent_hours = query
@@ -450,7 +438,7 @@ pub(super) async fn observability_machines_health_handler(
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .map(|row| derive_machine_health(row, stale_after, now))
+        .map(|row| derive_machine_health(row, now))
         .filter(|h| {
             query
                 .status

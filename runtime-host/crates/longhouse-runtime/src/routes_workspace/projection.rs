@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use longhouse_catalog_core::session_views::infer_context_window;
+use longhouse_core::machine_link::{self, MachineLink};
 use longhouse_core::state_contract::{SessionDelegationFacts, SessionStateFacts};
 use longhouse_core::state_projector::{
     format_utc, parse_dt, project_catalog_session_facts, FactHeadDiagnostic,
@@ -22,7 +23,7 @@ use crate::AppState;
 use longhouse_catalog_core::title::resolve_timeline_title;
 
 use super::machines::derive_machine_health;
-use super::{normalize_iso_dt, DEFAULT_HEARTBEAT_STALE_SECS};
+use super::normalize_iso_dt;
 
 // ---------------------------------------------------------------------------
 // Canonical Session Detail Projection (SessionResponse & MachineSession)
@@ -192,6 +193,10 @@ pub(crate) fn inject_console_control_facts(
         .cloned()
         .unwrap_or(Value::Null);
     let resume_facts = facts_obj.get("resume").cloned().unwrap_or(Value::Null);
+    let link = facts_obj
+        .get("machine_link")
+        .and_then(Value::as_object)
+        .cloned();
     let latest_console_turn = facts_obj
         .get("latest_console_turn")
         .cloned()
@@ -268,7 +273,14 @@ pub(crate) fn inject_console_control_facts(
     } else if !native_thread_available {
         Some("native_thread_missing")
     } else if !machine_online {
-        Some("machine_offline")
+        // A drop is not an absence: nothing may move off this machine until the
+        // grace has run out.
+        Some(
+            match MachineLink::from_fact(link.as_ref(), Utc::now()).state {
+                machine_link::RECONNECTING => "machine_reconnecting",
+                _ => "machine_offline",
+            },
+        )
     } else if !adapter_available {
         Some("adapter_unavailable")
     } else {
@@ -774,6 +786,11 @@ pub(crate) fn project_session_hud_json(
     }
 }
 
+const MACHINE_OFFLINE_SENTENCE: &str =
+    "The machine running this session is offline. Sending resumes when it reconnects.";
+const MACHINE_RECONNECTING_SENTENCE: &str =
+    "Longhouse just lost its connection to this machine. The agent may still be working.";
+
 fn control_unavailable_sentence(state: &SessionStateFacts) -> String {
     let actions = state.control.as_ref().map(|c| &c.actions);
     let start_reason = actions.and_then(|a| a.start_turn.reason.as_deref());
@@ -789,7 +806,8 @@ fn control_unavailable_sentence(state: &SessionStateFacts) -> String {
     }
     let run_ended =
         state.mode == "helm" && state.run.as_ref().is_some_and(|r| r.lifecycle == "ended");
-    if run_ended && !matches!(state.host.state.as_str(), "offline" | "stale") {
+    let host = state.host.state.as_str();
+    if run_ended && !matches!(host, machine_link::OFFLINE | machine_link::RECONNECTING) {
         if resume_available {
             return "This session's run has ended. Resume it to keep going.".to_string();
         }
@@ -806,9 +824,8 @@ fn control_unavailable_sentence(state: &SessionStateFacts) -> String {
             Some("native_thread_missing") if state.mode == "shadow" => {
                 "Longhouse needs the original conversation ID and any required session file to continue this import.".to_string()
             }
-            Some("machine_offline") => {
-                "The machine running this session is offline. Sending resumes when it reconnects.".to_string()
-            }
+            Some("machine_offline") => MACHINE_OFFLINE_SENTENCE.to_string(),
+            Some("machine_reconnecting") => MACHINE_RECONNECTING_SENTENCE.to_string(),
             Some("adapter_unavailable") => {
                 "This session's machine isn't accepting new turns.".to_string()
             }
@@ -821,9 +838,10 @@ fn control_unavailable_sentence(state: &SessionStateFacts) -> String {
             _ => "Longhouse cannot start a new turn on this session right now.".to_string(),
         };
     }
-    if matches!(state.host.state.as_str(), "offline" | "stale") {
-        return "The machine running this session is offline. Sending resumes when it reconnects."
-            .to_string();
+    match host {
+        machine_link::OFFLINE => return MACHINE_OFFLINE_SENTENCE.to_string(),
+        machine_link::RECONNECTING => return MACHINE_RECONNECTING_SENTENCE.to_string(),
+        _ => {}
     }
     if reattach_available {
         return "Longhouse isn't attached to this session. Reattach to steer it from here."
@@ -928,6 +946,7 @@ pub(crate) fn build_session_capabilities_json(
             start_turn_reason,
             Some(
                 "machine_offline"
+                    | "machine_reconnecting"
                     | "execution_target_missing"
                     | "adapter_unavailable"
                     | "native_thread_missing"
@@ -944,6 +963,7 @@ pub(crate) fn build_session_capabilities_json(
             Some(
                 candidate @ ("session_closed"
                 | "machine_offline"
+                | "machine_reconnecting"
                 | "adapter_unavailable"
                 | "execution_target_missing"
                 | "native_thread_missing"),
@@ -1017,7 +1037,7 @@ pub(crate) fn build_session_capabilities_json(
         display_tone = "success".to_string();
     }
 
-    let host_runtime_offline = matches!(host_state, "stale" | "offline" | "lost" | "unknown");
+    let host_runtime_offline = host_state != machine_link::ONLINE;
     let mut display_detail = if launch_failed {
         state
             .launch
@@ -1060,7 +1080,7 @@ pub(crate) fn build_session_capabilities_json(
         .and_then(Value::as_bool)
         .or_else(|| match host_state {
             "online" => Some(true),
-            "offline" | "stale" | "lost" => Some(false),
+            machine_link::OFFLINE | machine_link::RECONNECTING => Some(false),
             _ => None,
         });
     let target_machine_name = if owned || send_available {
@@ -1240,7 +1260,7 @@ pub(crate) fn build_runtime_display_json(
     let is_steerable = matches!(state.activity.state.as_str(), "thinking" | "executing");
 
     let host_state = match state.host.state.as_str() {
-        "online" | "stale" | "offline" | "unknown" => state.host.state.as_str(),
+        "online" | "reconnecting" | "offline" | "unknown" => state.host.state.as_str(),
         _ => "unknown",
     };
     let terminal_reason = if closed {
@@ -1884,8 +1904,7 @@ pub(super) async fn load_session_hud_extras(
                     .and_then(Value::as_array)
                     .and_then(|a| a.first())
                 {
-                    let summary =
-                        derive_machine_health(row, DEFAULT_HEARTBEAT_STALE_SECS, Utc::now());
+                    let summary = derive_machine_health(row, Utc::now());
                     sync_warning = session_sync_warning_from_health(&summary);
                 }
             }
@@ -1901,7 +1920,7 @@ pub(super) async fn load_session_hud_extras(
 pub(super) fn session_sync_warning_from_health(
     summary: &super::machines::DerivedMachineHealth,
 ) -> Option<Value> {
-    if summary.is_stale || summary.is_offline {
+    if summary.link_state != machine_link::ONLINE {
         return None;
     }
     let has_sync_fault = |r: &str| {

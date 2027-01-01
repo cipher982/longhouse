@@ -377,6 +377,9 @@ pub(super) async fn run_once(
         HeaderValue::from_str(&handshake_request_id).context("invalid request id header")?,
     );
 
+    // Probed before the socket opens: the host gives a new connection seconds to
+    // say hello, and the probes read caches and run provider CLIs.
+    let capabilities = capabilities_snapshot().await;
     let (mut stream, _) = tokio::time::timeout(
         Duration::from_secs(if host_link.is_updating() {
             CONTROL_UPDATE_CONNECT_TIMEOUT_SECS
@@ -388,7 +391,12 @@ pub(super) async fn run_once(
     .await
     .map_err(|_| anyhow!("timed out connecting machine control websocket {ws_url}"))?
     .with_context(|| format!("connecting machine control websocket {ws_url}"))?;
-    let mut last_capabilities = capabilities_snapshot().await;
+    // What the host has been told. The model list is most of the bytes (82 KB of
+    // 84 on one workstation, 2026-12-31), and on a congested uplink a hello that size
+    // outlasted the host's wait for it, so the machine could not connect at
+    // all. It follows as a readiness update once the host has answered.
+    let mut last_capabilities = capabilities.clone();
+    last_capabilities["provider_models"] = json!({});
     let hello = json!({
         "type": "hello",
         "schema_version": 1,
@@ -400,7 +408,6 @@ pub(super) async fn run_once(
         // cannot -- the reason the browser previously never received.
         "supports": last_capabilities["supports"].clone(),
         "provider_readiness": last_capabilities["provider_readiness"].clone(),
-        "provider_models": last_capabilities["provider_models"].clone(),
         // Set after another agent took this device: connect only if it is free.
         "yield": yield_to_connected,
     });
@@ -438,6 +445,7 @@ pub(super) async fn run_once(
     readiness_refresh.tick().await;
     let (capabilities_tx, mut capabilities_rx) = mpsc::unbounded_channel::<Value>();
     let mut capabilities_probe_in_flight = false;
+    let mut after_hello = Some(capabilities);
     let mut host_link_changed = host_link.subscribe();
     let mut last_serving_generation = host_link.serving_generation();
     // Serving evidence means "reconnect" only when it names a Runtime Host
@@ -513,6 +521,11 @@ pub(super) async fn run_once(
                             }
                             connection_epoch = Some(epoch.to_string());
                             last_serving_generation = host_link.serving_generation();
+                        }
+                        if kind == "hello_ack" {
+                            if let Some(capabilities) = after_hello.take() {
+                                let _ = capabilities_tx.send(capabilities);
+                            }
                         }
                         continue;
                     }

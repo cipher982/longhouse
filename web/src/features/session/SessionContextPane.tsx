@@ -65,8 +65,7 @@ export function SessionContextPane({
   // consults host state, so it survives the machine going away. Offering the
   // attach command beside "the machine running this session is offline" tells
   // the user to run something on a machine Longhouse cannot reach.
-  const hostReachable =
-    session.session_state.host.state !== "offline" && session.session_state.host.state !== "stale";
+  const hostReachable = session.session_state.host.state !== "offline";
   const attachCommand =
     interaction.hostReattachAvailable && hostReachable
       ? sessionControl?.attach_command?.trim() || null

@@ -82,9 +82,9 @@ export function getSessionHeaderState(
   }
 
   if (sessionIsWorking(facts, nowMs)) {
-    // A host observed offline or stale retracts a work claim its window has not
-    // retired yet, as the runtime strip and the iOS dock already do.
-    if (facts.host?.state === "offline" || facts.host?.state === "stale") {
+    // An offline host retracts a work claim its window has not retired yet, as
+    // the runtime strip and the iOS dock already do.
+    if (facts.host?.state === "offline") {
       return { tone: "unknown", text: ACTIVITY_UNCERTAIN_LABEL };
     }
     // Delegated work names the work, not the elapsed turn.

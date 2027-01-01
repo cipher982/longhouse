@@ -84,7 +84,6 @@ use crate::AppState;
 pub(super) const MAX_EVENT_BODY_CURSORS: usize = 20;
 pub(super) const RENDER_MANIFEST_PAGE_LIMIT: usize = 500;
 pub(super) const RAW_MANIFEST_PAGE_LIMIT: usize = 256;
-pub(super) const DEFAULT_HEARTBEAT_STALE_SECS: i64 = 180;
 pub(super) const IMPORT_RATE_WINDOW_SECS: f64 = 15.0 * 60.0;
 pub(super) const IMPORT_RATE_MAX_SAMPLES: usize = 60;
 

@@ -9,6 +9,7 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
+use longhouse_core::machine_link;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -1707,6 +1708,29 @@ pub async fn create_session_continuation_handler(
             )
                 .into_response();
         }
+    }
+
+    // Moving a session off a machine that is there is the user's call. Moving it
+    // off one that dropped a moment ago would start a second agent on work the
+    // first may still be doing.
+    let origin_dropped = target_device != origin_dev
+        && matches!(
+            parent.session_state.host.state.as_str(),
+            machine_link::ONLINE | machine_link::RECONNECTING
+        )
+        && state
+            .control_registry
+            .get_machine(caller.owner_id, origin_dev)
+            .await
+            .is_none();
+    if origin_dropped {
+        return json_err(
+            StatusCode::CONFLICT,
+            json!({
+                "code": "origin_machine_reconnecting",
+                "message": format!("{origin_dev} is reconnecting. Its agent may still be working."),
+            }),
+        );
     }
 
     let Some(target_machine) = state

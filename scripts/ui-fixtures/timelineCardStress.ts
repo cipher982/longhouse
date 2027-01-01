@@ -35,7 +35,7 @@ type SessionLivenessFacts = {
   control_path: "managed" | "unmanaged";
   process_state: "running" | "closed" | "unknown";
   host: {
-    state: "online" | "stale" | "offline" | "unknown";
+    state: "online" | "reconnecting" | "offline" | "unknown";
     last_seen_at?: string | null;
     source?: string | null;
   };

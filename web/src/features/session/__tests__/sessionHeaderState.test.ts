@@ -265,9 +265,9 @@ describe("getSessionHeaderState", () => {
     expect(state).toEqual({ tone: "unknown", text: primaryLabel });
   });
 
-  it("retracts a live work claim when the host is observed offline or stale", () => {
+  it("retracts a live work claim when the host is offline, not while it reconnects", () => {
     const now = Date.parse("2026-04-15T16:30:00Z");
-    for (const hostState of ["offline", "stale"]) {
+    const withHost = (state: string) => {
       const base = session({
         activityState: "executing",
         observedAt: "2026-04-15T16:29:00Z",
@@ -276,12 +276,11 @@ describe("getSessionHeaderState", () => {
         primaryKey: "executing",
         primaryLabel: "Running a command",
       });
-      const facts = { ...base.session_state, host: { state: hostState } } as never;
-      expect(getSessionHeaderState({ session_state: facts }, now)).toEqual({
-        tone: "unknown",
-        text: "Activity uncertain",
-      });
-    }
+      const facts = { ...base.session_state, host: { state } } as never;
+      return getSessionHeaderState({ session_state: facts }, now);
+    };
+    expect(withHost("offline")).toEqual({ tone: "unknown", text: "Activity uncertain" });
+    expect(withHost("reconnecting")?.tone).toBe("live");
   });
 
   it("stops claiming work when the served window has passed", () => {

@@ -127,8 +127,8 @@ export function LiveLine({ step: latest, liveness, provider, agents, turnStartMs
   const signalMs = Date.parse(facts.activity.observed_at ?? "");
   const startedMs = step?.sinceMs ?? 0;
   const isAhead = !(signalMs >= startedMs) && nowMs - startedMs < STREAM_AHEAD_MS;
-  // A host seen offline or stale retracts the claim, as the status strip has it.
-  const isHostGone = facts.host?.state === "offline" || facts.host?.state === "stale";
+  // An offline host retracts the claim, as the status strip has it.
+  const isHostGone = facts.host?.state === "offline";
   const isSure = !isHostGone && (sessionIsWorking(facts, nowMs) || isAhead || isAgentsOnly);
   const until = isSure || !Number.isFinite(signalMs) ? nowMs : signalMs;
   const seconds = step?.sinceMs != null ? Math.max(0, (until - step.sinceMs) / 1_000) : null;

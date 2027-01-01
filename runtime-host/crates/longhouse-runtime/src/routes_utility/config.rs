@@ -59,7 +59,6 @@ pub(super) const EXPORT_TTL_HOURS: i64 = 24;
 pub(super) const EXPORT_MAX_MEDIA_BYTES: usize = 64 * 1024 * 1024;
 pub(super) const DELETE_MAX_OBJECT_BYTES: usize = 64 * 1024 * 1024;
 
-pub(super) const DEFAULT_HEARTBEAT_STALE_SECS: i64 = 180;
 pub(super) const DEFAULT_HEARTBEAT_RECENT_HOURS: i64 = 24 * 7;
 
 pub(super) const MACHINE_SUMMARY_TOKEN_PREFIX: &str = "zms_";

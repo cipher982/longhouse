@@ -944,7 +944,7 @@ pub(crate) fn assemble_session_facts(
         }
     }
 
-    // 6. Latest heartbeat per device
+    // 6. Each device's connection to this host
     let mut device_ids: Vec<String> = catalogs
         .values()
         .filter_map(|c| c.get("device_id").and_then(|v| v.as_str()).map(str::trim))
@@ -954,30 +954,7 @@ pub(crate) fn assemble_session_facts(
         .into_iter()
         .collect();
     device_ids.sort();
-    let mut heartbeat_by_device: HashMap<String, Value> = HashMap::new();
-    {
-        let mut stmt = conn
-            .prepare_cached(
-                "SELECT device_id, received_at, is_offline FROM live_heartbeat_stamps \
-                 WHERE device_id = ?1 ORDER BY received_at DESC, id DESC LIMIT 1",
-            )
-            .map_err(StoreError::from)?;
-        for dev in &device_ids {
-            if let Some(hb) = stmt
-                .query_row(params![dev], |r| {
-                    Ok(json!({
-                        "device_id": r.get::<_, String>(0)?,
-                        "received_at": encode_opt_dt(row_opt_str(r, 1)?.as_deref()),
-                        "is_offline": row_i64_or(r, 2, 0)?,
-                    }))
-                })
-                .optional()
-                .map_err(StoreError::from)?
-            {
-                heartbeat_by_device.insert(dev.clone(), hb);
-            }
-        }
-    }
+    let machine_links = crate::store_machine_link::machine_links(conn, &device_ids)?;
 
     // 7. Primary thread per session
     let primary_by_sid = current::primary_threads(conn, &ids_json)?;
@@ -1134,9 +1111,7 @@ pub(crate) fn assemble_session_facts(
     // 11. Latest thread aliases and evidence of managed execution
     let resume_by_tid = load_thread_resume(conn, &thread_ids, compact)?;
 
-    // 12. Both facts-only and full snapshots need the same heartbeat history.
-    // Seek once per device, only as far back as its oldest unexpired claim.
-    let mut since = HashMap::<String, DateTime<Utc>>::new();
+    // 12. Session state
     let mut runtime_meta_by_sid: HashMap<String, Value> = HashMap::new();
     let mut activity_asserted_by_sid: HashMap<String, (Option<String>, String)> = HashMap::new();
     let mut states_by_sid = HashMap::new();
@@ -1160,26 +1135,6 @@ pub(crate) fn assemble_session_facts(
             let act_rid = row_opt_str(r, 2)?;
             let act_ass = row_opt_str(r, 3)?;
             let delegation = row_opt_str(r, 4)?;
-            let device = catalogs
-                .get(&sid)
-                .and_then(|c| c.get("device_id").and_then(Value::as_str));
-            if let (Some(device), Some(raw)) = (device, delegation.as_deref()) {
-                if let Ok(Value::Object(claims)) = serde_json::from_str(raw) {
-                    for claim in claims.values() {
-                        let until = claim["valid_until"].as_str().and_then(parse_sqlite_utc);
-                        if until.is_some_and(|at| at > observed_at) {
-                            if let Some(at) =
-                                claim["observed_at"].as_str().and_then(parse_sqlite_utc)
-                            {
-                                since
-                                    .entry(device.to_owned())
-                                    .and_modify(|t| *t = (*t).min(at))
-                                    .or_insert(at);
-                            }
-                        }
-                    }
-                }
-            }
             if include_heads {
                 states_by_sid.insert(
                     sid.clone(),
@@ -1200,15 +1155,6 @@ pub(crate) fn assemble_session_facts(
                 if let Ok(v @ Value::Object(_)) = serde_json::from_str::<Value>(&mjson) {
                     runtime_meta_by_sid.insert(sid, v);
                 }
-            }
-        }
-    }
-
-    for (device, start) in since {
-        if let Some(hb) = heartbeat_by_device.get_mut(&device) {
-            if let Some((expired, resumed)) = last_heartbeat_break(conn, &device, start)? {
-                hb["interrupted_at"] = json!(format_python_utc_iso(expired));
-                hb["reconnected_at"] = json!(format_python_utc_iso(resumed));
             }
         }
     }
@@ -1389,10 +1335,7 @@ pub(crate) fn assemble_session_facts(
         );
         // The catalog table describes an execution. The UI also needs the
         // conversation it belongs to, including the successor of a stale link.
-        let heartbeat = heartbeat_by_device
-            .get(dev_key)
-            .cloned()
-            .unwrap_or(Value::Null);
+        let machine_link = machine_links.get(dev_key).cloned().unwrap_or(Value::Null);
         let mut catalog = cat;
         // An observed session has no thread until its first Console turn.
         let (next_model, next_effort) = match (tid, primary_thread) {
@@ -1476,7 +1419,7 @@ pub(crate) fn assemble_session_facts(
                 .remove(sid)
                 .unwrap_or(Value::Null),
         );
-        item.insert("machine_heartbeat".into(), heartbeat);
+        item.insert("machine_link".into(), machine_link);
         item.insert(
             "readiness".into(),
             readiness_by_sid.remove(sid).unwrap_or(Value::Null),
@@ -1550,39 +1493,6 @@ pub(crate) fn assemble_session_facts(
         HashMap::new()
     };
     Ok(SessionSnapshot { facts: out, heads })
-}
-
-fn last_heartbeat_break(
-    conn: &Connection,
-    device: &str,
-    since: DateTime<Utc>,
-) -> rusqlite::Result<Option<(DateTime<Utc>, DateTime<Utc>)>> {
-    let grace = Duration::seconds(longhouse_core::state_projector::HEARTBEAT_STALE_SECONDS);
-    let mut stmt = conn.prepare_cached(
-        "SELECT received_at, is_offline FROM live_heartbeat_stamps \
-         WHERE device_id = ?1 ORDER BY received_at DESC, id DESC",
-    )?;
-    let mut rows = stmt.query(params![device])?;
-    let mut newer = None;
-    while let Some(row) = rows.next()? {
-        let Some(at) = parse_sqlite_utc(&row.get::<_, String>(0)?) else {
-            continue;
-        };
-        // Include the predecessor even if the first claim arrived mid-gap.
-        if let Some(next) = newer {
-            if row_bool_int(row, 1)? {
-                return Ok(Some((at, next)));
-            }
-            if at + grace <= next {
-                return Ok(Some((at + grace, next)));
-            }
-        }
-        if at <= since {
-            break;
-        }
-        newer = Some(at);
-    }
-    Ok(None)
 }
 
 fn resolve_continuation_lineages(
@@ -2314,39 +2224,6 @@ mod tests {
     use rusqlite::StatementStatus;
 
     #[test]
-    fn heartbeat_break_survives_subsequent_healthy_reports() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE live_heartbeat_stamps (id INTEGER PRIMARY KEY, device_id TEXT, received_at TEXT, is_offline INTEGER);
-             INSERT INTO live_heartbeat_stamps VALUES
-             (1,'mac','2026-12-24 18:18:00',0), (2,'other','2026-12-24 18:19:00',1),
-             (3,'mac','2026-12-24 18:28:00',0), (4,'mac','2026-12-24 18:28:30',0);",
-        ).unwrap();
-        let at = |s| parse_sqlite_utc(s).unwrap();
-        let start = at("2026-12-24T18:18:00Z");
-        let last = || last_heartbeat_break(&conn, "mac", start).unwrap();
-        let gap = Some((at("2026-12-24T18:20:00Z"), at("2026-12-24T18:28:00Z")));
-        assert_eq!(last(), gap);
-        assert_eq!(
-            last_heartbeat_break(&conn, "mac", at("2026-12-24T18:24:00Z")).unwrap(),
-            gap
-        );
-        assert_eq!(
-            last_heartbeat_break(&conn, "mac", at("2026-12-24T18:28:00Z")).unwrap(),
-            None
-        );
-        conn.execute_batch(
-            "INSERT INTO live_heartbeat_stamps VALUES
-             (5,'mac','2026-12-24 18:29:00',1), (6,'mac','2026-12-24 18:29:01',0);",
-        )
-        .unwrap();
-        assert_eq!(
-            last(),
-            Some((at("2026-12-24T18:29:00Z"), at("2026-12-24T18:29:01Z")))
-        );
-    }
-
-    #[test]
     fn state_heads_share_the_facts_snapshot_and_exclude_tombstones() {
         let dir = std::env::temp_dir().join(format!("lh-snapshot-{}", uuid::Uuid::new_v4()));
         let db = dir.join("live.db");
@@ -2367,8 +2244,8 @@ mod tests {
                UPDATE live_session_state SET delegation_sources_json =
                    '{"hook":{"observed_at":"2026-01-01T00:00:00Z","valid_until":"2026-01-01T00:30:00Z"}}'
                    WHERE session_id = 'live';
-               INSERT INTO live_heartbeat_stamps (device_id, received_at)
-               VALUES ('mac','2026-01-01 00:00:00'), ('mac','2026-01-01 00:10:00');
+               INSERT INTO machine_presence (owner_id, device_id, state, source, measured_at, received_at, idle_seconds)
+               VALUES (71, 'mac', 'connected', 'c', '2026-01-01 00:10:00', '2026-01-01 00:10:00', 600);
                INSERT INTO session_provider_facts (session_id, kind, at, source_epoch, source_position,
                    payload_json, commit_seq, created_at)
                VALUES ('live', 'step.usage', '2026-01-01', 'e', 1, '{"model":"ran-here"}', 124, '2026-01-01');
@@ -2405,7 +2282,7 @@ mod tests {
             assert!(plain.facts[0]["primary_thread"].is_null());
             assert_eq!(plain.facts[0]["next_turn"]["model"], "ran-here");
             assert_eq!(plain.facts, with_heads.facts);
-            assert!(plain.facts[0]["machine_heartbeat"]["reconnected_at"].is_string());
+            assert_eq!(plain.facts[0]["machine_link"]["outage_seconds"], 600);
             assert_eq!(plain.facts.len(), 2);
             assert_eq!(plain.facts[0], plain.facts[1]);
             assert_eq!(plain.facts[0]["runtime_meta"]["custom"], "metadata");

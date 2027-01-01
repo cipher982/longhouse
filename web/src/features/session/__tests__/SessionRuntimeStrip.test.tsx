@@ -227,12 +227,30 @@ describe("SessionRuntimeStrip connection presentation", () => {
     );
   });
 
-  it("leaves an idle session idle when only the host lease is stale", () => {
+  it("keeps a work claim while the machine reconnects", () => {
+    const state = buildSessionLedgerState(
+      session("open-host", {
+        activity: "executing",
+        terminalAttached: true,
+        observedAt: "2026-09-09T19:00:00.000Z",
+        activityValidUntil: "2026-09-09T20:00:00.000Z",
+        hostState: "reconnecting",
+      }),
+      interaction,
+      0,
+      true,
+    );
+
+    expect(state.tone).toBe("working");
+    expect(state.observation).toBe("Host is reconnecting");
+  });
+
+  it("leaves an idle session idle when its machine is offline", () => {
     const state = buildSessionLedgerState(
       session("open-host", {
         activity: "quiescent",
         terminalAttached: true,
-        hostState: "stale",
+        hostState: "offline",
       }),
       interaction,
       0,
@@ -269,7 +287,7 @@ describe("SessionRuntimeStrip connection presentation", () => {
       activity: "unknown",
       terminalAttached: true,
       activityValidUntil: "2026-09-09T19:30:10.689173Z",
-      hostState: "stale",
+      hostState: "reconnecting",
     });
     stale.session_state.host.observed_at = "2026-09-09T19:29:55.689173Z";
 
@@ -291,10 +309,10 @@ describe("SessionRuntimeStrip connection presentation", () => {
     });
     expect(fact(later, "Host")).toEqual({
       label: "Host",
-      value: "Stopped reporting \u00B7 observed 15m ago",
+      value: "Reconnecting \u00B7 last changed 15m ago",
       title: "2026-09-09T19:29:55.689173Z",
     });
-    expect(later.observation).toBe("Host stopped reporting");
+    expect(later.observation).toBe("Host is reconnecting");
     for (const entry of later.facts) {
       expect(entry.value).not.toMatch(/\d{4}-\d{2}-\d{2}T/);
     }
@@ -316,7 +334,7 @@ describe("SessionRuntimeStrip connection presentation", () => {
     expect(fact(working, "Provider evidence")?.value).toBe(
       "Using Shell \u00B7 Running; expires in 12s",
     );
-    expect(fact(working, "Host")?.value).toBe("Online \u00B7 observed not recorded");
+    expect(fact(working, "Host")?.value).toBe("Online \u00B7 last changed not recorded");
 
     const idle = buildSessionLedgerState(
       session("open-idle", { activity: "quiescent", terminalAttached: true }),

@@ -179,26 +179,22 @@ impl CatalogReadStore {
         let observed_at_iso = format_python_utc_iso(Utc::now());
         self.with_snapshot(deadline, |conn| {
             let fetch_limit = MACHINE_ENROLLMENT_LIMIT + 1;
-            let sql = if include_tokenless {
-                "SELECT d.device_id, \
-                        (SELECT MAX(h.received_at) FROM live_heartbeat_stamps h WHERE h.device_id = d.device_id) AS last_seen_at \
-                 FROM ( \
-                     SELECT device_id FROM device_tokens WHERE owner_id = ?1 AND revoked_at IS NULL \
-                     UNION \
-                     SELECT device_id FROM live_heartbeat_stamps \
-                 ) d \
-                 WHERE (SELECT MAX(h.received_at) FROM live_heartbeat_stamps h WHERE h.device_id = d.device_id) IS NOT NULL \
-                 ORDER BY d.device_id ASC LIMIT ?2"
+            let devices = if include_tokenless {
+                "SELECT device_id FROM device_tokens WHERE owner_id = ?1 AND revoked_at IS NULL \
+                 UNION SELECT device_id FROM live_heartbeat_stamps"
             } else {
-                "SELECT d.device_id, \
-                        (SELECT MAX(h.received_at) FROM live_heartbeat_stamps h WHERE h.device_id = d.device_id) AS last_seen_at \
-                 FROM ( \
-                     SELECT DISTINCT device_id FROM device_tokens WHERE owner_id = ?1 AND revoked_at IS NULL \
-                 ) d \
-                 WHERE (SELECT MAX(h.received_at) FROM live_heartbeat_stamps h WHERE h.device_id = d.device_id) IS NOT NULL \
-                 ORDER BY d.device_id ASC LIMIT ?2"
+                "SELECT DISTINCT device_id FROM device_tokens WHERE owner_id = ?1 AND revoked_at IS NULL"
             };
-            let mut stmt = conn.prepare_cached(sql)?;
+            let sql = format!(
+                "SELECT device_id, last_report_at FROM ( \
+                     SELECT d.device_id, \
+                            (SELECT MAX(h.received_at) FROM live_heartbeat_stamps h WHERE h.device_id = d.device_id) AS last_report_at, \
+                            EXISTS (SELECT 1 FROM machine_presence p WHERE p.device_id = d.device_id) AS linked \
+                     FROM ({devices}) d \
+                 ) WHERE linked OR last_report_at IS NOT NULL \
+                 ORDER BY device_id ASC LIMIT ?2"
+            );
+            let mut stmt = conn.prepare_cached(&sql)?;
             let rows: Vec<(Option<String>, Option<String>)> = stmt
                 .query_map(params![owner_id, fetch_limit], |row| {
                     Ok((row.get(0)?, row.get(1)?))
@@ -214,13 +210,24 @@ impl CatalogReadStore {
                     "limit_exceeded": true,
                 }));
             }
+            let device_ids: Vec<String> = rows.iter().filter_map(|(dev, _)| dev.clone()).collect();
+            let links = crate::store_machine_link::machine_links(conn, &device_ids)?;
             let enrollments: Vec<Value> = rows
                 .into_iter()
                 .filter_map(|(dev, seen)| {
                     let dev = dev.filter(|s| !s.is_empty())?;
+                    let link = links.get(&dev);
+                    // A connected machine is seen now; one that left was last
+                    // seen when its connection closed.
+                    let last_seen_at = match link {
+                        Some(link) if link["connected"] == true => json!(observed_at_iso),
+                        Some(link) => link["changed_at"].clone(),
+                        None => json!(encode_sqlite_datetime(seen.as_deref())),
+                    };
                     Some(json!({
                         "device_id": dev,
-                        "last_seen_at": encode_sqlite_datetime(seen.as_deref()),
+                        "last_seen_at": last_seen_at,
+                        "link": link,
                     }))
                 })
                 .collect();
@@ -912,6 +919,16 @@ impl CatalogReadStore {
                     },
                 )?
                 .collect::<Result<Vec<_>, _>>()?;
+
+            let device_ids: Vec<String> = heartbeats
+                .iter()
+                .filter_map(|row| row["device_id"].as_str().map(str::to_string))
+                .collect();
+            let mut links = crate::store_machine_link::machine_links(conn, &device_ids)?;
+            let mut heartbeats = heartbeats;
+            for (row, device) in heartbeats.iter_mut().zip(&device_ids) {
+                row["link"] = links.remove(device).unwrap_or(Value::Null);
+            }
 
             let commit_seq = Self::current_commit_seq(conn)?;
             Ok(json!({

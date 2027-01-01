@@ -12,9 +12,10 @@
 //! change costs ~150-600 ms against a ~25-50 ms network floor (2026-12-04
 //! review). The cheaper design is to project once on write into a per-session
 //! state row and stream a compact delta; it is not built. The one read-time
-//! computation that design must keep is machine staleness, so a silent machine
-//! never keeps reading `Running`.
+//! computation that design must keep is the machine's reconnect grace
+//! (`machine_link`), which runs out without anyone writing anything.
 
+use crate::machine_link::{self, MachineLink};
 use crate::state_contract::*;
 use chrono::{DateTime, Duration, NaiveDateTime, SecondsFormat, Utc};
 use serde::Deserialize;
@@ -22,9 +23,6 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// Machine-offline grace. It is separate from the 15 s activity lease: a paused
-/// engine makes the host stale and activity unknown while the run stays running.
-pub const HEARTBEAT_STALE_SECONDS: i64 = 120;
 /// How long a re-asserted activity observation stays served: 15 s from the
 /// newest of its receipt and the engine's last `status_assertion`. Short on
 /// purpose, because freshness is "is the machine still reporting", not "how long
@@ -1009,6 +1007,7 @@ impl ConsoleControlProj {
                 | "execution_target_missing"
                 | "native_thread_missing"
                 | "machine_offline"
+                | "machine_reconnecting"
                 | "adapter_unavailable"),
             ) => Some(b.to_string()),
             Some(_) => Some("adapter_unavailable".to_string()),
@@ -1511,35 +1510,10 @@ pub fn project_catalog_session_facts(
     };
 
     // 5. Host facts
-    let heartbeat = as_obj(facts.and_then(|f| f.get("machine_heartbeat")));
-    let heartbeat_at = opt_catalog_dt(heartbeat.and_then(|hb| hb.get("received_at")));
-    let host = match heartbeat {
-        None => SessionHostFacts {
-            state: "unknown".to_string(),
-            observed_at: None,
-        },
-        Some(hb) => match heartbeat_at {
-            None => SessionHostFacts {
-                state: "unknown".to_string(),
-                observed_at: None,
-            },
-            Some(obs) => {
-                // Catalogd reads SQLite's 0/1 flag. Older snapshots may use a JSON boolean.
-                let state = if bool_field(Some(hb), "is_offline")
-                    || i64_field(Some(hb), "is_offline") == Some(1)
-                {
-                    "offline"
-                } else if now - obs >= Duration::seconds(HEARTBEAT_STALE_SECONDS) {
-                    "stale"
-                } else {
-                    "online"
-                };
-                SessionHostFacts {
-                    state: state.to_string(),
-                    observed_at: Some(format_utc(obs)),
-                }
-            }
-        },
+    let link = MachineLink::from_fact(as_obj(facts.and_then(|f| f.get("machine_link"))), now);
+    let host = SessionHostFacts {
+        state: link.state.to_string(),
+        observed_at: link.changed_at.map(format_utc),
     };
 
     // 6. Run bindings & bound control coordinates
@@ -1605,7 +1579,7 @@ pub fn project_catalog_session_facts(
     }
 
     // 7. Shadow activity
-    let mut activity_winner = select_effective_head(
+    let activity_winner = select_effective_head(
         heads,
         "activity",
         &session_id,
@@ -1617,15 +1591,6 @@ pub fn project_catalog_session_facts(
         None,
         None,
     );
-    // An explicit disconnect supersedes the last pre-disconnect phase,
-    // even inside its short observation window.
-    if mode == "console" && host.state == "offline" {
-        if let (Some(head), Some(at)) = (activity_winner.as_mut(), heartbeat_at) {
-            if head.observed_at <= at {
-                head.valid_until = head.valid_until.min(at).min(now);
-            }
-        }
-    }
     let mut activity = match &activity_winner {
         None => SessionActivityFacts {
             state: "unknown".to_string(),
@@ -1844,27 +1809,20 @@ pub fn project_catalog_session_facts(
         None,
         None,
     );
-    // Console registries can be valid for 30 minutes. A sleeping machine
-    // cannot confirm that work. Carry the earlier deadline on the wire so
-    // even a disconnected reader retires the claim without another frame.
-    // A heartbeat can never extend the provider's own deadline. Helm has
-    // its independent attached-control lease below.
+    // Console registries can be valid for 30 minutes. A machine that is gone
+    // cannot confirm that work, so the claim ends with the reconnect grace, and
+    // what was seen before such an outage needs a fresh report after it. The
+    // link can only shorten the provider's own deadline. Helm has its
+    // independent attached-control lease below.
     if mode == "console" {
-        let interrupted_at = opt_catalog_dt(heartbeat.and_then(|hb| hb.get("interrupted_at")));
-        let resumed_at = opt_catalog_dt(heartbeat.and_then(|hb| hb.get("reconnected_at")));
-        if let (Some(head), Some(heartbeat)) = (delegation_winner.as_mut(), heartbeat_at) {
-            // A heartbeat after a gap proves reachability only. A task
-            // observed before the interruption still needs confirmation.
-            let expires = if host.state == "offline" {
-                heartbeat.min(now)
-            } else if let Some(at) =
-                interrupted_at.filter(|_| resumed_at.is_some_and(|t| head.observed_at < t))
-            {
-                at.max(head.observed_at).min(now)
-            } else {
-                heartbeat + Duration::seconds(HEARTBEAT_STALE_SECONDS)
-            };
-            head.valid_until = head.valid_until.min(expires);
+        if let Some(head) = delegation_winner.as_mut() {
+            let lapsed = link
+                .outage
+                .filter(|outage| head.observed_at < outage.ended_at)
+                .map(|outage| outage.lapsed_at.max(head.observed_at).min(now));
+            for ends in lapsed.into_iter().chain(link.offline_at()) {
+                head.valid_until = head.valid_until.min(ends);
+            }
         }
     }
     let shadow_delegation =
@@ -2379,10 +2337,13 @@ fn compute_resume_action(
             return SessionActionAvailability::unavailable("console_invocation_parked");
         }
     }
-    if matches!(host.state.as_str(), "offline" | "stale") {
+    if host.state == machine_link::OFFLINE {
         return SessionActionAvailability::unavailable("machine_offline");
     }
-    if host.state == "unknown" {
+    if host.state == machine_link::RECONNECTING {
+        return SessionActionAvailability::unavailable("machine_reconnecting");
+    }
+    if host.state == machine_link::UNKNOWN {
         return SessionActionAvailability::unavailable("machine_unknown");
     }
     let Some(winner) = select_effective_head(
@@ -3026,6 +2987,14 @@ fn assemble_presentation(
                     "degraded",
                     control.observed_at.clone(),
                 )),
+                // Quiet on purpose: nobody has anything to do about a
+                // connection that is expected back.
+                Some("machine_reconnecting") => Some(badge(
+                    "machine_reconnecting",
+                    "Reconnecting".to_string(),
+                    "inactive",
+                    control.observed_at.clone(),
+                )),
                 Some("adapter_unavailable") => Some(badge(
                     "console_no_turn_path",
                     "Can't send".to_string(),
@@ -3265,8 +3234,16 @@ mod tests {
         assert!(!asleep.session_state.delegation.blocks_parent);
         let mut sleeping = row.clone();
         sleeping["heads"][1]["value"]["valid_until"] = json!("2026-12-24T18:48:00Z");
-        sleeping["facts"]["machine_heartbeat"] = json!({"received_at":"2026-12-24T18:18:00Z"});
+        // An open connection never ages the work it reported.
+        sleeping["facts"]["machine_link"] =
+            json!({"connected":true,"changed_at":"2026-12-24T18:00:00Z"});
+        let working = project(&sleeping, "2026-12-24T18:30:00Z").session_state;
+        assert_eq!(working.host.state, "online");
+        assert_eq!(working.delegation.state, "pending");
+        sleeping["facts"]["machine_link"] =
+            json!({"connected":false,"changed_at":"2026-12-24T18:18:00Z"});
         let waiting = project(&sleeping, "2026-12-24T18:19:59Z").session_state;
+        assert_eq!(waiting.host.state, "reconnecting");
         assert_eq!(waiting.delegation.state, "pending");
         assert_eq!(
             waiting.delegation.valid_until.as_deref(),
@@ -3277,15 +3254,16 @@ mod tests {
             waiting.delegation.valid_until
         );
         let lost = project(&sleeping, "2026-12-24T18:20:00Z").session_state;
-        assert_eq!(lost.host.state, "stale");
+        assert_eq!(lost.host.state, "offline");
         assert_eq!(lost.delegation.state, "unknown");
         assert_eq!(lost.delegation.count, 1);
         assert!(!lost.delegation.blocks_parent);
         assert_eq!(lost.presentation.signal.state, "unknown");
         let mut waking = sleeping.clone();
-        waking["facts"]["machine_heartbeat"] = json!({
-            "received_at":"2026-12-24T18:28:00Z","interrupted_at":"2026-12-24T18:20:00Z",
-            "reconnected_at":"2026-12-24T18:28:00Z"
+        // Back after ten minutes, then a short drop: the long outage still counts.
+        waking["facts"]["machine_link"] = json!({
+            "connected":true,"changed_at":"2026-12-24T18:28:00Z",
+            "outage_ended_at":"2026-12-24T18:27:30Z","outage_seconds":570
         });
         let unconfirmed = project(&waking, "2026-12-24T18:28:01Z").session_state;
         assert_eq!(unconfirmed.host.state, "online");
@@ -3307,14 +3285,6 @@ mod tests {
         waking["heads"][1]["received_at"] = json!("2026-12-24T18:28:02Z");
         let confirmed = project(&waking, "2026-12-24T18:28:03Z").session_state;
         assert_eq!(confirmed.delegation.state, "pending");
-        for flag in [json!(1), json!(true)] {
-            sleeping["facts"]["machine_heartbeat"]["is_offline"] = flag;
-            let offline = project(&sleeping, "2026-12-24T18:18:01Z").session_state;
-            assert_eq!(offline.host.state, "offline");
-            assert_eq!(offline.delegation.state, "unknown");
-            assert_eq!(offline.activity.state, "unknown");
-            assert_eq!(offline.presentation.signal.state, "unknown");
-        }
         let mut parked = row.clone();
         parked["facts"]["latest_run"]["ended_at"] = json!("2026-12-24T18:18:01Z");
         let parked_live = project(&parked, "2026-12-24T18:18:02Z").session_state;

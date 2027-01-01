@@ -144,8 +144,11 @@ impl CatalogBackend {
             }
         }
         let emb_id = embedding_projector_id.unwrap_or_else(|| EMBEDDING_PROJECTOR_ID.to_string());
-        let write_store = CatalogWriteStore::open(&database_path, Some(emb_id.clone()))
+        let mut write_store = CatalogWriteStore::open(&database_path, Some(emb_id.clone()))
             .map_err(|e| anyhow!("open catalog write store: {e:?}"))?;
+        write_store
+            .close_links_of_the_last_process(chrono::Utc::now())
+            .map_err(|e| anyhow!("close the last process's machine links: {e:?}"))?;
         let writer = WriterExecutor::spawn(
             write_store,
             Some(writer_max_depth.max(1)),

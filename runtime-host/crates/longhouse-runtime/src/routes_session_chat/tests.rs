@@ -1618,3 +1618,131 @@ async fn patched_thread_config_queues_auto_send_and_rejects_explicit_steer_mid_t
 
     bench.close();
 }
+
+/// The incident of 2026-12-31: a deploy restarted the host, a laptop took 74 s
+/// to reconnect, and its running session read "Machine offline" and offered to
+/// start again elsewhere.
+#[tokio::test]
+async fn a_dropped_machine_reconnects_before_it_is_offline_and_keeps_its_work_until_then() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+    let root = std::env::temp_dir().join(format!("longhouse-link-{}", Uuid::new_v4().simple()));
+    let tenant = crate::control_dispatch::tests::make_test_tenant(&root, "link");
+    let state = tenant.app_state();
+    state
+        .catalog
+        .call(
+            "auth.single_tenant.ensure.v2",
+            json!({"email": "owner@example.com", "provider": "test", "provider_user_id": null}),
+        )
+        .await
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = crate::build_router(state.clone(), false);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let connect = async |device: &str| {
+        let url = format!("ws://{addr}/api/agents/control/ws");
+        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let hello = json!({"type": "hello", "device_id": device, "machine_name": device,
+            "supports": ["claude.turn_start"], "provider_readiness": {"claude": {"state": "ready"}}});
+        ws.send(WsMsg::Text(hello.to_string().into()))
+            .await
+            .unwrap();
+        loop {
+            let WsMsg::Text(frame) = ws.next().await.unwrap().unwrap() else {
+                continue;
+            };
+            if serde_json::from_str::<Value>(&frame).unwrap()["type"] == "hello_ack" {
+                return ws;
+            }
+        }
+    };
+    let origin = connect(BENCH_DEVICE).await;
+    let _other = connect("other").await;
+    let (session_id, _) = create_bench_session(&state).await;
+
+    let reaches = async |expected: &str| {
+        for _ in 0..500 {
+            let session = load_owned_session(&state, &session_id, 1).await.unwrap();
+            if session.session_state.host.state == expected {
+                return session.session_state;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the session's machine never read {expected}");
+    };
+    let http = reqwest::Client::new();
+    let move_to_other = async || {
+        let response = http
+            .post(format!(
+                "http://{addr}/api/sessions/{session_id}/continuations"
+            ))
+            .json(&json!({"target_device_id": "other", "target_cwd": "/tmp",
+                "message": "carry on", "client_request_id": Uuid::new_v4().to_string()}))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        (status, response.json::<Value>().await.unwrap())
+    };
+
+    reaches("online").await;
+    let mut pages = state.catalog.subscribe_events().unwrap();
+    drop(origin);
+    let dropped = reaches("reconnecting").await;
+    assert!(
+        pages.recv().await.is_some(),
+        "an open page is told about the drop"
+    );
+    let blocked = &dropped.control.as_ref().unwrap().actions.start_turn;
+    assert_eq!(blocked.reason.as_deref(), Some("machine_reconnecting"));
+    assert_eq!(
+        dropped.presentation.access.as_ref().unwrap().label,
+        "Reconnecting"
+    );
+    let (status, refused) = move_to_other().await;
+    assert_eq!(status, 409, "{refused}");
+    assert_eq!(
+        refused["detail"]["code"], "origin_machine_reconnecting",
+        "{refused}"
+    );
+
+    // Nobody writes anything when the grace runs out.
+    let db = rusqlite::Connection::open(root.join("link").join("live.db")).unwrap();
+    db.execute(
+        "UPDATE machine_presence SET measured_at = datetime(measured_at, '-121 seconds') \
+         WHERE device_id = ?1",
+        [BENCH_DEVICE],
+    )
+    .unwrap();
+    let gone = reaches("offline").await;
+    let blocked = &gone.control.as_ref().unwrap().actions.start_turn;
+    assert_eq!(blocked.reason.as_deref(), Some("machine_offline"));
+    // Past the gate: what stops it now is that this session has no history to take.
+    let (_, allowed) = move_to_other().await;
+    assert_eq!(allowed["detail"]["code"], "native_resume_unavailable", "{allowed}");
+
+    // A host that is stopping did not lose its machines: the row stays open for
+    // the next process, which starts the grace.
+    let _back = connect(BENCH_DEVICE).await;
+    reaches("online").await;
+    state.lifecycle.cancel.cancel();
+    while state.control_registry.connected_count().await > 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let open: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM machine_presence WHERE state = 'connected'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(open, 2);
+
+    server.abort();
+    drop(tenant);
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -76,6 +76,7 @@ func resumeReasonLabel(_ reason: String?) -> String {
     switch reason {
     case "run_active": return "the Helm is still running; use Reattach"
     case "machine_offline": return "the machine is offline"
+    case "machine_reconnecting": return "the machine is reconnecting"
     case "machine_unknown": return "the machine has not reported current state"
     case "contract_missing": return "the retained launch contract is missing"
     case "contract_invalid": return "the retained launch contract is invalid"

@@ -6405,6 +6405,20 @@ describe("SessionChat composer status", () => {
       },
     ];
 
+    // A machine that dropped a moment ago may still be working: nothing to offer yet.
+    const reconnecting = makeSessionStateFacts({ access: "live_control", mode: "console" });
+    reconnecting.host.state = "reconnecting";
+    const { unmount } = renderSessionChat({
+      chatMode: "managed_local",
+      session: makeSession({ ...offlineOriginSession, session_state: reconnecting }),
+      composerDisabledReason: "Longhouse just lost its connection to this machine.",
+      continuationTargets: targets,
+      onContinued,
+    });
+    expect(screen.getByTestId("session-chat-disabled-reason")).toBeInTheDocument();
+    expect(screen.queryByTestId("session-continue-on-workstation")).toBeNull();
+    unmount();
+
     renderSessionChat({
       chatMode: "managed_local",
       session: offlineOriginSession,

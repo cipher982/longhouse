@@ -99,6 +99,10 @@ pub async fn try_dispatch_accounts_request(
         "notification.presence.visible.read.v2" => {
             handle_read_visible_notification_presence(ctx, request, deadline_mono_ns).await
         }
+        "machine.link.open.v2" | "machine.link.close.v2" => {
+            handle_machine_link(ctx, request, deadline_mono_ns).await
+        }
+        "machine.link.lapse.v2" => handle_machine_link_lapse(ctx, request, deadline_mono_ns).await,
         "machine.sleeps.record.v2" => {
             handle_record_machine_sleeps(ctx, request, deadline_mono_ns).await
         }
@@ -1082,6 +1086,84 @@ async fn handle_read_visible_notification_presence(
         Ok(Ok(val)) => ok_response(id, val),
         Ok(Err(err)) => map_read_err(id, err),
         Err(err) => error_response(id, "internal", err.to_string(), false, None),
+    }
+}
+
+async fn handle_machine_link(
+    ctx: Arc<WriterContext>,
+    request: &CatalogRpcRequest,
+    deadline_mono_ns: Option<u128>,
+) -> CatalogRpcResponse {
+    let id = request.id.clone();
+    let parsed = require_exact_keys(
+        &request.params,
+        &["at", "connection_id", "device_id", "owner_id"],
+        "machine.link has invalid parameters",
+    )
+    .map_err(|e| e.message)
+    .and_then(|params| {
+        Ok((
+            require_pos_i64(&params["owner_id"], "owner_id")?,
+            require_bounded_str(&params["device_id"], "device_id", 255)?,
+            require_bounded_str(&params["connection_id"], "connection_id", 64)?,
+            parse_dt(&params["at"], "at")?,
+        ))
+    });
+    let (owner_id, device_id, connection_id, at) = match parsed {
+        Ok(parsed) => parsed,
+        Err(message) => return error_response(id, "invalid_request", message, false, None),
+    };
+    let open = request.method == "machine.link.open.v2";
+    match ctx
+        .writer
+        .submit(
+            "record_machine_link",
+            WriterLane::Interactive,
+            deadline_mono_ns,
+            move |store| {
+                if open {
+                    store.open_machine_link(owner_id, &device_id, &connection_id, at)
+                } else {
+                    store.close_machine_link(owner_id, &device_id, &connection_id, at)
+                }
+            },
+        )
+        .await
+    {
+        Ok(result) => ok_response(id, result),
+        Err(err) => map_writer_err(id, err),
+    }
+}
+
+async fn handle_machine_link_lapse(
+    ctx: Arc<WriterContext>,
+    request: &CatalogRpcRequest,
+    deadline_mono_ns: Option<u128>,
+) -> CatalogRpcResponse {
+    let id = request.id.clone();
+    let parsed = require_exact_keys(
+        &request.params,
+        &["at"],
+        "machine.link.lapse has invalid parameters",
+    )
+    .map_err(|e| e.message)
+    .and_then(|params| parse_dt(&params["at"], "at"));
+    let at = match parsed {
+        Ok(at) => at,
+        Err(message) => return error_response(id, "invalid_request", message, false, None),
+    };
+    match ctx
+        .writer
+        .submit(
+            "lapse_machine_links",
+            WriterLane::Interactive,
+            deadline_mono_ns,
+            move |store| store.lapse_machine_links(at),
+        )
+        .await
+    {
+        Ok(result) => ok_response(id, result),
+        Err(err) => map_writer_err(id, err),
     }
 }
 

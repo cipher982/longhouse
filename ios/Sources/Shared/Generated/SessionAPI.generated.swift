@@ -189,7 +189,7 @@ enum APIControlPath: String, Codable, Hashable, Sendable, CaseIterable {
 
 enum APIHostState: String, Codable, Hashable, Sendable, CaseIterable {
     case online = "online"
-    case stale = "stale"
+    case reconnecting = "reconnecting"
     case offline = "offline"
     case unknown = "unknown"
 }

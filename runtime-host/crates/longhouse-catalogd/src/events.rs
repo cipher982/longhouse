@@ -323,6 +323,9 @@ fn classify_method_kind(method: &str) -> CatalogEventKind {
         | "interaction.repair.expire.v2" => CatalogEventKind::InteractionUpdated,
 
         "machine.heartbeat.apply.v2"
+        | "machine.link.open.v2"
+        | "machine.link.close.v2"
+        | "machine.link.lapse.v2"
         | "machine.sleeps.record.v2"
         | "catalogd.device.automation.set.v2"
         | "control.command.prepare.v2"

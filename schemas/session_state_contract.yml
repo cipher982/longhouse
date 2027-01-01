@@ -115,10 +115,12 @@ presentation_policy_version: 11
 #     reconciled, not guessed: when a window passes the client refetches and
 #     the server answers from its own clock. That is the only path that clears
 #     a wedged session's card, since a wedged turn ships no further frame.
-#   - A host observed offline or stale may retract an unexpired work claim but
-#     never adds an alarm; the warm escalation lives on the access axis
-#     (machine_offline). Transcript lag is neutral and never recolours a
-#     primary label.
+#   - A host is online while its connection is open, `reconnecting` for two
+#     minutes after it drops, then offline (longhouse-core `machine_link`).
+#     Only offline may retract an unexpired work claim, and it never adds an
+#     alarm; the warm escalation lives on the access axis (machine_offline).
+#     machine_reconnecting is quiet: nobody has anything to do about it.
+#     Transcript lag is neutral and never recolours a primary label.
 #   - Timeline age follows transcript and runtime progress. Assertions renew
 #     availability only. An unknown delegation count is historical, never
 #     actionable. A working, delegated or stalled claim needs a bounded,
@@ -197,6 +199,7 @@ enums:
     - not_granted
     - not_console
     - machine_offline
+    - machine_reconnecting
     - already_connected
 
 # Ordered policy for a primary label. Earlier keys dominate later keys.
@@ -235,6 +238,7 @@ presentation:
     # instead of borrowing the Helm lease vocabulary.
     - closed
     - machine_offline
+    - machine_reconnecting
     - console_no_turn_path
     - console_no_target
   transcript_keys:

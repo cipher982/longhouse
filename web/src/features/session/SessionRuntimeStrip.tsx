@@ -302,7 +302,7 @@ const ACTIVITY_STATE_LABELS: Record<AgentSession["session_state"]["activity"]["s
 
 const HOST_STATE_LABELS: Record<AgentSession["session_state"]["host"]["state"], string> = {
   online: "Online",
-  stale: "Stopped reporting",
+  reconnecting: "Reconnecting",
   offline: "Offline",
   unknown: "Unknown",
 };
@@ -346,8 +346,9 @@ export function buildSessionLedgerState(
   // laptop is asleep. The warm escalation for an unreachable machine lives on
   // the access/capability axis, which is the surface that owns the action.
   const hostOffline = openSession && facts.host.state === "offline";
-  const hostStale = openSession && facts.host.state === "stale";
-  const hostRetractsClaim = rawProviderWorking && (hostOffline || hostStale);
+  // A dropped connection is no evidence about the work: it only names itself.
+  const hostReconnecting = openSession && facts.host.state === "reconnecting";
+  const hostRetractsClaim = rawProviderWorking && hostOffline;
   const transcriptConcern =
     openSession && facts.transcript.convergence === "lagging";
   const providerWorking = sessionIsWorking(facts, nowMs);
@@ -410,8 +411,8 @@ export function buildSessionLedgerState(
       : hostOffline
         ? "The host is offline; the agent may still be running."
         : tone === "unknown"
-          ? hostStale
-            ? "The host stopped reporting; the agent may still be running."
+          ? hostReconnecting
+            ? "Longhouse lost its connection to the machine; the agent may still be running."
             : transcriptConcern
               ? "Transcript is lagging the observed session state."
               : "No fresh provider evidence. The agent may still be working."
@@ -430,8 +431,8 @@ export function buildSessionLedgerState(
       : streamConnected
         ? pending
           ? "Waiting for your response"
-          : hostOffline || hostStale
-            ? `Host ${hostOffline ? "is offline" : "stopped reporting"}`
+          : hostOffline || hostReconnecting
+            ? `Host is ${hostOffline ? "offline" : "reconnecting"}`
             : transcriptConcern
               ? "Transcript is lagging"
               : tone === "working"
@@ -496,7 +497,7 @@ export function buildSessionLedgerState(
       },
       {
         label: "Host",
-        value: `${HOST_STATE_LABELS[host.state] ?? host.state} · observed ${observedAgeLabel(host.observed_at ?? null, nowMs)}`,
+        value: `${HOST_STATE_LABELS[host.state] ?? host.state} · last changed ${observedAgeLabel(host.observed_at ?? null, nowMs)}`,
         title: host.observed_at ?? undefined,
       },
       { label: "Transcript", value: facts.transcript.convergence },

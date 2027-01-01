@@ -91,7 +91,7 @@ export function getSessionInteractionCapabilities({
     facts.run?.lifecycle === "ended" &&
     facts.disposition.state !== "closed" &&
     facts.host.state !== "offline" &&
-    facts.host.state !== "stale";
+    facts.host.state !== "reconnecting";
   // Why sending is unavailable is the server's sentence
   // (`_control_unavailable_sentence`): closed, unreachable machine, ended run,
   // Console blockers, reattach, then the connection state, in that order.
@@ -119,7 +119,7 @@ export function getSessionInteractionCapabilities({
         : facts.presentation.access?.label?.trim() || "Control is offline";
 
   const importBlocked = facts.mode === "shadow" && [
-    "machine_offline", "adapter_unavailable", "execution_target_missing",
+    "machine_offline", "machine_reconnecting", "adapter_unavailable", "execution_target_missing",
     "native_thread_missing", "native_thread_ambiguous", "execution_owner_conflict",
   ].includes(startTurnAction?.reason ?? "");
   const managedLaunchSuggestion =

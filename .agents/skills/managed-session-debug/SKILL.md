@@ -127,12 +127,13 @@ abandoned request still occupies the writer.
 the distribution. Successful `Shipped storage-v2 source envelope` lines in the same
 window prove the host was up.
 
-If every session on a plainly online machine reads "the machine running this
-session is offline", suspect the heartbeat stamp being refused (a rejected stamp
-makes the machine read offline to every client after the 120 s staleness window),
-not the machine. Heartbeat refusals are logged at `debug` by the Machine Agent, so
-check the host side first. Evidence rides in its own field with its own budget
-precisely so oversized evidence cannot do this (it did on 2026-09-17).
+A machine is online exactly while its control websocket is open: "Reconnecting" for
+two minutes after it drops, then "Offline" (`longhouse-core/src/machine_link.rs`; the
+row is `machine_presence` in the catalog). A slow or refused heartbeat cannot change
+it. If a plainly running machine reads offline, look at the connection: the Machine
+Agent logs every attempt (`connecting machine control websocket`, then `Machine
+control channel connected` or the close frame), and on a congested uplink the
+handshake is what fails.
 
 ## Hook check
 

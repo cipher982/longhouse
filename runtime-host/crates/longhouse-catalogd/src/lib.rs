@@ -87,6 +87,7 @@ pub mod store_input_admission;
 pub mod store_inputs;
 pub mod store_interactions;
 pub mod store_launch_facts;
+pub mod store_machine_link;
 pub mod store_ops_admin;
 pub mod store_projectors;
 pub mod store_raw_commit;

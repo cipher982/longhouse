@@ -124,6 +124,7 @@ export function formatResumeReason(reason: string | null | undefined): string {
   switch (reason) {
     case "run_active": return "the Helm is still running; use Reattach";
     case "machine_offline": return "the machine is offline";
+    case "machine_reconnecting": return "the machine is reconnecting";
     case "machine_unknown": return "the machine has not reported current state";
     case "contract_missing": return "the machine no longer has the retained launch contract";
     case "contract_invalid": return "the retained launch contract is invalid";
