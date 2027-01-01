@@ -672,8 +672,7 @@ pub fn find_claude_control_response(
     None
 }
 
-/// Outcome of an in-process provider control/RPC request (such as `set_model`,
-/// `set_thinking_level`, or `apply_flag_settings`).
+/// Why an in-process Claude control request (such as `set_model`) did not take.
 #[derive(Debug, Clone)]
 pub enum RpcControlError {
     /// The provider explicitly answered with an error: its previous setting

@@ -1659,11 +1659,11 @@ pub async fn close_parked_invocation(
 /// close calls anything left a survivor.
 ///
 /// The leader is our child, held by the monitor task, and `killpg(pgid, 0)`
-/// counts it until that task reaps it. Claude and OMP monitors poll
-/// `try_wait` every 100 ms; Codex tears its worker down with
-/// `shutdown_owned_child` as soon as input closes, which the 2 s
-/// `USER_STOP_INPUT_GRACE` already covers. One second is ten monitor polls,
-/// enough to absorb a slow process-inventory scan in a monitor iteration.
+/// counts it until that task reaps it. The Claude monitor polls `try_wait`
+/// every 100 ms; Codex tears its worker down with `shutdown_owned_child` as
+/// soon as input closes, which the 2 s `USER_STOP_INPUT_GRACE` already covers.
+/// One second is ten monitor polls, enough to absorb a slow process-inventory
+/// scan in a monitor iteration.
 const OWNER_REAP_SETTLE: Duration = Duration::from_secs(1);
 
 /// Stop the invocation's process group if it is still provably ours, and

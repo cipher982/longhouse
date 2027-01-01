@@ -1145,7 +1145,7 @@ async fn settle_undelivered_start(
     // terminal event names none.
     let mut claim = claim.clone();
     claim.source_path.get_or_insert_with(String::new);
-    let sink = match sink_for_claim(&claim, machine_name, local_db_path, false) {
+    let sink = match sink_for_claim(&claim, machine_name, local_db_path) {
         Ok(sink) => sink,
         Err(error) => {
             tracing::warn!(%error, run_id = %claim.run_id, "Cannot settle an undelivered OMP start");
@@ -1164,7 +1164,6 @@ fn sink_for_claim(
     claim: &crate::turn_claims::TurnClaim,
     machine_name: &str,
     local_db_path: Option<PathBuf>,
-    binding_emitted: bool,
 ) -> Result<OmpPrintSink> {
     let result = claim
         .result
@@ -1218,7 +1217,7 @@ fn sink_for_claim(
             .get("source_anchor_id")
             .and_then(Value::as_str)
             .map(str::to_owned),
-        binding_emitted,
+        binding_emitted: false,
     })
 }
 
@@ -1322,7 +1321,7 @@ pub async fn recover_omp_print_turns(
             continue;
         }
         let sink = if claim.state == "spawned" {
-            sink_for_claim(&claim, machine_name, local_db_path.clone(), false)
+            sink_for_claim(&claim, machine_name, local_db_path.clone())
         } else {
             Err(anyhow::anyhow!("the run is over"))
         };
@@ -1405,10 +1404,6 @@ fn adopt_live_run(
     let fifo = sink
         .stdout_path
         .with_file_name(crate::console_rpc::RPC_STDIN);
-    anyhow::ensure!(
-        fifo.try_exists().unwrap_or(false),
-        "its input FIFO is missing"
-    );
     let input = Arc::new(crate::console_rpc::ConsoleRpcInput::new(fifo));
     let invocation = Arc::new(ConsoleInvocation::from_claim(&claim, input)?);
     crate::console_lifecycle::adopt_recovered_invocation(
@@ -1525,7 +1520,7 @@ pub async fn interrupt_omp_print_turn(
     // process end and settles the run itself.
     let launch = claim.launch_id.as_deref().unwrap_or_default();
     if let Some(invocation) = crate::console_lifecycle::lookup_launch(launch) {
-        let sink = sink_for_claim(&claim, "omp", None, true)?;
+        let sink = sink_for_claim(&claim, "omp", None)?;
         invocation.take_active_turn();
         let end = RunEnd {
             state: "run_cancelled",
@@ -2139,18 +2134,21 @@ impl OmpStreamProjection {
                 }
             }
             Some("prompt_result") => {
-                self.prompt_ended =
-                    is_terminal_prompt_result_error(event) || is_local_command_result(event);
-                if event.get("status").and_then(Value::as_str) == Some("error") {
-                    if let Some(error) = event
+                let refused = event.get("status").and_then(Value::as_str) == Some("error");
+                let flag = |name: &str| event.get(name).and_then(Value::as_bool);
+                // A prompt OMP answered itself (`/rename`) or refused. Any
+                // other goes on, to its `agent_end`.
+                self.prompt_ended = flag("agentInvoked") == Some(false)
+                    || (refused && flag("sessionSettled") == Some(true));
+                if refused {
+                    let error = event
                         .pointer("/error/message")
                         .and_then(Value::as_str)
                         .filter(|text| !text.trim().is_empty())
-                    {
-                        self.native_error = Some(error.to_string());
-                        self.auth_failure_reason =
-                            crate::provider_auth::omp_prompt_result_reason(error);
-                    }
+                        .unwrap_or("OMP refused the prompt");
+                    self.native_error = Some(error.to_string());
+                    self.auth_failure_reason =
+                        crate::provider_auth::omp_prompt_result_reason(error);
                 }
             }
             Some("response") => {
@@ -2290,16 +2288,12 @@ fn message_text(message: &Value) -> String {
 }
 
 fn omp_job(job: &Value) -> Option<(PendingItem, bool)> {
-    let text = |names: [&str; 2]| {
-        names
-            .iter()
-            .find_map(|name| job.get(name).and_then(Value::as_str))
-    };
-    let id = text(["jobId", "id"])?;
+    let text = |name: &str| job.get(name).and_then(Value::as_str);
+    let id = text("jobId").or(text("id"))?;
     let normalized = crate::omp_helm_launcher::normalize_async_job(
-        text(["type", "type"]),
+        text("type"),
         None,
-        text(["status", "state"]),
+        text("status").or(text("state")),
         job.get("queued").and_then(Value::as_bool) == Some(true),
     )?;
     Some((
@@ -2307,7 +2301,7 @@ fn omp_job(job: &Value) -> Option<(PendingItem, bool)> {
             id: id.to_string(),
             kind: normalized.kind.to_string(),
             status: normalized.status.to_string(),
-            description: text(["label", "description"]).map(str::to_string),
+            description: text("label").or(text("description")).map(str::to_string),
             ..Default::default()
         },
         normalized.running,
@@ -2351,19 +2345,6 @@ fn omp_job_updates(
 /// A prompt OMP answered without the model: a command with a text-mode
 /// handler (`/rename x`) reports `prompt_result` with `agentInvoked: false`
 /// and no error, and no `agent_end` follows. The turn is over.
-fn is_local_command_result(event: &Value) -> bool {
-    event.get("type").and_then(Value::as_str) == Some("prompt_result")
-        && event.get("agentInvoked").and_then(Value::as_bool) == Some(false)
-        && event.get("status").and_then(Value::as_str) != Some("error")
-}
-
-fn is_terminal_prompt_result_error(event: &Value) -> bool {
-    event.get("type").and_then(Value::as_str) == Some("prompt_result")
-        && event.get("status").and_then(Value::as_str) == Some("error")
-        && (event.get("agentInvoked").and_then(Value::as_bool) == Some(false)
-            || event.get("sessionSettled").and_then(Value::as_bool) == Some(true))
-}
-
 fn terminal_state_for_projection(
     projection: &OmpStreamProjection,
     cancel_requested: bool,
@@ -3686,15 +3667,8 @@ mod tests {
         assert_eq!(outcome(answered), "run_completed");
         let refused = json!({"type":"prompt_result","id":"1","agentInvoked":false,"status":"error","error":{"message":"no model"}});
         assert_eq!(outcome(refused), "run_failed");
-        assert!(is_local_command_result(
-            &json!({"type":"prompt_result","id":"1","agentInvoked":false})
-        ));
-        assert!(!is_local_command_result(
-            &json!({"type":"prompt_result","agentInvoked":true})
-        ));
-        assert!(!is_local_command_result(
-            &json!({"type":"prompt_result","agentInvoked":false,"status":"error"})
-        ));
+        let silent = json!({"type":"prompt_result","id":"1","agentInvoked":false,"status":"error"});
+        assert_eq!(outcome(silent), "run_failed");
     }
 
     #[test]
@@ -4068,6 +4042,8 @@ for line in sys.stdin:
             out({"type": "turn_end", "message": final_message, "toolResults": []})
             out({"type": "agent_end", "isTerminal": True, "willContinue": False})
             out({"type": "session_settled"})
+        elif prompt == "/rename new name":
+            out({"type":"prompt_result","id":command.get("id"),"agentInvoked":False,"status":"completed"})
         elif prompt == "scenario=background-job":
             # Stock OMP 19.9.1 when a reply ends while a command still runs.
             user_message(prompt)
@@ -4087,6 +4063,8 @@ for line in sys.stdin:
                 job_update("job-1", "running")
                 time.sleep(0.05)
             job_update("job-1", "failed")
+            while not os.path.exists(source + ".read-result") and time.monotonic() < gate_deadline:
+                time.sleep(0.02)
             out({"type":"agent_start"})
             out({"type":"turn_start"})
             result = {"role":"custom","customType":"async-result","content":"Job job-1 failed","details":{"jobs":[{"jobId":"job-1","type":"bash","status":"failed","label":"make build"}]}}
@@ -5976,6 +5954,18 @@ for line in sys.stdin:
         restore_test_longhouse_home(previous);
     }
 
+    fn reported_jobs() -> Vec<Value> {
+        runtime_events()
+            .into_iter()
+            .filter(|event| event["kind"] == "delegation_signal")
+            .map(|event| event["payload"]["delegation"].clone())
+            .collect()
+    }
+
+    fn open_gate(started: &OmpPrintRunSummary, gate: &str) {
+        std::fs::write(format!("{}.{gate}", started.session_file), "").unwrap();
+    }
+
     #[tokio::test]
     async fn a_background_job_keeps_the_turn_open_until_omp_has_read_its_result() {
         let _home_guard = crate::console_adapter::longhouse_home_test_guard();
@@ -5983,29 +5973,77 @@ for line in sys.stdin:
         let previous = set_test_longhouse_home(temp.path().join("longhouse"));
         let (started, run_id) = start_fake_turn(temp.path(), "scenario=background-job", None).await;
         let started = started.unwrap();
-        let jobs = || {
-            runtime_events()
-                .into_iter()
-                .filter(|event| event["kind"] == "delegation_signal")
-                .map(|event| event["payload"]["delegation"].clone())
-                .collect::<Vec<_>>()
-        };
         wait_for_progress_text(&started.session_id, &run_id, "waiting for the build").await;
-        let running = jobs().pop().expect("the job was reported");
+        let running = reported_jobs().pop().expect("the job was reported");
         assert_eq!(running["count"], 1);
         assert_eq!(running["items"][0]["description"], "make build");
         assert!(running["items"][0]["started_at"].is_string());
+
+        // Its own last update ends it, before OMP has read the result.
+        open_gate(&started, "finish-job");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while reported_jobs().last().unwrap()["count"] != 0 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the job never ended"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let ended = reported_jobs().pop().unwrap();
+        assert_eq!(ended["recent_items"][0]["status"], "failed");
         let registry = crate::turn_claims::default_registry().unwrap();
         assert_eq!(registry.read(&run_id).unwrap().state, "spawned");
 
-        std::fs::write(format!("{}.finish-job", started.session_file), "").unwrap();
+        open_gate(&started, "read-result");
         let claim = wait_for_terminal(&run_id).await;
-        let result = claim.result.as_ref().unwrap();
-        assert_eq!(result["terminal_state"], "run_completed");
+        assert_eq!(claim.result.unwrap()["terminal_state"], "run_completed");
         wait_for_process_group_exit(started.process_group_id.unwrap()).await;
-        let ended = jobs().pop().unwrap();
-        assert_eq!(ended["count"], 0);
-        assert_eq!(ended["recent_items"][0]["status"], "failed");
+        restore_test_longhouse_home(previous);
+    }
+
+    /// The Machine Agent died after OMP had ended the run and its input was
+    /// closed, and before OMP was stopped. Nothing can be written to OMP any
+    /// more; the next Machine Agent still reads the end and stops it.
+    #[test]
+    fn a_restart_finishes_a_run_whose_input_is_already_closed() {
+        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let previous = set_test_longhouse_home(temp.path().join("longhouse"));
+        let killed = machine_agent_runtime();
+        let (started, run_id) = killed.block_on(async {
+            let (started, run_id) =
+                start_fake_turn(temp.path(), "scenario=background-job", None).await;
+            let started = started.unwrap();
+            wait_for_progress_text(&started.session_id, &run_id, "waiting for the build").await;
+            (started, run_id)
+        });
+        drop(killed);
+        crate::console_lifecycle::unregister(&started.launch_id);
+        open_gate(&started, "finish-job");
+        open_gate(&started, "read-result");
+        let input = Path::new(&started.stdout_path).with_file_name(crate::console_rpc::RPC_STDIN);
+        std::fs::remove_file(input).unwrap();
+
+        machine_agent_runtime().block_on(async {
+            recover_omp_print_turns("omp-recovery-test", None)
+                .await
+                .unwrap();
+            let claim = wait_for_terminal(&run_id).await;
+            assert_eq!(claim.result.unwrap()["terminal_state"], "run_completed");
+            wait_for_process_group_exit(started.process_group_id.unwrap()).await;
+        });
+        restore_test_longhouse_home(previous);
+    }
+
+    #[tokio::test]
+    async fn a_command_omp_answers_itself_completes_the_turn() {
+        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let previous = set_test_longhouse_home(temp.path().join("longhouse"));
+        let (started, run_id) = start_fake_turn(temp.path(), "/rename new name", None).await;
+        let claim = wait_for_terminal(&run_id).await;
+        assert_eq!(claim.result.unwrap()["terminal_state"], "run_completed");
+        wait_for_process_group_exit(started.unwrap().process_group_id.unwrap()).await;
         restore_test_longhouse_home(previous);
     }
 
