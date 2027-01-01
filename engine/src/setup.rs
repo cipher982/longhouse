@@ -74,7 +74,7 @@ fn choice(answer: &str, projects: &[Project]) -> Result<ImportScope> {
     }
 }
 
-fn choose_projects(engine: &Path, url: &str) -> Result<ImportScope> {
+fn choose_projects(engine: &Path, url: &str, paired: bool) -> Result<ImportScope> {
     let output = Command::new(engine).args(["device", "projects"]).output()?;
     ensure!(
         output.status.success(),
@@ -83,10 +83,14 @@ fn choose_projects(engine: &Path, url: &str) -> Result<ImportScope> {
     let inventory: Inventory = serde_json::from_slice(&output.stdout)?;
     let projects = &inventory.projects;
     let count: u64 = projects.iter().map(|p| p.sessions).sum();
-    println!(
-        "Found {count} sessions across {} projects. Nothing has been sent.",
-        projects.len()
-    );
+    println!("Found {count} sessions across {} projects.", projects.len());
+    if paired {
+        println!(
+            "This changes future imports. Sessions already sent or queued stay on the server."
+        );
+    } else {
+        println!("Setup has not sent any sessions.");
+    }
     if inventory.errors > 0 || inventory.unplaced > 0 {
         println!(
             "{} sessions without a folder and {} scan errors are outside this list.",
@@ -346,16 +350,30 @@ pub fn run(args: Args) -> Result<()> {
         crate::interactive_stdio(),
         "Run longhouse setup in a terminal to choose what to sync."
     );
-    let scope = if paired && !args.choose {
+    let previous = if paired {
         ImportScope::load(&machine)?
     } else {
         None
     };
-    let choice = if scope.is_some() {
+    let choice = if previous.is_some() && !args.choose {
         println!("Keeping your sync choice for {base}. Use --choose to change it or longhouse machine scope to inspect it.");
         None
     } else {
-        Some(choose_projects(&engine, &base)?)
+        let accounts = previous.map(|scope| scope.accounts).unwrap_or_default();
+        if !accounts.is_empty() {
+            println!(
+                "Your additional accounts stay enabled. The project choice applies to them too."
+            );
+        }
+        let mut next = choose_projects(&engine, &base, paired)?;
+        if paired {
+            // The existing service can reconnect as soon as the local server starts.
+            // Changing projects on this pairing must not turn off its other accounts.
+            next.accounts = accounts;
+            next.save(&machine)?;
+            println!("Saved your sync choice.");
+        }
+        Some(next)
     };
     let stop = crate::install_signal_flag()?;
     let mut server = if local {
@@ -377,11 +395,6 @@ pub fn run(args: Args) -> Result<()> {
             Some(&stop),
             choice.as_ref(),
         )?;
-    }
-    if let Some(scope) = choice {
-        if paired {
-            scope.save(&machine)?;
-        }
         println!("Saved your sync choice.");
     }
     ensure!(stop.load(Ordering::Relaxed) == 0, "Setup cancelled");
@@ -395,7 +408,7 @@ pub fn run(args: Args) -> Result<()> {
     }
     while (agent.is_some() || server.is_some()) && stop.load(Ordering::Relaxed) == 0 {
         if let Some(child) = &mut agent {
-            child.check("Sync")?;
+            child.check("Sync").context("Only one Machine Agent can run at a time. If you already use background sync, run setup without --foreground.")?;
         }
         if let Some(child) = &mut server {
             child.check("Local server")?;

@@ -55,9 +55,10 @@ async function setupJourney(browser) {
   const root = mkdtempSync(join(tmpdir(), "first-session-"));
   let terminal;
   let screen = "";
-  function launch() {
+  function launch(choose = false) {
     screen = "";
-    terminal = spawn("script", ["-qefc", 'exec "$HOME/.local/bin/longhouse" setup --foreground', "/dev/null"], {
+    const command = 'exec "$HOME/.local/bin/longhouse" setup --foreground' + (choose ? " --choose" : "");
+    terminal = spawn("script", ["-qefc", command, "/dev/null"], {
       cwd: root, env: { HOME: root, PATH: "/usr/bin:/bin", LONGHOUSE_TELEMETRY: "0", TERM: "xterm" },
       stdio: ["pipe", "pipe", "inherit"],
     });
@@ -118,8 +119,25 @@ async function setupJourney(browser) {
     assert(archive.ok);
     assert.deepEqual((await archive.json()).sessions.map(item => item.id).sort(), [chosen, later].sort());
     await interrupt();
+    // Account opt-ins are independent of the per-project selection.
+    const account = join(root, ".claude-personal");
+    mkdirSync(join(account, "projects"), { recursive: true });
+    writeFileSync(join(account, "settings.json"), "{}");
+    execFileSync(join(bin, "longhouse"), ["machine", "scope", "--account", account], {
+      cwd: root, env: { HOME: root, PATH: "/usr/bin:/bin", LONGHOUSE_TELEMETRY: "0" }, timeout: 30000,
+    });
+    const scope = () => JSON.parse(readFileSync(join(root, ".longhouse/machine/import-scope.json"), "utf8"));
+    const before = scope().accounts;
+    assert.equal(before.length, 1);
+    launch(true);
+    await expectPrompt(/Projects, all, new or quit/);
+    terminal.stdin.write("new\n");
+    await expectPrompt(/Starting sync here/);
+    assert.deepEqual(scope().accounts, before);
+    assert(scope().since && !scope().selected);
+    await interrupt();
     await page.close();
-    console.log("Local setup, browser approval, continuous sync, exclusions, Ctrl-C and reopen passed");
+    console.log("Local setup, browser approval, continuous sync, exclusions, Ctrl-C, reopen and account retention passed");
   } finally {
     await stop(terminal);
     rmSync(root, { recursive: true, force: true });
