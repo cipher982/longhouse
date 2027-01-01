@@ -56,8 +56,10 @@ s.close()
 PY
 )"
 
-# Test isolation sets TESTING=1, which disables indexing by default.
-LONGHOUSE_SEARCH_PROJECTOR_ENABLED=1 LONGHOUSE_DATA_DIR="$TMP_DIR/demo" LLM_DISABLED=1 \
+# Match try.sh's clean environment. TESTING disables background workers
+# and inherited machine settings must never affect the public sample.
+mkdir -p "$TMP_DIR/demo"
+env -i PATH="$PATH" HOME="$TMP_DIR/demo" TMPDIR="$TMP_DIR/demo" DO_NOT_TRACK=1 LLM_DISABLED=1 RUST_LOG=info \
   "$SERVER_BIN" serve --demo --host 127.0.0.1 --port "$DEMO_PORT" >"$TMP_DIR/demo.log" 2>&1 &
 DEMO_PID="$!"
 
