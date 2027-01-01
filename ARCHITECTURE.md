@@ -177,7 +177,7 @@ which paths are generated and where one concept lives across server, web and iOS
 | `e2e/` | Playwright end-to-end suites and probes |
 | `scripts/` | Make-target entrypoints: build, ci, dev, generate, ops, qa, release, ui |
 | `docs/` | Public docs, runbooks, contracts, `docs/generated/` artifacts |
-| `docker/` | Runtime and test images, local observability stack |
+| `docker/` | Runtime and test images |
 | `video/` | Remotion product videos |
 | `eval/` | Recall evaluation harness |
 | `.agents/skills/` | Repo agent skills |

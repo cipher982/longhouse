@@ -76,7 +76,7 @@ DEFAULT_MISSING_SAMPLE = 5
 EVENTS_PAGE_LIMIT = 1000
 MAX_EVENT_PAGES = 20
 
-# Verdict severities, mirroring the propagation profiler's report vocabulary.
+# Verdict severities, best first.
 VERDICT_ORDER = ("pass", "partial", "missing", "stalled", "empty")
 PROVIDER_ALIASES = {"all": "all"}
 

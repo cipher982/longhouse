@@ -15,7 +15,7 @@ def test_cursor_contract_advertises_helm_and_native_console_turns():
     assert contract.send_input is True
     assert contract.interrupt is True
     assert contract.terminate is True
-    # Provider-native resume, proven by Gate 0 native_resume_continuity: a fresh
+    # Provider-native resume, seen with the real Cursor on 2026-07-26: a fresh
     # stock TUI restores the same provider conversation, store agent id, and
     # Longhouse session id.
     assert contract.can_resume is True

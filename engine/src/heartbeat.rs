@@ -3078,7 +3078,7 @@ pub async fn send_heartbeat(
 }
 
 /// Result of the caller's attempt to read fresh phase-ledger rows. Serializes
-/// to `"ok"` / `"read_failed: <err>"` so verify-runtime-truth can tell a
+/// to `"ok"` / `"read_failed: <err>"` so a reader can tell a
 /// genuinely empty ledger apart from a ledger read that threw on emit.
 #[derive(Debug, Clone)]
 pub enum PhaseLedgerStatus {

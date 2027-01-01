@@ -96,13 +96,6 @@
       ]
     },
     {
-      "path": "e2e/tests/live/management-state-live.spec.ts",
-      "providers": [
-        "claude",
-        "codex"
-      ]
-    },
-    {
       "path": "engine/assets/longhouse-coordination-tools.ts",
       "providers": [
         "omp",
@@ -1678,13 +1671,6 @@
       "path": "scripts/tests/launch-gates.test.py",
       "providers": [
         "antigravity",
-        "codex"
-      ]
-    },
-    {
-      "path": "scripts/tests/session-state-deep-health.test.py",
-      "providers": [
-        "claude",
         "codex"
       ]
     },

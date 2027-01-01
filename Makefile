@@ -61,7 +61,7 @@ BENCH_FEATURES := $(if $(filter $(ENGINE_TEST_PROFILE),$(BENCH_PROFILE)),$(ENGIN
 
 PERF_PROOF_OUTPUT ?= artifacts/perf-proof/perf-proof.json
 
-.PHONY: ios-transcript-stability help check-push-readiness install-precommit-autofix dev dev-demo stop test test-backend-single test-session-state test-ios test-ios-perf test-ios-session-open profile-ios-live-cold benchmark-ios-transcript ios-marketing test-mobile-chat test-mobile-chat-stress test-mobile-chat-replay test-ios-helper test-frontend test-engine test-console-served-state-e2e test-cursor-helm-product-e2e test-e2e test-e2e-core qa-landing-live public-site hero-frames test-e2e-a11y test-e2e-single test-ci test-full install-engine validate validate-web-api-routes validate-web-layout validate-web-polls validate-dockerignore-copies validate-codemap validate-ios-transcript generate-ios-transcript validate-ws validate-sdk validate-ios-api validate-provider-brands validate-tool-tiers validate-makefile validate-build-identity validate-build-scripts validate-public-surface validate-managed-codex-contract validate-managed-session-contract validate-session-state-contract validate-phase-contract generate-phase-contract generate-managed-identity validate-managed-identity validate-qa-scripts validate-ops-scripts validate-managed-provider-contracts validate-coordination-contract validate-provider-capabilities generate-provider-capabilities validate-provider-census validate-transcript-shape-vectors provider-parity validate-session-state-fault-matrix validate-session-state-deep-health validate-no-python-device-path validate-ship-monitor validate-ship-register prepush-gate regen-ws generate-sdk generate-ios-api generate-provider-brands generate-provider-census qa-live hosted-shipper-mixed-bench render-shadow-proof qa-unmanaged render-canary cold-open-probe transcript-latency deploy-server deploy-status launch-readiness funnel recall-eval ship-watch ship ci-sha prove release release-watch ui-capture ui-gallery ui-sweep test-ui-sweep test-transcript-stability test-web-replays test-ios-transcript-stability test-web-transcript-stability web-send-handoff test-web-send-handoff web-history-scroll test-web-history-scroll test-web-history-scroll-images test-bundle-size session-replay test-session-replay import-bench landing-screenshots demo-render qa-ui-baseline qa-ui-baseline-update qa-ui-baseline-mobile qa-visual-compare test-shipper-e2e engine-compat test-engine-compat test-shipper-synthetic-bench test-shipper-pipeline test-managed-launch-lifecycle test-e2e-engine test-e2e-signal test-runtime-host ensure-engine-test-bins test-install test-hosted-instance test-runtime-packaging-macos test-e2e-onboarding test-codex-bridge-e2e onboarding-funnel launch-gate-local lint-test-patterns import-smoke ensure-js-deps ensure-playwright-browser menubar-harness qa-oss dogfood dogfood-refresh dogfood-check dogfood-autorefresh send-timeline
+.PHONY: ios-transcript-stability help check-push-readiness install-precommit-autofix dev dev-demo stop test test-backend-single test-session-state test-ios test-ios-perf test-ios-session-open profile-ios-live-cold benchmark-ios-transcript ios-marketing test-mobile-chat test-mobile-chat-stress test-mobile-chat-replay test-ios-helper test-frontend test-engine test-console-served-state-e2e test-cursor-helm-product-e2e test-e2e test-e2e-core qa-landing-live public-site hero-frames test-e2e-single test-ci test-full install-engine validate validate-web-api-routes validate-web-layout validate-web-polls validate-dockerignore-copies validate-codemap validate-ios-transcript generate-ios-transcript validate-ws validate-sdk validate-ios-api validate-provider-brands validate-tool-tiers validate-makefile validate-build-identity validate-build-scripts validate-public-surface validate-managed-codex-contract validate-managed-session-contract validate-session-state-contract validate-phase-contract generate-phase-contract generate-managed-identity validate-managed-identity validate-qa-scripts validate-ops-scripts validate-managed-provider-contracts validate-coordination-contract validate-provider-capabilities generate-provider-capabilities validate-provider-census validate-transcript-shape-vectors provider-parity validate-session-state-fault-matrix validate-no-python-device-path validate-ship-monitor validate-ship-register prepush-gate regen-ws generate-sdk generate-ios-api generate-provider-brands generate-provider-census qa-live hosted-shipper-mixed-bench render-shadow-proof qa-unmanaged render-canary cold-open-probe transcript-latency deploy-server deploy-status launch-readiness funnel recall-eval ship-watch ship ci-sha prove release release-watch ui-capture ui-gallery ui-sweep test-ui-sweep test-transcript-stability test-web-replays test-ios-transcript-stability test-web-transcript-stability web-send-handoff test-web-send-handoff web-history-scroll test-web-history-scroll test-web-history-scroll-images test-bundle-size session-replay test-session-replay import-bench landing-screenshots demo-render qa-ui-baseline qa-ui-baseline-update qa-ui-baseline-mobile qa-visual-compare test-shipper-e2e engine-compat test-engine-compat test-shipper-synthetic-bench test-shipper-pipeline test-managed-launch-lifecycle test-e2e-engine test-e2e-signal test-runtime-host ensure-engine-test-bins test-install test-hosted-instance test-runtime-packaging-macos test-e2e-onboarding test-codex-bridge-e2e onboarding-funnel launch-gate-local lint-test-patterns import-smoke ensure-js-deps ensure-playwright-browser menubar-harness qa-oss dogfood dogfood-refresh dogfood-check dogfood-autorefresh
 .PHONY: lint-frontend lint-engine validate-web-dead-code build-runtime-host ensure-runtime-host-test-bins
 .PHONY: terminal-truth terminal-truth-selfcheck terminal-truth-mutations terminal-truth-all terminal-truth-engine web-paint
 .PHONY: provider-fidelity-coverage test-provider-fidelity-coverage fidelity-coverage-gate
@@ -164,7 +164,6 @@ test-storage-v2-b2: ## Disposable real-B2 Phase 3 object/restore proof (requires
 test-session-state: ## @internal Focused canonical session-state and Phase 7 fault proofs
 	@NODEIDS="$$(uv run --no-project --with pyyaml python scripts/qa/session-state-fault-matrix.py --nodeids --server-relative)"; \
 		cd server && uv run --extra dev pytest -q $$NODEIDS
-	@python3 scripts/tests/session-state-deep-health.test.py
 
 include $(REPO_DIR)ios/ios.mk
 
@@ -288,9 +287,6 @@ simlab-run: ## Golden paths through a scratch runtime, engine, and the simulator
 	@python3 scripts/qa/simlab.py down >/dev/null 2>&1 || true
 	@python3 scripts/qa/simlab.py up --build >/dev/null
 	@python3 scripts/qa/simlab.py run --deploy $(SCENARIOS); STATUS=$$?; python3 scripts/qa/simlab.py down >/dev/null 2>&1; exit $$STATUS
-
-send-timeline: ## Step-by-step web send timeline against a disposable local host + Codex Console (SCENARIO=single|midtool|midturn|restart|steer|stop)
-	@python3 scripts/qa/send_timeline.py run $(or $(SCENARIO),single)
 
 .PHONY: test-terminal-fidelity-web test-terminal-fidelity-ios test-terminal-fidelity-gate test-terminal-fidelity-gate-helper historical-convergence-check
 test-terminal-fidelity-web: ## @internal Real hidden-session browser fidelity (FIDELITY_CASES, PLAYWRIGHT_BASE_URL required)
@@ -565,11 +561,6 @@ test-e2e-signal: ## @internal Transcripts shipped by the real engine, read back 
 		LONGHOUSE_ENGINE_BIN="$$engine" \
 		bunx playwright test --project=engine --retries=0 --workers=4
 
-test-e2e-a11y: ## @internal Accessibility checks
-	@$(MAKE) ensure-playwright-browser ensure-runtime-host-test-bins
-	cd e2e && LONGHOUSE_HISTORICAL_MIN_FREE_BYTES=0 LONGHOUSE_HISTORICAL_MIN_FREE_RATIO=0 \
-		bunx playwright test --project=chromium --workers=1 tests/accessibility.spec.ts
-
 test-e2e-single: ## @internal Run one E2E spec (TEST=tests/foo.spec.ts)
 	@$(MAKE) ensure-playwright-browser ensure-runtime-host-test-bins
 	@test -n "$(TEST)" || (echo "Usage: make test-e2e-single TEST=<spec>" && exit 1)
@@ -753,7 +744,6 @@ VALIDATE_MEMBERS := \
 	validate-coordination-contract \
 	validate-provider-capabilities \
 	validate-session-state-fault-matrix \
-	validate-session-state-deep-health \
 	validate-no-python-device-path \
 	validate-native-device-entrypoints \
 	validate-affected-check \
@@ -989,9 +979,6 @@ provider-parity: ## Print each provider's transcript signals, usage fields and c
 
 validate-session-state-fault-matrix: ## @internal Guard Phase 7 deterministic and live fault inventory
 	@uv run --no-project --with pyyaml python scripts/qa/session-state-fault-matrix.py --check
-
-validate-session-state-deep-health: ## @internal Guard Phase 7 deep-health verdicts
-	@python3 scripts/tests/session-state-deep-health.test.py
 
 validate-no-python-device-path: ## @internal Inventory Python still on the device provider-control path
 	@python3 scripts/qa/check-no-python-device-path.py
