@@ -148,17 +148,21 @@ impl ToldFacts {
     }
 
     /// The host answered for a report. `partial` means it could not use one of
-    /// the facts, and would not be able to next time either.
-    pub(crate) fn record(&mut self, telling: Telling, answer: Option<&str>) {
-        if matches!(answer, Some("applied" | "partial")) {
-            let at = telling.at;
-            self.0.extend(
-                telling
-                    .facts
-                    .into_iter()
-                    .map(|(subject, content)| (subject, (content, at))),
-            );
+    /// the facts. What is wrong is in the fact itself, so it would be next time
+    /// too. True when the report was full, so there may be more to tell.
+    pub(crate) fn record(&mut self, telling: Telling, answer: Option<&str>) -> bool {
+        if !matches!(answer, Some("applied" | "partial")) {
+            return false;
         }
+        let full = telling.facts.len() == MAX_FACTS;
+        let at = telling.at;
+        self.0.extend(
+            telling
+                .facts
+                .into_iter()
+                .map(|(subject, content)| (subject, (content, at))),
+        );
+        full
     }
 }
 
@@ -287,14 +291,21 @@ mod tests {
             .map(|n| resumable(&n.to_string()))
             .collect();
         let mut told = ToldFacts::default();
-        let mut sizes = Vec::new();
-        for _ in 0..4 {
+        let mut reports = Vec::new();
+        for _ in 0..3 {
             let mut evidence = machine(vec![control("live", "attached")], history.clone(), at);
             let telling = told.keep_untold(&mut evidence, at);
-            sizes.push((evidence.control.len(), evidence.continuation.len()));
-            told.record(telling, Some("applied"));
+            let more = told.record(telling, Some("applied"));
+            reports.push((evidence.control.len(), evidence.continuation.len(), more));
         }
-        assert_eq!(sizes, [(1, MAX_FACTS - 1), (0, MAX_FACTS), (0, 1), (0, 0)]);
+        assert_eq!(
+            reports,
+            [
+                (1, MAX_FACTS - 1, true),
+                (0, MAX_FACTS, true),
+                (0, 1, false)
+            ]
+        );
     }
 
     #[test]

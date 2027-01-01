@@ -23,7 +23,6 @@ pub const MAX_MACHINE_EVIDENCE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_REDUCER_FACTS: usize = 256;
 /// The fact families of a report, each a list in `machine_evidence`.
 const REPORTED_FAMILIES: [&str; 4] = ["run", "activity", "control", "continuation"];
-pub const MAX_RAW_LOCATOR_BYTES: usize = 2_048;
 pub const MAX_VALUE_JSON_BYTES: usize = 16 * 1024;
 // A delegation registry is a list of named tasks, so it gets a larger budget than
 // scalar facts. A 20-task
@@ -351,10 +350,6 @@ fn reducer_fact(
             .map(Some)
             .ok_or_else(|| format!("{field} must be a valid RFC3339 timestamp")),
     };
-    let raw_locator = value.get("raw_locator").and_then(Value::as_str);
-    if raw_locator.is_some_and(|locator| locator.len() > MAX_RAW_LOCATOR_BYTES) {
-        return Err("fact raw_locator exceeds bound".into());
-    }
     Ok(ReducerFact {
         family: family.to_string(),
         subject_key,

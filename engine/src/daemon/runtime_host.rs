@@ -8,6 +8,7 @@ impl DaemonState {
         &mut self,
         heartbeat_post_result: Option<Result<HeartbeatPostResult, tokio::task::JoinError>>,
     ) {
+        let mut more_to_tell = false;
         match heartbeat_post_result {
             Some(Ok(result)) => {
                 self.heartbeat_transport.record_send_metrics(
@@ -39,7 +40,8 @@ impl DaemonState {
                 }
                 match result.result {
                     Ok(ack) => {
-                        self.told_facts
+                        more_to_tell = self
+                            .told_facts
                             .record(result.told, ack.evidence_ack.as_deref());
                         let evidence_was_refused = self.heartbeat_transport.evidence_refused();
                         let evidence_changed = self
@@ -115,7 +117,13 @@ impl DaemonState {
             }
             None => return,
         }
-        self.publish_local_status(self.host_link.snapshot());
+        if more_to_tell {
+            // After a restart everything is untold. At one report a minute an
+            // exit could wait ten minutes behind old sessions.
+            self.publish_heartbeat(HeartbeatTrigger::Periodic);
+        } else {
+            self.publish_local_status(self.host_link.snapshot());
+        }
     }
 
     pub(super) fn on_host_link_poll_done(
