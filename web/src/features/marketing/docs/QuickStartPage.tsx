@@ -1,11 +1,12 @@
 import { Link } from "react-router";
 import { usePageMeta } from "@/shared/hooks/usePageMeta";
+import { TerminalDemo } from "./TerminalDemo";
 import { CodeBlock } from "./CodeBlock";
 import { BETA_CODE, BILLING_URL, MAC_DOWNLOAD_URL, SIGNUP_URL } from "../landing/links";
 
 export default function QuickStartPage() {
   usePageMeta({
-    title: "Quick Start - Longhouse Docs",
+    title: "Try Longhouse locally or install it on Mac and Linux",
     description: "Search your past coding agent sessions on your Mac, then sync the projects you choose.",
   });
 
@@ -13,22 +14,14 @@ export default function QuickStartPage() {
     <>
       <h1>Quick Start</h1>
       <p className="docs-subtitle">
-        Install Longhouse, open it, and find one of your own sessions. That is
-        the first proof it is already useful on this machine.
+        Try a local search with sample data, then connect the computers you use.
+        You can self-host for free or use Longhouse Hosted.
       </p>
 
-      <h2 id="terminal-demo">Try a search in the terminal</h2>
+      <TerminalDemo />
       <p>
-        On Linux or an Apple silicon Mac, try Longhouse without an account or browser.
-        This <a href="/try.sh">script</a> downloads the signed server into a temporary
-        directory and runs a local demo. It skips the Mac app, personal history and
-        installer telemetry.
-      </p>
-      <CodeBlock title="terminal">{`curl -fsSL https://longhouse.ai/try.sh | bash`}</CodeBlock>
-      <p>
-        The script searches for <code>sliding-window</code> and prints the sample session
-        “Tighten sliding-window rate limiter on auth routes” as JSON. It stops the server
-        and removes the temporary directory on exit.
+        Ready to <Link to="/docs/search">search your own session history</Link>?
+        The PyPI package is retired. Use the Mac app or the native installer below.
       </p>
 
       <h2>0. Get a Longhouse address</h2>

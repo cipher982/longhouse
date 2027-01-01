@@ -2,7 +2,6 @@ import { Link } from "react-router";
 import { usePageMeta } from "@/shared/hooks/usePageMeta";
 import { getLaunchProviderSupportList } from "@/shared/lib/providers";
 import { CodeBlock } from "./CodeBlock";
-import { DocsTable } from "./DocsTable";
 
 const PROVIDERS = getLaunchProviderSupportList();
 const STEERABLE = PROVIDERS.filter((p) => p.steerMidTurn);
@@ -15,30 +14,48 @@ function names(providers: typeof PROVIDERS) {
 
 export default function RemoteControlPage() {
   usePageMeta({
-    title: "Remote Control - Longhouse Docs",
-    description: "Keep managed sessions steerable after launch.",
+    title: "Control Claude Code and Codex from your phone | Longhouse",
+    description: "Start Claude Code or Codex in your terminal, then send the next instruction from a phone browser while the agent runs on your computer.",
   });
 
   return (
     <>
-      <h1>Control After Launch</h1>
+      <h1>Control Claude Code and Codex from your phone</h1>
       <p className="docs-subtitle">
-        Managed sessions stay reachable after the terminal closes. Send to
-        them, tail them, or continue them later from the browser, CLI, or API.
+        Leave your computer awake and connected. Your agent runs there while
+        you read its replies and send instructions from your phone.
       </p>
+      <h2>Send your first follow-up</h2>
+      <p>
+        <Link to="/docs/quickstart">Connect your computer to Longhouse</Link>.
+        In your project folder, run one of these commands for a CLI you already use.
+      </p>
+      <CodeBlock title="Claude Code">{`longhouse claude`}</CodeBlock>
+      <CodeBlock title="Codex CLI">{`longhouse codex`}</CodeBlock>
+      <ol>
+        <li>Ask the agent to explain how the project runs its tests.</li>
+        <li>
+          Open the same Longhouse workspace in your phone browser and sign in.
+          If you self-host, your phone needs to reach the server. A{" "}
+          <Link to="/docs/configuration">private network</Link> works.
+        </li>
+        <li>
+          Find the conversation in the timeline. Send “Which test should I run
+          first, and why?” Look for the reply in that same conversation.
+        </li>
+      </ol>
       <div className="docs-callout">
         <p>
-          <strong>Managed vs unmanaged.</strong> Sessions started with bare
-          provider CLIs are imported as unmanaged history. They land in the
-          timeline but Longhouse does not own their live control channel. Use{" "}
-          <code>longhouse claude</code> or <code>longhouse codex</code> as the
-          normal launch path when you want a session to stay steerable long
-          after the terminal closes.
+          <strong>Missing the send button?</strong> Sessions started with bare{" "}
+          <code>claude</code> or <code>codex</code> appear in{" "}
+          <Link to="/docs/search">session history</Link> after import. Longhouse
+          can read them but cannot send instructions to them. Launch a new
+          session with one of the commands above for remote control.
         </p>
       </div>
       <div className="docs-callout">
         <p>
-          <strong>Provider truth matters.</strong> {names(STEERABLE)} can be
+          <strong>Which agents accept instructions mid-turn?</strong> {names(STEERABLE)} can be
           steered mid-turn.{" "}
           {INTERRUPTIBLE.length > 0 &&
             `${names(INTERRUPTIBLE)} take send and interrupt but not mid-turn steer. `}
@@ -48,25 +65,11 @@ export default function RemoteControlPage() {
         </p>
       </div>
 
-      <h2>How it works</h2>
+      <h2>Control a session from the API</h2>
       <p>
-        A bare <code>claude</code> or <code>codex</code> command runs a
-        session that is only reachable in the terminal where you started it.
-        When you launch a managed session through Longhouse instead, Longhouse keeps a control
-        channel open alongside the session:
+        These examples use a local demo server. For a connected workspace,
+        use its address and a <Link to="/docs/api">device token</Link>.
       </p>
-      <CodeBlock title="terminal">
-        {`longhouse claude    # starts Claude Code with control channel
-longhouse codex     # starts Codex CLI with control channel`}
-      </CodeBlock>
-      <p>
-        The session still runs in your terminal. The difference is that
-        Longhouse can reach it later from another terminal, the browser, or
-        the API. One session, one execution owner, but multiple surfaces to
-        observe and interact with it.
-      </p>
-
-      <h2>What you can do with a control channel</h2>
 
       <h3>See what is running</h3>
       <p>
@@ -102,54 +105,6 @@ longhouse codex     # starts Codex CLI with control channel`}
         detail page and use the continue action. The Machine API exposes the
         same action under <code>/api/sessions/SESSION_ID/input</code>.
       </p>
-
-      <h2>Browser and CLI stay in sync</h2>
-      <p>
-        The timeline, session detail, wall query, tail, and send all point at
-        the same session surface. Actions you take in the browser are visible
-        from the CLI and vice versa. There is no separate &quot;browser
-        session&quot; or &quot;CLI session&quot;. There is one session with
-        multiple ways to reach it.
-      </p>
-
-      <h2>Which command should you start with?</h2>
-      <DocsTable variant="cards">
-      <table>
-        <thead>
-          <tr>
-            <th>Situation</th>
-            <th>Command</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td>Quick local task you still may want to inspect later</td>
-            <td data-label="Command"><code>longhouse claude</code> / <code>longhouse codex</code></td>
-          </tr>
-          <tr>
-            <td>Long-running work you want to check on later</td>
-            <td data-label="Command"><code>longhouse claude</code> / <code>longhouse codex</code></td>
-          </tr>
-          <tr>
-            <td>Work on a remote machine you want to steer from your laptop</td>
-            <td data-label="Command"><code>longhouse claude</code> / <code>longhouse codex</code></td>
-          </tr>
-          <tr>
-            <td>Coordinating multiple sessions on the same project</td>
-            <td data-label="Command"><code>longhouse claude</code> + timeline search in the browser</td>
-          </tr>
-        </tbody>
-      </table>
-      </DocsTable>
-      <div className="docs-callout">
-        <p>
-          <strong>Bare provider CLIs still import.</strong> That compatibility
-          path exists so Longhouse is useful on day one, not because it is the
-          recommended steady state. Managed sessions launched through Longhouse
-          keep the control channel open so you can send to them, tail them, or
-          continue them from any surface.
-        </p>
-      </div>
 
       <p>
         For the full list of CLI commands, see the{" "}

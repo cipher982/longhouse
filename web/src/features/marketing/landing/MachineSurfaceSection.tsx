@@ -32,7 +32,8 @@ export function MachineSurfaceSection() {
         <h3>Later</h3>
         <p>Search by a phrase, filename or machine to find the conversation again.</p>
         <div className="field-step-links">
-          <a href="/docs">Read the docs</a>
+          <a href="/docs/remote-control">Phone setup</a>
+          <a href="/docs/search">Search session history</a>
           <a href={SELF_HOST_GUIDE_PATH} onClick={() => trackAcquisitionEvent("self_host_cta_click", {
             surface: "landing", placement: "setup",
           })}>Host it yourself</a>

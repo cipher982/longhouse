@@ -72,12 +72,27 @@ curl -sf "http://127.0.0.1:$DEMO_PORT/api/health" |
 curl -sf "http://127.0.0.1:$DEMO_PORT/api/agents/sessions?limit=10" |
   python3 -c 'import json,sys; p=json.load(sys.stdin); sessions=p.get("sessions") or []; assert sessions, p'
 
-# The public terminal trial promises a specific searchable sample.
-curl -fsS "http://127.0.0.1:$DEMO_PORT/api/agents/sessions?query=sliding-window&limit=1" |
-  python3 -c '
+# The search index catches up after the catalog starts serving sessions.
+# As in try.sh, wait for the search result itself. A wrong hit fails immediately.
+for _ in $(seq 1 100); do
+  curl -fsS --max-time 5 "http://127.0.0.1:$DEMO_PORT/api/agents/sessions?query=sliding-window&limit=1" >"$TMP_DIR/search.json"
+  if python3 -c '
 import json, sys
-session, = json.load(sys.stdin)["sessions"]
+sessions = json.load(sys.stdin)["sessions"]
+if not sessions:
+    sys.exit(3)
+session, = sessions
 assert session["environment"] == "demo"
 assert session["id"] == "10000000-0000-4000-8000-000000000002"
 assert session["title"] == "Tighten sliding-window rate limiter on auth routes"
-'
+' <"$TMP_DIR/search.json"; then
+    exit 0
+  else
+    status=$?
+    if [[ "$status" != 3 ]]; then exit "$status"; fi
+  fi
+  sleep 0.2
+done
+echo "The demo server never indexed the sliding-window session" >&2
+tail -10 "$TMP_DIR/demo.log" >&2
+exit 1

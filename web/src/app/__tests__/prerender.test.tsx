@@ -148,6 +148,33 @@ describe("prerendered routes", () => {
     expect(html).toContain("longhouse uninstall --dry-run");
   });
 
+  it("links both tasks from the homepage and explains the limits of imported history", async () => {
+    const home = await renderRoute("/");
+    const search = await renderRoute("/docs/search");
+    const phone = await renderRoute("/docs/remote-control");
+
+    expect(home.html).toContain('href="/docs/search"');
+    expect(home.html).toContain('href="/docs/remote-control"');
+    expect(search.meta.title).toContain("Search Claude Code and Codex session history");
+    expect(search.html).toContain("curl -fsSL https://longhouse.ai/try.sh | bash");
+    expect(search.html).toContain("Tighten sliding-window rate limiter on auth routes");
+    expect(search.html).toContain("Imported sessions are read-only");
+    expect(phone.meta.title).toContain("Control Claude Code and Codex from your phone");
+    expect(phone.html).toContain("longhouse claude");
+    expect(phone.html).toContain("longhouse codex");
+    expect(phone.html).toContain("cannot send instructions to them");
+  });
+
+  it("keeps the agent guide linked to public pages and the inspectable demo", () => {
+    const guide = readFileSync(path.resolve(import.meta.dirname, "../../../public/llms.txt"), "utf8");
+    const pages = new Set(ROUTES.map(({ pathname }) => pathname));
+    const links = Array.from(guide.matchAll(/\]\(https:\/\/longhouse\.ai([^)]*)\)/g), ([, path]) => path.split("#")[0]);
+    expect(links).toEqual(expect.arrayContaining(["/docs/search", "/docs/remote-control", "/try.sh"]));
+    for (const link of links) {
+      if (link !== "/try.sh") expect(pages.has(link), link).toBe(true);
+    }
+  });
+
   it("an unknown path renders the not-found page, not the landing page", async () => {
     const { html, meta } = await renderRoute(NOT_FOUND_ROUTE.pathname);
 

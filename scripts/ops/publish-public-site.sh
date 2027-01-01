@@ -64,6 +64,9 @@ trap 'rm -rf "$STAGE"' EXIT
 
 (cd "$ROOT/web" && bun run build)
 cp -a "$ROOT/web/dist/." "$STAGE/"
+# IndexNow verifies changed URLs against this release's public proof file.
+# Keep it out of the web bundle served by self-hosted instances.
+openssl rand -hex 16 > "$STAGE/indexnow.txt"
 test -f "$STAGE/_prerender/index.html" || { echo "no prerendered landing page in the build" >&2; exit 1; }
 grep -q "name=\"longhouse-build-commit\" content=\"$SHA\"" "$STAGE/_prerender/index.html" \
   || { echo "the built landing page does not carry build commit $SHA" >&2; exit 1; }

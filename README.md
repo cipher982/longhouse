@@ -1,20 +1,24 @@
 # <img src="web/branding/longhouse-logo-dark.svg" width="42" alt=""> Longhouse
 
-**Remote control for your coding agents.**
+**Search Claude Code and Codex session history across machines.**
 
-Watch any Claude Code, Codex, Cursor, OpenCode, Antigravity, Pi, OMP, or Grok Build session live from the web. Search everything they have done. Send your next instruction to a session launched through Longhouse while the agent keeps running in its real terminal on your machine. Apache-2.0 open core.
+Remember fixing a bug but forgot which agent you asked, or on which computer? [Search your sessions](https://longhouse.ai/docs/search) by error message and open the conversation that led to the fix. Longhouse also indexes sessions from Cursor, OpenCode, Antigravity, Pi, OMP and Grok Build.
+
+Start a session with `longhouse claude` or `longhouse codex` to [send the next instruction from your phone](https://longhouse.ai/docs/remote-control). The agent runs on your computer. Sessions you import from a bare CLI stay searchable without giving Longhouse control.
+
+[Try a sample search without an account](#try-a-sample-search) · [Self-host for free](#self-host-on-an-always-on-box) · [Hosted pricing and beta](https://longhouse.ai/pricing) · Apache-2.0 open core
 
 ![Longhouse timeline: one searchable view of your coding-agent sessions across providers and machines](web/public/images/landing/timeline-preview.png)
 
-## What it does
+## Try a sample search
 
-Agent history is scattered across `~/.claude`, terminal scrollback, and one log directory per tool. Longhouse gathers it in one place:
+On Linux or an Apple silicon Mac, [inspect the script](https://longhouse.ai/try.sh) or run it in your terminal.
 
-- **Find any past session.** One timeline and full-text search across every provider and machine.
-- **Control live work remotely.** Launch a session through Longhouse, then send, interrupt, steer, or resume it later, for the providers that support each operation.
-- **Own your history.** The archive is SQLite on your Runtime Host. Provider clients still talk to their providers as usual.
+```bash
+curl -fsSL https://longhouse.ai/try.sh | bash
+```
 
-Longhouse does not replace a provider's agent or terminal UI, and you keep your existing provider accounts. A bare provider CLI stays observable through its native archive. A managed launch such as `longhouse claude` keeps the stock terminal and adds a Longhouse control path. The timeline shows only the controls a session can actually perform.
+The script downloads the signed server to a temporary directory and searches sample sessions for `sliding-window`. Look for “Tighten sliding-window rate limiter on auth routes” in the JSON. The script stops the server and removes the directory on exit. It skips personal history and installer telemetry.
 
 ## Parts
 
@@ -29,13 +33,7 @@ The system map and vocabulary (Shadow, Helm, Console, recall, wall) are in [`ARC
 
 Longhouse is for Apple silicon Macs with macOS 14 or later. [Download Longhouse for Mac](https://github.com/cipher982/longhouse/releases/latest/download/Longhouse-macos-arm64.dmg), open it and search your past Claude Code and Codex conversations. That needs no account, and nothing leaves your Mac. The server also runs on Linux (x64 and arm64, glibc 2.28 or newer).
 
-**Try a search from the terminal**
-
-```bash
-curl -fsSL https://longhouse.ai/try.sh | bash
-```
-
-This downloads the signed server into a temporary directory, starts a local demo and searches for `sliding-window`. The JSON result includes “Tighten sliding-window rate limiter on auth routes”. The script stops the server and removes the directory on exit. It skips the Mac app, personal history and installer telemetry. No account or browser required.
+**Coming from PyPI?** The Python package is retired. Use the Mac app or the native installer below for current releases. Check [what gets uploaded](#what-gets-uploaded) before connecting a machine.
 
 **Shell installer**
 
@@ -45,7 +43,7 @@ curl -fsSL https://get.longhouse.ai/install.sh | LONGHOUSE_URL='<your Longhouse 
 
 Replace `<your Longhouse address>` with your Runtime Host's address. On a Mac it installs `Longhouse.app` and the native device pair (`longhouse` and `longhouse-engine`), then opens the app, which connects in your browser and asks which projects may sync.
 
-**Need a server?** Self-host for free or sign up for Hosted at https://longhouse.ai/signup. Verify your email, choose an address and subscribe for $20/month. We set up your workspace after checkout. Use its address, `https://yourname.longhouse.ai`, in the installer above. To try the server and web app locally with sample sessions:
+**Need a server?** Self-host for free or sign up for Hosted at https://longhouse.ai/signup. Hosted costs $20/month. For a free beta seat, enter `LONGHOUSEBETA` at checkout while seats last. Continue with the beta only if the total is $0 and no card is required. Use its address, `https://yourname.longhouse.ai`, in the installer above. To try the server and web app locally with sample sessions:
 
 ```bash
 curl -fsSL https://get.longhouse.ai/install.sh | bash
@@ -108,7 +106,7 @@ longhouse-server config show --json
 
 ## Self-host on an always-on box
 
-A laptop Runtime Host stops when the laptop sleeps. For durability, run it on a VPS, homelab, or Mac mini and point your dev machines at it. Hosted costs $20/month from checkout at https://longhouse.ai/signup. Manage your subscription at https://longhouse.ai/dashboard?manage=1.
+A laptop Runtime Host stops when the laptop sleeps. For durability, run it on a VPS, homelab, or Mac mini and point your dev machines at it. See [Hosted pricing and beta availability](https://longhouse.ai/pricing). Manage your subscription at https://longhouse.ai/dashboard?manage=1.
 
 On the always-on box, run these commands in a terminal. Enter the password twice when prompted. The terminal hides what you type.
 

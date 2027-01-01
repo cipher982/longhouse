@@ -1,0 +1,20 @@
+# Longhouse
+
+> Search Claude Code and Codex session history across machines. For phone control, launch a session with `longhouse claude` or `longhouse codex` on the computer where it should run. Imported history is read-only.
+
+## Try Longhouse
+
+- [Local terminal demo](https://longhouse.ai/docs/quickstart#terminal-demo): Search sample data for `sliding-window` on Linux or an Apple silicon Mac. No account or personal history required.
+- [Inspect the demo script](https://longhouse.ai/try.sh): Downloads the signed server, runs the search and removes the temporary files.
+- [Self-host for free](https://longhouse.ai/docs/quickstart#self-host): Use the native installer. The Python package on PyPI is retired.
+- [Hosted pricing and beta availability](https://longhouse.ai/pricing): Check the checkout total before subscribing.
+- [Security and privacy](https://longhouse.ai/security): Review what syncs before connecting a machine.
+
+## Guides
+
+- [Search past conversations](https://longhouse.ai/docs/search): Find a fix across projects, providers and machines.
+- [Control a session from your phone](https://longhouse.ai/docs/remote-control): Follow up on work running on your computer.
+- [Supported coding agents](https://longhouse.ai/docs/integrations): Check which providers support search, launch and steering.
+- [CLI reference](https://longhouse.ai/docs/cli): Connect a machine and select projects.
+- [Machine API](https://longhouse.ai/docs/api): Authenticate and query sessions from a script.
+- [Source and releases](https://github.com/cipher982/longhouse): Read the installation instructions and license.
