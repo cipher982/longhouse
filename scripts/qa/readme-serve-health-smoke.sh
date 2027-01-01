@@ -56,7 +56,8 @@ s.close()
 PY
 )"
 
-LONGHOUSE_DATA_DIR="$TMP_DIR/demo" LLM_DISABLED=1 \
+# Test isolation sets TESTING=1, which disables indexing by default.
+LONGHOUSE_SEARCH_PROJECTOR_ENABLED=1 LONGHOUSE_DATA_DIR="$TMP_DIR/demo" LLM_DISABLED=1 \
   "$SERVER_BIN" serve --demo --host 127.0.0.1 --port "$DEMO_PORT" >"$TMP_DIR/demo.log" 2>&1 &
 DEMO_PID="$!"
 
