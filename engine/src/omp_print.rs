@@ -5,7 +5,9 @@
 //! cold resumes use only a validated retained file and native id.
 //!
 //! One stock `omp --mode rpc` process runs per user turn (prompt and images as
-//! an RPC `prompt` over stdin, steer as an RPC `steer`). It moved off
+//! an RPC `prompt` over stdin, steer as an RPC `steer`) and is stopped when the
+//! turn ends. Nothing is lost by that: OMP keeps a turn open until every
+//! background job that can wake it has ended and been read. It moved off
 //! `-p --mode json` on 2026-09-28 because print mode takes no input after
 //! launch, so a running Console turn could not be steered. Console passes
 //! `--auto-approve`, its entry in the one Console permission table
@@ -17,8 +19,7 @@
 //! never records the live `agent_end` frame, so the RPC stream is the
 //! settlement source and nothing here may manufacture an archive terminal
 //! record. Do not copy Pi's `agent_settled` semantics: OMP settles from
-//! `agent_end` (an explicit `isTerminal` wins over `willContinue`), streaming
-//! state, queued messages and async work.
+//! `agent_end`, where an explicit `isTerminal` wins over `willContinue`.
 //!
 //! Rejected: forcing OpenRouter, `--no-tools`, `--no-context-files` or
 //! trusted-only extension loading in production.
@@ -42,24 +43,13 @@ use tokio::process::Child;
 use uuid::Uuid;
 
 use crate::console_adapter::{stderr_tail, ClaimLiveness};
-use crate::console_lifecycle::{
-    ConsoleInvocation, IdleOutcome, IdleSignal, InvocationState, PendingItem, TurnBinding,
-    TurnOrigin, WakeRequest,
-};
-use crate::console_rpc::{AppliedSetting, AppliedSettings, RpcControlError};
+use crate::console_lifecycle::{ConsoleInvocation, PendingItem, TurnBinding, TurnOrigin};
 use crate::console_sink::{ConsoleProvider, ConsoleRun};
 use crate::managed_identity::ManagedIdentity;
 use crate::managed_identity_contract::ManagedProvider;
 
 pub const OMP_PRINT_ADAPTER: &str = "omp_print";
 const OMP_RUNTIME_SOURCE: &str = "omp_console";
-const OMP_ASYNC_WORK_PLACEHOLDER_ID: &str = "omp:async-work";
-/// How long a parked follow-up waits for OMP to answer `set_model`,
-/// `set_thinking_level`, or `get_available_models`.
-const OMP_RPC_CONTROL_TIMEOUT: Duration = Duration::from_secs(15);
-/// How long a follow-up with a changed model/effort waits for a responding OMP
-/// invocation to settle to `Parked` before refusing.
-const OMP_CONFIG_CHANGE_PARK_WAIT: Duration = Duration::from_secs(5);
 /// How a turn fails once OMP reports that it no longer saves to the bound file.
 const SESSION_MOVED: &str = "OMP stopped saving to this session's file";
 /// Brief grace window when stdout settles slightly ahead of OMP's native JSONL flush.
@@ -90,9 +80,6 @@ pub struct OmpPrintRunConfig {
     pub session_dir: Option<PathBuf>,
     pub resume_provider_thread_id: Option<String>,
     pub resume_session_file: Option<PathBuf>,
-    pub origin: String,
-    pub wake_id: Option<String>,
-    pub invocation_id: Option<String>,
     pub machine_name: String,
     pub local_db_path: Option<PathBuf>,
 }
@@ -181,112 +168,8 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
     if let Some(turn_id) = config.turn_id.as_deref() {
         validate_uuid(turn_id, "turn_id")?;
     }
-    if config.origin == "wake" {
-        let invocation_id = config.invocation_id.as_deref().unwrap_or_default();
-        let wake_id = config.wake_id.as_deref().unwrap_or_default();
-        if let Some(invocation) = crate::console_lifecycle::lookup_launch(invocation_id) {
-            match bind_wake_turn(&config, invocation, wake_id, TurnOrigin::Wake).await {
-                Ok(summary) => return Ok(summary),
-                Err(error) if error.is::<crate::console_lifecycle::WakeTargetGone>() => {}
-                Err(error) => return Err(error).context("binding OMP Console wake"),
-            }
-        }
-        if let Some(invocation) =
-            crate::console_lifecycle::lookup_retained_wake(invocation_id, wake_id)
-        {
-            match bind_retained_wake_turn(&config, invocation, wake_id).await {
-                Ok(summary) => return Ok(summary),
-                Err(error) if error.is::<crate::console_lifecycle::WakeTargetGone>() => {}
-                Err(error) => {
-                    return Err(error).context("binding retained OMP Console wake");
-                }
-            }
-        }
-        return cancel_missing_wake(&config).await;
-    }
 
     let config = without_unwritten_resume(config);
-    if let Some(provider_thread_id) = config.resume_provider_thread_id.as_deref() {
-        crate::console_lifecycle::discard_retained_wakes("omp", provider_thread_id);
-        if let Some(invocation) = crate::console_lifecycle::lookup("omp", provider_thread_id) {
-            let mut attempts = 0_u8;
-            loop {
-                attempts += 1;
-                let mut state = invocation.state();
-                if state == InvocationState::Parked {
-                    if invocation.reserve_for_user_input() {
-                        match adopt_reserved_turn(&config, invocation.clone()).await {
-                            Err(error)
-                                if error.is::<crate::console_lifecycle::InvocationNotParked>()
-                                    && attempts < 3 =>
-                            {
-                                // OMP started a run of its own under the send;
-                                // re-check state and bind to it on the next pass.
-                                continue;
-                            }
-                            result => return result,
-                        }
-                    }
-                    // A drain close or a provider-started run won the race.
-                    state = invocation.state();
-                    if state == InvocationState::Parked || attempts >= 3 {
-                        anyhow::bail!("parked OMP Console invocation is being closed; send again");
-                    }
-                }
-                match state {
-                    InvocationState::Parked => continue,
-                    InvocationState::Closed => {
-                        invocation.wait_stopped().await;
-                        crate::console_lifecycle::unregister(&invocation.launch_id);
-                        break;
-                    }
-                    InvocationState::Responding => {
-                        if let Some(wake_id) = invocation.pending_wake_id() {
-                            match bind_wake_turn(
-                                &config,
-                                invocation.clone(),
-                                &wake_id,
-                                TurnOrigin::User,
-                            )
-                            .await
-                            {
-                                Ok(summary) => return Ok(summary),
-                                Err(error)
-                                    if error.is::<crate::console_lifecycle::WakeTargetGone>()
-                                        && attempts < 3 =>
-                                {
-                                    continue;
-                                }
-                                Err(error) => {
-                                    return Err(error).context(
-                                        "binding OMP Console user input to wake response",
-                                    );
-                                }
-                            }
-                        }
-                        if let Ok(run) = existing_run(&invocation, true) {
-                            if omp_request_changes_applied_settings(&run, &config)? {
-                                wait_until_omp_not_responding(
-                                    &invocation,
-                                    OMP_CONFIG_CHANGE_PARK_WAIT,
-                                )
-                                .await;
-                                if invocation.state() != InvocationState::Responding && attempts < 3
-                                {
-                                    continue;
-                                }
-                                anyhow::bail!(
-                                    "Cannot queue a follow-up with a different model or reasoning effort while OMP is still responding; wait for the turn to finish or stop it first."
-                                );
-                            }
-                        }
-                        return queue_responding_turn(&config, invocation).await;
-                    }
-                }
-            }
-        }
-    }
-
     let session_root = match config.session_dir.clone() {
         Some(path) => path,
         None => crate::omp_session::session_dir_for_launch(&config.cwd, config.profile.as_deref())?,
@@ -428,17 +311,12 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
             .await
             .unwrap_or(true)
     };
-    let (initial_model, initial_effort) =
+    let (mut launch_model, mut launch_effort) =
         requested_omp_model_and_effort(config.model.as_deref(), config.effort.as_deref())?;
     // Cold `--resume` on stock OMP restores the session file's last model and
     // thinking level when flags are omitted. When resuming with Default
     // (`None`), explicitly pass OMP's configured defaults from `config.yml`
-    // whenever configured so the resumed turn resets cleanly, while keeping
-    // `initial_settings` as `Known(None)` (not `Unknown`) so ordinary Default
-    // follow-ups on a config without a `:effort` suffix are never treated as
-    // an active explicit override.
-    let (mut launch_model, mut launch_effort) = (initial_model.clone(), initial_effort.clone());
-    let initial_settings = AppliedSettings::initial(initial_model.clone(), initial_effort.clone());
+    // whenever configured, so the resumed turn resets cleanly.
     if session_file.is_some() && (launch_model.is_none() || launch_effort.is_none()) {
         let (default_model, default_effort) = crate::provider_models::configured_default("omp");
         if launch_model.is_none() {
@@ -448,7 +326,6 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
             launch_effort = default_effort;
         }
     }
-    let _ = initial_settings.save(&run_dir);
     let mut args = build_omp_args(
         launch_model.as_deref(),
         launch_effort.as_deref(),
@@ -739,7 +616,6 @@ pub const PROMPT_DELIVERED_PROGRESS: &str = "prompt_delivered";
 struct OmpReady {
     provider_thread_id: String,
     session_file: PathBuf,
-    async_work_placeholder: bool,
 }
 
 /// Wait for OMP to say `ready`, confirm its identity, and bind its native
@@ -803,14 +679,6 @@ async fn prepare_omp_delivery(
         .and_then(Value::as_str)
         .map(str::to_string)
         .context("OMP get_state reported no sessionId")?;
-    // Only capture `initial_default_*` from a fresh session's `get_state`: a
-    // cold `--resume` reports the resumed session's last override, not the
-    // machine's default.
-    if expected_provider_thread_id.is_none() {
-        if let Some(run_dir) = stdout_path.parent() {
-            record_omp_initial_defaults_from_state(run_dir, &state);
-        }
-    }
     if let Some(expected) = expected_provider_thread_id {
         anyhow::ensure!(
             expected == provider_thread_id,
@@ -869,10 +737,6 @@ async fn prepare_omp_delivery(
     Ok(OmpReady {
         provider_thread_id,
         session_file,
-        async_work_placeholder: state
-            .pointer("/data/hasPendingAsyncWork")
-            .and_then(Value::as_bool)
-            == Some(true),
     })
 }
 
@@ -967,7 +831,12 @@ async fn deliver_omp_turn(delivery: OmpDelivery) -> Result<OmpPrintRunSummary> {
         }
     };
     let input = Arc::new(crate::console_rpc::ConsoleRpcInput::new(rpc_stdin.clone()));
-    let binding = turn_binding(&config, TurnOrigin::User);
+    let binding = TurnBinding {
+        run_id: config.run_id.clone(),
+        turn_id: config.turn_id.clone(),
+        client_request_id: config.client_request_id.clone(),
+        origin: TurnOrigin::User,
+    };
     let invocation = Arc::new(ConsoleInvocation::new(
         "omp",
         ready.provider_thread_id.clone(),
@@ -977,11 +846,6 @@ async fn deliver_omp_turn(delivery: OmpDelivery) -> Result<OmpPrintRunSummary> {
         binding,
         input,
     ));
-    // OMP answers an `async-result` with a run it starts by itself.
-    invocation.set_self_starting(crate::console_lifecycle::SelfStart::ForPendingWork);
-    if ready.async_work_placeholder {
-        invocation.replace_pending(vec![async_work_placeholder_item()], vec![]);
-    }
     if let Err(error) = crate::console_lifecycle::register(invocation.clone()) {
         return abandon_delivery(
             &mut child,
@@ -1037,21 +901,12 @@ async fn deliver_omp_turn(delivery: OmpDelivery) -> Result<OmpPrintRunSummary> {
         )
         .await;
     }
-    let monitor_stderr_path = stderr_path.clone();
-    let monitored_invocation = invocation.clone();
     #[cfg(test)]
     let test_monitor_launch_id = launch_id.clone();
     invocation.hold_conversation_lock(conversation_lock);
-    let async_work_placeholder = ready.async_work_placeholder;
+    let stream = OmpStream::new(sink, stderr_path.clone());
     let monitor_task = tokio::spawn(async move {
-        monitor_omp_print(
-            &mut child,
-            &monitor_stderr_path,
-            sink,
-            monitored_invocation,
-            async_work_placeholder,
-        )
-        .await;
+        follow_run(OmpProcess::Child(child), stream, Some(invocation)).await;
         drop(monitor);
     });
     #[cfg(test)]
@@ -1196,36 +1051,6 @@ async fn request_message_deltas(rpc_stdin: &Path) -> Result<()> {
     .await
 }
 
-fn turn_binding(config: &OmpPrintRunConfig, origin: TurnOrigin) -> TurnBinding {
-    TurnBinding {
-        run_id: config.run_id.clone(),
-        turn_id: config.turn_id.clone(),
-        client_request_id: config.client_request_id.clone(),
-        origin,
-    }
-}
-
-fn async_work_placeholder_item() -> PendingItem {
-    PendingItem {
-        id: OMP_ASYNC_WORK_PLACEHOLDER_ID.to_string(),
-        kind: "other".to_string(),
-        status: "running".to_string(),
-        description: Some("OMP reports pending asynchronous work".to_string()),
-        ..Default::default()
-    }
-}
-fn should_replace_async_placeholder(
-    state: InvocationState,
-    placeholder_pending: bool,
-    updates: &[(PendingItem, bool)],
-) -> bool {
-    placeholder_pending
-        && updates
-            .iter()
-            .any(|(item, _)| item.id != OMP_ASYNC_WORK_PLACEHOLDER_ID)
-        && !(state == InvocationState::Parked && updates.iter().all(|(_, pending)| !pending))
-}
-
 /// Wait for OMP's reply to RPC command `id`, or for the process to exit. OMP
 /// answers a command as soon as it reads it, so no deadline is needed.
 async fn wait_for_rpc_response(
@@ -1259,127 +1084,6 @@ async fn wait_for_rpc_response(
     }
 }
 
-struct OmpExistingRun {
-    pid: u32,
-    process_group_id: i32,
-    stdout_path: PathBuf,
-    stderr_path: PathBuf,
-    session_dir: PathBuf,
-    session_file: PathBuf,
-    source_anchor_id: Option<String>,
-    argv: Vec<String>,
-}
-
-fn existing_run(
-    invocation: &ConsoleInvocation,
-    capture_source_anchor: bool,
-) -> Result<OmpExistingRun> {
-    let previous =
-        crate::turn_claims::default_registry()?.read(&invocation.latest_turn().run_id)?;
-    let result = previous
-        .result
-        .as_ref()
-        .context("parked OMP invocation has no launch record")?;
-    let stdout_path = previous
-        .stdout_path
-        .as_deref()
-        .context("parked OMP invocation has no stdout path")?;
-    let stderr_path = previous
-        .stderr_path
-        .as_deref()
-        .context("parked OMP invocation has no stderr path")?;
-    let session_file = result
-        .get("session_file")
-        .and_then(Value::as_str)
-        .map(PathBuf::from)
-        .context("parked OMP invocation has no exact session file")?;
-    let session_dir = result
-        .get("session_dir")
-        .and_then(Value::as_str)
-        .map(PathBuf::from)
-        .context("parked OMP invocation has no session directory")?;
-    // Wake bindings can run after OMP has already persisted the wake reply, so
-    // capturing the file tail there would anchor on the wake turn's own output.
-    let source_anchor_id = capture_source_anchor
-        .then(|| last_assistant_record_id(&session_file))
-        .flatten();
-    let argv = result
-        .get("argv")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_string)
-        .collect();
-    let (pid, process_group_id) = invocation.process_identity();
-    Ok(OmpExistingRun {
-        pid,
-        process_group_id,
-        stdout_path: PathBuf::from(stdout_path),
-        stderr_path: PathBuf::from(stderr_path),
-        session_dir,
-        session_file,
-        source_anchor_id,
-        argv,
-    })
-}
-
-fn invocation_spawn_result(
-    config: &OmpPrintRunConfig,
-    invocation: &ConsoleInvocation,
-    run: &OmpExistingRun,
-) -> Value {
-    json!({
-        "session_id": config.session_id,
-        "thread_id": config.thread_id,
-        "run_id": config.run_id,
-        "provider": "omp",
-        "transport": OMP_PRINT_ADAPTER,
-        "provider_thread_id": invocation.provider_thread_id,
-        "source_anchor_id": run.source_anchor_id,
-        "launch_id": invocation.launch_id,
-        "pid": run.pid,
-        "process_group_id": run.process_group_id,
-        "stdout_path": run.stdout_path,
-        "stderr_path": run.stderr_path,
-        "session_dir": run.session_dir,
-        "session_file": run.session_file,
-        "cwd": config.cwd,
-        "machine_name": config.machine_name,
-        "argv": run.argv,
-    })
-}
-
-fn sink_for_existing_run(
-    config: &OmpPrintRunConfig,
-    invocation: &ConsoleInvocation,
-    run: &OmpExistingRun,
-) -> Result<OmpPrintSink> {
-    Ok(OmpPrintSink {
-        run: ConsoleRun {
-            provider: &OMP_CONSOLE,
-            session_id: config.session_id.clone(),
-            thread_id: config.thread_id.clone(),
-            turn_id: config.turn_id.clone(),
-            run_id: config.run_id.clone(),
-            client_request_id: config.client_request_id.clone(),
-            launch_id: invocation.launch_id.clone(),
-            process_group_id: Some(run.process_group_id),
-            machine_name: config.machine_name.clone(),
-            local_db_path: config
-                .local_db_path
-                .clone()
-                .or_else(|| crate::config::get_agent_db_path().ok()),
-            runtime_events_outbox_dir: crate::config::get_agent_runtime_events_outbox_dir()?,
-        },
-        stdout_path: run.stdout_path.clone(),
-        session_dir: run.session_dir.clone(),
-        session_file: run.session_file.clone(),
-        provider_thread_id: Some(invocation.provider_thread_id.clone()),
-        source_anchor_id: run.source_anchor_id.clone(),
-        binding_emitted: true,
-    })
-}
 /// A fresh launch acknowledged at spawn that OMP has not yet acknowledged.
 fn start_unacknowledged(claim: &crate::turn_claims::TurnClaim) -> bool {
     claim.prompt_fence != crate::turn_claims::PromptFence::Accepted
@@ -1518,172 +1222,6 @@ fn sink_for_claim(
     })
 }
 
-fn existing_summary(
-    config: &OmpPrintRunConfig,
-    invocation: &ConsoleInvocation,
-    run: &OmpExistingRun,
-    process_active: bool,
-) -> OmpPrintRunSummary {
-    OmpPrintRunSummary {
-        session_id: config.session_id.clone(),
-        thread_id: config.thread_id.clone(),
-        run_id: config.run_id.clone(),
-        provider_thread_id: Some(invocation.provider_thread_id.clone()),
-        launch_id: invocation.launch_id.clone(),
-        pid: process_active.then_some(run.pid),
-        process_group_id: process_active.then_some(run.process_group_id),
-        stdout_path: run.stdout_path.to_string_lossy().into_owned(),
-        stderr_path: run.stderr_path.to_string_lossy().into_owned(),
-        session_dir: run.session_dir.to_string_lossy().into_owned(),
-        session_file: run.session_file.to_string_lossy().into_owned(),
-        argv: run.argv.clone(),
-        prompt_delivered: true,
-    }
-}
-
-fn hold_turn_monitor(run_id: &str, invocation: Arc<ConsoleInvocation>) {
-    let monitor = crate::turn_claims::register_monitor(run_id);
-    tokio::spawn(async move {
-        while invocation.state() != InvocationState::Closed {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        drop(monitor);
-    });
-}
-
-fn persist_rebound_claim(
-    claims: &crate::turn_claims::TurnClaimRegistry,
-    config: &OmpPrintRunConfig,
-    invocation: &ConsoleInvocation,
-    run: &OmpExistingRun,
-    origin: &TurnOrigin,
-) -> Result<()> {
-    claims.mark_spawned_invocation(
-        &config.run_id,
-        run.pid,
-        run.process_group_id,
-        crate::turn_claims::process_start_time_for_pid(Some(run.pid)),
-        OMP_PRINT_ADAPTER,
-        &invocation.launch_id,
-        Some(&invocation.provider_thread_id),
-        &run.stdout_path.to_string_lossy(),
-        &run.stderr_path.to_string_lossy(),
-        invocation_spawn_result(config, invocation, run),
-    )?;
-    claims.record_invocation_turn(&config.run_id, origin.as_str(), true)?;
-    claims.mark_provider_binding(
-        &config.run_id,
-        &invocation.provider_thread_id,
-        Some(&run.session_file.to_string_lossy()),
-    )?;
-    Ok(())
-}
-
-async fn queue_responding_turn(
-    config: &OmpPrintRunConfig,
-    invocation: Arc<ConsoleInvocation>,
-) -> Result<OmpPrintRunSummary> {
-    let run = existing_run(&invocation, true)?;
-    let claims = crate::turn_claims::default_registry()?;
-    let sink = sink_for_existing_run(config, &invocation, &run)?;
-    claims.record_invocation_turn(&config.run_id, "user", false)?;
-    claims.mark_provider_binding(
-        &config.run_id,
-        &invocation.provider_thread_id,
-        Some(&run.session_file.to_string_lossy()),
-    )?;
-    let active_run_id = invocation.latest_turn().run_id;
-    let binding = turn_binding(config, TurnOrigin::User);
-    if let Err(error) = invocation
-        .queue_user_input(binding.clone(), &config.prompt, &config.image_paths)
-        .await
-    {
-        let pending_count = invocation.pending_count();
-        if !invocation.has_queued_user_turn(&config.run_id) {
-            sink.post_terminal_with_lifecycle(
-                "run_failed",
-                None,
-                Some(error.to_string()),
-                Some(invocation.state().as_str()),
-                Some(pending_count),
-                None,
-            )
-            .await;
-            return Err(error).context("queueing user input in a responding OMP invocation");
-        }
-        let _ = invocation.close_input().await;
-        let cleanup_verified = cleanup_live_claim(&active_run_id).await;
-        let reason = if cleanup_verified {
-            error.to_string()
-        } else {
-            invocation.handoff_conversation_lock_for_restart();
-            format!("{error}; OMP Console process-group cleanup was not verified")
-        };
-        settle_omp_invocation_turns(&invocation, &sink, "run_failed", &reason, None).await;
-        invocation.process_exited();
-        crate::console_lifecycle::unregister(&invocation.launch_id);
-        return Err(error).context("queueing user input in a responding OMP invocation");
-    }
-    if let Err(error) = claims.mark_spawned_invocation(
-        &config.run_id,
-        run.pid,
-        run.process_group_id,
-        crate::turn_claims::process_start_time_for_pid(Some(run.pid)),
-        OMP_PRINT_ADAPTER,
-        &invocation.launch_id,
-        Some(&invocation.provider_thread_id),
-        &run.stdout_path.to_string_lossy(),
-        &run.stderr_path.to_string_lossy(),
-        invocation_spawn_result(config, &invocation, &run),
-    ) {
-        let _ = invocation.close_input().await;
-        let cleanup_verified = cleanup_live_claim(&active_run_id).await;
-        let reason = if cleanup_verified {
-            format!("could not persist queued OMP invocation: {error}")
-        } else {
-            invocation.handoff_conversation_lock_for_restart();
-            format!(
-                "could not persist queued OMP invocation: {error}; process-group cleanup was not verified"
-            )
-        };
-        settle_omp_invocation_turns(&invocation, &sink, "run_failed", &reason, None).await;
-        settle_omp_turn_claim(
-            &claims,
-            &binding,
-            &sink,
-            "run_failed",
-            &reason,
-            None,
-            invocation.pending_count(),
-            None,
-        )
-        .await;
-        invocation.process_exited();
-        crate::console_lifecycle::unregister(&invocation.launch_id);
-        return Err(error).context("persisting queued OMP invocation identity");
-    }
-    sink.post_phase("thinking", None, 0).await;
-    hold_turn_monitor(&config.run_id, invocation.clone());
-    Ok(existing_summary(config, &invocation, &run, true))
-}
-
-async fn wait_until_omp_not_responding(invocation: &ConsoleInvocation, wait: Duration) {
-    let deadline = tokio::time::Instant::now() + wait;
-    while invocation.state() == InvocationState::Responding
-        && invocation.pending_wake_id().is_none()
-        && tokio::time::Instant::now() < deadline
-    {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-}
-
-fn omp_argv_flag_value(argv: &[String], flag: &str) -> Option<String> {
-    argv.windows(2)
-        .find(|pair| pair[0] == flag)
-        .map(|pair| pair[1].trim().to_string())
-        .filter(|value| !value.is_empty())
-}
-
 fn requested_omp_model_and_effort(
     model: Option<&str>,
     effort: Option<&str>,
@@ -1721,518 +1259,6 @@ fn requested_omp_model_and_effort(
     }
 }
 
-fn load_omp_applied_settings(run: &OmpExistingRun) -> AppliedSettings {
-    let Some(run_dir) = run.stdout_path.parent() else {
-        return AppliedSettings::default();
-    };
-    AppliedSettings::load_or_fallback(run_dir, || {
-        let argv_model = omp_argv_flag_value(&run.argv, "--model");
-        let argv_effort =
-            omp_argv_flag_value(&run.argv, "--thinking").map(|value| value.to_ascii_lowercase());
-        let (model, effort) =
-            requested_omp_model_and_effort(argv_model.as_deref(), argv_effort.as_deref())
-                .unwrap_or((argv_model, argv_effort));
-        AppliedSettings::initial(model, effort)
-    })
-}
-
-fn record_omp_initial_defaults_from_state(run_dir: &Path, state: &Value) {
-    let mut settings =
-        AppliedSettings::load_or_fallback(run_dir, || AppliedSettings::initial(None, None));
-    let mut changed = false;
-    if settings.model == AppliedSetting::Known(None) && settings.initial_default_model.is_none() {
-        let provider = state
-            .pointer("/data/model/provider")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let model_id = state
-            .pointer("/data/model/id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        if let (Some(p), Some(id)) = (provider, model_id) {
-            settings.initial_default_model = Some(format!("{p}/{id}"));
-            changed = true;
-        }
-    }
-    if settings.effort == AppliedSetting::Known(None) && settings.initial_default_effort.is_none() {
-        if let Some(level) = state
-            .pointer("/data/thinkingLevel")
-            .and_then(Value::as_str)
-            .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| crate::provider_models::OMP_EFFORTS.contains(&s.as_str()))
-        {
-            settings.initial_default_effort = Some(level);
-            changed = true;
-        }
-    }
-    if changed {
-        let _ = settings.save(run_dir);
-    }
-}
-
-fn omp_request_changes_applied_settings(
-    run: &OmpExistingRun,
-    config: &OmpPrintRunConfig,
-) -> Result<bool> {
-    let (requested_model, requested_effort) =
-        requested_omp_model_and_effort(config.model.as_deref(), config.effort.as_deref())?;
-    let current = load_omp_applied_settings(run);
-    Ok(current.model != AppliedSetting::Known(requested_model)
-        || current.effort != AppliedSetting::Known(requested_effort))
-}
-
-async fn resolve_omp_provider_and_model(
-    fifo: &Path,
-    stdout_path: &Path,
-    invocation: &ConsoleInvocation,
-    spec: &str,
-) -> Result<(String, String)> {
-    let trimmed = spec.trim();
-    if let Some((provider, model_id)) = trimmed.split_once('/') {
-        let provider = provider.trim();
-        let model_id = model_id.trim();
-        anyhow::ensure!(
-            !provider.is_empty() && !model_id.is_empty(),
-            "OMP model {spec:?} must be in 'provider/model' format"
-        );
-        return Ok((provider.to_string(), model_id.to_string()));
-    }
-    // Bare model id: query OMP's own live catalog so we only switch when the
-    // id maps unambiguously to a single `(provider, id)` pair.
-    let data = crate::console_rpc::send_rpc_command(
-        fifo,
-        stdout_path,
-        invocation,
-        "get_available_models",
-        json!({}),
-        OMP_RPC_CONTROL_TIMEOUT,
-    )
-    .await
-    .map_err(|error| anyhow::anyhow!("resolving OMP model {spec:?}: {error}"))?;
-    let matches: Vec<(String, String)> = data
-        .get("models")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| {
-            let provider = entry.get("provider").and_then(Value::as_str)?.trim();
-            let id = entry.get("id").and_then(Value::as_str)?.trim();
-            if !provider.is_empty() && id.eq_ignore_ascii_case(trimmed) {
-                Some((provider.to_string(), id.to_string()))
-            } else {
-                None
-            }
-        })
-        .collect();
-    match matches.as_slice() {
-        [(provider, id)] => Ok((provider.clone(), id.clone())),
-        [] => anyhow::bail!(
-            "OMP model {spec:?} is not available in this session; specify 'provider/model'"
-        ),
-        _ => anyhow::bail!(
-            "OMP model {spec:?} matches multiple providers; specify 'provider/model' explicitly"
-        ),
-    }
-}
-
-async fn apply_requested_omp_settings(
-    run: &OmpExistingRun,
-    invocation: &ConsoleInvocation,
-    config: &OmpPrintRunConfig,
-) -> Result<()> {
-    let run_dir = run
-        .stdout_path
-        .parent()
-        .context("parked OMP invocation stdout has no run directory")?;
-    let fifo = run_dir.join(crate::console_rpc::RPC_STDIN);
-    let (requested_model, requested_effort) =
-        requested_omp_model_and_effort(config.model.as_deref(), config.effort.as_deref())?;
-    let mut current = load_omp_applied_settings(run);
-
-    let prev_effort_was_explicit = !matches!(current.effort, AppliedSetting::Known(None));
-    if current.model != AppliedSetting::Known(requested_model.clone()) {
-        let target_spec = match requested_model.clone() {
-            Some(spec) => spec,
-            None => crate::provider_models::configured_default("omp")
-                .0
-                .or_else(|| current.initial_default_model.clone())
-                .context(
-                    "Cannot reset this parked OMP session to the default model while background work is active because no default model is known; pick a model explicitly or stop the background work first.",
-                )?,
-        };
-        let (provider, model_id) =
-            resolve_omp_provider_and_model(&fifo, &run.stdout_path, invocation, &target_spec)
-                .await?;
-        let prev_model = current.model.clone();
-        current.model = AppliedSetting::Unknown;
-        let _ = current.save(run_dir);
-        match crate::console_rpc::send_rpc_command(
-            &fifo,
-            &run.stdout_path,
-            invocation,
-            "set_model",
-            json!({
-                "provider": provider,
-                "modelId": model_id,
-            }),
-            OMP_RPC_CONTROL_TIMEOUT,
-        )
-        .await
-        {
-            Ok(_) => {
-                current.model = AppliedSetting::Known(requested_model);
-                // OMP can clamp or reset the active thinking level when
-                // switching models, so force `set_thinking_level` to be
-                // reconciled after every `set_model`.
-                current.effort = AppliedSetting::Unknown;
-                let _ = current.save(run_dir);
-            }
-            Err(RpcControlError::Rejected(message)) => {
-                current.model = prev_model;
-                let _ = current.save(run_dir);
-                anyhow::bail!(message);
-            }
-            Err(RpcControlError::Uncertain(message)) => {
-                anyhow::bail!(message);
-            }
-        }
-    }
-
-    if current.effort != AppliedSetting::Known(requested_effort.clone()) {
-        let wire_level = match requested_effort.clone() {
-            Some(level) => Some(level),
-            None => {
-                let default_level = crate::provider_models::configured_default("omp")
-                    .1
-                    .or_else(|| current.initial_default_effort.clone());
-                match default_level {
-                    Some(level) => Some(level),
-                    None if prev_effort_was_explicit => {
-                        anyhow::bail!(
-                            "Cannot reset this parked OMP session's reasoning effort to default while background work is active because no default effort is known; pick a reasoning level explicitly or stop the background work first."
-                        );
-                    }
-                    // No explicit override was active before `set_model` and
-                    // no configured/initial default is known: keep Default.
-                    None => None,
-                }
-            }
-        };
-        if let Some(wire_level) = wire_level {
-            let prev_effort = current.effort.clone();
-            current.effort = AppliedSetting::Unknown;
-            let _ = current.save(run_dir);
-            match crate::console_rpc::send_rpc_command(
-                &fifo,
-                &run.stdout_path,
-                invocation,
-                "set_thinking_level",
-                json!({
-                    "level": wire_level,
-                }),
-                OMP_RPC_CONTROL_TIMEOUT,
-            )
-            .await
-            {
-                Ok(_) => {
-                    current.effort = AppliedSetting::Known(requested_effort);
-                    let _ = current.save(run_dir);
-                }
-                Err(RpcControlError::Rejected(message)) => {
-                    current.effort = prev_effort;
-                    let _ = current.save(run_dir);
-                    anyhow::bail!(message);
-                }
-                Err(RpcControlError::Uncertain(message)) => {
-                    anyhow::bail!(message);
-                }
-            }
-        } else {
-            current.effort = AppliedSetting::Known(None);
-            let _ = current.save(run_dir);
-        }
-    }
-
-    Ok(())
-}
-
-async fn adopt_reserved_turn(
-    config: &OmpPrintRunConfig,
-    invocation: Arc<ConsoleInvocation>,
-) -> Result<OmpPrintRunSummary> {
-    let result = adopt_parked_turn(config, invocation.clone()).await;
-    if result.is_err() {
-        invocation.release_input_reservation();
-    }
-    result
-}
-
-async fn adopt_parked_turn(
-    config: &OmpPrintRunConfig,
-    invocation: Arc<ConsoleInvocation>,
-) -> Result<OmpPrintRunSummary> {
-    let run = existing_run(&invocation, true)?;
-    // Apply requested model & thinking level BEFORE rebinding the turn claim
-    // or starting turn telemetry, so a rejection or InvocationNotParked race
-    // never mutates claim ownership or kills live background work.
-    apply_requested_omp_settings(&run, &invocation, config).await?;
-    crate::console_sink::post_console_turn_start(
-        &OMP_CONSOLE,
-        &config.session_id,
-        &config.thread_id,
-        &config.run_id,
-        &config.machine_name,
-    );
-    let claims = crate::turn_claims::default_registry()?;
-    let sink = sink_for_existing_run(config, &invocation, &run)?;
-    persist_rebound_claim(&claims, config, &invocation, &run, &TurnOrigin::User)?;
-    sink.post_phase("thinking", None, 0).await;
-    if let Err(error) = invocation
-        .send_user_input_with_fence(
-            turn_binding(config, TurnOrigin::User),
-            &config.prompt,
-            &config.image_paths,
-            || {
-                claims
-                    .record_prompt_write_intended(&config.run_id)
-                    .context("persisting OMP parked pre-write delivery fence")?;
-                Ok(())
-            },
-        )
-        .await
-    {
-        if error.is::<crate::console_lifecycle::InvocationNotParked>() {
-            // Nothing was written: OMP started a run of its own or a close won
-            // the race. Never touch or kill the live process group here; the
-            // caller loops and binds to the live run instead.
-            return Err(error).context("parked OMP invocation changed state before the send");
-        }
-        if !cleanup_live_claim(&config.run_id).await {
-            invocation.handoff_conversation_lock_for_restart();
-        }
-        invocation.close_input().await.ok();
-        settle_omp_invocation_turns(
-            &invocation,
-            &sink,
-            "run_failed",
-            &format!("writing user input to parked OMP invocation failed: {error}"),
-            None,
-        )
-        .await;
-        invocation.process_exited();
-        crate::console_lifecycle::unregister(&invocation.launch_id);
-        return Err(error).context("writing user input to parked OMP invocation");
-    }
-    hold_turn_monitor(&config.run_id, invocation.clone());
-    Ok(existing_summary(config, &invocation, &run, true))
-}
-
-async fn bind_wake_turn(
-    config: &OmpPrintRunConfig,
-    invocation: Arc<ConsoleInvocation>,
-    wake_id: &str,
-    origin: TurnOrigin,
-) -> Result<OmpPrintRunSummary> {
-    let run = existing_run(&invocation, false)?;
-    if origin == TurnOrigin::User {
-        apply_requested_omp_settings(&run, &invocation, config).await?;
-    }
-    crate::console_sink::post_console_turn_start(
-        &OMP_CONSOLE,
-        &config.session_id,
-        &config.thread_id,
-        &config.run_id,
-        &config.machine_name,
-    );
-    let claims = crate::turn_claims::default_registry()?;
-    let sink = sink_for_existing_run(config, &invocation, &run)?;
-    let binding = turn_binding(config, origin.clone());
-    let wake = invocation.bind_wake(&invocation.launch_id, wake_id, binding, || {
-        persist_rebound_claim(&claims, config, &invocation, &run, &origin)
-    })?;
-    sink.post_phase("thinking", None, 0).await;
-    let mut projection = OmpStreamProjection::default();
-    for event in wake.buffered_events {
-        projection.apply(Some(&invocation.provider_thread_id), &event.value)?;
-        sink.for_binding(&invocation.latest_turn())
-            .post_stream_event(event.sequence, &event.value, &projection)
-            .await;
-    }
-    if let Some((binding, snapshot)) = invocation.delegation_snapshot() {
-        sink.for_binding(&binding)
-            .post_delegation_snapshot(snapshot)
-            .await;
-    }
-    if origin == TurnOrigin::User {
-        if let Err(error) = claims
-            .record_prompt_write_intended(&config.run_id)
-            .context("persisting OMP wake pre-write delivery fence")
-        {
-            invocation.close_input().await.ok();
-            if !cleanup_live_claim(&config.run_id).await {
-                invocation.handoff_conversation_lock_for_restart();
-            }
-            settle_omp_invocation_turns(
-                &invocation,
-                &sink,
-                "run_failed",
-                &format!("persisting OMP wake pre-write fence failed: {error}"),
-                None,
-            )
-            .await;
-            invocation.process_exited();
-            crate::console_lifecycle::unregister(&invocation.launch_id);
-            return Err(error);
-        }
-        if let Err(error) = invocation
-            .write_input(&config.prompt, &config.image_paths)
-            .await
-        {
-            invocation.close_input().await.ok();
-            if !cleanup_live_claim(&config.run_id).await {
-                invocation.handoff_conversation_lock_for_restart();
-            }
-            settle_omp_invocation_turns(
-                &invocation,
-                &sink,
-                "run_failed",
-                &format!("writing user input to OMP wake response failed: {error}"),
-                None,
-            )
-            .await;
-            invocation.process_exited();
-            crate::console_lifecycle::unregister(&invocation.launch_id);
-            return Err(error).context("writing user input to OMP wake response");
-        }
-        if let Some(outcome) = invocation.finish_pending_user_input() {
-            complete_idle(&invocation, &sink, outcome).await;
-        }
-    } else if let Some(outcome) = wake.deferred_idle {
-        complete_idle(&invocation, &sink, outcome).await;
-    }
-    hold_turn_monitor(&config.run_id, invocation.clone());
-    Ok(existing_summary(
-        config,
-        &invocation,
-        &run,
-        invocation.state() != InvocationState::Closed,
-    ))
-}
-
-async fn bind_retained_wake_turn(
-    config: &OmpPrintRunConfig,
-    invocation: Arc<ConsoleInvocation>,
-    wake_id: &str,
-) -> Result<OmpPrintRunSummary> {
-    let run = existing_run(&invocation, false)?;
-    let claims = crate::turn_claims::default_registry()?;
-    let sink = sink_for_existing_run(config, &invocation, &run)?;
-    let binding = turn_binding(config, TurnOrigin::Wake);
-    let wake =
-        invocation.bind_retained_wake(&invocation.launch_id, wake_id, binding, |source_state| {
-            if source_state == InvocationState::Parked {
-                persist_rebound_claim(&claims, config, &invocation, &run, &TurnOrigin::Wake)?;
-            } else {
-                claims.mark_spawned(
-                    &config.run_id,
-                    None,
-                    None,
-                    None,
-                    OMP_PRINT_ADAPTER,
-                    invocation_spawn_result(config, &invocation, &run),
-                )?;
-                claims.record_invocation_turn(&config.run_id, "wake", true)?;
-                claims.mark_provider_binding(
-                    &config.run_id,
-                    &invocation.provider_thread_id,
-                    Some(&run.session_file.to_string_lossy()),
-                )?;
-            }
-            Ok(())
-        })?;
-    sink.post_phase("thinking", None, 0).await;
-    let mut projection = OmpStreamProjection::default();
-    for event in wake.buffered_events {
-        projection.apply(Some(&invocation.provider_thread_id), &event.value)?;
-        sink.post_stream_event(event.sequence, &event.value, &projection)
-            .await;
-    }
-    if let Some((binding, snapshot)) = invocation.delegation_snapshot() {
-        sink.for_binding(&binding)
-            .post_delegation_snapshot(snapshot)
-            .await;
-    }
-    if let Some(outcome) = wake.deferred_idle {
-        complete_idle(&invocation, &sink, outcome).await;
-    }
-    if invocation.state() != InvocationState::Closed {
-        hold_turn_monitor(&config.run_id, invocation.clone());
-    }
-    Ok(existing_summary(
-        config,
-        &invocation,
-        &run,
-        invocation.state() != InvocationState::Closed,
-    ))
-}
-
-async fn cancel_missing_wake(config: &OmpPrintRunConfig) -> Result<OmpPrintRunSummary> {
-    let launch_id = config.invocation_id.as_deref().unwrap_or_default();
-    let provider_thread_id = config.resume_provider_thread_id.clone().unwrap_or_default();
-    let session_file = config.resume_session_file.clone().unwrap_or_default();
-    let sink = OmpPrintSink {
-        run: ConsoleRun {
-            provider: &OMP_CONSOLE,
-            session_id: config.session_id.clone(),
-            thread_id: config.thread_id.clone(),
-            turn_id: config.turn_id.clone(),
-            run_id: config.run_id.clone(),
-            client_request_id: config.client_request_id.clone(),
-            launch_id: launch_id.to_string(),
-            process_group_id: None,
-            machine_name: config.machine_name.clone(),
-            local_db_path: config.local_db_path.clone(),
-            runtime_events_outbox_dir: crate::config::get_agent_runtime_events_outbox_dir()?,
-        },
-        stdout_path: PathBuf::new(),
-        session_dir: session_file.parent().unwrap_or(Path::new("")).to_path_buf(),
-        session_file: session_file.clone(),
-        provider_thread_id: Some(provider_thread_id.clone()),
-        source_anchor_id: None,
-        binding_emitted: true,
-    };
-    sink.post_terminal_with_lifecycle(
-        "run_cancelled",
-        None,
-        Some("wake target is gone or wake_id is unknown".to_string()),
-        Some("closed"),
-        Some(0),
-        None,
-    )
-    .await;
-    Ok(OmpPrintRunSummary {
-        session_id: config.session_id.clone(),
-        thread_id: config.thread_id.clone(),
-        run_id: config.run_id.clone(),
-        provider_thread_id: Some(provider_thread_id),
-        launch_id: launch_id.to_string(),
-        pid: None,
-        process_group_id: None,
-        stdout_path: String::new(),
-        stderr_path: String::new(),
-        session_dir: session_file
-            .parent()
-            .unwrap_or(Path::new(""))
-            .to_string_lossy()
-            .into_owned(),
-        session_file: session_file.to_string_lossy().into_owned(),
-        argv: Vec::new(),
-        prompt_delivered: true,
-    })
-}
-
 /// Enter the running OMP Console turn with an RPC `steer`. OMP delivers it at
 /// the next message boundary; a long-running command is moved to the
 /// background rather than cancelled, and its result is collected later.
@@ -2259,20 +1285,6 @@ pub async fn steer_omp_print_turn(
     crate::console_rpc::steer(&fifo, &stdout_path, text, image_paths).await
 }
 
-pub async fn close_parked_omp_invocation(
-    claim: &crate::turn_claims::TurnClaim,
-    invocation: Arc<ConsoleInvocation>,
-    machine_name: &str,
-) -> Result<Option<crate::console_lifecycle::InvocationCloseOutcome>> {
-    crate::console_lifecycle::close_parked_invocation(
-        &invocation,
-        claim,
-        machine_name,
-        OMP_RUNTIME_SOURCE,
-    )
-    .await
-}
-
 pub async fn recover_omp_print_turns(
     machine_name: &str,
     local_db_path: Option<PathBuf>,
@@ -2282,293 +1294,133 @@ pub async fn recover_omp_print_turns(
     // concurrently after `list_all()` cannot appear missing and look dead.
     let claims = registry.list_all()?;
     let inventory = crate::process_identity::try_collect_process_facts_by_pid();
-    let mut undelivered = Vec::new();
-    let mut followed_launches = std::collections::HashSet::new();
-    for claim in claims.iter().rev() {
-        if claim.adapter.as_deref() != Some(OMP_PRINT_ADAPTER) {
-            continue;
-        }
-        let Some(launch_id) = claim.launch_id.as_deref() else {
-            continue;
-        };
-        if crate::console_lifecycle::lookup_launch(launch_id).is_some() {
-            continue;
-        }
-        let active_turn = claim.state == "spawned"
-            && (claim.origin.is_some()
-                || claim.invocation_state.is_some()
-                || claim.projected_seq > 0);
-        if active_turn || claim.invocation_state.as_deref() == Some("parked") {
-            followed_launches.insert(launch_id.to_string());
-        }
-    }
-    let mut seen_launches = std::collections::HashSet::new();
-    let mut candidates = Vec::new();
-    for claim in claims.into_iter().rev() {
-        if claim.adapter.as_deref() != Some(OMP_PRINT_ADAPTER) {
-            continue;
-        }
-        let Some(launch_id) = claim.launch_id.as_deref() else {
-            continue;
-        };
-        if crate::console_lifecycle::lookup_launch(launch_id).is_some() {
+    let mut recovered = 0;
+    for claim in claims {
+        // A run this process starts or follows is its own, not one a restart
+        // orphaned.
+        if claim.adapter.as_deref() != Some(OMP_PRINT_ADAPTER)
+            || crate::turn_claims::monitor_is_active(&claim.run_id)
+            || claim
+                .launch_id
+                .as_deref()
+                .is_none_or(|launch| crate::console_lifecycle::lookup_launch(launch).is_some())
+        {
             continue;
         }
         if start_never_delivered(&claim) {
-            // A start this process is still delivering is its own, not one a
-            // restart orphaned.
-            if !crate::turn_claims::monitor_is_active(&claim.run_id)
-                && seen_launches.insert(launch_id.to_string())
+            let inventory = inventory.as_ref();
+            if settle_undelivered_start(&claim, inventory, machine_name, local_db_path.clone())
+                .await
             {
-                undelivered.push(claim);
+                recovered += 1;
             }
             continue;
         }
-        let followed = followed_launches.contains(launch_id);
-        let unfollowable_spawn = claim.state == "spawned"
-            && claim.origin.is_none()
-            && claim.invocation_state.is_none()
-            && claim.projected_seq == 0
-            && !followed;
-        let cleanup_only = !followed
-            && (claim.state == "failed"
-                || unfollowable_spawn
-                || (claim.state == "terminal"
-                    && claim.invocation_state.as_deref() == Some("closed")));
-        let active_turn = claim.state == "spawned"
-            && (claim.origin.is_some()
-                || claim.invocation_state.is_some()
-                || claim.projected_seq > 0);
-        if !active_turn && claim.invocation_state.as_deref() != Some("parked") && !cleanup_only {
+        let liveness = crate::console_adapter::claim_liveness(&claim, inventory.as_ref());
+        if liveness == ClaimLiveness::Unknown {
+            tracing::warn!(run_id = %claim.run_id, "Process inventory unavailable; leaving OMP Console claim untouched");
             continue;
         }
-        if !seen_launches.insert(launch_id.to_string()) {
-            continue;
-        }
-        candidates.push((claim, cleanup_only));
-    }
-
-    let mut recovered = 0;
-    for claim in undelivered {
-        if settle_undelivered_start(
-            &claim,
-            inventory.as_ref(),
-            machine_name,
-            local_db_path.clone(),
-        )
-        .await
-        {
-            recovered += 1;
-        }
-    }
-    for (mut claim, cleanup_only) in candidates {
-        match crate::console_adapter::claim_liveness(&claim, inventory.as_ref()) {
-            ClaimLiveness::Unknown => {
-                tracing::warn!(
-                    run_id = %claim.run_id,
-                    "Process inventory unavailable; leaving OMP Console claim untouched"
-                );
-                continue;
-            }
-            ClaimLiveness::Gone => {
-                if cleanup_only
-                    || !crate::console_adapter::recovery_claim_still_unowned_for_settlement(
-                        &registry, &claim,
-                    )
-                {
-                    continue;
-                }
-                if claim.state == "spawned" {
-                    let Some(stdout_path) = claim.stdout_path.as_deref().map(PathBuf::from) else {
-                        continue;
-                    };
-                    let stderr_path = claim
-                        .stderr_path
-                        .as_deref()
-                        .map(PathBuf::from)
-                        .unwrap_or_else(|| stdout_path.with_file_name("stderr.log"));
-                    let Some(sink) =
-                        sink_for_claim(&claim, machine_name, local_db_path.clone(), false).ok()
-                    else {
-                        continue;
-                    };
-                    settle_recovered_dead_claim(&claim, &stderr_path, &sink).await;
-                } else if claim.pending_count > 0 {
-                    if let Err(error) = crate::console_lifecycle::publish_recovered_close(
-                        &registry,
-                        &claim,
-                        machine_name,
-                        OMP_RUNTIME_SOURCE,
-                    ) {
-                        tracing::warn!(%error, run_id = %claim.run_id, "Failed to publish recovered OMP Console close");
-                        continue;
-                    }
-                }
-                if let Err(error) =
-                    registry.record_invocation_state(&claim.run_id, "closed", claim.pending_count)
-                {
-                    tracing::warn!(%error, run_id = %claim.run_id, "OMP recovery claim remains retryable");
-                    continue;
-                }
-                if let Some(launch_id) = claim.launch_id.as_deref() {
-                    if let Err(error) = settle_omp_claims_for_launch(
-                        &registry,
-                        launch_id,
-                        machine_name,
-                        local_db_path.clone(),
-                        "run_cancelled",
-                        "queued OMP user turn was not started before Machine Agent recovery",
-                    )
-                    .await
-                    {
-                        tracing::warn!(%error, launch_id, "OMP recovered invocation retains unsettled claims");
-                    }
-                }
-            }
-            ClaimLiveness::Live => {
-                if cleanup_only {
-                    if !cleanup_recovered_process_group(
+        let sink = if claim.state == "spawned" {
+            sink_for_claim(&claim, machine_name, local_db_path.clone(), false)
+        } else {
+            Err(anyhow::anyhow!("the run is over"))
+        };
+        let sink = match sink {
+            Ok(sink) => sink,
+            // Nobody will follow this process, so it must not go on.
+            Err(why) => {
+                if liveness == ClaimLiveness::Live
+                    && !cleanup_recovered_process_group(
                         &claim.run_id,
                         &claim,
                         claim.process_group_id,
                     )
                     .await
-                    {
-                        tracing::warn!(
-                            run_id = %claim.run_id,
-                            process_group_id = ?claim.process_group_id,
-                            "Could not clean up an OMP process left by a terminal or failed claim"
-                        );
-                    }
-                    continue;
+                {
+                    tracing::warn!(%why, run_id = %claim.run_id, process_group_id = ?claim.process_group_id, "Could not stop an OMP process that nothing follows");
                 }
-                let Some(stdout_path) = claim.stdout_path.as_deref().map(PathBuf::from) else {
-                    tracing::warn!(run_id = %claim.run_id, "Leaving live OMP Console claim without stdout path untouched");
-                    continue;
-                };
-                let stderr_path = claim
-                    .stderr_path
-                    .as_deref()
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| stdout_path.with_file_name("stderr.log"));
-                let session_file = claim
-                    .result
-                    .as_ref()
-                    .and_then(|result| result.get("session_file"))
-                    .and_then(Value::as_str)
-                    .map(PathBuf::from)
-                    .or_else(|| claim.source_path.as_deref().map(PathBuf::from));
-                let Some(session_file) = session_file else {
-                    tracing::warn!(run_id = %claim.run_id, "Leaving live OMP Console claim without exact session file untouched");
-                    continue;
-                };
-                let provider_thread_id = claim.provider_thread_id.clone().or_else(|| {
-                    crate::omp_session::read_session_header(&session_file)
-                        .ok()
-                        .map(|header| header.native_id)
-                });
-                let Some(provider_thread_id) =
-                    provider_thread_id.as_deref().filter(|id| !id.is_empty())
-                else {
-                    tracing::warn!(run_id = %claim.run_id, "Leaving live OMP Console claim without provider identity untouched");
-                    continue;
-                };
-                if claim.provider_thread_id.is_none() {
-                    match registry.mark_provider_binding(
-                        &claim.run_id,
-                        provider_thread_id,
-                        Some(&session_file.to_string_lossy()),
-                    ) {
-                        Ok(updated) => claim = updated,
-                        Err(error) => {
-                            tracing::warn!(%error, run_id = %claim.run_id, "Could not restore OMP provider identity");
-                            continue;
-                        }
-                    }
-                }
-                let Some(run_dir) = stdout_path.parent() else {
-                    continue;
-                };
-                let fifo = run_dir.join(crate::console_rpc::RPC_STDIN);
-                if !fifo.try_exists().unwrap_or(false) {
-                    tracing::warn!(run_id = %claim.run_id, "Leaving live OMP Console claim without input FIFO untouched");
-                    continue;
-                }
-                let session_dir = claim
-                    .result
-                    .as_ref()
-                    .and_then(|result| result.get("session_dir").and_then(Value::as_str))
-                    .map(PathBuf::from)
-                    .or_else(|| session_file.parent().map(Path::to_path_buf))
-                    .unwrap_or_else(|| PathBuf::from("."));
-                let source_anchor_id = claim
-                    .result
-                    .as_ref()
-                    .and_then(|result| result.get("source_anchor_id"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let sink = OmpPrintSink {
-                    run: ConsoleRun {
-                        provider: &OMP_CONSOLE,
-                        session_id: claim.session_id.clone(),
-                        thread_id: claim.thread_id.clone(),
-                        turn_id: claim.turn_id.clone(),
-                        run_id: claim.run_id.clone(),
-                        client_request_id: claim.client_request_id.clone(),
-                        launch_id: claim.launch_id.clone().unwrap_or_default(),
-                        process_group_id: claim.process_group_id,
-                        machine_name: machine_name.to_string(),
-                        local_db_path: local_db_path.clone(),
-                        runtime_events_outbox_dir:
-                            crate::config::get_agent_runtime_events_outbox_dir()?,
-                    },
-                    stdout_path: stdout_path.clone(),
-                    session_dir,
-                    session_file,
-                    provider_thread_id: Some(provider_thread_id.to_string()),
-                    source_anchor_id,
-                    binding_emitted: false,
-                };
-                let input = Arc::new(crate::console_rpc::ConsoleRpcInput::new(fifo));
-                let invocation = match crate::console_lifecycle::ConsoleInvocation::from_claim(
-                    &claim, input,
-                ) {
-                    Ok(invocation) => {
-                        invocation
-                            .set_self_starting(crate::console_lifecycle::SelfStart::ForPendingWork);
-                        Arc::new(invocation)
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, run_id = %claim.run_id, "Cannot reconstruct OMP Console invocation");
-                        continue;
-                    }
-                };
-                #[cfg(test)]
-                let test_monitor_launch_id = claim.launch_id.clone().unwrap_or_default();
-                if let Err(error) = crate::console_lifecycle::adopt_recovered_invocation(
-                    "omp",
-                    &claim,
-                    Some(provider_thread_id),
-                    &invocation,
-                    inventory.as_ref(),
-                    local_db_path.as_deref(),
-                    None,
-                ) {
-                    tracing::warn!(%error, run_id = %claim.run_id, "Cannot adopt recovered OMP Console ownership");
-                    continue;
-                }
-                let monitor_task = tokio::spawn(async move {
-                    monitor_recovered_omp_claim(claim, stderr_path, sink, invocation).await;
-                });
-                #[cfg(test)]
-                crate::console_lifecycle::track_test_monitor(test_monitor_launch_id, monitor_task);
-                #[cfg(not(test))]
-                drop(monitor_task);
-                recovered += 1;
+                continue;
             }
+        };
+        let stream = OmpStream::resume(sink, &claim);
+        if liveness == ClaimLiveness::Gone {
+            if crate::console_adapter::recovery_claim_still_unowned_for_settlement(
+                &registry, &claim,
+            ) {
+                follow_run(OmpProcess::Recovered(claim), stream, None).await;
+            }
+            continue;
         }
+        let invocation = match adopt_live_run(
+            &registry,
+            &claim,
+            &stream.sink,
+            inventory.as_ref(),
+            local_db_path.as_deref(),
+        ) {
+            Ok(invocation) => invocation,
+            Err(error) => {
+                tracing::warn!(%error, run_id = %claim.run_id, "Leaving a live OMP Console run untouched");
+                continue;
+            }
+        };
+        #[cfg(test)]
+        let test_monitor_launch_id = invocation.launch_id.clone();
+        let monitor_task = tokio::spawn(follow_run(
+            OmpProcess::Recovered(claim),
+            stream,
+            Some(invocation),
+        ));
+        #[cfg(test)]
+        crate::console_lifecycle::track_test_monitor(test_monitor_launch_id, monitor_task);
+        #[cfg(not(test))]
+        drop(monitor_task);
+        recovered += 1;
     }
     Ok(recovered)
+}
+
+/// Take over a run whose OMP outlived the Machine Agent that started it.
+fn adopt_live_run(
+    registry: &crate::turn_claims::TurnClaimRegistry,
+    claim: &crate::turn_claims::TurnClaim,
+    sink: &OmpPrintSink,
+    inventory: Option<&std::collections::HashMap<u32, crate::process_identity::ProcessFact>>,
+    local_db_path: Option<&Path>,
+) -> Result<Arc<ConsoleInvocation>> {
+    let native_id = sink
+        .provider_thread_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .context("the claim names no OMP session")?;
+    let claim = match claim.provider_thread_id {
+        Some(_) => claim.clone(),
+        None => registry.mark_provider_binding(
+            &claim.run_id,
+            native_id,
+            Some(&sink.session_file.to_string_lossy()),
+        )?,
+    };
+    let fifo = sink
+        .stdout_path
+        .with_file_name(crate::console_rpc::RPC_STDIN);
+    anyhow::ensure!(
+        fifo.try_exists().unwrap_or(false),
+        "its input FIFO is missing"
+    );
+    let input = Arc::new(crate::console_rpc::ConsoleRpcInput::new(fifo));
+    let invocation = Arc::new(ConsoleInvocation::from_claim(&claim, input)?);
+    crate::console_lifecycle::adopt_recovered_invocation(
+        "omp",
+        &claim,
+        Some(native_id),
+        &invocation,
+        inventory,
+        local_db_path,
+        None,
+    )?;
+    Ok(invocation)
 }
 
 /// The claim of a running OMP turn, checked against the live process so that no
@@ -2669,30 +1521,19 @@ pub async fn interrupt_omp_print_turn(
         (abort_result, signal_error)
     };
     let cleanup_verified = cleanup_live_claim(run_id).await;
-    if let (Some(launch_id), Some(invocation)) = (
-        claim.launch_id.as_deref(),
-        claim
-            .launch_id
-            .as_deref()
-            .and_then(crate::console_lifecycle::lookup_launch),
-    ) {
-        match sink_for_claim(&claim, "omp", None, true) {
-            Ok(sink) => {
-                settle_omp_invocation_turns(
-                    &invocation,
-                    &sink,
-                    "run_cancelled",
-                    "OMP Console invocation was interrupted by the user",
-                    None,
-                )
-                .await;
-            }
-            Err(error) => tracing::warn!(
-                launch_id,
-                %error,
-                "Could not settle OMP queued turns during interrupt"
-            ),
-        }
+    // Before its prompt is in, a start has no invocation; its delivery sees the
+    // process end and settles the run itself.
+    let launch = claim.launch_id.as_deref().unwrap_or_default();
+    if let Some(invocation) = crate::console_lifecycle::lookup_launch(launch) {
+        let sink = sink_for_claim(&claim, "omp", None, true)?;
+        invocation.take_active_turn();
+        let end = RunEnd {
+            state: "run_cancelled",
+            reason: Some("OMP Console run was interrupted by the user".to_string()),
+            exit_code: None,
+            auth_failure: None,
+        };
+        settle_run(&sink, end).await;
     }
     if !cleanup_verified {
         anyhow::bail!("OMP Console process-group cleanup was not verified");
@@ -2706,1027 +1547,341 @@ pub async fn interrupt_omp_print_turn(
     Ok(())
 }
 
-async fn monitor_omp_print(
-    child: &mut Child,
-    stderr_path: &Path,
-    mut sink: OmpPrintSink,
-    invocation: Arc<ConsoleInvocation>,
-    mut async_work_placeholder: bool,
-) {
-    let mut projection = OmpStreamProjection::default();
-    let mut offset = 0_u64;
-    let mut pending_bytes = Vec::new();
-    let mut decoder = crate::console_rpc::RpcFrameDecoder::default();
-    let mut seq = 0_u64;
-    let mut observed_run = invocation.latest_turn().run_id;
-    // "thinking" is posted on a signal from OMP (it acknowledged the prompt,
-    // or started a run), never on the engine's own write: a prompt OMP never
-    // takes must not read as Thinking (2026-10-01: 1h47m of it).
-    let mut thinking_posted = false;
-    let mut last_trigger = json!({"kind": "unknown", "task_ids": [], "summary": ""});
-    let mut deferred_updates = Vec::<(PendingItem, bool)>::new();
-    let mut closing_idle = None;
+/// The process of one run: started by this Machine Agent, or by the one before.
+enum OmpProcess {
+    Child(Child),
+    Recovered(crate::turn_claims::TurnClaim),
+}
 
-    loop {
-        if invocation.state() == InvocationState::Closed {
-            let _ = invocation.close_input().await;
-            let run_id = invocation.latest_turn().run_id;
-            let cleanup_verified = cleanup_owned_child(child, &run_id).await;
-            if !cleanup_verified {
-                tracing::error!(
-                    process_group_id = invocation.process_identity().1,
-                    "OMP Console process group survived lifecycle close"
-                );
-            }
-            // The turn that closed the invocation is reported only now, with
-            // its provider stopped. A Machine Agent that stops right after a
-            // terminal then leaves no provider holding the session, and one
-            // that stops before it finds a spawned claim at its next start.
-            if let Some(outcome) = closing_idle.take() {
-                complete_idle(&invocation, &sink, outcome).await;
-            }
-            settle_omp_invocation_turns(
-                &invocation,
-                &sink,
-                "run_failed",
-                "OMP invocation closed before a queued user turn started",
-                None,
-            )
-            .await;
-            if !cleanup_verified {
-                invocation.handoff_conversation_lock_for_restart();
-                if let Ok(claims) = crate::turn_claims::default_registry() {
-                    let binding = invocation.latest_turn();
-                    let _ = claims
-                        .record_shutdown_survived(&binding.run_id, invocation.pending_count());
-                }
-            } else {
-                crate::console_rpc::compact_retained_stdout_log(&sink.stdout_path);
-            }
-            invocation.process_exited();
-            crate::console_lifecycle::unregister(&invocation.launch_id);
-            return;
-        }
-
-        let current_binding = invocation.latest_turn();
-        if current_binding.run_id != observed_run {
-            sink = sink.for_binding(&current_binding);
-            sink.binding_emitted = true;
-            observed_run = current_binding.run_id.clone();
-            projection.begin_turn();
-            projection.prompt_delivery_reported = false;
-            thinking_posted = false;
-            if current_binding.origin == TurnOrigin::Wake {
-                projection.prompt_acknowledged = true;
-            }
-        }
-
-        // Observe exit before reading stdout, so the read sees everything an
-        // exited process wrote before its exit is handled.
-        let exit_status = child.try_wait();
-        let lines = match crate::console_adapter::read_growth(
-            &sink.stdout_path,
-            &mut offset,
-            &mut pending_bytes,
-        ) {
-            Ok(lines) => lines,
-            Err(error) => {
-                fail_omp_invocation(
-                    child,
-                    stderr_path,
-                    &invocation,
-                    &sink,
-                    error.to_string(),
-                    None,
-                )
-                .await;
-                return;
-            }
-        };
-        let had_lines = !lines.is_empty();
-        let mut pending_message_update: Option<(TurnBinding, u64, Value, OmpStreamProjection)> =
-            None;
-        for (line_idx, bytes) in lines.into_iter().enumerate() {
-            if line_idx > 0 && line_idx % 256 == 0 {
-                tokio::task::yield_now().await;
-            }
-            let event = match decoder.decode_line(&bytes) {
-                crate::console_rpc::DecodedRpcLine::Frame { value, .. } => {
-                    seq += 1;
-                    value
-                }
-                crate::console_rpc::DecodedRpcLine::Incomplete => continue,
-                crate::console_rpc::DecodedRpcLine::Malformed(error) => {
-                    seq += 1;
-                    sink.post_decode_gap(seq, &error).await;
-                    continue;
-                }
-            };
-            if let Err(error) = projection.apply(Some(&invocation.provider_thread_id), &event) {
-                fail_omp_invocation(
-                    child,
-                    stderr_path,
-                    &invocation,
-                    &sink,
-                    error.to_string(),
-                    None,
-                )
-                .await;
-                return;
-            }
-            // Said the moment OMP takes the prompt, even when the turn ends in
-            // the same read: the message was delivered either way.
-            report_prompt_delivery(&sink, &mut projection, Some(&invocation));
-            if !crate::qa_fault::mutant("omp-console-thinking-forward") {
-                projection.thinking.observe(seq, &event);
-            }
-            if let Some(provider_thread_id) = projection.provider_thread_id.as_deref() {
-                sink.provider_thread_id = Some(provider_thread_id.to_string());
-            }
-            if let Err(error) = sink.ensure_transcript_binding().await {
-                fail_omp_invocation(
-                    child,
-                    stderr_path,
-                    &invocation,
-                    &sink,
-                    error.to_string(),
-                    None,
-                )
-                .await;
-                return;
-            }
-            sink.post_live_status(&event, &projection, seq).await;
-
-            let updates = omp_async_job_updates(&event, projection.live.closed_call_started_at());
-            if !updates.is_empty() || is_omp_async_result(&event) {
-                projection.has_pending_async_work = None;
-            }
-            if let Some(trigger) = omp_async_trigger(&event, &updates) {
-                last_trigger = trigger;
-            }
-            let mut should_close = false;
-            if should_replace_async_placeholder(
-                invocation.state(),
-                async_work_placeholder,
-                &updates,
-            ) {
-                should_close =
-                    apply_pending_placeholder_replacement(&invocation, &sink, updates).await;
-                async_work_placeholder = false;
-            } else {
-                for (item, is_pending) in updates {
-                    if !is_pending && invocation.state() == InvocationState::Parked {
-                        deferred_updates.push((item, is_pending));
-                    } else if apply_pending_update(&invocation, &sink, item, is_pending).await {
-                        should_close = true;
-                        break;
-                    }
-                }
-            }
-            if should_close {
-                break;
-            }
-
-            if event.get("type").and_then(Value::as_str) == Some("response")
-                && event.get("command").and_then(Value::as_str) == Some("get_state")
-                && event.get("success").and_then(Value::as_bool) == Some(true)
-            {
-                match projection.has_pending_async_work {
-                    Some(true) if invocation.pending_count() == 0 => {
-                        if !async_work_placeholder
-                            && apply_pending_update(
-                                &invocation,
-                                &sink,
-                                async_work_placeholder_item(),
-                                true,
-                            )
-                            .await
-                        {
-                            break;
-                        } else {
-                            async_work_placeholder = true;
-                        }
-                    }
-                    Some(false) => {
-                        if apply_pending_snapshot(&invocation, &sink, Vec::new(), Vec::new()).await
-                        {
-                            async_work_placeholder = false;
-                            break;
-                        }
-                        async_work_placeholder = false;
-                    }
-                    _ => {}
-                }
-            }
-
-            if event.get("type").and_then(Value::as_str) == Some("agent_start") {
-                if let Some(wake) = invocation.response_started(last_trigger.clone()) {
-                    sink.for_binding(&invocation.latest_turn())
-                        .post_wake_signal(&wake)
-                        .await;
-                    let has_real_deferred = deferred_updates
-                        .iter()
-                        .any(|(item, _)| item.id != OMP_ASYNC_WORK_PLACEHOLDER_ID);
-                    for (item, is_pending) in std::mem::take(&mut deferred_updates) {
-                        if apply_pending_update(&invocation, &sink, item, is_pending).await {
-                            break;
-                        }
-                    }
-                    if async_work_placeholder && has_real_deferred {
-                        remove_async_work_placeholder(&invocation, &sink).await;
-                        async_work_placeholder = false;
-                    }
-                }
-                let current_binding = invocation.latest_turn();
-                if current_binding.run_id != observed_run {
-                    sink = sink.for_binding(&current_binding);
-                    sink.binding_emitted = true;
-                    observed_run = current_binding.run_id.clone();
-                    sink.post_phase("thinking", None, seq).await;
-                    thinking_posted = true;
-                }
-            }
-
-            if crate::console_rpc::is_non_text_rpc_message_update(&event) {
-                // Non-text thinking/toolcall deltas strip to an empty assistant
-                // message and do not advance live_text.
-            } else if event.get("type").and_then(Value::as_str) == Some("message_update") {
-                if let Some((binding, routed)) = invocation.route_stream_event(seq, event.clone()) {
-                    if let Some((prev_binding, prev_seq, prev_routed, prev_proj)) =
-                        pending_message_update.take()
-                    {
-                        if prev_binding.run_id != binding.run_id
-                            || prev_proj.assistant_message_index
-                                != projection.assistant_message_index
-                        {
-                            sink.for_binding(&prev_binding)
-                                .post_stream_event(prev_seq, &prev_routed, &prev_proj)
-                                .await;
-                        }
-                    }
-                    pending_message_update = Some((binding, seq, routed, projection.clone()));
-                }
-            } else {
-                if let Some((prev_binding, prev_seq, prev_routed, prev_proj)) =
-                    pending_message_update.take()
-                {
-                    sink.for_binding(&prev_binding)
-                        .post_stream_event(prev_seq, &prev_routed, &prev_proj)
-                        .await;
-                }
-                if let Some((binding, routed)) = invocation.route_stream_event(seq, event.clone()) {
-                    sink.for_binding(&binding)
-                        .post_stream_event(seq, &routed, &projection)
-                        .await;
-                }
-            }
-
-            let terminal_prompt_error = is_terminal_prompt_result_error(&event);
-            if (event.get("type").and_then(Value::as_str) == Some("agent_end")
-                && agent_end_is_terminal(&event))
-                || terminal_prompt_error
-                || is_local_command_result(&event)
-            {
-                let cancelled = crate::turn_claims::default_registry()
-                    .and_then(|claims| claims.read(&invocation.latest_turn().run_id))
-                    .ok()
-                    .is_some_and(|claim| claim.cancel_requested_at.is_some());
-                // Reconcile an unknown sentinel and empty registries from OMP's
-                // authoritative bit. Once real job IDs are known, updates own
-                // the inventory; a query here can observe a later wake turn.
-                if !terminal_prompt_error
-                    && (invocation.pending_count() == 0 || async_work_placeholder)
-                {
-                    reconcile_omp_async_work_state(
-                        child,
-                        stderr_path,
-                        &sink,
-                        &invocation,
-                        &mut async_work_placeholder,
-                    )
-                    .await;
-                }
-                let source_bound = sink.ensure_transcript_binding().await.unwrap_or(false);
-                let source_drained = sink
-                    .wait_for_source_drained(&projection, source_bound)
-                    .await;
-                if source_bound {
-                    sink.wake_transcript_shipper().await;
-                }
-                let (terminal_state, reason) = terminal_state_for_projection(
-                    &projection,
-                    Some(true),
-                    cancelled,
-                    None,
-                    pending_bytes.is_empty(),
-                    source_bound,
-                    source_drained,
-                );
-                let stderr = reason.or_else(|| stderr_tail(stderr_path));
-                match invocation.idle(IdleSignal {
-                    terminal_state: terminal_state.to_string(),
-                    exit_code: None,
-                    stderr,
-                    terminal_reason: projection.auth_failure_reason,
-                }) {
-                    Some(outcome) if outcome.invocation_state == InvocationState::Closed => {
-                        closing_idle = Some(outcome)
-                    }
-                    Some(outcome) => {
-                        complete_idle(&invocation, &sink, outcome).await;
-                    }
-                    None => {}
-                }
-                if invocation.state() == InvocationState::Closed {
-                    break;
-                }
-            }
-
-            if event.get("type").and_then(Value::as_str) == Some("session_settled") {
-                for (item, is_pending) in std::mem::take(&mut deferred_updates) {
-                    if apply_pending_update(&invocation, &sink, item, is_pending).await {
-                        break;
-                    }
-                }
-                apply_pending_snapshot(&invocation, &sink, Vec::new(), Vec::new()).await;
-                async_work_placeholder = false;
-                if invocation.state() == InvocationState::Closed {
-                    break;
-                }
-            }
-        }
-        if let Some((prev_binding, prev_seq, prev_routed, prev_proj)) =
-            pending_message_update.take()
-        {
-            sink.for_binding(&prev_binding)
-                .post_stream_event(prev_seq, &prev_routed, &prev_proj)
-                .await;
-        }
-        // Thinking is stripped from the stream event above; post it once per
-        // batch, labelled, so the host can show it without calling it the reply.
-        if let Some((thinking_seq, text)) = projection.thinking.take_unposted() {
-            sink.for_binding(&invocation.latest_turn())
-                .publish_thinking(
-                    "omp_print_stream",
-                    projection.provider_thread_id.as_deref(),
-                    thinking_seq,
-                    text,
-                );
-        }
-
-        if had_lines {
-            if let Ok(registry) = crate::turn_claims::default_registry() {
-                let _ = registry.mark_projection_checkpoint(
-                    &sink.run_id,
-                    offset
-                        .saturating_sub(pending_bytes.len() as u64)
-                        .saturating_sub(decoder.buffered_bytes()),
-                    seq,
-                );
-            }
-        }
-        if invocation.state() == InvocationState::Closed {
-            continue;
-        }
-        // A written prompt ends in OMP's acknowledgement, its rejection, or
-        // its exit (below); none of them needs a clock.
-        if !thinking_posted && projection.prompt_acknowledged {
-            sink.post_phase("thinking", None, seq).await;
-            thinking_posted = true;
-        }
-        refresh_owned_processes(&sink.run_id);
-        match exit_status {
-            Ok(Some(status)) => {
-                fail_omp_invocation(
-                    child,
-                    stderr_path,
-                    &invocation,
-                    &sink,
+impl OmpProcess {
+    /// What to say about a process that is gone, and its exit code.
+    fn gone(&mut self) -> Option<(String, Option<i32>)> {
+        match self {
+            Self::Child(child) => match child.try_wait() {
+                Ok(None) => None,
+                Ok(Some(status)) => Some((
                     format!("OMP process exited unexpectedly ({status})"),
                     status.code(),
-                )
-                .await;
-                return;
-            }
-            Ok(None) => {
-                // Decided only after this pass read every line OMP wrote.
-                if invocation.try_drain_close() {
-                    continue;
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await
-            }
-            Err(error) => {
-                fail_omp_invocation(
-                    child,
-                    stderr_path,
-                    &invocation,
-                    &sink,
-                    error.to_string(),
-                    None,
-                )
-                .await;
-                return;
+                )),
+                Err(error) => Some((error.to_string(), None)),
+            },
+            Self::Recovered(claim) => (crate::console_adapter::claim_process_liveness(claim)
+                == ClaimLiveness::Gone)
+                .then(|| {
+                    (
+                        "OMP exited before its native turn settled".to_string(),
+                        None,
+                    )
+                }),
+        }
+    }
+
+    /// True once no process of the run is left.
+    async fn stop(&mut self, run_id: &str) -> bool {
+        match self {
+            Self::Child(child) => cleanup_owned_child(child, run_id).await,
+            Self::Recovered(claim) => {
+                cleanup_recovered_process_group(run_id, claim, claim.process_group_id).await
             }
         }
     }
 }
 
-fn record_invocation_claim_state(invocation: &ConsoleInvocation) {
-    let binding = invocation.latest_turn();
-    if let Ok(claims) = crate::turn_claims::default_registry() {
-        let _ = claims.record_invocation_pending_items(&binding.run_id, invocation.pending_items());
-        let _ = claims.record_invocation_state(
-            &binding.run_id,
-            invocation.state().as_str(),
-            invocation.pending_count(),
-        );
-    }
-}
-async fn settle_omp_turn_claim(
-    claims: &crate::turn_claims::TurnClaimRegistry,
-    binding: &TurnBinding,
-    sink: &OmpPrintSink,
-    terminal_state: &str,
-    reason: &str,
+struct RunEnd {
+    state: &'static str,
+    reason: Option<String>,
     exit_code: Option<i32>,
-    pending_count: usize,
-    auth_failure_reason: Option<&'static str>,
-) {
-    let Ok(claim) = claims.read(&binding.run_id) else {
-        return;
-    };
-    if claim.state == "terminal" || claim.state == "failed" {
-        let _ = claims.record_invocation_state(&binding.run_id, "closed", pending_count);
-        return;
-    }
-    sink.for_binding(binding)
-        .post_terminal_with_lifecycle(
-            terminal_state,
-            exit_code,
-            (!reason.is_empty()).then(|| reason.to_string()),
-            Some("closed"),
-            Some(pending_count),
-            auth_failure_reason,
-        )
-        .await;
+    auth_failure: Option<&'static str>,
 }
-async fn settle_omp_recorded_claim(
-    claim: &crate::turn_claims::TurnClaim,
-    sink: &OmpPrintSink,
-    terminal_state: &str,
-    reason: Option<&str>,
-    exit_code: Option<i32>,
-    auth_failure_reason: Option<&'static str>,
-) {
-    if let Ok(registry) = crate::turn_claims::default_registry() {
-        settle_omp_turn_claim(
-            &registry,
-            &turn_binding_from_claim(claim),
+
+/// What OMP has said in one run, and how far its output was read.
+struct OmpStream {
+    sink: OmpPrintSink,
+    stderr_path: PathBuf,
+    projection: OmpStreamProjection,
+    offset: u64,
+    partial_line: Vec<u8>,
+    decoder: crate::console_rpc::RpcFrameDecoder,
+    seq: u64,
+    thinking_posted: bool,
+}
+
+impl OmpStream {
+    fn new(sink: OmpPrintSink, stderr_path: PathBuf) -> Self {
+        Self {
             sink,
-            terminal_state,
-            reason.unwrap_or(""),
-            exit_code,
-            claim.pending_count,
-            auth_failure_reason,
-        )
-        .await;
+            stderr_path,
+            projection: OmpStreamProjection::default(),
+            offset: 0,
+            partial_line: Vec::new(),
+            decoder: crate::console_rpc::RpcFrameDecoder::default(),
+            seq: 0,
+            thinking_posted: false,
+        }
+    }
+
+    /// Go on where the Machine Agent that started the run stopped reading.
+    fn resume(sink: OmpPrintSink, claim: &crate::turn_claims::TurnClaim) -> Self {
+        let stderr_path = claim
+            .stderr_path
+            .as_deref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| sink.stdout_path.with_file_name("stderr.log"));
+        let projection = replay_projection(
+            &sink.stdout_path,
+            claim.projected_stdout_offset,
+            sink.provider_thread_id.as_deref(),
+        );
+        Self {
+            projection,
+            offset: claim.projected_stdout_offset,
+            seq: claim.projected_seq,
+            ..Self::new(sink, stderr_path)
+        }
+    }
+
+    /// Take in what OMP wrote since the last read. True once it ended the run.
+    async fn read(&mut self, invocation: Option<&ConsoleInvocation>) -> Result<bool> {
+        // Before anything this read may settle: the terminal event carries it.
+        report_prompt_delivery(&self.sink, &mut self.projection);
+        let lines = crate::console_adapter::read_growth(
+            &self.sink.stdout_path,
+            &mut self.offset,
+            &mut self.partial_line,
+        )?;
+        let had_lines = !lines.is_empty();
+        // A reply streams as many small updates. Each says all of it so far, so
+        // only the last before something else happens is posted.
+        let mut reply: Option<(u64, Value)> = None;
+        for (index, bytes) in lines.into_iter().enumerate() {
+            if self.projection.run_ended() {
+                break;
+            }
+            if index % 256 == 255 {
+                tokio::task::yield_now().await;
+            }
+            let decoded = self.decoder.decode_line(&bytes);
+            if matches!(decoded, crate::console_rpc::DecodedRpcLine::Incomplete) {
+                continue;
+            }
+            self.seq += 1;
+            let event = match decoded {
+                crate::console_rpc::DecodedRpcLine::Frame { value, .. } => value,
+                crate::console_rpc::DecodedRpcLine::Malformed(error) => {
+                    self.sink.post_decode_gap(self.seq, &error).await;
+                    continue;
+                }
+                crate::console_rpc::DecodedRpcLine::Incomplete => unreachable!(),
+            };
+            let streams = event.get("type").and_then(Value::as_str) == Some("message_update");
+            if !streams {
+                self.post_reply(&mut reply).await;
+            }
+            self.projection
+                .apply(self.sink.provider_thread_id.as_deref(), &event)?;
+            report_prompt_delivery(&self.sink, &mut self.projection);
+            if !crate::qa_fault::mutant("omp-console-thinking-forward") {
+                self.projection.thinking.observe(self.seq, &event);
+            }
+            if let Some(native_id) = &self.projection.provider_thread_id {
+                self.sink.provider_thread_id = Some(native_id.clone());
+            }
+            self.sink.ensure_transcript_binding().await?;
+            self.sink
+                .post_live_status(&event, &self.projection, self.seq)
+                .await;
+            if let Some(invocation) = invocation {
+                let mut changed = false;
+                let started_at = self.projection.live.closed_call_started_at();
+                for (job, runs) in omp_job_updates(&event, started_at) {
+                    changed |= invocation.update_pending_item(job, runs).0;
+                }
+                if changed {
+                    report_jobs(invocation, &self.sink).await;
+                }
+            }
+            if !streams {
+                self.sink
+                    .post_stream_event(self.seq, &event, &self.projection)
+                    .await;
+            } else if !crate::console_rpc::is_non_text_rpc_message_update(&event) {
+                reply = Some((self.seq, event));
+            }
+        }
+        self.post_reply(&mut reply).await;
+        // Thinking is stripped from the stream event above; post it once per
+        // batch, labelled, so the host can show it without calling it the reply.
+        if let Some((seq, text)) = self.projection.thinking.take_unposted() {
+            self.sink.publish_thinking(
+                "omp_print_stream",
+                self.projection.provider_thread_id.as_deref(),
+                seq,
+                text,
+            );
+        }
+        if had_lines {
+            if let Ok(registry) = crate::turn_claims::default_registry() {
+                let unread = self.partial_line.len() as u64 + self.decoder.buffered_bytes();
+                let _ = registry.mark_projection_checkpoint(
+                    &self.sink.run_id,
+                    self.offset.saturating_sub(unread),
+                    self.seq,
+                );
+            }
+        }
+        if self.projection.run_ended() {
+            return Ok(true);
+        }
+        // "thinking" is posted on a signal from OMP, never on the engine's own
+        // write: a prompt OMP never takes must not read as Thinking
+        // (2026-10-01: 1h47m of it). A written prompt ends in OMP's
+        // acknowledgement, its rejection or its exit; none of them needs a clock.
+        if !self.thinking_posted && self.projection.prompt_acknowledged {
+            self.sink.post_phase("thinking", None, self.seq).await;
+            self.thinking_posted = true;
+        }
+        Ok(false)
+    }
+
+    async fn post_reply(&self, reply: &mut Option<(u64, Value)>) {
+        if let Some((seq, event)) = reply.take() {
+            self.sink
+                .post_stream_event(seq, &event, &self.projection)
+                .await;
+        }
+    }
+
+    /// How the run ended, once its reply is in the session's file. `failure` is
+    /// what cut it short, if anything did.
+    async fn end(&mut self, failure: Option<&str>) -> RunEnd {
+        let source_bound = self.sink.ensure_transcript_binding().await.unwrap_or(false);
+        let source_drained = self
+            .sink
+            .wait_for_source_drained(&self.projection, source_bound)
+            .await;
+        if source_bound {
+            self.sink.wake_transcript_shipper().await;
+        }
+        let cancelled = crate::turn_claims::default_registry()
+            .and_then(|registry| registry.read(&self.sink.run_id))
+            .is_ok_and(|claim| claim.cancel_requested_at.is_some());
+        let (state, reason) = terminal_state_for_projection(
+            &self.projection,
+            cancelled,
+            failure,
+            self.partial_line.is_empty(),
+            source_bound,
+            source_drained,
+        );
+        RunEnd {
+            state,
+            reason: reason.or_else(|| {
+                (state == "run_failed")
+                    .then(|| stderr_tail(&self.stderr_path))
+                    .flatten()
+            }),
+            exit_code: None,
+            auth_failure: self.projection.auth_failure_reason,
+        }
     }
 }
 
-async fn settle_omp_invocation_turns(
-    invocation: &ConsoleInvocation,
-    sink: &OmpPrintSink,
-    terminal_state: &str,
-    reason: &str,
-    exit_code: Option<i32>,
+/// Follow a run to its end, then stop its process and report the outcome.
+async fn follow_run(
+    mut process: OmpProcess,
+    mut stream: OmpStream,
+    invocation: Option<Arc<ConsoleInvocation>>,
 ) {
+    let invocation = invocation.as_deref();
+    let mut end = loop {
+        // Looked at before the read, so the read sees everything that a
+        // process which is gone wrote.
+        let gone = process.gone();
+        match (stream.read(invocation).await, gone) {
+            (Ok(true), _) => break stream.end(None).await,
+            (Err(error), _) => break stream.end(Some(&error.to_string())).await,
+            (Ok(false), Some((reason, exit_code))) => {
+                let end = stream.end(Some(&reason)).await;
+                break RunEnd { exit_code, ..end };
+            }
+            (Ok(false), None) => {}
+        }
+        refresh_owned_processes(&stream.sink.run_id);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let sink = &stream.sink;
+    if let Some(invocation) = invocation {
+        let _ = invocation.close_input().await;
+        // OMP ends a run only when no job can wake it. One that still runs is
+        // one nobody waits for, and it stops with the process.
+        if invocation.pending_count() > 0 {
+            invocation.replace_pending(Vec::new(), Vec::new());
+            report_jobs(invocation, sink).await;
+        }
+    }
+    // Stopped first, reported second. A Machine Agent that stops right after a
+    // terminal then leaves no provider holding the session, and one that stops
+    // before it finds a spawned claim at its next start.
+    if process.stop(&sink.run_id).await {
+        crate::console_rpc::compact_retained_stdout_log(&sink.stdout_path);
+    } else {
+        tracing::error!(
+            run_id = %sink.run_id,
+            process_group_id = ?sink.process_group_id,
+            "OMP Console process group survived the end of its run"
+        );
+        if let Some(invocation) = invocation {
+            invocation.handoff_conversation_lock_for_restart();
+        }
+        if end.state != "run_completed" {
+            end.state = "run_failed";
+            let reason = end.reason.unwrap_or_else(|| "OMP was stopped".to_string());
+            end.reason = Some(format!(
+                "{reason}; owned process-group cleanup was not verified"
+            ));
+        }
+    }
+    if let Some(invocation) = invocation {
+        // Closed before the terminal is out: a turn sent in answer to it waits
+        // for this process's lock instead of failing as busy.
+        invocation.take_active_turn();
+    }
+    settle_run(sink, end).await;
+    if let Some(invocation) = invocation {
+        invocation.process_exited();
+        crate::console_lifecycle::unregister(&invocation.launch_id);
+    }
+}
+
+/// Post a run's terminal event, unless Stop already did.
+async fn settle_run(sink: &OmpPrintSink, end: RunEnd) {
     let Ok(claims) = crate::turn_claims::default_registry() else {
         return;
     };
-    let pending_count = invocation.pending_count();
-    let latest = invocation.latest_turn();
-    let active = invocation.take_active_turn();
-    let queued = invocation.take_queued_turn();
-    let active_run = active.as_ref().map(|binding| binding.run_id.as_str());
-    let queued_run = queued.as_ref().map(|binding| binding.run_id.as_str());
-
-    if let Some(binding) = active.as_ref() {
-        settle_omp_turn_claim(
-            &claims,
-            binding,
-            sink,
-            terminal_state,
-            reason,
-            exit_code,
-            pending_count,
-            None,
-        )
-        .await;
-    }
-    if let Some(binding) = queued
-        .as_ref()
-        .filter(|binding| active_run != Some(binding.run_id.as_str()))
+    if claims
+        .read(&sink.run_id)
+        .is_ok_and(|claim| claim.state == "spawned")
     {
-        let queued_reason = format!("queued OMP user turn was not started: {reason}");
-        settle_omp_turn_claim(
-            &claims,
-            binding,
-            sink,
-            terminal_state,
-            &queued_reason,
-            exit_code,
-            pending_count,
-            None,
+        sink.post_terminal_with_lifecycle(
+            end.state,
+            end.exit_code,
+            end.reason,
+            Some("closed"),
+            Some(0),
+            end.auth_failure,
         )
         .await;
     }
-    if Some(latest.run_id.as_str()) != active_run && Some(latest.run_id.as_str()) != queued_run {
-        settle_omp_turn_claim(
-            &claims,
-            &latest,
-            sink,
-            terminal_state,
-            reason,
-            exit_code,
-            pending_count,
-            None,
-        )
-        .await;
-    }
-}
-fn turn_binding_from_claim(claim: &crate::turn_claims::TurnClaim) -> TurnBinding {
-    TurnBinding {
-        run_id: claim.run_id.clone(),
-        turn_id: claim.turn_id.clone(),
-        client_request_id: claim.client_request_id.clone(),
-        origin: if claim.origin.as_deref() == Some("wake") {
-            TurnOrigin::Wake
-        } else {
-            TurnOrigin::User
-        },
-    }
+    let _ = claims.record_invocation_state(&sink.run_id, "closed", 0);
 }
 
-async fn settle_omp_claims_for_launch(
-    registry: &crate::turn_claims::TurnClaimRegistry,
-    launch_id: &str,
-    machine_name: &str,
-    local_db_path: Option<PathBuf>,
-    terminal_state: &str,
-    reason: &str,
-) -> Result<()> {
-    for claim in registry.list_all()? {
-        if claim.adapter.as_deref() != Some(OMP_PRINT_ADAPTER)
-            || claim.launch_id.as_deref() != Some(launch_id)
-            || claim.state == "pending"
-        {
-            continue;
-        }
-        if claim.state == "terminal" || claim.state == "failed" {
-            if let Err(error) =
-                registry.record_invocation_state(&claim.run_id, "closed", claim.pending_count)
-            {
-                tracing::warn!(%error, run_id = %claim.run_id, "OMP invocation claim remains retryable");
-            }
-            continue;
-        }
-        let sink = match sink_for_claim(&claim, machine_name, local_db_path.clone(), true) {
-            Ok(sink) => sink,
-            Err(error) => {
-                if let Err(write_error) =
-                    registry.mark_terminal(&claim.run_id, "run_failed", Some(error.to_string()))
-                {
-                    tracing::warn!(%write_error, run_id = %claim.run_id, "OMP failed claim remains retryable");
-                }
-                if let Err(write_error) =
-                    registry.record_invocation_state(&claim.run_id, "closed", claim.pending_count)
-                {
-                    tracing::warn!(%write_error, run_id = %claim.run_id, "OMP failed invocation remains retryable");
-                }
-                continue;
-            }
-        };
-        settle_omp_turn_claim(
-            registry,
-            &turn_binding_from_claim(&claim),
-            &sink,
-            terminal_state,
-            reason,
-            None,
-            claim.pending_count,
-            None,
-        )
-        .await;
+async fn report_jobs(invocation: &ConsoleInvocation, sink: &OmpPrintSink) {
+    if let Some((_, snapshot)) = invocation.delegation_snapshot() {
+        sink.post_delegation_snapshot(snapshot).await;
     }
-    Ok(())
-}
-
-async fn remove_async_work_placeholder(
-    invocation: &ConsoleInvocation,
-    sink: &OmpPrintSink,
-) -> bool {
-    let (changed, close) = invocation.remove_pending_item(OMP_ASYNC_WORK_PLACEHOLDER_ID);
-    if changed || close {
-        if let Some((binding, snapshot)) = invocation.delegation_snapshot() {
-            sink.for_binding(&binding)
-                .post_delegation_snapshot(snapshot)
-                .await;
-        }
-        record_invocation_claim_state(invocation);
+    if let Ok(claims) = crate::turn_claims::default_registry() {
+        let _ = claims.record_invocation_pending_items(&sink.run_id, invocation.pending_items());
     }
-    close
-}
-async fn reconcile_omp_async_work_state(
-    child: &mut Child,
-    stderr_path: &Path,
-    sink: &OmpPrintSink,
-    invocation: &ConsoleInvocation,
-    async_work_placeholder: &mut bool,
-) {
-    let state_id = format!("longhouse-async-state-{}", Uuid::new_v4());
-    let state_start = std::fs::metadata(&sink.stdout_path)
-        .map(|metadata| metadata.len())
-        .unwrap_or_default();
-    let fifo = sink
-        .stdout_path
-        .with_file_name(crate::console_rpc::RPC_STDIN);
-    if crate::console_rpc::write_command(&fifo, &json!({"id": state_id, "type": "get_state"}))
-        .await
-        .is_err()
-    {
-        return;
-    }
-    let Ok(state) = wait_for_rpc_response(
-        child,
-        &sink.stdout_path,
-        stderr_path,
-        state_start,
-        &state_id,
-    )
-    .await
-    else {
-        return;
-    };
-    let has_pending = state
-        .pointer("/data/hasPendingAsyncWork")
-        .and_then(Value::as_bool);
-    let is_settled = state.pointer("/data/isSettled").and_then(Value::as_bool);
-    if has_pending == Some(false) || (has_pending.is_none() && is_settled == Some(true)) {
-        apply_pending_snapshot(invocation, sink, Vec::new(), Vec::new()).await;
-        *async_work_placeholder = false;
-    } else if (has_pending == Some(true) || is_settled == Some(false))
-        && invocation.pending_count() == 0
-        && !*async_work_placeholder
-    {
-        apply_pending_update(invocation, sink, async_work_placeholder_item(), true).await;
-        *async_work_placeholder = true;
-    }
-}
-
-async fn apply_pending_update(
-    invocation: &ConsoleInvocation,
-    sink: &OmpPrintSink,
-    item: PendingItem,
-    is_pending: bool,
-) -> bool {
-    let (changed, close) = invocation.update_pending_item(item, is_pending);
-    if changed || close {
-        if let Some((binding, snapshot)) = invocation.delegation_snapshot() {
-            sink.for_binding(&binding)
-                .post_delegation_snapshot(snapshot)
-                .await;
-        }
-        record_invocation_claim_state(invocation);
-    }
-    if close {
-        settle_omp_invocation_turns(
-            invocation,
-            sink,
-            "run_failed",
-            "OMP invocation closed while pending work was reconciled",
-            None,
-        )
-        .await;
-    }
-    close
-}
-async fn apply_pending_snapshot(
-    invocation: &ConsoleInvocation,
-    sink: &OmpPrintSink,
-    items: Vec<PendingItem>,
-    recent_items: Vec<PendingItem>,
-) -> bool {
-    let (changed, close) = invocation.replace_pending(items, recent_items);
-    if changed || close {
-        if let Some((binding, snapshot)) = invocation.delegation_snapshot() {
-            sink.for_binding(&binding)
-                .post_delegation_snapshot(snapshot)
-                .await;
-        }
-        record_invocation_claim_state(invocation);
-    }
-    if close {
-        settle_omp_invocation_turns(
-            invocation,
-            sink,
-            "run_failed",
-            "OMP invocation closed while pending work was reconciled",
-            None,
-        )
-        .await;
-    }
-    close
-}
-async fn apply_pending_placeholder_replacement(
-    invocation: &ConsoleInvocation,
-    sink: &OmpPrintSink,
-    updates: Vec<(PendingItem, bool)>,
-) -> bool {
-    let (changed, close) =
-        invocation.replace_pending_placeholder(OMP_ASYNC_WORK_PLACEHOLDER_ID, updates);
-    if changed || close {
-        if let Some((binding, snapshot)) = invocation.delegation_snapshot() {
-            sink.for_binding(&binding)
-                .post_delegation_snapshot(snapshot)
-                .await;
-        }
-        record_invocation_claim_state(invocation);
-    }
-    if close {
-        settle_omp_invocation_turns(
-            invocation,
-            sink,
-            "run_failed",
-            "OMP invocation closed while replacing its async-work placeholder",
-            None,
-        )
-        .await;
-    }
-    close
-}
-async fn complete_idle(
-    invocation: &ConsoleInvocation,
-    sink: &OmpPrintSink,
-    outcome: IdleOutcome,
-) -> bool {
-    let _ = invocation.persist_pending_claim();
-    let turn_sink = sink.for_binding(&outcome.binding);
-    if outcome.has_active_turn {
-        turn_sink
-            .post_terminal_with_lifecycle(
-                &outcome.signal.terminal_state,
-                outcome.signal.exit_code,
-                outcome.signal.stderr,
-                Some(outcome.invocation_state.as_str()),
-                Some(outcome.pending_count),
-                outcome.signal.terminal_reason,
-            )
-            .await;
-    } else if let Ok(claims) = crate::turn_claims::default_registry() {
-        let _ = claims.record_invocation_state(
-            &outcome.binding.run_id,
-            outcome.invocation_state.as_str(),
-            outcome.pending_count,
-        );
-    }
-    if outcome.invocation_state == InvocationState::Parked {
-        if let Some((binding, snapshot)) = invocation.delegation_snapshot() {
-            sink.for_binding(&binding)
-                .post_delegation_snapshot(snapshot)
-                .await;
-        }
-        // A parked invocation is waiting for the next prompt or a background
-        // job, not thinking. Leaving the last thinking phase in the status slot
-        // kept its lease alive through background work. The delegation axis
-        // names what is still running; the next wake turn publishes thinking.
-        turn_sink.publish_phase("idle", None, None);
-    }
-    if outcome.invocation_state == InvocationState::Closed {
-        let _ = invocation.close_input().await;
-        true
-    } else {
-        false
-    }
-}
-
-async fn fail_omp_invocation(
-    child: &mut Child,
-    stderr_path: &Path,
-    invocation: &ConsoleInvocation,
-    sink: &OmpPrintSink,
-    error: String,
-    exit_code: Option<i32>,
-) {
-    let run_id = invocation.latest_turn().run_id;
-    let _ = invocation.close_input().await;
-    let cleanup_verified = cleanup_owned_child(child, &run_id).await;
-    let cancel_requested = crate::turn_claims::default_registry()
-        .and_then(|registry| registry.read(&run_id))
-        .ok()
-        .is_some_and(|claim| claim.cancel_requested_at.is_some());
-    let terminal_state = if cancel_requested && cleanup_verified {
-        "run_cancelled"
-    } else {
-        "run_failed"
-    };
-    let mut reason = if terminal_state == "run_cancelled" {
-        "OMP Console invocation was interrupted by the user".to_string()
-    } else {
-        error
-    };
-    if !cleanup_verified {
-        invocation.handoff_conversation_lock_for_restart();
-        reason.push_str("; owned process-group cleanup was not verified");
-    }
-    settle_omp_invocation_turns(invocation, sink, terminal_state, &reason, exit_code).await;
-    invocation.process_exited();
-    crate::console_lifecycle::unregister(&invocation.launch_id);
-    if !cleanup_verified {
-        tracing::error!(
-            process_group_id = invocation.process_identity().1,
-            stderr = ?stderr_tail(stderr_path),
-            "OMP Console failure cleanup was not verified"
-        );
-    }
-}
-
-async fn monitor_recovered_omp_claim(
-    claim: crate::turn_claims::TurnClaim,
-    stderr_path: PathBuf,
-    mut sink: OmpPrintSink,
-    invocation: Arc<ConsoleInvocation>,
-) {
-    let mut projection = replay_projection(
-        &sink.stdout_path,
-        claim.projected_stdout_offset,
-        sink.provider_thread_id.as_deref(),
-    );
-    let mut offset = claim.projected_stdout_offset;
-    let mut pending = Vec::new();
-    let mut decoder = crate::console_rpc::RpcFrameDecoder::default();
-    let mut seq = claim.projected_seq;
-    // A wake turn has no prompt of ours to acknowledge; the live monitor
-    // treats it the same way.
-    if claim.origin.as_deref() == Some("wake") {
-        projection.prompt_acknowledged = true;
-    }
-    // A prompt that is written but not yet acknowledged is OMP's to take or
-    // refuse, or its exit ends the turn; a start that never wrote one was
-    // settled before this monitor began. Neither needs a clock.
-    let mut thinking_posted = false;
-    let mut observed_run = invocation.latest_turn().run_id;
-
-    loop {
-        if invocation.state() == InvocationState::Closed {
-            let _ = invocation.close_input().await;
-            let latest = crate::turn_claims::default_registry()
-                .and_then(|registry| registry.read(&invocation.latest_turn().run_id))
-                .unwrap_or_else(|_| claim.clone());
-            if cleanup_recovered_process_group(&latest.run_id, &latest, sink.process_group_id).await
-            {
-                invocation.process_exited();
-                record_invocation_claim_state(&invocation);
-                crate::console_lifecycle::unregister(&invocation.launch_id);
-            } else {
-                tracing::warn!(
-                    run_id = %latest.run_id,
-                    process_group_id = invocation.process_identity().1,
-                    "Recovered OMP invocation closed but its process group was not verified"
-                );
-            }
-            return;
-        }
-        let binding = invocation.latest_turn();
-        if binding.run_id != observed_run {
-            sink = sink.for_binding(&binding);
-            sink.binding_emitted = false;
-            observed_run = binding.run_id;
-            projection.prompt_delivery_reported = false;
-            thinking_posted = false;
-        }
-        if let Err(error) = publish_stdout_growth(
-            &mut sink,
-            &stderr_path,
-            &mut projection,
-            &mut offset,
-            &mut pending,
-            &mut decoder,
-            &mut seq,
-            Some(&invocation),
-        )
-        .await
-        {
-            let outcome = invocation.idle(IdleSignal {
-                terminal_state: "run_failed".to_string(),
-                exit_code: None,
-                stderr: Some(error.to_string()),
-                terminal_reason: None,
-            });
-            if let Some(outcome) = outcome {
-                complete_idle(&invocation, &sink, outcome).await;
-            }
-            tracing::warn!(%error, run_id = %invocation.latest_turn().run_id, "Recovered OMP stream monitor failed");
-        }
-        if !thinking_posted && projection.prompt_acknowledged {
-            if invocation.state() != InvocationState::Closed {
-                sink.for_binding(&invocation.latest_turn())
-                    .post_phase("thinking", None, seq)
-                    .await;
-            }
-            thinking_posted = true;
-        }
-        let latest = crate::turn_claims::default_registry()
-            .and_then(|registry| registry.read(&invocation.latest_turn().run_id))
-            .unwrap_or_else(|_| claim.clone());
-        refresh_owned_processes(&latest.run_id);
-        if crate::console_adapter::claim_process_liveness(&latest) == ClaimLiveness::Gone {
-            settle_recovered_dead_claim(&latest, &stderr_path, &sink).await;
-            invocation.process_exited();
-            crate::console_lifecycle::unregister(&invocation.launch_id);
-            return;
-        }
-        if invocation.try_drain_close() {
-            continue;
-        }
-        tokio::time::sleep(Duration::from_millis(150)).await;
-    }
-}
-
-async fn settle_recovered_dead_claim(
-    claim: &crate::turn_claims::TurnClaim,
-    stderr_path: &Path,
-    sink: &OmpPrintSink,
-) {
-    let mut sink = sink.clone();
-    let mut projection = replay_projection(
-        &sink.stdout_path,
-        claim.projected_stdout_offset,
-        sink.provider_thread_id.as_deref(),
-    );
-    let mut offset = claim.projected_stdout_offset;
-    let mut pending = Vec::new();
-    let mut decoder = crate::console_rpc::RpcFrameDecoder::default();
-    let mut seq = claim.projected_seq;
-    let stream_error = publish_stdout_growth(
-        &mut sink,
-        stderr_path,
-        &mut projection,
-        &mut offset,
-        &mut pending,
-        &mut decoder,
-        &mut seq,
-        None,
-    )
-    .await
-    .err()
-    .map(|error| error.to_string());
-    let source_bound = sink.ensure_transcript_binding().await.unwrap_or(false);
-    let source_drained = sink
-        .wait_for_source_drained(&projection, source_bound)
-        .await;
-    if source_bound {
-        sink.wake_transcript_shipper().await;
-    }
-    let cleanup_verified =
-        cleanup_recovered_process_group(&claim.run_id, claim, sink.process_group_id).await;
-    let cancel_requested = crate::turn_claims::default_registry()
-        .and_then(|registry| registry.read(&claim.run_id))
-        .ok()
-        .and_then(|current| current.cancel_requested_at)
-        .or(claim.cancel_requested_at.clone())
-        .is_some();
-    let (terminal_state, reason) = if cleanup_verified {
-        terminal_state_for_projection(
-            &projection,
-            None,
-            cancel_requested,
-            stream_error.as_deref(),
-            pending.is_empty(),
-            source_bound,
-            source_drained,
-        )
-    } else {
-        (
-            "run_failed",
-            Some("OMP recovered process-group cleanup was not verified".to_string()),
-        )
-    };
-    let terminal_reason = if terminal_state == "run_failed" {
-        reason.or_else(|| stderr_tail(stderr_path))
-    } else {
-        reason
-    };
-    settle_omp_recorded_claim(
-        claim,
-        &sink,
-        terminal_state,
-        terminal_reason.as_deref(),
-        None,
-        cleanup_verified
-            .then_some(projection.auth_failure_reason)
-            .flatten(),
-    )
-    .await;
 }
 
 /// `--no-ui` (headless extensions under `--mode rpc`) is newer than `--mode rpc`
@@ -3873,8 +2028,9 @@ struct OmpStreamProjection {
     current_assistant: Option<crate::console_rpc::ReplyText>,
     final_stop_reason: Option<String>,
     turn_settled: bool,
-    session_settled: bool,
-    has_pending_async_work: Option<bool>,
+    /// OMP was done with the prompt without running the model on it: it refused
+    /// it, or it was a command OMP answered itself.
+    prompt_ended: bool,
     native_error: Option<String>,
     auth_failure_reason: Option<&'static str>,
     /// The error OMP's session store reported in this turn, if any.
@@ -3885,8 +2041,8 @@ struct OmpStreamProjection {
     /// prompt that is written and never acknowledged is not a turn: nothing
     /// will follow, whatever the provider process is doing.
     prompt_acknowledged: bool,
-    /// The current binding's acknowledgement was reported (claim marker and
-    /// `prompt_delivered` event). Reset only when the binding changes.
+    /// The acknowledgement was reported (claim marker and `prompt_delivered`
+    /// event).
     prompt_delivery_reported: bool,
     /// The thinking of the message in flight, posted on its own, labelled.
     thinking: crate::console_rpc::ThinkingTracker,
@@ -3904,8 +2060,7 @@ impl OmpStreamProjection {
         self.final_assistant_elided = false;
         self.final_stop_reason = None;
         self.turn_settled = false;
-        self.session_settled = false;
-        self.has_pending_async_work = None;
+        self.prompt_ended = false;
         self.native_error = None;
         self.auth_failure_reason = None;
         self.persistence_notice = None;
@@ -3984,6 +2139,8 @@ impl OmpStreamProjection {
                 }
             }
             Some("prompt_result") => {
+                self.prompt_ended =
+                    is_terminal_prompt_result_error(event) || is_local_command_result(event);
                 if event.get("status").and_then(Value::as_str) == Some("error") {
                     if let Some(error) = event
                         .pointer("/error/message")
@@ -3998,11 +2155,6 @@ impl OmpStreamProjection {
             }
             Some("response") => {
                 let ok = event.get("success").and_then(Value::as_bool) == Some(true);
-                if event.get("command").and_then(Value::as_str) == Some("get_state") && ok {
-                    self.has_pending_async_work = event
-                        .pointer("/data/hasPendingAsyncWork")
-                        .and_then(Value::as_bool);
-                }
                 if event.get("id").and_then(Value::as_str)
                     == Some(crate::console_rpc::RPC_IDENTITY_ID)
                     && ok
@@ -4030,7 +2182,6 @@ impl OmpStreamProjection {
                     );
                 }
             }
-            Some("session_settled") => self.session_settled = true,
             Some("notice")
                 if event.get("source").and_then(Value::as_str) == Some("session-persistence") =>
             {
@@ -4068,6 +2219,12 @@ impl OmpStreamProjection {
         }
         Ok(())
     }
+    /// OMP goes on by itself after a retry, a compaction, or while a background
+    /// job can still wake it, and says so; those are not ends.
+    fn run_ended(&self) -> bool {
+        self.turn_settled || self.prompt_ended
+    }
+
     fn expects_drained_assistant(&self) -> bool {
         self.turn_settled
             && self.native_error.is_none()
@@ -4132,172 +2289,59 @@ fn message_text(message: &Value) -> String {
     }
 }
 
-/// If a steer lands while a command is still running, OMP moves the command
-/// to the background, may answer the steer twice, and delivers the command's
-/// result as an `async-result` notice instead of a tool row. All of that is
-/// correct, not a duplicate to filter.
-fn is_omp_async_result(event: &Value) -> bool {
-    event.get("type").and_then(Value::as_str) == Some("custom_message")
-        && (event.get("customType").and_then(Value::as_str) == Some("async-result")
-            || event.pointer("/message/customType").and_then(Value::as_str) == Some("async-result"))
-}
-
-fn omp_async_details(event: &Value) -> Option<&Value> {
-    event
-        .pointer("/details/async")
-        .or_else(|| event.pointer("/result/details/async"))
-        .or_else(|| event.pointer("/message/details/async"))
-        .or_else(|| event.pointer("/data/details/async"))
-        .or_else(|| event.pointer("/data/async"))
-}
-
-fn omp_async_result_jobs(event: &Value) -> Option<&[Value]> {
-    event
-        .pointer("/details/jobs")
-        .or_else(|| event.pointer("/message/details/jobs"))
-        .or_else(|| event.pointer("/data/details/jobs"))
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-}
-
-fn omp_pending_item(
-    details: &Value,
-    job_type: Option<&str>,
-    state: Option<&str>,
-) -> Option<(PendingItem, bool)> {
-    let id = details
-        .get("jobId")
-        .or_else(|| details.get("job_id"))
-        .or_else(|| details.get("id"))
-        .and_then(Value::as_str)?;
-    let job_type = job_type.or_else(|| details.get("type").and_then(Value::as_str));
-    let agent_id = details
-        .get("agent_id")
-        .or_else(|| details.get("agentId"))
-        .and_then(Value::as_str);
+fn omp_job(job: &Value) -> Option<(PendingItem, bool)> {
+    let text = |names: [&str; 2]| {
+        names
+            .iter()
+            .find_map(|name| job.get(name).and_then(Value::as_str))
+    };
+    let id = text(["jobId", "id"])?;
     let normalized = crate::omp_helm_launcher::normalize_async_job(
-        job_type,
-        agent_id,
-        state,
-        details.get("queued").and_then(Value::as_bool) == Some(true),
+        text(["type", "type"]),
+        None,
+        text(["status", "state"]),
+        job.get("queued").and_then(Value::as_bool) == Some(true),
     )?;
-    let description = details
-        .get("description")
-        .or_else(|| details.get("label"))
-        .or_else(|| details.get("summary"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
     Some((
         PendingItem {
             id: id.to_string(),
             kind: normalized.kind.to_string(),
             status: normalized.status.to_string(),
-            description,
+            description: text(["label", "description"]).map(str::to_string),
             ..Default::default()
         },
         normalized.running,
     ))
 }
 
-/// What a live event says about OMP's background jobs. A restated message says
-/// nothing new: OMP over a Cursor model writes "backgrounded, running" for a
-/// call long after that job ended, and reading it reopened three finished jobs
-/// for the rest of a turn (2026-12-28).
+/// What a live event says about OMP's background jobs, and whether each still
+/// runs.
 ///
 /// `call_started_at` is when the call this event closed had started. OMP moves a
 /// command to the background after a minute, so without it every job read a
-/// minute younger than it was.
-fn omp_async_job_updates(
+/// minute younger than it was. Only that event describes the job; its later
+/// updates say no more than whether it runs.
+fn omp_job_updates(
     event: &Value,
     call_started_at: Option<DateTime<Utc>>,
 ) -> Vec<(PendingItem, bool)> {
-    if crate::omp_live::restates_history(event) {
+    let Some(details) = crate::omp_live::job_details(event) else {
         return Vec::new();
+    };
+    if let Some(jobs) = details.get("jobs").and_then(Value::as_array) {
+        return jobs.iter().filter_map(omp_job).collect();
     }
-    let listed = crate::omp_live::listed_jobs(event);
-    if !listed.is_empty() {
-        return listed
-            .iter()
-            .filter_map(|job| {
-                omp_pending_item(job, None, job.get("status").and_then(Value::as_str))
-            })
-            .collect();
+    let mut update = details.get("async").and_then(omp_job);
+    if let (Some((item, _)), Some(started_at)) = (&mut update, call_started_at) {
+        item.started_at = Some(started_at.to_rfc3339());
+        item.description = details
+            .pointer("/trace/script")
+            .and_then(Value::as_str)
+            .map(|script| script.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|script| !script.is_empty())
+            .map(|script| script.chars().take(120).collect());
     }
-    if is_omp_async_result(event) {
-        if let Some(jobs) = omp_async_result_jobs(event) {
-            return jobs
-                .iter()
-                .filter_map(|job| omp_pending_item(job, None, Some("completed")))
-                .collect();
-        }
-        if let Some(details) = omp_async_details(event) {
-            return omp_pending_item(details, None, Some("completed"))
-                .into_iter()
-                .collect();
-        }
-        return omp_pending_item(event, None, Some("completed"))
-            .into_iter()
-            .collect();
-    }
-    let script = omp_async_job_script(event);
-    omp_async_details(event)
-        .and_then(|details| {
-            omp_pending_item(
-                details,
-                details.get("type").and_then(Value::as_str),
-                details.get("state").and_then(Value::as_str),
-            )
-        })
-        .map(|(mut item, pending)| {
-            if item.description.is_none() {
-                item.description = script.clone();
-            }
-            item.started_at = call_started_at.map(|at| at.to_rfc3339());
-            (item, pending)
-        })
-        .into_iter()
-        .collect()
-}
-
-/// OMP's tool-result `details.trace.script` names the command a bash job is
-/// running; the async job details themselves carry only `jobId` and `type`.
-fn omp_async_job_script(event: &Value) -> Option<String> {
-    let script = event
-        .pointer("/message/details/trace/script")
-        .or_else(|| event.pointer("/details/trace/script"))
-        .or_else(|| event.pointer("/data/details/trace/script"))
-        .and_then(Value::as_str)?;
-    let compact = script.split_whitespace().collect::<Vec<_>>().join(" ");
-    if compact.is_empty() {
-        return None;
-    }
-    Some(compact.chars().take(120).collect())
-}
-
-fn omp_async_trigger(event: &Value, updates: &[(PendingItem, bool)]) -> Option<Value> {
-    if !is_omp_async_result(event) && updates.iter().all(|(_, pending)| *pending) {
-        return None;
-    }
-    let task_ids = updates
-        .iter()
-        .filter(|(_, pending)| !pending)
-        .map(|(item, _)| item.id.clone())
-        .collect::<Vec<_>>();
-    let summary = updates
-        .iter()
-        .find(|(_, pending)| !pending)
-        .and_then(|(item, _)| item.description.as_deref())
-        .or_else(|| event.get("message").and_then(Value::as_str))
-        .or_else(|| event.get("content").and_then(Value::as_str))
-        .unwrap_or("OMP asynchronous job completed")
-        .chars()
-        .take(180)
-        .collect::<String>();
-    Some(json!({
-        "kind": "async_job_completed",
-        "task_ids": task_ids,
-        "summary": summary,
-    }))
+    update.into_iter().collect()
 }
 
 /// OMP reports pre-invocation failures (missing API key, model resolution,
@@ -4322,7 +2366,6 @@ fn is_terminal_prompt_result_error(event: &Value) -> bool {
 
 fn terminal_state_for_projection(
     projection: &OmpStreamProjection,
-    process_succeeded: Option<bool>,
     cancel_requested: bool,
     stream_error: Option<&str>,
     output_drained: bool,
@@ -4332,7 +2375,7 @@ fn terminal_state_for_projection(
     let evidence = crate::console_rpc::RpcTurnEvidence {
         cancelled: cancel_requested,
         error: stream_error.or(projection.native_error.as_deref()),
-        exit_failed: process_succeeded == Some(false),
+        exit_failed: false,
         output_drained,
         source_bound,
         source_drain_error: (!source_drained).then(|| {
@@ -4343,6 +2386,10 @@ fn terminal_state_for_projection(
         }),
         identity_confirmed: projection.identity_confirmed,
     };
+    let answered_itself = projection.prompt_ended && evidence.error.is_none();
+    if answered_itself && !cancel_requested {
+        return ("run_completed", None);
+    }
     if let Some(outcome) = evidence.terminal_override("OMP") {
         return outcome;
     }
@@ -4376,262 +2423,13 @@ fn terminal_state_for_projection(
     ("run_completed", None)
 }
 
-/// Report OMP's acknowledgement of the current binding's prompt once: the
-/// claim marker the run's terminal event reads, and the `prompt_delivered`
-/// event. Called the moment the projection shows it, before any terminal the
-/// same read may post.
-fn report_prompt_delivery(
-    sink: &OmpPrintSink,
-    projection: &mut OmpStreamProjection,
-    invocation: Option<&Arc<ConsoleInvocation>>,
-) {
-    if !projection.prompt_acknowledged || projection.prompt_delivery_reported {
-        return;
+/// Report OMP's acknowledgement of the prompt once: the claim marker the run's
+/// terminal event reads, and the `prompt_delivered` event.
+fn report_prompt_delivery(sink: &OmpPrintSink, projection: &mut OmpStreamProjection) {
+    if projection.prompt_acknowledged && !projection.prompt_delivery_reported {
+        sink.post_prompt_delivered();
+        projection.prompt_delivery_reported = true;
     }
-    match invocation {
-        Some(invocation) => sink
-            .for_binding(&invocation.latest_turn())
-            .post_prompt_delivered(),
-        None => sink.post_prompt_delivered(),
-    }
-    projection.prompt_delivery_reported = true;
-}
-
-async fn publish_stdout_growth(
-    sink: &mut OmpPrintSink,
-    stderr_path: &Path,
-    projection: &mut OmpStreamProjection,
-    offset: &mut u64,
-    pending: &mut Vec<u8>,
-    decoder: &mut crate::console_rpc::RpcFrameDecoder,
-    seq: &mut u64,
-    invocation: Option<&Arc<ConsoleInvocation>>,
-) -> Result<()> {
-    // An acknowledgement already in the replayed stdout is reported before
-    // anything this read may settle: the terminal event carries it.
-    report_prompt_delivery(sink, projection, invocation);
-    let lines = crate::console_adapter::read_growth(&sink.stdout_path, offset, pending)?;
-    let had_lines = !lines.is_empty();
-    let mut async_work_placeholder = invocation.is_some_and(|invocation| {
-        invocation
-            .pending_items()
-            .iter()
-            .any(|item| item.id == OMP_ASYNC_WORK_PLACEHOLDER_ID)
-    });
-    let mut last_trigger = json!({"kind": "unknown", "task_ids": [], "summary": ""});
-    let mut pending_message_update: Option<(OmpPrintSink, u64, Value, OmpStreamProjection)> = None;
-    for bytes in lines {
-        let event: Value = match decoder.decode_line(&bytes) {
-            crate::console_rpc::DecodedRpcLine::Frame { value, .. } => {
-                *seq += 1;
-                value
-            }
-            crate::console_rpc::DecodedRpcLine::Incomplete => continue,
-            crate::console_rpc::DecodedRpcLine::Malformed(error) => {
-                *seq += 1;
-                sink.post_decode_gap(*seq, &error).await;
-                anyhow::bail!("OMP JSON stream record {} is malformed: {error}", *seq);
-            }
-        };
-        projection.apply(sink.provider_thread_id.as_deref(), &event)?;
-        report_prompt_delivery(sink, projection, invocation);
-        projection.thinking.observe(*seq, &event);
-        if sink.provider_thread_id.is_none() {
-            sink.provider_thread_id = projection.provider_thread_id.clone();
-        }
-        let _ = sink.ensure_transcript_binding().await?;
-        let binding = invocation.map(|invocation| invocation.latest_turn());
-        let event_sink = binding
-            .as_ref()
-            .map(|binding| sink.for_binding(binding))
-            .unwrap_or_else(|| sink.clone());
-        event_sink.post_live_status(&event, projection, *seq).await;
-
-        let updates = omp_async_job_updates(&event, projection.live.closed_call_started_at());
-        if !updates.is_empty() || is_omp_async_result(&event) {
-            projection.has_pending_async_work = None;
-        }
-        if let Some(trigger) = omp_async_trigger(&event, &updates) {
-            last_trigger = trigger;
-        }
-        if let Some(invocation) = invocation {
-            if should_replace_async_placeholder(
-                invocation.state(),
-                async_work_placeholder,
-                &updates,
-            ) {
-                async_work_placeholder =
-                    !apply_pending_placeholder_replacement(invocation, sink, updates).await;
-            } else {
-                for (item, is_pending) in updates {
-                    async_work_placeholder |=
-                        item.id == OMP_ASYNC_WORK_PLACEHOLDER_ID && is_pending;
-                    if apply_pending_update(invocation, sink, item, is_pending).await {
-                        break;
-                    }
-                }
-            }
-            if event.get("type").and_then(Value::as_str) == Some("agent_start") {
-                if let Some(wake) = invocation.response_started(last_trigger.clone()) {
-                    sink.for_binding(&invocation.latest_turn())
-                        .post_wake_signal(&wake)
-                        .await;
-                }
-            }
-            if event.get("type").and_then(Value::as_str) == Some("response")
-                && event.get("command").and_then(Value::as_str) == Some("get_state")
-                && event.get("success").and_then(Value::as_bool) == Some(true)
-            {
-                match projection.has_pending_async_work {
-                    Some(true) if invocation.pending_count() == 0 => {
-                        async_work_placeholder = true;
-                        apply_pending_update(invocation, sink, async_work_placeholder_item(), true)
-                            .await;
-                    }
-                    Some(false) => {
-                        async_work_placeholder = false;
-                        apply_pending_snapshot(invocation, sink, Vec::new(), Vec::new()).await;
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if let Some(invocation) = invocation {
-            if crate::console_rpc::is_non_text_rpc_message_update(&event) {
-                // Skip non-text delta events.
-            } else if event.get("type").and_then(Value::as_str) == Some("message_update") {
-                if let Some((binding, routed)) = invocation.route_stream_event(*seq, event.clone())
-                {
-                    let bound_sink = sink.for_binding(&binding);
-                    if let Some((prev_sink, prev_seq, prev_routed, prev_proj)) =
-                        pending_message_update.take()
-                    {
-                        if prev_sink.run_id != bound_sink.run_id
-                            || prev_proj.assistant_message_index
-                                != projection.assistant_message_index
-                        {
-                            prev_sink
-                                .post_stream_event(prev_seq, &prev_routed, &prev_proj)
-                                .await;
-                        }
-                    }
-                    pending_message_update = Some((bound_sink, *seq, routed, projection.clone()));
-                }
-            } else {
-                if let Some((prev_sink, prev_seq, prev_routed, prev_proj)) =
-                    pending_message_update.take()
-                {
-                    prev_sink
-                        .post_stream_event(prev_seq, &prev_routed, &prev_proj)
-                        .await;
-                }
-                if let Some((binding, routed)) = invocation.route_stream_event(*seq, event.clone())
-                {
-                    sink.for_binding(&binding)
-                        .post_stream_event(*seq, &routed, projection)
-                        .await;
-                }
-            }
-            if (event.get("type").and_then(Value::as_str) == Some("agent_end")
-                && agent_end_is_terminal(&event))
-                || is_terminal_prompt_result_error(&event)
-                || is_local_command_result(&event)
-            {
-                let binding = invocation.latest_turn();
-                let cancel_requested = crate::turn_claims::default_registry()
-                    .and_then(|registry| registry.read(&binding.run_id))
-                    .ok()
-                    .is_some_and(|claim| claim.cancel_requested_at.is_some());
-                let mut turn_sink = sink.for_binding(&binding);
-                let source_bound = turn_sink.ensure_transcript_binding().await.unwrap_or(false);
-                let source_drained = turn_sink
-                    .wait_for_source_drained(projection, source_bound)
-                    .await;
-                sink.source_anchor_id = turn_sink.source_anchor_id.clone();
-                if source_bound {
-                    turn_sink.wake_transcript_shipper().await;
-                }
-                let (terminal_state, reason) = terminal_state_for_projection(
-                    projection,
-                    Some(true),
-                    cancel_requested,
-                    None,
-                    pending.is_empty(),
-                    source_bound,
-                    source_drained,
-                );
-                if let Some(outcome) = invocation.idle(IdleSignal {
-                    terminal_state: terminal_state.to_string(),
-                    exit_code: None,
-                    stderr: reason.or_else(|| stderr_tail(stderr_path)),
-                    terminal_reason: projection.auth_failure_reason,
-                }) {
-                    complete_idle(invocation, sink, outcome).await;
-                }
-            }
-            if event.get("type").and_then(Value::as_str) == Some("session_settled") {
-                apply_pending_snapshot(invocation, sink, Vec::new(), Vec::new()).await;
-                async_work_placeholder = false;
-            }
-        } else if !crate::console_rpc::is_non_text_rpc_message_update(&event) {
-            if event.get("type").and_then(Value::as_str) == Some("message_update") {
-                if let Some((prev_sink, prev_seq, prev_routed, prev_proj)) =
-                    pending_message_update.take()
-                {
-                    if prev_sink.run_id != event_sink.run_id
-                        || prev_proj.assistant_message_index != projection.assistant_message_index
-                    {
-                        prev_sink
-                            .post_stream_event(prev_seq, &prev_routed, &prev_proj)
-                            .await;
-                    }
-                }
-                pending_message_update = Some((event_sink, *seq, event, projection.clone()));
-            } else {
-                if let Some((prev_sink, prev_seq, prev_routed, prev_proj)) =
-                    pending_message_update.take()
-                {
-                    prev_sink
-                        .post_stream_event(prev_seq, &prev_routed, &prev_proj)
-                        .await;
-                }
-                event_sink.post_stream_event(*seq, &event, projection).await;
-            }
-        }
-    }
-    if let Some((prev_sink, prev_seq, prev_routed, prev_proj)) = pending_message_update.take() {
-        prev_sink
-            .post_stream_event(prev_seq, &prev_routed, &prev_proj)
-            .await;
-    }
-    if let Some((thinking_seq, text)) = projection.thinking.take_unposted() {
-        let thinking_sink = match invocation {
-            Some(invocation) => sink.for_binding(&invocation.latest_turn()),
-            None => sink.clone(),
-        };
-        thinking_sink.publish_thinking(
-            "omp_print_stream",
-            projection.provider_thread_id.as_deref(),
-            thinking_seq,
-            text,
-        );
-    }
-    let _ = sink.ensure_transcript_binding().await?;
-    if had_lines {
-        let run_id = invocation
-            .map(|invocation| invocation.latest_turn().run_id)
-            .unwrap_or_else(|| sink.run_id.clone());
-        if let Ok(registry) = crate::turn_claims::default_registry() {
-            let _ = registry.mark_projection_checkpoint(
-                &run_id,
-                offset
-                    .saturating_sub(pending.len() as u64)
-                    .saturating_sub(decoder.buffered_bytes()),
-                *seq,
-            );
-        }
-    }
-    Ok(())
 }
 
 fn replay_projection(path: &Path, limit: u64, expected: Option<&str>) -> OmpStreamProjection {
@@ -4720,11 +2518,6 @@ struct MatchedAssistant {
 }
 
 impl OmpPrintSink {
-    fn for_binding(&self, binding: &TurnBinding) -> Self {
-        let mut sink = self.clone();
-        sink.run = self.run.for_binding(binding);
-        sink
-    }
     async fn ensure_transcript_binding(&mut self) -> Result<bool> {
         if self.binding_emitted {
             return Ok(self.provider_thread_id.is_some());
@@ -4994,10 +2787,6 @@ impl OmpPrintSink {
 
     async fn post_delegation_snapshot(&self, snapshot: Value) {
         self.post_event(&self.delegation_event(OMP_RUNTIME_SOURCE, "omp-console", snapshot));
-    }
-
-    async fn post_wake_signal(&self, wake: &WakeRequest) {
-        self.post_event(&self.wake_event(OMP_RUNTIME_SOURCE, wake));
     }
 
     async fn post_terminal_with_lifecycle(
@@ -5465,20 +3254,13 @@ mod tests {
                 json!({"observed_at": "2026-10-07T00:00:00Z", "agents": []}),
             )
             .await;
-            sink.post_wake_signal(&WakeRequest {
-                invocation_id: LAUNCH.to_string(),
-                wake_id: "golden-wake".to_string(),
-                provider_thread_id: PROVIDER_THREAD.to_string(),
-                trigger: json!({"kind": "async_job"}),
-            })
-            .await;
             *phases.borrow_mut() = home.status_rows();
             sink.post_terminal_with_lifecycle(
                 "run_failed",
                 Some(1),
                 Some("401 Unauthorized".to_string()),
-                Some("parked"),
-                Some(1),
+                Some("closed"),
+                Some(0),
                 None,
             )
             .await;
@@ -5562,9 +3344,6 @@ mod tests {
                 session_dir: session_dir.map(Path::to_path_buf),
                 resume_provider_thread_id,
                 resume_session_file,
-                origin: "user".to_string(),
-                wake_id: None,
-                invocation_id: None,
                 machine_name: "omp-console-canary".to_string(),
                 local_db_path: None,
             })
@@ -5777,9 +3556,6 @@ mod tests {
             Some("Run `omp models` to list all.")
         );
     }
-    use crate::console_lifecycle::conformance::{
-        self, LifecycleScenario, ScenarioFuture, ScenarioOutcome, ScenarioRunner,
-    };
     #[test]
     fn stock_omp_console_builds_rpc_args_for_exact_resume() {
         let overlay = Path::new("/run/omp-helm-config.yml");
@@ -5899,7 +3675,17 @@ mod tests {
     }
 
     #[test]
-    fn a_local_command_result_ends_the_turn_and_an_error_still_fails() {
+    fn a_command_omp_answers_itself_completes_the_run_and_an_error_still_fails() {
+        let outcome = |result: Value| {
+            let mut projection = OmpStreamProjection::default();
+            projection.apply(None, &result).unwrap();
+            assert!(projection.run_ended());
+            terminal_state_for_projection(&projection, false, None, true, true, true).0
+        };
+        let answered = json!({"type":"prompt_result","id":"1","agentInvoked":false});
+        assert_eq!(outcome(answered), "run_completed");
+        let refused = json!({"type":"prompt_result","id":"1","agentInvoked":false,"status":"error","error":{"message":"no model"}});
+        assert_eq!(outcome(refused), "run_failed");
         assert!(is_local_command_result(
             &json!({"type":"prompt_result","id":"1","agentInvoked":false})
         ));
@@ -5983,137 +3769,9 @@ mod tests {
         }
         assert_eq!(projection.native_error, None);
         assert_eq!(
-            terminal_state_for_projection(&projection, Some(true), false, None, true, true, true).0,
+            terminal_state_for_projection(&projection, false, None, true, true, true).0,
             "run_completed"
         );
-    }
-
-    #[test]
-    fn session_settled_is_distinct_from_response_end() {
-        let mut projection = OmpStreamProjection::default();
-        projection
-            .apply(
-                Some("01a0e975-6956-7480-b292-42c7635c1b83"),
-                &json!({"id": crate::console_rpc::RPC_IDENTITY_ID, "type": "response", "command": "get_state", "success": true, "data": {"sessionId": "01a0e975-6956-7480-b292-42c7635c1b83"}}),
-            )
-            .unwrap();
-        assert!(projection.identity_confirmed);
-        assert!(OmpStreamProjection::default()
-            .apply(
-                Some("other"),
-                &json!({"id": crate::console_rpc::RPC_IDENTITY_ID, "type": "response", "command": "get_state", "success": true, "data": {"sessionId": "01a0e975-6956-7480-b292-42c7635c1b83"}}),
-            )
-            .is_err());
-        projection
-            .apply(None, &json!({"type": "agent_start"}))
-            .unwrap();
-        assert!(!projection.turn_settled);
-        projection
-            .apply(None, &json!({"type": "session_settled"}))
-            .unwrap();
-        assert!(projection.session_settled);
-        assert!(!projection.turn_settled);
-        projection
-            .apply(None, &json!({"type": "agent_end"}))
-            .unwrap();
-        assert!(projection.turn_settled);
-        let mut refused = OmpStreamProjection::default();
-        refused
-            .apply(None, &json!({"id": "longhouse-prompt", "type": "response", "command": "prompt", "success": false, "error": "no model"}))
-            .unwrap();
-        assert!(refused.rpc_rejected);
-        assert_eq!(refused.native_error.as_deref(), Some("no model"));
-    }
-    #[test]
-    fn async_placeholder_replacement_merges_two_jobs() {
-        let launch_id = Uuid::new_v4().to_string();
-        let provider_thread_id = Uuid::new_v4().to_string();
-        let invocation = Arc::new(ConsoleInvocation::new(
-            "omp",
-            provider_thread_id,
-            launch_id,
-            1,
-            1,
-            TurnBinding {
-                run_id: "run-1".to_string(),
-                turn_id: None,
-                client_request_id: None,
-                origin: TurnOrigin::User,
-            },
-            Arc::new(crate::console_rpc::ConsoleRpcInput::new(PathBuf::new())),
-        ));
-        invocation.set_self_starting(crate::console_lifecycle::SelfStart::ForPendingWork);
-        invocation.replace_pending(vec![async_work_placeholder_item()], vec![]);
-        let job1 = PendingItem {
-            id: "job-1".to_string(),
-            kind: "shell".to_string(),
-            status: "running".to_string(),
-            description: Some("first background command".to_string()),
-            ..Default::default()
-        };
-        let job2 = PendingItem {
-            id: "job-2".to_string(),
-            kind: "shell".to_string(),
-            status: "running".to_string(),
-            description: Some("second background command".to_string()),
-            ..Default::default()
-        };
-        let updates = vec![(job1.clone(), true), (job2.clone(), true)];
-
-        assert!(should_replace_async_placeholder(
-            InvocationState::Responding,
-            true,
-            &updates
-        ));
-        let (changed, close) =
-            invocation.replace_pending_placeholder(OMP_ASYNC_WORK_PLACEHOLDER_ID, updates);
-        assert!(changed);
-        assert!(!close);
-        assert_eq!(invocation.pending_count(), 2);
-        assert_eq!(
-            invocation.remove_pending_item(OMP_ASYNC_WORK_PLACEHOLDER_ID),
-            (false, false)
-        );
-
-        let idle = invocation
-            .idle(IdleSignal {
-                terminal_state: "run_completed".to_string(),
-                exit_code: Some(0),
-                stderr: None,
-                terminal_reason: None,
-            })
-            .unwrap();
-        assert_eq!(idle.invocation_state, InvocationState::Parked);
-
-        let (changed, close) = invocation.update_pending_item(
-            PendingItem {
-                status: "completed".to_string(),
-                ..job1
-            },
-            false,
-        );
-        assert!(changed);
-        assert!(!close);
-        assert_eq!(invocation.pending_count(), 1);
-        assert_eq!(invocation.state(), InvocationState::Parked);
-
-        let (changed, close) = invocation.update_pending_item(
-            PendingItem {
-                status: "completed".to_string(),
-                ..job2
-            },
-            false,
-        );
-        assert!(changed);
-        // OMP is about to answer the finished job with a run of its own, so
-        // the drain starts the quiet fence instead of closing.
-        assert!(!close);
-        assert_eq!(invocation.pending_count(), 0);
-        assert_eq!(invocation.state(), InvocationState::Parked);
-        assert!(!invocation.try_drain_close());
-        std::thread::sleep(crate::console_lifecycle::drain_fence() + Duration::from_millis(50));
-        assert!(invocation.try_drain_close());
-        assert_eq!(invocation.state(), InvocationState::Closed);
     }
 
     #[test]
@@ -6136,14 +3794,14 @@ mod tests {
             .apply(None, &json!({"type":"session_stop"}))
             .unwrap();
         assert_eq!(
-            terminal_state_for_projection(&projection, Some(true), false, None, true, true, true).0,
+            terminal_state_for_projection(&projection, false, None, true, true, true).0,
             "run_failed"
         );
         projection
             .apply(None, &json!({"type":"agent_end","willContinue":true}))
             .unwrap();
         assert_eq!(
-            terminal_state_for_projection(&projection, Some(true), false, None, true, true, true).0,
+            terminal_state_for_projection(&projection, false, None, true, true, true).0,
             "run_failed"
         );
         projection
@@ -6153,15 +3811,14 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            terminal_state_for_projection(&projection, Some(true), false, None, true, true, false)
-                .0,
+            terminal_state_for_projection(&projection, false, None, true, true, false).0,
             "run_failed"
         );
         projection
             .apply(None, &json!({"type":"agent_end"}))
             .unwrap();
         assert_eq!(
-            terminal_state_for_projection(&projection, Some(true), false, None, true, true, true).0,
+            terminal_state_for_projection(&projection, false, None, true, true, true).0,
             "run_completed"
         );
     }
@@ -6243,9 +3900,6 @@ protocol_version = 1
 chunk_sequence = 0
 RPC_FRAME_LIMIT = 1024 * 1024
 RPC_CHUNK_PAYLOAD = 256 * 1024
-pending_jobs = set()
-if session_header.get("longhouse_test_pending"):
-    pending_jobs.add("job-0")
 active_response = None
 def out(event):
     global chunk_sequence
@@ -6297,24 +3951,12 @@ def assistant_message(text, start=True):
     out({"type": "message_end", "message": dict(message, id=message_id)})
     out({"type": "agent_end", "isTerminal": True, "willContinue": False})
 def start_job(job_id):
-    pending_jobs.add(job_id)
-    out({
-        "type": "tool_execution_end",
-        "toolName": "bash",
-        "result": {"details": {"async": {"state": "running", "jobId": job_id, "type": "bash"}}},
-    })
-def finish_job(job_id):
-    pending_jobs.discard(job_id)
-    out({"type": "custom_message", "customType": "async-result", "content": "background command finished", "details": {"jobs": [{"jobId": job_id, "type": "bash", "label": "background command"}]}})
-def finish_in_background(job_id, keep_pending, delay=0.2):
-    time.sleep(delay)
-    finish_job(job_id)
-    out({"type": "agent_start"})
-    if keep_pending:
-        start_job("job-2")
-    assistant_message("background task completed", start=False)
-    if not keep_pending:
-        out({"type": "session_settled"})
+    # OMP moved a running command to the background: the call returns, and its
+    # updates go on until one says how the command ended.
+    out({"type": "tool_execution_start", "toolCallId": "call-" + job_id, "toolName": "bash", "args": {"command": "make build"}})
+    out({"type": "tool_execution_end", "toolCallId": "call-" + job_id, "toolName": "bash", "result": {"content": [], "details": {"async": {"state": "running", "jobId": job_id, "type": "bash"}, "trace": {"script": "make \n  build"}}}})
+def job_update(job_id, state):
+    out({"type": "tool_execution_update", "toolCallId": "call-" + job_id, "toolName": "bash", "partialResult": {"content": [], "details": {"async": {"state": state, "jobId": job_id, "type": "bash"}}}})
 # A slow provider start: a number of seconds in `<this script>.ready_delay`.
 delay_file = os.path.abspath(sys.argv[0]) + ".ready_delay"
 if os.path.isfile(delay_file):
@@ -6358,53 +4000,9 @@ for line in sys.stdin:
             "data": {
                 "sessionId": native_id,
                 "sessionFile": source,
-                "hasPendingAsyncWork": bool(pending_jobs),
                 "model": {"provider": "anthropic", "id": "claude-opus-5-5"},
                 "thinkingLevel": "medium",
             },
-        })
-    elif kind == "get_available_models":
-        out({
-            "id": command.get("id"),
-            "type": "response",
-            "command": "get_available_models",
-            "success": True,
-            "data": {
-                "models": [
-                    {"provider": "anthropic", "id": "claude-opus-5-5"},
-                    {"provider": "anthropic", "id": "claude-sonnet-5-5"},
-                    {"provider": "openai", "id": "gpt-5.4"},
-                ]
-            },
-        })
-    elif kind == "set_model":
-        with open(source + ".rpc.log", "a", encoding="utf-8") as stream:
-            stream.write(json.dumps(command) + "\n")
-        if command.get("modelId") == "bad-model":
-            out({
-                "id": command.get("id"),
-                "type": "response",
-                "command": "set_model",
-                "success": False,
-                "error": f"Model not found: {command.get('provider')}/{command.get('modelId')}",
-            })
-        else:
-            out({
-                "id": command.get("id"),
-                "type": "response",
-                "command": "set_model",
-                "success": True,
-                "data": {"provider": command.get("provider"), "id": command.get("modelId")},
-            })
-    elif kind == "set_thinking_level":
-        with open(source + ".rpc.log", "a", encoding="utf-8") as stream:
-            stream.write(json.dumps(command) + "\n")
-        out({"type": "thinking_level_changed", "thinkingLevel": command.get("level")})
-        out({
-            "id": command.get("id"),
-            "type": "response",
-            "command": "set_thinking_level",
-            "success": True,
         })
     elif kind == "abort":
         # As stock OMP: the stopped reply is recorded, then the abort answered.
@@ -6433,6 +4031,7 @@ for line in sys.stdin:
         out({"id":command.get("id"),"type":"response","command":"steer","success":True})
         if prompt == "scenario=restart-active" and active_response is not None:
             user_message("steer: " + command["message"])
+            job_update("job-1", "completed")
             assistant_message("steered after restart", start=False)
             active_response = None
     elif kind == "prompt":
@@ -6469,13 +4068,32 @@ for line in sys.stdin:
             out({"type": "turn_end", "message": final_message, "toolResults": []})
             out({"type": "agent_end", "isTerminal": True, "willContinue": False})
             out({"type": "session_settled"})
-        elif prompt == "scenario=sentinel":
+        elif prompt == "scenario=background-job":
+            # Stock OMP 19.9.1 when a reply ends while a command still runs.
             user_message(prompt)
-            pending_jobs.discard("job-0")
             out({"type":"agent_start"})
             start_job("job-1")
-            assistant_message(prompt, start=False)
-            threading.Thread(target=finish_in_background, args=("job-1", False, 1.0), daemon=True).start()
+            waiting = {"role":"assistant","content":[{"type":"text","text":"waiting for the build"}],"stopReason":"stop"}
+            append_native(dict(waiting, id=str(uuid.uuid4())))
+            out({"type":"message_start","message":{"role":"assistant","content":[]}})
+            out({"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"waiting for the build"}})
+            out({"type":"message_end","message":waiting})
+            out({"type":"turn_end","message":waiting,"toolResults":[]})
+            out({"type":"agent_end","isTerminal":False,"yielded":True,"awaitingAsyncWork":True,"messages":[waiting]})
+            out({"type":"prompt_result","id":command.get("id"),"agentInvoked":True,"status":"completed","sessionSettled":False})
+            gate = source + ".finish-job"
+            gate_deadline = time.monotonic() + 30
+            while not os.path.exists(gate) and time.monotonic() < gate_deadline:
+                job_update("job-1", "running")
+                time.sleep(0.05)
+            job_update("job-1", "failed")
+            out({"type":"agent_start"})
+            out({"type":"turn_start"})
+            result = {"role":"custom","customType":"async-result","content":"Job job-1 failed","details":{"jobs":[{"jobId":"job-1","type":"bash","status":"failed","label":"make build"}]}}
+            out({"type":"message_start","message":result})
+            out({"type":"message_end","message":result})
+            assistant_message("the build failed", start=False)
+            out({"type":"session_settled"})
         elif prompt == "scenario=network-retry":
             # Stock OMP 19.4.8 on a dropped provider connection: each failed
             # attempt ends with a non-terminal agent_end and a retry, up to the
@@ -6548,30 +4166,6 @@ for line in sys.stdin:
             out({"type":"queue_update","steering":[],"followUp":[]})
             assistant_message("the build passed", start=False)
             out({"type":"session_settled"})
-        elif active_response is not None:
-            first_message = {
-                "id": active_response["id"],
-                "role": "assistant",
-                "content": [{"type": "text", "text": active_response["text"]}],
-                "stopReason": "stop",
-            }
-            append_native(first_message)
-            out({"type":"message_end","message":first_message})
-            out({"type":"agent_end","isTerminal":True,"willContinue":False})
-            if prompt == "scenario=queued-closed":
-                with open(source + ".queued", "w", encoding="utf-8") as stream:
-                    stream.write("queued")
-                for waiting_line in sys.stdin:
-                    waiting = json.loads(waiting_line)
-                    if waiting["type"] == "get_state":
-                        out({"id": waiting.get("id"), "type": "response", "command": "get_state", "success": True, "data": {"sessionId": native_id, "sessionFile": source, "hasPendingAsyncWork": False}})
-                continue
-            elif prompt == "scenario=queued-failure":
-                sys.exit(7)
-            user_message(prompt)
-            assistant_message(prompt)
-            out({"type":"session_settled"})
-            active_response = None
         elif prompt == "scenario=restart-active":
             user_message(prompt)
             start_job("job-1")
@@ -6581,16 +4175,7 @@ for line in sys.stdin:
             out({"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"before restart steer"}})
             with open(source + ".active", "w", encoding="utf-8") as stream:
                 stream.write("active")
-        elif pending_jobs and prompt == "scenario=keep-parked":
-            user_message(prompt)
-            assistant_message(prompt)
-        elif pending_jobs:
-            for job_id in list(pending_jobs):
-                finish_job(job_id)
-            user_message(prompt)
-            assistant_message(prompt)
-            out({"type":"session_settled"})
-        elif prompt == prompt in ("scenario=responding", "scenario=thinking"):
+        elif prompt in ("scenario=responding", "scenario=thinking"):
             user_message(prompt)
             active_response = {"id": str(uuid.uuid4()), "text": "first response"}
             with open(source + ".active", "w", encoding="utf-8") as stream:
@@ -6608,19 +4193,6 @@ for line in sys.stdin:
                 while not os.path.exists(gate) and time.monotonic() < gate_deadline:
                     time.sleep(0.01)
             out({"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"first response"}})
-        elif prompt.startswith(("scenario=background", "scenario=stop", "scenario=user", "scenario=wake", "scenario=drain", "scenario=restart")):
-            user_message(prompt)
-            out({"type":"agent_start"})
-            start_job("job-1")
-            if prompt == "scenario=stop":
-                background = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-                with open(source + ".bgpid", "w", encoding="utf-8") as stream:
-                    stream.write(str(background.pid))
-            assistant_message(prompt, start=False)
-            if prompt.startswith("scenario=wake"):
-                threading.Thread(target=finish_in_background, args=("job-1", True), daemon=True).start()
-            elif prompt.startswith("scenario=drain"):
-                threading.Thread(target=finish_in_background, args=("job-1", False), daemon=True).start()
         else:
             user_message(prompt)
             assistant_message(prompt)
@@ -6873,9 +4445,6 @@ for line in sys.stdin:
         prompt: &str,
         resume_provider_thread_id: Option<String>,
         resume_session_file: Option<PathBuf>,
-        origin: &str,
-        wake_id: Option<String>,
-        invocation_id: Option<String>,
     ) -> OmpPrintRunConfig {
         OmpPrintRunConfig {
             session_id: session_id.to_string(),
@@ -6896,9 +4465,6 @@ for line in sys.stdin:
             session_dir: Some(temp.join("omp-sessions")),
             resume_provider_thread_id,
             resume_session_file,
-            origin: origin.to_string(),
-            wake_id,
-            invocation_id,
             machine_name: "omp-lifecycle-test".into(),
             local_db_path: Some(temp.join("agent.db")),
         }
@@ -6932,9 +4498,6 @@ for line in sys.stdin:
             prompt,
             resume.and_then(|first| first.provider_thread_id.clone()),
             resume.map(|first| PathBuf::from(&first.session_file)),
-            "user",
-            None,
-            None,
         ))
         .await;
         (started, run_id)
@@ -7029,409 +4592,6 @@ for line in sys.stdin:
         }
     }
 
-    fn run_omp_scenario(scenario: LifecycleScenario) -> ScenarioFuture {
-        Box::pin(async move {
-            match scenario {
-                LifecycleScenario::Plain
-                | LifecycleScenario::Background
-                | LifecycleScenario::WakePending
-                | LifecycleScenario::UserSend
-                | LifecycleScenario::WakeDrained
-                | LifecycleScenario::Restart
-                | LifecycleScenario::StopWhileParked => {
-                    run_omp_scenario_inner(scenario).await;
-                    ScenarioOutcome::Passed
-                }
-                LifecycleScenario::WakeUserSend
-                | LifecycleScenario::WakeUnboundDrained
-                | LifecycleScenario::WakeImmediateUnbound
-                | LifecycleScenario::CompletionDuringReply => {
-                    ScenarioOutcome::Unsupported("not_in_phase_one_table")
-                }
-            }
-        })
-    }
-
-    async fn run_omp_scenario_inner(scenario: LifecycleScenario) {
-        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
-        let temp = tempfile::tempdir().unwrap();
-        let previous_home = set_test_longhouse_home(temp.path().join("longhouse"));
-        let fake_omp = temp.path().join("omp");
-        write_fake_omp(&fake_omp);
-        let session_id = Uuid::new_v4().to_string();
-        let thread_id = Uuid::new_v4().to_string();
-        let first_run_id = Uuid::new_v4().to_string();
-        let session_dir = temp.path().join("omp-sessions");
-        let (resume_provider_thread_id, resume_session_file) =
-            if scenario == LifecycleScenario::WakeDrained {
-                std::fs::create_dir_all(&session_dir).unwrap();
-                let provider_thread_id = Uuid::new_v4().to_string();
-                let session_file = session_dir.join("sentinel.jsonl");
-                let cwd = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .parent()
-                    .unwrap()
-                    .to_path_buf();
-                let header = json!({
-                    "type": "session",
-                    "version": 3,
-                    "id": provider_thread_id,
-                    "timestamp": "2026-09-09T22:43:51.533Z",
-                    "cwd": cwd,
-                    "longhouse_test_pending": true,
-                });
-                std::fs::write(&session_file, format!("{header}\n")).unwrap();
-                (Some(provider_thread_id), Some(session_file))
-            } else {
-                (None, None)
-            };
-        let first_prompt = match scenario {
-            LifecycleScenario::Plain => "plain",
-            LifecycleScenario::Background => "scenario=background",
-            LifecycleScenario::WakePending => "scenario=wake",
-            LifecycleScenario::UserSend => "scenario=user",
-            LifecycleScenario::WakeDrained => "scenario=sentinel",
-            LifecycleScenario::Restart => "scenario=restart",
-            LifecycleScenario::StopWhileParked => "scenario=stop",
-            _ => unreachable!(),
-        };
-        let claims = crate::turn_claims::default_registry().unwrap();
-        claims
-            .claim(&first_run_id, &session_id, &thread_id, None, None, "omp")
-            .unwrap();
-        let first = start_delivered(lifecycle_config(
-            temp.path(),
-            &fake_omp,
-            &session_id,
-            &thread_id,
-            &first_run_id,
-            first_prompt,
-            resume_provider_thread_id.clone(),
-            resume_session_file.clone(),
-            "user",
-            None,
-            None,
-        ))
-        .await
-        .unwrap();
-        let first_claim = wait_for_terminal(&first_run_id).await;
-        assert_eq!(
-            first_claim.result.as_ref().unwrap()["terminal_state"],
-            "run_completed",
-            "scenario {scenario:?}: {first_claim:?}"
-        );
-        let first_pid = first.pid.unwrap();
-        let first_pgid = first.process_group_id.unwrap();
-
-        match scenario {
-            LifecycleScenario::Plain => {
-                assert_eq!(first_claim.invocation_state.as_deref(), Some("closed"));
-                assert_eq!(first_claim.pending_count, 0);
-                wait_for_process_group_exit(first_pgid).await;
-                crate::process_group::assert_group_gone(first_pgid, "stopped").await;
-                let terminal = runtime_events()
-                    .into_iter()
-                    .find(|event| {
-                        event["kind"] == "terminal_signal"
-                            && event["run_id"] == first_run_id
-                            && event["session_id"] == session_id
-                    })
-                    .expect("plain terminal event");
-                assert_eq!(terminal["payload"]["invocation"]["state"], "closed");
-                assert_eq!(terminal["payload"]["invocation"]["pending_count"], 0);
-            }
-            LifecycleScenario::Background | LifecycleScenario::UserSend => {
-                assert_eq!(first_claim.invocation_state.as_deref(), Some("parked"));
-                assert_eq!(first_claim.pending_count, 1);
-                assert!(crate::process_group::group_is_alive(first_pgid));
-                let delegation = wait_for_runtime_event(&session_id, "delegation_signal").await;
-                assert_eq!(delegation["payload"]["delegation"]["count"], 1);
-
-                let second_run_id = Uuid::new_v4().to_string();
-                claims
-                    .claim(&second_run_id, &session_id, &thread_id, None, None, "omp")
-                    .unwrap();
-                let second = start_delivered(lifecycle_config(
-                    temp.path(),
-                    &fake_omp,
-                    &session_id,
-                    &thread_id,
-                    &second_run_id,
-                    "cleanup pending work",
-                    first.provider_thread_id.clone(),
-                    Some(PathBuf::from(&first.session_file)),
-                    "user",
-                    None,
-                    None,
-                ))
-                .await
-                .unwrap();
-                assert_eq!(second.pid, Some(first_pid));
-                assert_eq!(second.launch_id, first.launch_id);
-                let second_claim = wait_for_terminal(&second_run_id).await;
-                assert_eq!(second_claim.origin.as_deref(), Some("user"));
-                assert!(second_claim.adopted_parked_invocation);
-                assert_eq!(second_claim.invocation_state.as_deref(), Some("closed"));
-                assert!(std::fs::read_to_string(&first.session_file)
-                    .unwrap()
-                    .contains("cleanup pending work"));
-                wait_for_process_group_exit(first_pgid).await;
-                crate::process_group::assert_group_gone(first_pgid, "stopped").await;
-            }
-            LifecycleScenario::StopWhileParked => {
-                assert_eq!(first_claim.invocation_state.as_deref(), Some("parked"));
-                assert_eq!(first_claim.pending_count, 1);
-                let _ = wait_for_runtime_event(&session_id, "delegation_signal").await;
-                let background_pid: u32 =
-                    std::fs::read_to_string(format!("{}.bgpid", first.session_file))
-                        .unwrap()
-                        .parse()
-                        .unwrap();
-                assert!(
-                    crate::process_identity::try_collect_process_fact(background_pid).is_some()
-                );
-                let invocation = crate::console_lifecycle::lookup_launch(&first.launch_id).unwrap();
-                let stopped =
-                    close_parked_omp_invocation(&first_claim, invocation, "omp-lifecycle-test")
-                        .await
-                        .unwrap()
-                        .expect("parked OMP invocation should close");
-                assert_eq!(stopped.stopped.len(), 1);
-                assert_eq!(stopped.stopped[0].id, "job-1");
-                let closed_claim = claims.read(&first_run_id).unwrap();
-                assert_eq!(closed_claim.invocation_state.as_deref(), Some("closed"));
-                assert_eq!(closed_claim.pending_count, 1);
-                assert_eq!(closed_claim.pending_items[0].id, "job-1");
-                wait_for_process_group_exit(first_pgid).await;
-                assert!(
-                    crate::process_identity::try_collect_process_fact(background_pid).is_none()
-                );
-                let closed = wait_for_runtime_event(&session_id, "invocation_closed").await;
-                assert_eq!(closed["run_id"], first_run_id);
-                assert_eq!(closed["provider"], "omp");
-                assert_eq!(closed["source"], OMP_RUNTIME_SOURCE);
-                assert_eq!(closed["payload"]["invocation_id"], first.launch_id);
-                assert_eq!(closed["payload"]["reason"], "user_stop");
-                assert_eq!(closed["payload"]["stopped"][0]["id"], "job-1");
-                let empty = runtime_events()
-                    .into_iter()
-                    .find(|event| {
-                        event["session_id"] == session_id
-                            && event["kind"] == "delegation_signal"
-                            && event["dedupe_key"]
-                                == format!("close:{}:delegation", first.launch_id)
-                    })
-                    .expect("empty delegation snapshot after close");
-                assert_eq!(empty["payload"]["delegation"]["count"], 0);
-
-                let resumed_run_id = Uuid::new_v4().to_string();
-                claims
-                    .claim(&resumed_run_id, &session_id, &thread_id, None, None, "omp")
-                    .unwrap();
-                let resumed = start_delivered(lifecycle_config(
-                    temp.path(),
-                    &fake_omp,
-                    &session_id,
-                    &thread_id,
-                    &resumed_run_id,
-                    "fresh turn after stop",
-                    first.provider_thread_id.clone(),
-                    Some(PathBuf::from(&first.session_file)),
-                    "user",
-                    None,
-                    None,
-                ))
-                .await
-                .unwrap();
-                assert_ne!(resumed.pid, Some(first_pid));
-                assert_ne!(resumed.launch_id, first.launch_id);
-                assert_eq!(resumed.provider_thread_id, first.provider_thread_id);
-                assert_eq!(
-                    wait_for_terminal(&resumed_run_id)
-                        .await
-                        .invocation_state
-                        .as_deref(),
-                    Some("closed")
-                );
-                wait_for_process_group_exit(resumed.process_group_id.unwrap()).await;
-            }
-            LifecycleScenario::WakePending | LifecycleScenario::WakeDrained => {
-                assert_eq!(first_claim.invocation_state.as_deref(), Some("parked"));
-                if matches!(scenario, LifecycleScenario::WakeDrained) {
-                    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-                    loop {
-                        let real_job = runtime_events().into_iter().find(|event| {
-                            event["session_id"] == session_id
-                                && event["kind"] == "delegation_signal"
-                                && event["payload"]["delegation"]["items"]
-                                    .as_array()
-                                    .is_some_and(|items| {
-                                        items.iter().any(|item| item["id"] == "job-1")
-                                    })
-                        });
-                        if real_job.is_some() {
-                            break;
-                        }
-                        assert!(
-                            tokio::time::Instant::now() < deadline,
-                            "OMP did not replace its async-work placeholder with job-1"
-                        );
-                        tokio::time::sleep(Duration::from_millis(25)).await;
-                    }
-                }
-                let wake = wait_for_runtime_event(&session_id, "wake_signal").await;
-                assert_eq!(wake["source"], OMP_RUNTIME_SOURCE);
-                assert_eq!(wake["payload"]["invocation_id"], first.launch_id);
-                assert_eq!(
-                    wake["payload"]["provider_thread_id"].as_str(),
-                    first.provider_thread_id.as_deref()
-                );
-                assert_eq!(wake["payload"]["trigger"]["task_ids"][0], "job-1");
-                let wake_run_id = Uuid::new_v4().to_string();
-                claims
-                    .claim(&wake_run_id, &session_id, &thread_id, None, None, "omp")
-                    .unwrap();
-                let wake_turn = start_delivered(lifecycle_config(
-                    temp.path(),
-                    &fake_omp,
-                    &session_id,
-                    &thread_id,
-                    &wake_run_id,
-                    "",
-                    first.provider_thread_id.clone(),
-                    Some(PathBuf::from(&first.session_file)),
-                    "wake",
-                    wake["payload"]["wake_id"].as_str().map(str::to_string),
-                    wake["payload"]["invocation_id"]
-                        .as_str()
-                        .map(str::to_string),
-                ))
-                .await
-                .unwrap();
-                let wake_claim = wait_for_terminal(&wake_run_id).await;
-                assert_eq!(wake_claim.origin.as_deref(), Some("wake"));
-                assert!(wake_claim.adopted_parked_invocation);
-                if matches!(scenario, LifecycleScenario::WakePending) {
-                    assert_eq!(wake_claim.invocation_state.as_deref(), Some("parked"));
-                    assert_eq!(wake_claim.pending_count, 1);
-                    assert_eq!(wake_turn.pid, Some(first_pid));
-                    let cleanup_run_id = Uuid::new_v4().to_string();
-                    claims
-                        .claim(&cleanup_run_id, &session_id, &thread_id, None, None, "omp")
-                        .unwrap();
-                    let cleanup = start_delivered(lifecycle_config(
-                        temp.path(),
-                        &fake_omp,
-                        &session_id,
-                        &thread_id,
-                        &cleanup_run_id,
-                        "cleanup pending work",
-                        first.provider_thread_id.clone(),
-                        Some(PathBuf::from(&first.session_file)),
-                        "user",
-                        None,
-                        None,
-                    ))
-                    .await
-                    .unwrap();
-                    assert_eq!(cleanup.pid, Some(first_pid));
-                    assert_eq!(
-                        wait_for_terminal(&cleanup_run_id)
-                            .await
-                            .invocation_state
-                            .as_deref(),
-                        Some("closed")
-                    );
-                    wait_for_process_group_exit(first_pgid).await;
-                } else {
-                    assert_eq!(wake_claim.invocation_state.as_deref(), Some("closed"));
-                    assert_eq!(wake_turn.launch_id, first.launch_id);
-                    wait_for_process_group_exit(first_pgid).await;
-                    crate::process_group::assert_group_gone(first_pgid, "stopped").await;
-                    let resumed_run_id = Uuid::new_v4().to_string();
-                    claims
-                        .claim(&resumed_run_id, &session_id, &thread_id, None, None, "omp")
-                        .unwrap();
-                    let resumed = start_delivered(lifecycle_config(
-                        temp.path(),
-                        &fake_omp,
-                        &session_id,
-                        &thread_id,
-                        &resumed_run_id,
-                        "resume after drain",
-                        first.provider_thread_id.clone(),
-                        Some(PathBuf::from(&first.session_file)),
-                        "user",
-                        None,
-                        None,
-                    ))
-                    .await
-                    .unwrap();
-                    assert_ne!(resumed.pid, Some(first_pid));
-                    assert_eq!(resumed.provider_thread_id, first.provider_thread_id);
-                    assert_eq!(
-                        wait_for_terminal(&resumed_run_id)
-                            .await
-                            .invocation_state
-                            .as_deref(),
-                        Some("closed")
-                    );
-                }
-            }
-            LifecycleScenario::Restart => {
-                assert_eq!(first_claim.invocation_state.as_deref(), Some("parked"));
-                assert!(crate::process_group::group_is_alive(first_pgid));
-                let owner_file = crate::config::get_longhouse_home()
-                    .unwrap()
-                    .join("managed-local/conversation-locks/owners/omp")
-                    .join(format!("{first_pid}.json"));
-                assert!(
-                    owner_file.is_file(),
-                    "live OMP Console process must have an owner file before restart"
-                );
-                crate::console_lifecycle::handoff_locks_for_daemon_restart();
-                crate::console_lifecycle::stop_test_monitor(&first.launch_id).await;
-                crate::console_lifecycle::unregister(&first.launch_id);
-                assert!(
-                    owner_file.is_file(),
-                    "graceful restart handoff must preserve OMP owner file"
-                );
-                assert_eq!(
-                    recover_omp_print_turns("omp-lifecycle-test", None)
-                        .await
-                        .unwrap(),
-                    1
-                );
-                assert!(
-                    owner_file.is_file(),
-                    "recovery must keep OMP owner file published"
-                );
-                assert!(
-                    crate::process_group::group_is_alive(first_pgid),
-                    "Machine Agent recovery must leave the OMP provider alive"
-                );
-                let recovered = claims.read(&first_run_id).unwrap();
-                assert_eq!(recovered.invocation_state.as_deref(), Some("parked"));
-                let invocation = crate::console_lifecycle::lookup_launch(&first.launch_id).unwrap();
-                let stopped =
-                    close_parked_omp_invocation(&recovered, invocation, "omp-lifecycle-test")
-                        .await
-                        .unwrap()
-                        .expect("Stop after recovery should close the parked invocation");
-                assert_eq!(stopped.stopped[0].id, "job-1");
-                wait_for_process_group_exit(first_pgid).await;
-                assert!(
-                    !owner_file.exists(),
-                    "closing recovered OMP invocation must clean up its owner file"
-                );
-                let closed = wait_for_runtime_event(&session_id, "invocation_closed").await;
-                assert_eq!(closed["payload"]["reason"], "user_stop");
-                assert_eq!(closed["payload"]["stopped"][0]["id"], "job-1");
-            }
-            _ => unreachable!(),
-        }
-        restore_test_longhouse_home(previous_home);
-    }
-
     /// Claim a fresh turn whose fake OMP runs as `model`, and start it.
     async fn start_fake_model_turn(
         temp: &Path,
@@ -7459,9 +4619,6 @@ for line in sys.stdin:
             &thread_id,
             &run_id,
             "hello",
-            None,
-            None,
-            "user",
             None,
             None,
         );
@@ -7536,11 +4693,6 @@ for line in sys.stdin:
         restore_test_longhouse_home(previous_home);
     }
 
-    #[tokio::test]
-    async fn console_lifecycle_conformance_runs_phase_one_scenarios() {
-        let adapters: [(&str, ScenarioRunner); 1] = [("omp", run_omp_scenario)];
-        conformance::run_phase_one(&adapters).await;
-    }
     /// The model's thinking is stripped from the posted stream event, so it
     /// is posted on its own through the status slot, labelled `thinking`, and
     /// never as reply text.
@@ -7628,9 +4780,6 @@ for line in sys.stdin:
             "scenario=responding",
             None,
             None,
-            "user",
-            None,
-            None,
         ))
         .await
         .unwrap();
@@ -7673,17 +4822,21 @@ for line in sys.stdin:
             "scenario=restart-active",
             None,
             None,
-            "user",
-            None,
-            None,
         ))
         .await
         .unwrap();
         wait_for_active_response(&started).await;
         wait_for_progress_text(&session_id, &run_id, "before restart steer").await;
         wait_for_projected_stdout(&run_id, Path::new(&started.stdout_path)).await;
+        let owner_file = crate::config::get_longhouse_home()
+            .unwrap()
+            .join("managed-local/conversation-locks/owners/omp")
+            .join(format!("{}.json", started.pid.unwrap()));
+        assert!(owner_file.is_file());
+        crate::console_lifecycle::handoff_locks_for_daemon_restart();
         crate::console_lifecycle::stop_test_monitor(&started.launch_id).await;
         crate::console_lifecycle::unregister(&started.launch_id);
+        assert!(owner_file.is_file(), "the handoff keeps the owner file");
         let process_group_id = started.process_group_id.unwrap();
         assert!(crate::process_group::group_is_alive(process_group_id));
 
@@ -7702,7 +4855,6 @@ for line in sys.stdin:
             completed.result.as_ref().unwrap()["terminal_state"],
             "run_completed"
         );
-        assert_eq!(completed.invocation_state.as_deref(), Some("parked"));
         let events = runtime_events();
         assert_eq!(
             progress_text_count(&events, &session_id, &run_id, "before restart steer"),
@@ -7714,14 +4866,10 @@ for line in sys.stdin:
             1,
             "the recovered engine must project output from the same provider"
         );
-        let invocation = crate::console_lifecycle::lookup_launch(&started.launch_id).unwrap();
-        let stopped = close_parked_omp_invocation(&completed, invocation, "omp-lifecycle-test")
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(stopped.stopped[0].id, "job-1");
         wait_for_process_group_exit(process_group_id).await;
         crate::process_group::assert_group_gone(process_group_id, "stopped").await;
+        crate::console_lifecycle::stop_test_monitor(&started.launch_id).await;
+        assert!(!owner_file.exists(), "the end of the run removes it");
 
         let mismatch_session = Uuid::new_v4().to_string();
         let mismatch_thread = Uuid::new_v4().to_string();
@@ -7743,9 +4891,6 @@ for line in sys.stdin:
             &mismatch_thread,
             &mismatch_run,
             "scenario=restart-active",
-            None,
-            None,
-            "user",
             None,
             None,
         ))
@@ -7792,185 +4937,6 @@ for line in sys.stdin:
         .is_gone());
         restore_test_longhouse_home(previous_home);
     }
-    #[tokio::test]
-    async fn async_work_placeholder_is_replaced_by_real_job_then_drains() {
-        run_omp_scenario_inner(LifecycleScenario::WakeDrained).await;
-    }
-    #[tokio::test]
-    async fn user_turn_while_responding_queues_in_same_omp_invocation() {
-        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
-        let temp = tempfile::tempdir().unwrap();
-        let previous_home = set_test_longhouse_home(temp.path().join("longhouse"));
-        let (first, first_run_id) = start_fake_turn(temp.path(), "scenario=responding", None).await;
-        let first = first.unwrap();
-        wait_for_active_response(&first).await;
-
-        let (second, second_run_id) =
-            start_fake_turn(temp.path(), "second queued prompt", Some(&first)).await;
-        let second = second.unwrap();
-
-        assert_eq!(second.pid, first.pid);
-        assert_eq!(second.launch_id, first.launch_id);
-        let first_claim = wait_for_terminal(&first_run_id).await;
-        assert_eq!(
-            first_claim.result.as_ref().unwrap()["terminal_state"],
-            "run_completed"
-        );
-        assert_eq!(first_claim.invocation_state.as_deref(), Some("responding"));
-        let second_claim = wait_for_terminal(&second_run_id).await;
-        assert_eq!(second_claim.origin.as_deref(), Some("user"));
-        assert!(!second_claim.adopted_parked_invocation);
-        assert_eq!(
-            second_claim.result.as_ref().unwrap()["terminal_state"],
-            "run_completed"
-        );
-        assert_eq!(second_claim.invocation_state.as_deref(), Some("closed"));
-        let transcript = std::fs::read_to_string(&first.session_file).unwrap();
-        assert!(transcript.contains("scenario=responding"));
-        assert!(transcript.contains("second queued prompt"));
-        wait_for_process_group_exit(first.process_group_id.unwrap()).await;
-        restore_test_longhouse_home(previous_home);
-    }
-    #[tokio::test]
-    async fn queued_user_turn_fails_if_invocation_exits_before_its_response() {
-        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
-        let temp = tempfile::tempdir().unwrap();
-        let previous_home = set_test_longhouse_home(temp.path().join("longhouse"));
-        let (first, _) = start_fake_turn(temp.path(), "scenario=responding", None).await;
-        let first = first.unwrap();
-        wait_for_active_response(&first).await;
-
-        let (queued, queued_run_id) =
-            start_fake_turn(temp.path(), "scenario=queued-failure", Some(&first)).await;
-        let queued = queued.unwrap();
-        assert_eq!(queued.pid, first.pid);
-
-        let queued_claim = wait_for_terminal(&queued_run_id).await;
-        assert_eq!(
-            queued_claim.result.as_ref().unwrap()["terminal_state"],
-            "run_failed"
-        );
-        assert!(
-            queued_claim
-                .error
-                .as_deref()
-                .unwrap_or_default()
-                .contains("queued OMP user turn was not started"),
-            "{queued_claim:?}"
-        );
-        assert_eq!(queued_claim.invocation_state.as_deref(), Some("closed"));
-        wait_for_process_group_exit(first.process_group_id.unwrap()).await;
-        restore_test_longhouse_home(previous_home);
-    }
-    #[tokio::test]
-    async fn monitor_closed_branch_settles_queued_user_turn() {
-        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
-        let temp = tempfile::tempdir().unwrap();
-        let previous_home = set_test_longhouse_home(temp.path().join("longhouse"));
-        let (first, first_run_id) = start_fake_turn(temp.path(), "scenario=responding", None).await;
-        let first = first.unwrap();
-        wait_for_active_response(&first).await;
-
-        let (queued, queued_run_id) =
-            start_fake_turn(temp.path(), "scenario=queued-closed", Some(&first)).await;
-        let queued = queued.unwrap();
-        assert_eq!(queued.pid, first.pid);
-        let queued_marker = PathBuf::from(format!("{}.queued", first.session_file));
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while !queued_marker.exists() {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "fake OMP did not accept the queued prompt"
-            );
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-
-        let first_claim = wait_for_terminal(&first_run_id).await;
-        assert_eq!(first_claim.invocation_state.as_deref(), Some("responding"));
-        let invocation =
-            crate::console_lifecycle::lookup("omp", first.provider_thread_id.as_deref().unwrap())
-                .unwrap();
-        assert!(invocation.take_active_turn().is_none());
-
-        let queued_claim = wait_for_terminal(&queued_run_id).await;
-        assert_eq!(
-            queued_claim.result.as_ref().unwrap()["terminal_state"],
-            "run_failed"
-        );
-        assert!(
-            queued_claim
-                .error
-                .as_deref()
-                .unwrap_or_default()
-                .contains("OMP invocation closed before a queued user turn started"),
-            "{queued_claim:?}"
-        );
-        assert_eq!(queued_claim.invocation_state.as_deref(), Some("closed"));
-        wait_for_process_group_exit(first.process_group_id.unwrap()).await;
-        restore_test_longhouse_home(previous_home);
-    }
-    #[tokio::test]
-    async fn queue_precondition_failure_does_not_kill_the_active_omp_invocation() {
-        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
-        let temp = tempfile::tempdir().unwrap();
-        let previous_home = set_test_longhouse_home(temp.path().join("longhouse"));
-        let (first, first_run_id) = start_fake_turn(temp.path(), "scenario=responding", None).await;
-        let first = first.unwrap();
-        wait_for_active_response(&first).await;
-
-        let (queued, queued_run_id) =
-            start_fake_turn(temp.path(), "scenario=queued-closed", Some(&first)).await;
-        let queued = queued.unwrap();
-        assert_eq!(queued.pid, first.pid);
-        let queued_marker = PathBuf::from(format!("{}.queued", first.session_file));
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while !queued_marker.exists() {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "fake OMP did not accept the queued prompt"
-            );
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-
-        let first_claim = wait_for_terminal(&first_run_id).await;
-        assert_eq!(first_claim.invocation_state.as_deref(), Some("responding"));
-        let invocation =
-            crate::console_lifecycle::lookup("omp", first.provider_thread_id.as_deref().unwrap())
-                .unwrap();
-        assert!(invocation.has_queued_user_turn(&queued_run_id));
-
-        let (rejected, rejected_run_id) =
-            start_fake_turn(temp.path(), "third user turn", Some(&first)).await;
-        assert!(rejected.is_err());
-        assert!(crate::process_group::group_is_alive(
-            first.process_group_id.unwrap()
-        ));
-        assert_eq!(invocation.state(), InvocationState::Responding);
-        assert!(invocation.has_queued_user_turn(&queued_run_id));
-
-        let rejected_claim = crate::turn_claims::default_registry()
-            .unwrap()
-            .read(&rejected_run_id)
-            .unwrap();
-        assert_eq!(rejected_claim.state, "terminal");
-        assert_eq!(
-            rejected_claim.result.as_ref().unwrap()["terminal_state"],
-            "run_failed"
-        );
-        assert!(rejected_claim.pid.is_none());
-        assert!(rejected_claim.process_group_id.is_none());
-        assert!(rejected_claim.owned_processes.is_empty());
-
-        assert!(invocation.take_active_turn().is_none());
-        let queued_claim = wait_for_terminal(&queued_run_id).await;
-        assert_eq!(
-            queued_claim.result.as_ref().unwrap()["terminal_state"],
-            "run_failed"
-        );
-        wait_for_process_group_exit(first.process_group_id.unwrap()).await;
-        restore_test_longhouse_home(previous_home);
-    }
-
     #[tokio::test]
     async fn omp_console_negotiates_rpc_v2_and_reassembles_a_large_final_message() {
         let _home_guard = crate::console_adapter::longhouse_home_test_guard();
@@ -8046,9 +5012,6 @@ for line in sys.stdin:
             session_dir: None,
             resume_provider_thread_id: None,
             resume_session_file: None,
-            origin: "user".into(),
-            wake_id: None,
-            invocation_id: None,
             machine_name: "omp-test".into(),
             local_db_path: Some(local_db_path.clone()),
         })
@@ -8148,9 +5111,6 @@ for line in sys.stdin:
             session_dir: None,
             resume_provider_thread_id: Some(native_id.clone()),
             resume_session_file: Some(PathBuf::from(&first.session_file)),
-            origin: "user".into(),
-            wake_id: None,
-            invocation_id: None,
             machine_name: "omp-test".into(),
             local_db_path: Some(local_db_path),
         })
@@ -8325,9 +5285,6 @@ for line in sys.stdin:
                 session_dir: Some(temp.join("omp-sessions")),
                 resume_provider_thread_id: None,
                 resume_session_file: None,
-                origin: "user".into(),
-                wake_id: None,
-                invocation_id: None,
                 machine_name: "omp-test".into(),
                 local_db_path: Some(temp.join("agent.db")),
             },
@@ -8780,12 +5737,9 @@ for line in sys.stdin:
             )
             .unwrap(),
         );
-        let monitor = tokio::spawn(monitor_recovered_omp_claim(
-            claim,
-            temp.path().join("stderr.log"),
-            sink,
-            invocation,
-        ));
+        let stream = OmpStream::resume(sink, &claim);
+        let process = OmpProcess::Recovered(claim);
+        let monitor = tokio::spawn(follow_run(process, stream, Some(invocation)));
         tokio::time::sleep(Duration::from_millis(600)).await;
         assert_eq!(
             registry.read(&run_id).unwrap().state,
@@ -8876,52 +5830,9 @@ for line in sys.stdin:
         drop(killed);
         crate::console_lifecycle::unregister(&started.launch_id);
         let process_group_id = started.process_group_id.unwrap();
-        let claim = registry.read(&run_id).unwrap();
-        // An earlier turn of the same invocation is terminal, and this one still
-        // runs in the provider: recovery reattaches to it and stops nothing.
-        let earlier_run_id = Uuid::new_v4().to_string();
-        registry
-            .claim(
-                &earlier_run_id,
-                &claim.session_id,
-                &claim.thread_id,
-                None,
-                None,
-                "omp",
-            )
-            .unwrap();
-        registry
-            .mark_spawned_invocation(
-                &earlier_run_id,
-                claim.pid.unwrap(),
-                process_group_id,
-                claim.process_start_time.clone(),
-                OMP_PRINT_ADAPTER,
-                &started.launch_id,
-                claim.provider_thread_id.as_deref(),
-                &started.stdout_path,
-                &started.stderr_path,
-                claim.result.clone().unwrap(),
-            )
-            .unwrap();
-        registry
-            .mark_terminal(&earlier_run_id, "run_completed", None)
-            .unwrap();
 
         let restarted = machine_agent_runtime();
         restarted.block_on(async {
-            assert_eq!(
-                recover_omp_print_turns("omp-recovery-test", None)
-                    .await
-                    .unwrap(),
-                1
-            );
-            assert!(crate::process_group::group_has_running_member(
-                process_group_id
-            ));
-            crate::console_lifecycle::stop_test_monitor(&started.launch_id).await;
-            crate::console_lifecycle::unregister(&started.launch_id);
-
             // A terminal, closed claim whose provider still runs: left by a
             // Machine Agent that died between recording one and stopping the other.
             registry
@@ -9065,6 +5976,39 @@ for line in sys.stdin:
         restore_test_longhouse_home(previous);
     }
 
+    #[tokio::test]
+    async fn a_background_job_keeps_the_turn_open_until_omp_has_read_its_result() {
+        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let previous = set_test_longhouse_home(temp.path().join("longhouse"));
+        let (started, run_id) = start_fake_turn(temp.path(), "scenario=background-job", None).await;
+        let started = started.unwrap();
+        let jobs = || {
+            runtime_events()
+                .into_iter()
+                .filter(|event| event["kind"] == "delegation_signal")
+                .map(|event| event["payload"]["delegation"].clone())
+                .collect::<Vec<_>>()
+        };
+        wait_for_progress_text(&started.session_id, &run_id, "waiting for the build").await;
+        let running = jobs().pop().expect("the job was reported");
+        assert_eq!(running["count"], 1);
+        assert_eq!(running["items"][0]["description"], "make build");
+        assert!(running["items"][0]["started_at"].is_string());
+        let registry = crate::turn_claims::default_registry().unwrap();
+        assert_eq!(registry.read(&run_id).unwrap().state, "spawned");
+
+        std::fs::write(format!("{}.finish-job", started.session_file), "").unwrap();
+        let claim = wait_for_terminal(&run_id).await;
+        let result = claim.result.as_ref().unwrap();
+        assert_eq!(result["terminal_state"], "run_completed");
+        wait_for_process_group_exit(started.process_group_id.unwrap()).await;
+        let ended = jobs().pop().unwrap();
+        assert_eq!(ended["count"], 0);
+        assert_eq!(ended["recent_items"][0]["status"], "failed");
+        restore_test_longhouse_home(previous);
+    }
+
     /// The signal that ends the process waits for OMP to record the stop.
     #[tokio::test]
     async fn stop_lets_omp_record_the_stopped_reply_before_the_signal() {
@@ -9154,7 +6098,7 @@ for line in sys.stdin:
             .apply(None, &json!({"type": "notice", "level": "error", "message": "Session persistence failed: disk full.", "source": "session-persistence"}))
             .unwrap();
         assert_eq!(
-            terminal_state_for_projection(&projection, Some(true), false, None, true, true, false),
+            terminal_state_for_projection(&projection, false, None, true, true, false),
             (
                 "run_failed",
                 Some("Session persistence failed: disk full.".to_string())
@@ -9169,7 +6113,7 @@ for line in sys.stdin:
             .apply(None, &json!({"type": "notice", "level": "info", "message": "Session saved.", "source": "session-persistence"}))
             .unwrap();
         assert_eq!(
-            terminal_state_for_projection(&projection, Some(true), false, None, true, true, false),
+            terminal_state_for_projection(&projection, false, None, true, true, false),
             (
                 "run_failed",
                 Some("OMP native session source did not drain completely".to_string())
@@ -9399,105 +6343,6 @@ for line in sys.stdin:
         restore_test_longhouse_home(previous);
     }
 
-    #[test]
-    fn one_unwritable_parked_claim_does_not_abort_other_omp_recovery() {
-        let _guard = crate::console_adapter::agent_state_guard();
-        let temp = tempfile::tempdir().unwrap();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        temp_env::with_var("LONGHOUSE_HOME", Some(temp.path()), || {
-            runtime.block_on(async {
-                let registry = crate::turn_claims::default_registry().unwrap();
-                let bad = uuid::Uuid::new_v4().to_string();
-                let good = uuid::Uuid::new_v4().to_string();
-                for run_id in [&bad, &good] {
-                    registry
-                        .claim(
-                            run_id,
-                            &uuid::Uuid::new_v4().to_string(),
-                            &uuid::Uuid::new_v4().to_string(),
-                            None,
-                            None,
-                            "omp",
-                        )
-                        .unwrap();
-                    registry
-                        .mark_spawned_invocation(
-                            run_id,
-                            u32::MAX,
-                            i32::MAX,
-                            Some("old-birth".into()),
-                            OMP_PRINT_ADAPTER,
-                            run_id,
-                            None,
-                            "/gone/stdout.log",
-                            "/gone/stderr.log",
-                            serde_json::json!({"session_file": "/gone/session.jsonl"}),
-                        )
-                        .unwrap();
-                }
-                // A turn queued in the good invocation never started.
-                let queued = uuid::Uuid::new_v4().to_string();
-                let parked = registry.read(&good).unwrap();
-                registry
-                    .claim(
-                        &queued,
-                        &parked.session_id,
-                        &parked.thread_id,
-                        None,
-                        None,
-                        "omp",
-                    )
-                    .unwrap();
-                registry
-                    .mark_spawned_invocation(
-                        &queued,
-                        u32::MAX,
-                        i32::MAX,
-                        Some("old-birth".into()),
-                        OMP_PRINT_ADAPTER,
-                        &good,
-                        None,
-                        "/gone/stdout.log",
-                        "/gone/stderr.log",
-                        parked.result.clone().unwrap(),
-                    )
-                    .unwrap();
-                for run_id in [&bad, &good] {
-                    registry
-                        .record_invocation_state(run_id, "parked", 2)
-                        .unwrap();
-                    registry
-                        .mark_terminal(run_id, "run_completed", None)
-                        .unwrap();
-                }
-                let lock_path = crate::config::get_agent_dir()
-                    .unwrap()
-                    .join("turn-claims")
-                    .join(format!(".{bad}.lock"));
-                std::fs::remove_file(&lock_path).unwrap();
-                std::fs::create_dir(&lock_path).unwrap();
-                recover_omp_print_turns("omp-recovery-test", None)
-                    .await
-                    .unwrap();
-                assert_eq!(
-                    registry.read(&bad).unwrap().invocation_state.as_deref(),
-                    Some("parked")
-                );
-                assert_eq!(
-                    registry.read(&good).unwrap().invocation_state.as_deref(),
-                    Some("closed")
-                );
-                assert_eq!(
-                    registry.read(&queued).unwrap().result.unwrap()["terminal_state"],
-                    "run_cancelled"
-                );
-            });
-        });
-    }
-
     #[tokio::test]
     async fn rpc_stream_thousand_deltas_coalesces_to_single_outbox_preview_file() {
         use crate::console_sink_golden::*;
@@ -9529,34 +6374,16 @@ for line in sys.stdin:
         }
         std::fs::write(&sink.stdout_path, raw_stdout.as_bytes()).unwrap();
 
-        let mut projection = OmpStreamProjection {
-            current_assistant: Some(Default::default()),
-            ..OmpStreamProjection::default()
-        };
-        let mut offset = 0_u64;
-        let mut pending = Vec::new();
-        let mut decoder = crate::console_rpc::RpcFrameDecoder::default();
-        let mut seq = 0_u64;
-        let stderr_path = home.temp.path().join("stderr.log");
-        publish_stdout_growth(
-            &mut sink,
-            &stderr_path,
-            &mut projection,
-            &mut offset,
-            &mut pending,
-            &mut decoder,
-            &mut seq,
-            None,
-        )
-        .await
-        .unwrap();
+        let mut stream = OmpStream::new(sink, home.temp.path().join("stderr.log"));
+        stream.projection.current_assistant = Some(Default::default());
+        assert!(!stream.read(None).await.unwrap());
 
         let files: Vec<_> = std::fs::read_dir(home.outbox())
             .unwrap()
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().ends_with(".json"))
             .collect();
-        assert_eq!(seq, 1000);
+        assert_eq!(stream.seq, 1000);
         assert_eq!(
             files.len(),
             1,
@@ -9708,7 +6535,7 @@ for line in sys.stdin:
         assert!(sink.wait_for_source_drained(&projection, true).await);
         assert_eq!(sink.source_anchor_id.as_deref(), Some("8d0c11f6"));
         let (state, reason) =
-            terminal_state_for_projection(&projection, Some(true), false, None, true, true, true);
+            terminal_state_for_projection(&projection, false, None, true, true, true);
         assert_eq!(state, "run_completed", "{reason:?}");
 
         // Without the elision marker an empty RPC reply still fails; real
@@ -9736,7 +6563,7 @@ for line in sys.stdin:
             .unwrap();
         assert!(!unelided.final_assistant_elided);
         assert_eq!(
-            terminal_state_for_projection(&unelided, Some(true), false, None, true, true, true).0,
+            terminal_state_for_projection(&unelided, false, None, true, true, true).0,
             "run_failed"
         );
     }
@@ -10007,7 +6834,7 @@ for line in sys.stdin:
             )
             .unwrap();
         assert_eq!(
-            terminal_state_for_projection(&projection, Some(true), false, None, true, false, false),
+            terminal_state_for_projection(&projection, false, None, true, false, false),
             (
                 "run_failed",
                 Some("OMP completed without an exact native session file".to_string()),
@@ -10072,182 +6899,6 @@ for line in sys.stdin:
         assert!(sink.wait_for_source_drained(&projection, true).await);
         assert_eq!(sink.source_anchor_id.as_deref(), Some("late-flush-id"));
         writer.await.unwrap();
-    }
-
-    #[test]
-    fn existing_run_omits_source_anchor_for_wake_binding_and_round_trips_claim() {
-        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
-        let temp = tempfile::tempdir().unwrap();
-        let previous = set_test_longhouse_home(temp.path().join("longhouse"));
-        let registry = crate::turn_claims::default_registry().unwrap();
-
-        let session_dir = temp.path().join("sessions");
-        std::fs::create_dir_all(&session_dir).unwrap();
-        let session_file = session_dir.join("2026-12-09T21-24-18-565Z_native-omp-drain.jsonl");
-        let records = vec![
-            json!({
-                "type": "session",
-                "version": 3,
-                "id": "native-omp-drain",
-                "timestamp": "2026-12-09T21:24:18.565Z",
-                "cwd": temp.path().display().to_string(),
-            }),
-            json!({
-                "type": "message",
-                "id": "wake-reply-id",
-                "message": {
-                    "role": "assistant",
-                    "content": [{"type": "text", "text": "Background task finished."}],
-                    "stopReason": "stop",
-                    "timestamp": 1796859100000_i64,
-                },
-            }),
-        ];
-        std::fs::write(&session_file, omp_jsonl_lines(&records)).unwrap();
-
-        let session_id = Uuid::new_v4().to_string();
-        let thread_id = Uuid::new_v4().to_string();
-        let prev_run_id = Uuid::new_v4().to_string();
-        let stdout_path = temp.path().join("stdout.log");
-        let stderr_path = temp.path().join("stderr.log");
-        let fifo = temp.path().join("rpc-stdin");
-        registry
-            .claim(&prev_run_id, &session_id, &thread_id, None, None, "omp")
-            .unwrap();
-        registry
-            .mark_spawned_invocation(
-                &prev_run_id,
-                std::process::id(),
-                std::process::id() as i32,
-                None,
-                OMP_PRINT_ADAPTER,
-                "launch-roundtrip",
-                Some("native-omp-drain"),
-                &stdout_path.to_string_lossy(),
-                &stderr_path.to_string_lossy(),
-                json!({
-                    "session_file": session_file,
-                    "session_dir": session_dir,
-                    "argv": ["omp", "--mode", "rpc"],
-                }),
-            )
-            .unwrap();
-        let prev_claim = registry.read(&prev_run_id).unwrap();
-        let invocation = ConsoleInvocation::from_claim(
-            &prev_claim,
-            Arc::new(crate::console_rpc::ConsoleRpcInput::new(fifo)),
-        )
-        .unwrap();
-
-        // User follow-up captures the pre-turn tail anchor and round-trips it through the claim.
-        let user_run = existing_run(&invocation, true).unwrap();
-        assert_eq!(user_run.source_anchor_id.as_deref(), Some("wake-reply-id"));
-        let user_run_id = Uuid::new_v4().to_string();
-        let user_config = lifecycle_config(
-            temp.path(),
-            &temp.path().join("fake-omp"),
-            &session_id,
-            &thread_id,
-            &user_run_id,
-            "next user turn",
-            Some("native-omp-drain".into()),
-            Some(session_file.clone()),
-            "user",
-            None,
-            None,
-        );
-        registry
-            .claim(&user_run_id, &session_id, &thread_id, None, None, "omp")
-            .unwrap();
-        registry
-            .mark_spawned_invocation(
-                &user_run_id,
-                user_run.pid,
-                user_run.process_group_id,
-                None,
-                OMP_PRINT_ADAPTER,
-                &invocation.launch_id,
-                Some(&invocation.provider_thread_id),
-                &user_run.stdout_path.to_string_lossy(),
-                &user_run.stderr_path.to_string_lossy(),
-                invocation_spawn_result(&user_config, &invocation, &user_run),
-            )
-            .unwrap();
-        let recovered_user_sink = sink_for_claim(
-            &registry.read(&user_run_id).unwrap(),
-            "omp-test",
-            None,
-            true,
-        )
-        .unwrap();
-        assert_eq!(
-            recovered_user_sink.source_anchor_id.as_deref(),
-            Some("wake-reply-id")
-        );
-
-        // Wake binding omits the tail anchor so crash recovery still drains the already-persisted wake reply.
-        let wake_run = existing_run(&invocation, false).unwrap();
-        assert_eq!(wake_run.source_anchor_id, None);
-        let wake_run_id = Uuid::new_v4().to_string();
-        let wake_config = lifecycle_config(
-            temp.path(),
-            &temp.path().join("fake-omp"),
-            &session_id,
-            &thread_id,
-            &wake_run_id,
-            "",
-            Some("native-omp-drain".into()),
-            Some(session_file.clone()),
-            "wake",
-            Some("wake-1".into()),
-            Some(invocation.launch_id.clone()),
-        );
-        registry
-            .claim(&wake_run_id, &session_id, &thread_id, None, None, "omp")
-            .unwrap();
-        registry
-            .mark_spawned_invocation(
-                &wake_run_id,
-                wake_run.pid,
-                wake_run.process_group_id,
-                None,
-                OMP_PRINT_ADAPTER,
-                &invocation.launch_id,
-                Some(&invocation.provider_thread_id),
-                &wake_run.stdout_path.to_string_lossy(),
-                &wake_run.stderr_path.to_string_lossy(),
-                invocation_spawn_result(&wake_config, &invocation, &wake_run),
-            )
-            .unwrap();
-        let mut recovered_wake_sink = sink_for_claim(
-            &registry.read(&wake_run_id).unwrap(),
-            "omp-test",
-            None,
-            true,
-        )
-        .unwrap();
-        assert_eq!(recovered_wake_sink.source_anchor_id, None);
-
-        let mut wake_projection = OmpStreamProjection::default();
-        wake_projection
-            .apply(
-                Some("native-omp-drain"),
-                &json!({
-                    "type": "message_end",
-                    "message": {
-                        "role": "assistant",
-                        "content": [{"type": "text", "text": "Background task finished."}],
-                        "stopReason": "stop",
-                        "timestamp": 1796859100000_i64,
-                    },
-                }),
-            )
-            .unwrap();
-        assert!(recovered_wake_sink
-            .source_is_drained(&wake_projection)
-            .unwrap());
-
-        restore_test_longhouse_home(previous);
     }
 
     #[test]
@@ -10441,27 +7092,51 @@ for line in sys.stdin:
         assert_eq!(sink.source_anchor_id.as_deref(), Some("wake-1"));
     }
 
+    /// OMP over RPC, 2026-12-31: 51 commands went to the background in one turn
+    /// and each call's last update said how it ended. Nothing read it, and the
+    /// session showed 28 commands running after the last had ended.
     #[test]
-    fn omp_async_job_updates_describe_the_job_from_its_tool_script() {
-        let event = json!({
-            "type": "message",
-            "message": {
-                "role": "toolResult",
-                "details": {
-                    "async": {"state": "running", "jobId": "echo-2", "type": "bash"},
-                    "trace": {"script": "echo \"=== CALENDAR ===\"\nzeta-knowledge calendar --hours 54 --plain"}
-                }
-            }
-        });
-        let updates = omp_async_job_updates(&event, None);
-        assert_eq!(updates.len(), 1);
-        let (item, pending) = &updates[0];
-        assert!(pending);
-        assert_eq!(item.id, "echo-2");
+    fn the_latest_live_statement_about_a_job_is_the_truth() {
+        let call = |kind: &str, key: &str, details: Value| json!({"type": kind, "toolName": "bash", key: {"details": details}});
+        let job =
+            |state: &str| json!({"async": {"state": state, "jobId": "job-1", "type": "bash"}});
+        let message = |kind: &str, role: &str, custom: Option<&str>, details: Value| json!({"type": kind, "message": {"role": role, "customType": custom, "details": details}});
+        let done = json!({"jobs": [{"jobId": "job-1", "type": "bash", "status": "completed", "label": "make build"}]});
+        let states = |event: Value| -> Vec<(String, bool)> {
+            omp_job_updates(&event, None)
+                .into_iter()
+                .map(|(job, runs)| (job.status, runs))
+                .collect()
+        };
+        let running = vec![("running".to_string(), true)];
+        let ended = |state: &str| vec![(state.to_string(), false)];
+
         assert_eq!(
-            item.description.as_deref(),
-            Some("echo \"=== CALENDAR ===\" zeta-knowledge calendar --hours 54 --plain")
+            states(call("tool_execution_end", "result", job("running"))),
+            running
         );
+        for state in ["completed", "failed", "cancelled"] {
+            let update = call("tool_execution_update", "partialResult", job(state));
+            assert_eq!(states(update), ended(state));
+        }
+        // A group of subagents goes on after one of them is done.
+        let update = call("tool_execution_update", "partialResult", job("running"));
+        assert_eq!(states(update), running);
+        let listed =
+            json!({"op": "wait", "jobs": [{"id": "job-1", "type": "bash", "status": "completed"}]});
+        assert_eq!(
+            states(call("tool_execution_end", "result", listed)),
+            ended("completed")
+        );
+        let news = message("message_start", "custom", Some("async-result"), done);
+        assert_eq!(states(news), ended("completed"));
+
+        // OMP over a Cursor model restates a finished call as it was first
+        // answered: "backgrounded, running".
+        for kind in ["message_start", "message_end"] {
+            let restated = message(kind, "toolResult", None, job("running"));
+            assert!(states(restated).is_empty());
+        }
     }
 
     /// On 2026-12-31 a command that had run 2m 40s read "1m 40s": the job was
@@ -10476,12 +7151,16 @@ for line in sys.stdin:
         std::thread::sleep(Duration::from_millis(5));
         let moved = json!({
             "type": "tool_execution_end", "toolCallId": "c1", "toolName": "bash",
-            "result": {"details": {"async": {"state": "running", "jobId": "audit", "type": "bash"}}},
+            "result": {"details": {
+                "async": {"state": "running", "jobId": "audit", "type": "bash"},
+                "trace": {"script": "make \n  audit"},
+            }},
         });
         projection.apply(None, &moved).unwrap();
-        let updates = omp_async_job_updates(&moved, projection.live.closed_call_started_at());
+        let updates = omp_job_updates(&moved, projection.live.closed_call_started_at());
         let (item, pending) = &updates[0];
         assert!(pending);
+        assert_eq!(item.description.as_deref(), Some("make audit"));
         let at = DateTime::parse_from_rfc3339(item.started_at.as_deref().unwrap()).unwrap();
         assert!(at <= seen, "{at} is after the start was read at {seen}");
 
@@ -10490,579 +7169,5 @@ for line in sys.stdin:
             .apply(None, &json!({"type": "turn_start"}))
             .unwrap();
         assert_eq!(projection.live.closed_call_started_at(), None);
-    }
-
-    #[tokio::test]
-    async fn parked_omp_switches_model_and_thinking_level_and_preserves_state_across_restart() {
-        let _guard = crate::console_adapter::longhouse_home_test_guard();
-        let temp = tempfile::tempdir().unwrap();
-        let prev_home = std::env::var_os("LONGHOUSE_HOME");
-        let prev_user_home = std::env::var_os("HOME");
-        unsafe {
-            std::env::set_var("LONGHOUSE_HOME", temp.path().join("longhouse"));
-            std::env::set_var("HOME", temp.path().join("userhome"));
-        }
-        struct RestoreEnv(Option<std::ffi::OsString>, Option<std::ffi::OsString>);
-        impl Drop for RestoreEnv {
-            fn drop(&mut self) {
-                unsafe {
-                    match &self.0 {
-                        Some(v) => std::env::set_var("LONGHOUSE_HOME", v),
-                        None => std::env::remove_var("LONGHOUSE_HOME"),
-                    }
-                    match &self.1 {
-                        Some(v) => std::env::set_var("HOME", v),
-                        None => std::env::remove_var("HOME"),
-                    }
-                }
-            }
-        }
-        let _restore = RestoreEnv(prev_home, prev_user_home);
-
-        let fake = temp.path().join("fake-omp");
-        write_fake_omp(&fake);
-        let session_dir = temp.path().join("omp-sessions");
-        let session_id = Uuid::new_v4().to_string();
-        let thread_id = Uuid::new_v4().to_string();
-        let registry = crate::turn_claims::default_registry().unwrap();
-
-        let make_cfg = |run_id: &str,
-                        prompt: &str,
-                        resume_id: Option<String>,
-                        resume_file: Option<PathBuf>,
-                        model: Option<&str>,
-                        effort: Option<&str>| OmpPrintRunConfig {
-            session_id: session_id.clone(),
-            thread_id: thread_id.clone(),
-            turn_id: None,
-            run_id: run_id.to_string(),
-            client_request_id: None,
-            cwd: temp.path().to_path_buf(),
-            omp_bin: fake.to_string_lossy().to_string(),
-            prompt: prompt.to_string(),
-            image_paths: Vec::new(),
-            model: model.map(str::to_string),
-            effort: effort.map(str::to_string),
-            profile: None,
-            session_dir: Some(session_dir.clone()),
-            resume_provider_thread_id: resume_id,
-            resume_session_file: resume_file,
-            origin: "user".to_string(),
-            wake_id: None,
-            invocation_id: None,
-            machine_name: "omp-model-test".to_string(),
-            local_db_path: None,
-        };
-
-        let wait_parked = |run_id: String| {
-            let reg = crate::turn_claims::default_registry().unwrap();
-            async move {
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-                loop {
-                    let claim = reg.read(&run_id).unwrap();
-                    if claim.state == "terminal"
-                        && claim.invocation_state.as_deref() == Some("parked")
-                    {
-                        return claim;
-                    }
-                    assert!(
-                        tokio::time::Instant::now() < deadline,
-                        "run {run_id} never parked: {claim:?}"
-                    );
-                    tokio::time::sleep(Duration::from_millis(25)).await;
-                }
-            }
-        };
-
-        // Turn 1: launch with Default (`None`, `None`) and park with background job.
-        let run1 = Uuid::new_v4().to_string();
-        registry
-            .claim(&run1, &session_id, &thread_id, None, None, "omp")
-            .unwrap();
-        let first = start_omp_print_turn(make_cfg(&run1, "scenario=user", None, None, None, None))
-            .await
-            .unwrap();
-        let claim1 = wait_parked(run1.clone()).await;
-        let native_id = claim1.provider_thread_id.clone().unwrap();
-        let session_file = PathBuf::from(claim1.source_path.clone().unwrap());
-        let rpc_log_path = PathBuf::from(format!("{}.rpc.log", session_file.display()));
-        let read_rpcs = || -> Vec<Value> {
-            std::fs::read_to_string(&rpc_log_path)
-                .unwrap_or_default()
-                .lines()
-                .filter(|l| !l.trim().is_empty())
-                .map(|l| serde_json::from_str(l).unwrap())
-                .collect()
-        };
-
-        // Turn 2: switch to explicit `provider/model` + `high` on parked OMP.
-        let run2 = Uuid::new_v4().to_string();
-        registry
-            .claim(&run2, &session_id, &thread_id, None, None, "omp")
-            .unwrap();
-        let second = start_omp_print_turn(make_cfg(
-            &run2,
-            "scenario=keep-parked",
-            Some(native_id.clone()),
-            Some(session_file.clone()),
-            Some("anthropic/claude-sonnet-5-5"),
-            Some("high"),
-        ))
-        .await
-        .unwrap();
-        assert_eq!(second.pid, first.pid);
-        let rpcs = read_rpcs();
-        assert_eq!(rpcs.len(), 2, "{rpcs:?}");
-        assert_eq!(rpcs[0]["type"], "set_model");
-        assert_eq!(rpcs[0]["provider"], "anthropic");
-        assert_eq!(rpcs[0]["modelId"], "claude-sonnet-5-5");
-        assert_eq!(rpcs[1]["type"], "set_thinking_level");
-        assert_eq!(rpcs[1]["level"], "high");
-        wait_parked(run2.clone()).await;
-
-        // Turn 3 (rejected): bad model fails explicitly and restores previous known model.
-        let run3_bad = Uuid::new_v4().to_string();
-        registry
-            .claim(&run3_bad, &session_id, &thread_id, None, None, "omp")
-            .unwrap();
-        let err = start_omp_print_turn(make_cfg(
-            &run3_bad,
-            "scenario=keep-parked",
-            Some(native_id.clone()),
-            Some(session_file.clone()),
-            Some("anthropic/bad-model"),
-            Some("high"),
-        ))
-        .await
-        .unwrap_err();
-        assert!(format!("{err:#}").contains("Model not found"), "{err:#}");
-
-        // Turn 3b: bare model id (`gpt-5.4`) resolves via `get_available_models`
-        // AND re-sends `set_thinking_level` because OMP can clamp thinking level
-        // when switching models!
-        let before_bare = read_rpcs().len();
-        let run3_bare = Uuid::new_v4().to_string();
-        registry
-            .claim(&run3_bare, &session_id, &thread_id, None, None, "omp")
-            .unwrap();
-        let bare = start_omp_print_turn(make_cfg(
-            &run3_bare,
-            "scenario=keep-parked",
-            Some(native_id.clone()),
-            Some(session_file.clone()),
-            Some("gpt-5.4"),
-            Some("high"),
-        ))
-        .await
-        .unwrap();
-        assert_eq!(bare.pid, first.pid);
-        let rpcs = read_rpcs();
-        assert_eq!(rpcs.len(), before_bare + 2, "{rpcs:?}");
-        assert_eq!(rpcs[before_bare]["type"], "set_model");
-        assert_eq!(rpcs[before_bare]["provider"], "openai");
-        assert_eq!(rpcs[before_bare]["modelId"], "gpt-5.4");
-        assert_eq!(rpcs[before_bare + 1]["type"], "set_thinking_level");
-        assert_eq!(rpcs[before_bare + 1]["level"], "high");
-        wait_parked(run3_bare.clone()).await;
-
-        // Graceful daemon restart: owner record and `applied-settings.json` survive!
-        let owner_path = temp
-            .path()
-            .join("longhouse/managed-local/conversation-locks/owners/omp")
-            .join(format!("{}.json", first.pid.unwrap()));
-        assert!(owner_path.is_file());
-        crate::console_lifecycle::handoff_locks_for_daemon_restart();
-        crate::console_lifecycle::stop_test_monitor(&first.launch_id).await;
-        crate::console_lifecycle::unregister(&first.launch_id);
-        assert!(
-            owner_path.is_file(),
-            "OMP owner file must survive restart handoff"
-        );
-        assert_eq!(
-            recover_omp_print_turns("omp-model-test", None)
-                .await
-                .unwrap(),
-            1
-        );
-
-        // Turn 4 (after restart): reset back to Default (`None`, `None`) uses
-        // initial default observed from `get_state` (`anthropic/claude-opus-5-5`, `medium`).
-        let before_reset = read_rpcs().len();
-        let run4 = Uuid::new_v4().to_string();
-        registry
-            .claim(&run4, &session_id, &thread_id, None, None, "omp")
-            .unwrap();
-        let fourth = start_omp_print_turn(make_cfg(
-            &run4,
-            "finish now",
-            Some(native_id.clone()),
-            Some(session_file.clone()),
-            None,
-            None,
-        ))
-        .await
-        .unwrap();
-        assert_eq!(fourth.pid, first.pid);
-        let rpcs = read_rpcs();
-        assert_eq!(rpcs.len(), before_reset + 2, "{rpcs:?}");
-        assert_eq!(rpcs[before_reset]["type"], "set_model");
-        assert_eq!(rpcs[before_reset]["provider"], "anthropic");
-        assert_eq!(rpcs[before_reset]["modelId"], "claude-opus-5-5");
-        assert_eq!(rpcs[before_reset + 1]["type"], "set_thinking_level");
-        assert_eq!(rpcs[before_reset + 1]["level"], "medium");
-
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            let claim = registry.read(&run4).unwrap();
-            if claim.invocation_state.as_deref() == Some("closed") {
-                break;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "OMP invocation did not close: {claim:?}"
-            );
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        crate::console_lifecycle::stop_test_monitor(&first.launch_id).await;
-    }
-
-    #[tokio::test]
-    async fn adopt_parked_omp_invocation_not_parked_race_never_kills_live_process() {
-        let _guard = crate::console_adapter::longhouse_home_test_guard();
-        let temp = tempfile::tempdir().unwrap();
-        let prev_home = std::env::var_os("LONGHOUSE_HOME");
-        unsafe {
-            std::env::set_var("LONGHOUSE_HOME", temp.path().join("longhouse"));
-        }
-        struct RestoreEnv(Option<std::ffi::OsString>);
-        impl Drop for RestoreEnv {
-            fn drop(&mut self) {
-                unsafe {
-                    match &self.0 {
-                        Some(v) => std::env::set_var("LONGHOUSE_HOME", v),
-                        None => std::env::remove_var("LONGHOUSE_HOME"),
-                    }
-                }
-            }
-        }
-        let _restore = RestoreEnv(prev_home);
-
-        // Spawn a real long-lived sleeper in its own process group so we can
-        // prove `InvocationNotParked` NEVER signals or kills it.
-        let mut cmd = tokio::process::Command::new("sleep");
-        cmd.arg("30");
-        crate::console_sink::own_process_group(&mut cmd, || Ok(()));
-        let mut child = cmd.spawn().unwrap();
-        let pid = child.id().unwrap();
-        let pgid = pid as i32;
-
-        let session_id = Uuid::new_v4().to_string();
-        let thread_id = Uuid::new_v4().to_string();
-        let launch_id = Uuid::new_v4().to_string();
-        let native_id = Uuid::new_v4().to_string();
-        let run1 = Uuid::new_v4().to_string();
-        let run2 = Uuid::new_v4().to_string();
-        let run_dir = temp.path().join("run1");
-        std::fs::create_dir_all(&run_dir).unwrap();
-        let stdout_path = run_dir.join("stdout.log");
-        let stderr_path = run_dir.join("stderr.log");
-        std::fs::write(&stdout_path, b"").unwrap();
-        std::fs::write(&stderr_path, b"").unwrap();
-        let fifo = run_dir.join(crate::console_rpc::RPC_STDIN);
-        crate::console_rpc::create_fifo(&fifo).unwrap();
-        AppliedSettings::initial(None, None).save(&run_dir).unwrap();
-
-        let registry = crate::turn_claims::default_registry().unwrap();
-        registry
-            .claim(&run1, &session_id, &thread_id, None, None, "omp")
-            .unwrap();
-        registry
-            .mark_spawned_invocation(
-                &run1,
-                pid,
-                pgid,
-                crate::turn_claims::process_start_time_for_pid(Some(pid)),
-                OMP_PRINT_ADAPTER,
-                &launch_id,
-                Some(&native_id),
-                &stdout_path.to_string_lossy(),
-                &stderr_path.to_string_lossy(),
-                json!({
-                    "session_dir": temp.path(),
-                    "session_file": temp.path().join("s.jsonl"),
-                    "argv": ["omp"],
-                }),
-            )
-            .unwrap();
-        registry
-            .claim(&run2, &session_id, &thread_id, None, None, "omp")
-            .unwrap();
-
-        // Build an invocation that is ALREADY `Responding` (simulating a
-        // provider-started wake racing right before `send_user_input`).
-        let input = Arc::new(crate::console_rpc::ConsoleRpcInput::new(fifo));
-        let invocation = Arc::new(ConsoleInvocation::new(
-            "omp",
-            native_id.clone(),
-            launch_id.clone(),
-            pid,
-            pgid,
-            TurnBinding {
-                run_id: run1.clone(),
-                turn_id: None,
-                client_request_id: None,
-                origin: TurnOrigin::User,
-            },
-            input,
-        ));
-        let cfg = OmpPrintRunConfig {
-            session_id: session_id.clone(),
-            thread_id,
-            turn_id: None,
-            run_id: run2,
-            client_request_id: None,
-            cwd: temp.path().to_path_buf(),
-            omp_bin: "omp".to_string(),
-            prompt: "hello".to_string(),
-            image_paths: Vec::new(),
-            model: None,
-            effort: None,
-            profile: None,
-            session_dir: None,
-            resume_provider_thread_id: Some(native_id),
-            resume_session_file: None,
-            origin: "user".to_string(),
-            wake_id: None,
-            invocation_id: None,
-            machine_name: "test".to_string(),
-            local_db_path: None,
-        };
-        let err = adopt_parked_turn(&cfg, invocation).await.unwrap_err();
-        assert!(
-            err.is::<crate::console_lifecycle::InvocationNotParked>(),
-            "expected InvocationNotParked, got {err:#}"
-        );
-        assert!(
-            crate::process_group::group_is_alive(pgid),
-            "InvocationNotParked race must NEVER kill the live OMP process group"
-        );
-        let _ = child.kill().await;
-        let _ = child.wait().await;
-    }
-
-    #[tokio::test]
-    async fn omp_cold_resume_parked_default_followup_works_without_effort_suffix() {
-        let _guard = crate::console_adapter::longhouse_home_test_guard();
-        let temp = tempfile::tempdir().unwrap();
-        let prev_home = std::env::var_os("LONGHOUSE_HOME");
-        let prev_user_home = std::env::var_os("HOME");
-        let user_home = temp.path().join("userhome");
-        std::fs::create_dir_all(user_home.join(".omp/agent")).unwrap();
-        // Shape matching real `~/.omp/agent/config.yml` without a `:effort` suffix.
-        std::fs::write(
-            user_home.join(".omp/agent/config.yml"),
-            "modelRoles:\n  default: anthropic/claude-opus-5-5\n",
-        )
-        .unwrap();
-        unsafe {
-            std::env::set_var("LONGHOUSE_HOME", temp.path().join("longhouse"));
-            std::env::set_var("HOME", &user_home);
-        }
-        struct RestoreEnv(Option<std::ffi::OsString>, Option<std::ffi::OsString>);
-        impl Drop for RestoreEnv {
-            fn drop(&mut self) {
-                unsafe {
-                    match &self.0 {
-                        Some(v) => std::env::set_var("LONGHOUSE_HOME", v),
-                        None => std::env::remove_var("LONGHOUSE_HOME"),
-                    }
-                    match &self.1 {
-                        Some(v) => std::env::set_var("HOME", v),
-                        None => std::env::remove_var("HOME"),
-                    }
-                }
-            }
-        }
-        let _restore = RestoreEnv(prev_home, prev_user_home);
-
-        let fake = temp.path().join("fake-omp");
-        write_fake_omp(&fake);
-        let session_dir = temp.path().join("omp-sessions");
-        let session_id = Uuid::new_v4().to_string();
-        let thread_id = Uuid::new_v4().to_string();
-        let registry = crate::turn_claims::default_registry().unwrap();
-
-        let make_cfg = |run_id: &str,
-                        prompt: &str,
-                        resume_id: Option<String>,
-                        resume_file: Option<PathBuf>,
-                        model: Option<&str>,
-                        effort: Option<&str>| OmpPrintRunConfig {
-            session_id: session_id.clone(),
-            thread_id: thread_id.clone(),
-            turn_id: None,
-            run_id: run_id.to_string(),
-            client_request_id: None,
-            cwd: temp.path().to_path_buf(),
-            omp_bin: fake.to_string_lossy().to_string(),
-            prompt: prompt.to_string(),
-            image_paths: Vec::new(),
-            model: model.map(str::to_string),
-            effort: effort.map(str::to_string),
-            profile: None,
-            session_dir: Some(session_dir.clone()),
-            resume_provider_thread_id: resume_id,
-            resume_session_file: resume_file,
-            origin: "user".to_string(),
-            wake_id: None,
-            invocation_id: None,
-            machine_name: "omp-resume-default-test".to_string(),
-            local_db_path: None,
-        };
-
-        let wait_claim = |run_id: String, expected_inv: &'static str| {
-            let reg = crate::turn_claims::default_registry().unwrap();
-            async move {
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-                loop {
-                    let claim = reg.read(&run_id).unwrap();
-                    if claim.state == "terminal"
-                        && claim.invocation_state.as_deref() == Some(expected_inv)
-                    {
-                        return claim;
-                    }
-                    assert!(
-                        tokio::time::Instant::now() < deadline,
-                        "run {run_id} never reached {expected_inv}: {claim:?}"
-                    );
-                    tokio::time::sleep(Duration::from_millis(25)).await;
-                }
-            }
-        };
-
-        // Turn 1: fresh session with Default model/effort completes and closes.
-        let run1 = Uuid::new_v4().to_string();
-        registry
-            .claim(&run1, &session_id, &thread_id, None, None, "omp")
-            .unwrap();
-        let first = start_omp_print_turn(make_cfg(&run1, "scenario=plain", None, None, None, None))
-            .await
-            .unwrap();
-        let claim1 = wait_claim(run1.clone(), "closed").await;
-        crate::console_lifecycle::stop_test_monitor(&first.launch_id).await;
-        let native_id = claim1.provider_thread_id.clone().unwrap();
-        let session_file = PathBuf::from(claim1.source_path.clone().unwrap());
-
-        // Turn 2: cold resume with Default model/effort parks on background work.
-        let run2 = Uuid::new_v4().to_string();
-        registry
-            .claim(&run2, &session_id, &thread_id, None, None, "omp")
-            .unwrap();
-        let second = start_omp_print_turn(make_cfg(
-            &run2,
-            "scenario=user",
-            Some(native_id.clone()),
-            Some(session_file.clone()),
-            None,
-            None,
-        ))
-        .await
-        .unwrap();
-        wait_claim(run2.clone(), "parked").await;
-
-        // Turn 3: ordinary follow-up with Default model/effort on the parked
-        // resumed session must succeed even though config.yml has no `:effort`.
-        let run3 = Uuid::new_v4().to_string();
-        registry
-            .claim(&run3, &session_id, &thread_id, None, None, "omp")
-            .unwrap();
-        start_omp_print_turn(make_cfg(
-            &run3,
-            "scenario=keep-parked",
-            Some(native_id.clone()),
-            Some(session_file.clone()),
-            None,
-            None,
-        ))
-        .await
-        .unwrap();
-        wait_claim(run3.clone(), "parked").await;
-
-        // Turn 4: switching model while effort stays Default must also succeed
-        // and not leave effort as Unknown for Turn 5.
-        let run4 = Uuid::new_v4().to_string();
-        registry
-            .claim(&run4, &session_id, &thread_id, None, None, "omp")
-            .unwrap();
-        start_omp_print_turn(make_cfg(
-            &run4,
-            "scenario=keep-parked",
-            Some(native_id.clone()),
-            Some(session_file.clone()),
-            Some("openai/gpt-5.4"),
-            None,
-        ))
-        .await
-        .unwrap();
-        wait_claim(run4.clone(), "parked").await;
-
-        // Turn 5: setting an explicit effort works, then resetting back to
-        // Default refuses cleanly because no default effort is known.
-        let run5 = Uuid::new_v4().to_string();
-        registry
-            .claim(&run5, &session_id, &thread_id, None, None, "omp")
-            .unwrap();
-        start_omp_print_turn(make_cfg(
-            &run5,
-            "scenario=keep-parked",
-            Some(native_id.clone()),
-            Some(session_file.clone()),
-            Some("openai/gpt-5.4"),
-            Some("high"),
-        ))
-        .await
-        .unwrap();
-        wait_claim(run5.clone(), "parked").await;
-
-        let run6 = Uuid::new_v4().to_string();
-        registry
-            .claim(&run6, &session_id, &thread_id, None, None, "omp")
-            .unwrap();
-        let reset_err = start_omp_print_turn(make_cfg(
-            &run6,
-            "scenario=parked_reset_refused",
-            Some(native_id.clone()),
-            Some(session_file.clone()),
-            Some("openai/gpt-5.4"),
-            None,
-        ))
-        .await
-        .unwrap_err();
-        assert!(
-            format!("{reset_err:#}").contains("reasoning effort"),
-            "expected explicit refusal when resetting explicit effort without known default: {reset_err:#}"
-        );
-
-        let _ = crate::console_lifecycle::lookup("omp", &native_id)
-            .expect("parked OMP worker must stay live after reset refusal");
-
-        // Follow-up with explicit effort finishes cleanly on the same live worker.
-        let run7 = Uuid::new_v4().to_string();
-        registry
-            .claim(&run7, &session_id, &thread_id, None, None, "omp")
-            .unwrap();
-        let final_turn = start_omp_print_turn(make_cfg(
-            &run7,
-            "finish now",
-            Some(native_id.clone()),
-            Some(session_file.clone()),
-            Some("openai/gpt-5.4"),
-            Some("high"),
-        ))
-        .await
-        .unwrap();
-        assert_eq!(final_turn.pid, second.pid);
-        wait_claim(run7, "closed").await;
-        crate::console_lifecycle::stop_test_monitor(&second.launch_id).await;
     }
 }

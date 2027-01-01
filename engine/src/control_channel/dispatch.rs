@@ -1417,7 +1417,6 @@ pub(super) async fn execute_invocation_close(
     let expected_adapter = match provider.as_str() {
         "claude" => CLAUDE_PRINT_ADAPTER,
         "codex" => CODEX_EXEC_ADAPTER,
-        "omp" => OMP_PRINT_ADAPTER,
         _ => {
             return Err(CommandError {
                 code: "provider_unsupported".to_string(),
@@ -1490,10 +1489,6 @@ pub(super) async fn execute_invocation_close(
                 &config.machine_name,
             )
             .await
-        }
-        "omp" => {
-            crate::omp_print::close_parked_omp_invocation(&claim, invocation, &config.machine_name)
-                .await
         }
         _ => unreachable!("provider was admitted above"),
     }

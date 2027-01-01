@@ -200,9 +200,9 @@ pub(super) fn validate_managed_provider_contract_manifest(payload: &Value) -> Re
                     .iter()
                     .any(|item| item.as_str() == Some(close_support.as_str()))
             });
-        if supports_invocation_close && !matches!(provider_name, "claude" | "codex" | "omp") {
+        if supports_invocation_close && !matches!(provider_name, "claude" | "codex") {
             return Err(format!(
-                "{provider_name}: invocation_close is only admitted for claude, codex, and omp"
+                "{provider_name}: invocation_close is only admitted for claude and codex"
             ));
         }
         if provider.get("support_tier").and_then(Value::as_str) == Some("maintenance") {

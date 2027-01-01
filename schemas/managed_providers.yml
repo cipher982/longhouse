@@ -1869,7 +1869,7 @@ providers:
   can_resume: true
   turn_start: true
   fork_thread: false
-  machine_control_supports: [omp.send, omp.interrupt, omp.steer, omp.terminate, omp.turn_start, omp.turn_interrupt, omp.turn_steer, omp.invocation_close]
+  machine_control_supports: [omp.send, omp.interrupt, omp.steer, omp.terminate, omp.turn_start, omp.turn_interrupt, omp.turn_steer]
   operation_evidence:
     launch_local:
       disposition: implemented

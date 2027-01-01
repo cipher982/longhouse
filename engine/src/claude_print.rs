@@ -700,7 +700,7 @@ pub async fn start_claude_print_turn(
         binding,
         input.clone(),
     ));
-    invocation.set_self_starting(crate::console_lifecycle::SelfStart::AfterIdle);
+    invocation.set_self_starting();
     if let Err(error) = crate::console_lifecycle::register(invocation.clone()) {
         input.close_input().await.ok();
         let shutdown = crate::process_group::shutdown_owned_child(
@@ -1376,8 +1376,7 @@ pub async fn recover_claude_print_turns(
                 let input = Arc::new(ClaudeInput::new(stdin_path, &claim.session_id));
                 let invocation = match ConsoleInvocation::from_claim(&claim, input) {
                     Ok(invocation) => {
-                        invocation
-                            .set_self_starting(crate::console_lifecycle::SelfStart::AfterIdle);
+                        invocation.set_self_starting();
                         // The replay resumes past Claude's last busy report, so
                         // read it back: a Claude that was busy at the restart
                         // (a notification queued) must not be judged idle.

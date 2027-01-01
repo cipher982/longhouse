@@ -192,30 +192,26 @@ pub fn agent_end_is_terminal(event: &Value) -> bool {
         .unwrap_or(true)
 }
 
-/// Whether the event restates finished work instead of reporting it (see the
-/// module header).
-pub fn restates_history(event: &Value) -> bool {
-    matches!(
-        event.get("type").and_then(Value::as_str),
-        Some("message_start" | "message_end" | "turn_end" | "agent_end")
-    )
-}
-
-/// The jobs a live `wait` lists, each `{id, type, status, label}`. This is how
-/// OMP reports a job that ended while the model waited for it: it then sends no
-/// `async-result` for that job.
-pub fn listed_jobs(event: &Value) -> &[Value] {
-    let details = match event.get("type").and_then(Value::as_str) {
-        Some("tool_execution_end") => event.pointer("/result/details"),
-        Some("tool_execution_update") => event.pointer("/partialResult/details"),
+/// The `details` in which a live event speaks of background jobs: one job as
+/// `async`, or several as `jobs`. The latest statement about a job is the truth.
+///
+/// - A call that moved to the background keeps sending updates after it
+///   returned. The last of them says how the job ended, when it ended.
+/// - `wait` lists the jobs it waits for.
+/// - `async-result` hands the model what finished. It is a message, but for a
+///   job that sent no updates it is the only news of the end.
+pub fn job_details(event: &Value) -> Option<&Value> {
+    match event.get("type").and_then(Value::as_str)? {
+        "tool_execution_end" => event.pointer("/result/details"),
+        "tool_execution_update" => event.pointer("/partialResult/details"),
+        "message_start"
+            if event.pointer("/message/customType").and_then(Value::as_str)
+                == Some("async-result") =>
+        {
+            event.pointer("/message/details")
+        }
         _ => None,
-    };
-    details
-        .filter(|details| details.get("op").and_then(Value::as_str) == Some("wait"))
-        .and_then(|details| details.get("jobs"))
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default()
+    }
 }
 
 /// RPC events carry the message; the Helm extension's compact frames carry its
@@ -351,17 +347,6 @@ mod tests {
             live.observe(&start(&format!("c{index}"), "read"));
         }
         assert!(live.snapshot()["open_calls"].is_null());
-    }
-
-    #[test]
-    fn only_a_live_wait_lists_jobs() {
-        let details = json!({"op": "wait", "jobs": [{"id": "job", "status": "completed"}]});
-        let live = json!({"type": "tool_execution_end", "result": {"details": details}});
-        assert_eq!(listed_jobs(&live).len(), 1);
-        let history =
-            json!({"type": "message_end", "message": {"role": "toolResult", "details": details}});
-        assert!(listed_jobs(&history).is_empty());
-        assert!(restates_history(&history));
     }
 
     #[test]

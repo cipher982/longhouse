@@ -2409,8 +2409,7 @@
         "omp.terminate",
         "omp.turn_start",
         "omp.turn_interrupt",
-        "omp.turn_steer",
-        "omp.invocation_close"
+        "omp.turn_steer"
       ],
       "operation_evidence": {
         "launch_local": {

@@ -1,7 +1,7 @@
 {
   "claim": {
-    "invocation_state": "parked",
-    "pending_count": 1,
+    "invocation_state": "closed",
+    "pending_count": 0,
     "state": "terminal",
     "terminal_event": {
       "dedupe_key": "omp-print:00000000-0000-4000-8000-0000000000ee:00000000-0000-4000-8000-0000000000aa:terminal",
@@ -14,8 +14,8 @@
         "exit_code": 1,
         "invocation": {
           "id": "golden-launch",
-          "pending_count": 1,
-          "state": "parked"
+          "pending_count": 0,
+          "state": "closed"
         },
         "managed_transport": "omp_print",
         "provider_thread_id": "golden-provider-thread",
@@ -124,8 +124,8 @@
         "exit_code": 1,
         "invocation": {
           "id": "golden-launch",
-          "pending_count": 1,
-          "state": "parked"
+          "pending_count": 0,
+          "state": "closed"
         },
         "managed_transport": "omp_print",
         "provider_thread_id": "golden-provider-thread",
@@ -159,25 +159,6 @@
       "runtime_key": "omp:00000000-0000-4000-8000-0000000000ee",
       "session_id": "00000000-0000-4000-8000-0000000000ee",
       "source": "omp_print",
-      "thread_id": "00000000-0000-4000-8000-0000000000bb"
-    },
-    {
-      "dedupe_key": "wake:golden-wake",
-      "device_id": "golden-machine",
-      "kind": "wake_signal",
-      "occurred_at": "<clock>",
-      "payload": {
-        "invocation_id": "golden-launch",
-        "provider_thread_id": "golden-provider-thread",
-        "trigger": {
-          "kind": "async_job"
-        },
-        "wake_id": "golden-wake"
-      },
-      "provider": "omp",
-      "runtime_key": "omp:00000000-0000-4000-8000-0000000000ee",
-      "session_id": "00000000-0000-4000-8000-0000000000ee",
-      "source": "omp_console",
       "thread_id": "00000000-0000-4000-8000-0000000000bb"
     }
   ],

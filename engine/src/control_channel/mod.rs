@@ -2351,11 +2351,11 @@ mod tests {
     #[test]
     fn invocation_close_support_is_limited_to_work_owning_adapters() {
         let supports = manifest_machine_control_supports();
-        for provider in ["claude", "codex", "omp"] {
+        for provider in ["claude", "codex"] {
             let support = format!("{provider}.invocation_close");
             assert!(supports.contains(&support), "missing {support}");
         }
-        for provider in ["antigravity", "cursor", "opencode", "pi"] {
+        for provider in ["antigravity", "cursor", "omp", "opencode", "pi"] {
             let support = format!("{provider}.invocation_close");
             assert!(!supports.contains(&support), "unexpected {support}");
         }

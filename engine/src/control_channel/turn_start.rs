@@ -771,10 +771,6 @@ pub(super) async fn execute_turn_start(
             session_dir: payload_optional_string(payload, "session_dir").map(PathBuf::from),
             resume_provider_thread_id: resume_provider_thread_id.clone(),
             resume_session_file: resume_file,
-            origin: payload_optional_string(payload, "origin")
-                .unwrap_or_else(|| "user".to_string()),
-            wake_id: payload_optional_string(payload, "wake_id"),
-            invocation_id: payload_optional_string(payload, "invocation_id"),
             machine_name: config.machine_name.clone(),
             local_db_path,
         })
