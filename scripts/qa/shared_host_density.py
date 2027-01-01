@@ -467,8 +467,7 @@ def phase_attack(run):
                 "search": dict(path=f"{TIMELINE}?query={b.word}", token=a.token),
                 "events": dict(path=f"/api/agents/storage/v2/sessions/{b.sid}/events?anchor=tail&limit=5", agents=a.agents),
                 "ingest": dict(path="/api/agents/storage/v2/envelopes", method="POST", body={}, agents=a.agents),
-                "ws_user": dict(path="/api/ws", token=a.token, headers=ws),
-                "ws_device": dict(path="/api/ws", token=a.agents, headers=ws),
+                "control_ws": dict(path="/api/agents/control/ws", agents=a.agents, headers=ws),
                 "forwarded_host_is_mine": dict(path=TIMELINE, token=a.token, headers=[("X-Forwarded-Host", a.host)]),
             }
             for what, kw in wrong_host.items():

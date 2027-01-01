@@ -115,21 +115,6 @@ pub async fn step_io_ledger_once(state: &AppState) -> Result<Value> {
         Some(Err(_)) => None,
     };
 
-    let ingest_snap = {
-        let io = state
-            .projectors
-            .io_ledger
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        json!({
-            "envelopes": io.envelopes,
-            "source_bytes": io.source_bytes,
-            "stored_bytes": io.stored_bytes,
-            "wire_bytes": io.wire_bytes,
-            "coalesced_preview_frames": io.coalesced_preview_frames,
-        })
-    };
-
     let data_dir = state.data_dir.clone();
     let build_commit = state.host.build_info.commit.clone();
     let sample_task = tokio::task::spawn_blocking(move || -> Value {
@@ -140,7 +125,6 @@ pub async fn step_io_ledger_once(state: &AppState) -> Result<Value> {
             "cgroup": read_cgroup_io_stat(),
             "memory": read_cgroup_memory(),
             "proc_io": read_self_proc_io(),
-            "ingest": ingest_snap,
             "catalog": catalog_ops,
             "files": measure_tracked_db_files(&data_dir),
         });

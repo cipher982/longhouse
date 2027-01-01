@@ -14,7 +14,6 @@ use serde::{Deserialize, Serialize};
 /// - `/api/agents/search/coverage`: Pre-existing Rust-native search coverage endpoint
 ///   exercised by `scripts/qa/smoke-prod.sh` and `test_rust_runtime_inprocess.py`
 ///   (FastAPI exposes `read_search_coverage` internally without an HTTP route).
-#[allow(dead_code)]
 pub const ALLOWED_RUST_ONLY_PATHS: &[&str] = &["/_rust/metrics", "/api/agents/search/coverage"];
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -38,7 +37,6 @@ pub struct RouteInventory {
     entries: BTreeSet<RouteEntry>,
 }
 
-#[allow(dead_code)]
 impl RouteInventory {
     pub fn new() -> Self {
         Self::default()
@@ -85,17 +83,13 @@ impl RouteInventory {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)]
 pub struct FrozenRoute {
     pub path: String,
     pub methods: Vec<String>,
     pub kind: String,
-    #[serde(default)]
-    pub include_in_schema: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)]
 pub struct FrozenRouteContract {
     pub schema_version: u32,
     pub api_routes: Vec<FrozenRoute>,
@@ -104,7 +98,6 @@ pub struct FrozenRouteContract {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)]
 pub struct ContractAudit {
     pub total_contract_endpoints: usize,
     pub native_matched_endpoints: usize,
@@ -117,7 +110,6 @@ pub struct ContractAudit {
 /// Every `(method, path)` in `inventory` must appear in `contract` unless its path is listed
 /// in `allowed_extra_paths`. WebSocket routes (`kind == "websocket"` / method `"WS"`) match
 /// either `"WS"` or `"GET"` since Axum registers WebSocket upgrade endpoints with `get(...)`.
-#[allow(dead_code)]
 pub fn audit_against_frozen(
     inventory: &RouteInventory,
     contract: &FrozenRouteContract,
@@ -172,7 +164,6 @@ pub fn audit_against_frozen(
 }
 
 /// Canonical inventory of routes implemented natively in `longhouse-runtime`.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn native_rust_routes() -> RouteInventory {
     RouteInventory::new()
         // Strangler + single-binary native read/search/storage/presence routes
@@ -343,7 +334,6 @@ pub fn native_rust_routes() -> RouteInventory {
         .with_route("GET", "/api/timeline/machines/stream")
         .with_route("GET", "/api/timeline/sessions/{session_id}/workspace/stream")
         .with_route("GET", "/api/telemetry/canary-stream")
-        .with_route("WS", "/api/ws")
         // Wave 5A: Hybrid Recall (`routes_recall.rs`)
         .with_route("GET", "/api/agents/recall")
         .with_route("GET", "/api/timeline/recall")
@@ -540,7 +530,6 @@ mod tests {
             auth_runtime: crate::routes_auth::AuthRuntimeConfig::default(),
             frontend: crate::routes_frontend::FrontendConfig::default(),
             storage: crate::routes_storage::StorageConfig::default(),
-            client_ws_hub: crate::routes_streams::ClientWsHubConfig::default(),
         };
         let tenant = crate::context::TenantContext::open(host, cfg).unwrap();
         let router = crate::build_router(tenant.app_state(), false);

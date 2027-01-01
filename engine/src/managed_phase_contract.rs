@@ -4,8 +4,6 @@
 //! Source: server/zerg/config/managed_phase_contract.json
 //! Regenerate with `make generate-phase-contract`.
 
-#![allow(dead_code)]
-
 /// `thinking` -- attention: working (wire).
 pub const PHASE_THINKING: &str = "thinking";
 /// `running` -- attention: working (wire).
@@ -33,9 +31,6 @@ pub const WIRE_PHASES: &[&str] = &[
     PHASE_STALLED,
     PHASE_IDLE,
 ];
-
-/// Phases that never cross the wire; they exist only in local health.
-pub const LOCAL_HEALTH_ONLY_PHASES: &[&str] = &[PHASE_FINISHED];
 
 /// Is this a phase an adapter is allowed to ship?
 pub fn is_wire_phase(value: &str) -> bool {

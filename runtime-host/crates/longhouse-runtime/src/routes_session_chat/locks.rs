@@ -18,7 +18,6 @@ use super::load_owned_session;
 
 #[derive(Debug, Clone)]
 pub struct SessionLock {
-    pub session_id: String,
     pub holder: String,
     pub acquired_at: Instant,
     pub ttl_seconds: u64,
@@ -58,7 +57,6 @@ impl SessionLockManager {
             return None;
         }
         let lock = SessionLock {
-            session_id: session_id.to_string(),
             holder: holder.to_string(),
             acquired_at: Instant::now(),
             ttl_seconds,

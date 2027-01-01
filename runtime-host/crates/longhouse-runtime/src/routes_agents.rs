@@ -385,7 +385,7 @@ pub async fn runtime_events_batch_handler(State(state): State<AppState>, req: Re
             for (runtime_key, session_id, canary_seq, emitted_at_ms) in canary_markers {
                 if updated.is_some_and(|keys| keys.iter().any(|k| k.as_str() == Some(&runtime_key)))
                 {
-                    state.client_ws_hub.publish_canary_marker(
+                    state.canary_markers.publish(
                         session_id,
                         canary_seq,
                         emitted_at_ms,
@@ -625,7 +625,6 @@ mod tests {
                 auth_runtime: crate::routes_auth::AuthRuntimeConfig::default(),
                 frontend: crate::routes_frontend::FrontendConfig::default(),
                 storage: crate::routes_storage::StorageConfig::default(),
-                client_ws_hub: crate::routes_streams::ClientWsHubConfig::default(),
             },
         )
         .unwrap();
@@ -966,7 +965,7 @@ mod tests {
             )
             .unwrap();
         }
-        let mut markers = state.client_ws_hub.subscribe_canary_markers();
+        let mut markers = state.canary_markers.subscribe();
         let app = build_router(state, false);
         let emitted = chrono::Utc::now();
         let event = json!({

@@ -443,7 +443,7 @@ pub fn update_cached_provider_catalog(
 /// Passively capture Antigravity's live model catalog and default model id,
 /// returned inside every `agy acp` `session/new` (or `session/resume`) response.
 /// Costs zero extra subprocesses or network calls.
-#[allow(dead_code)]
+#[cfg_attr(test, allow(dead_code))] // Its caller is compiled out of the tests.
 pub fn record_antigravity_acp_models(session_result: &Value) {
     let models = parse_antigravity_acp_models(session_result);
     if models.is_empty() {

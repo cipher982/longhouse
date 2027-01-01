@@ -479,13 +479,6 @@ pub fn build_and_compress_with_source_lines(
     compress_payload_with(&payload, algo)
 }
 
-/// Compress an already-built payload (for benchmarking).
-#[cfg(test)]
-#[allow(dead_code)]
-pub fn compress_payload(payload: &IngestPayload<'_>) -> anyhow::Result<Vec<u8>> {
-    compress_payload_with(payload, CompressionAlgo::Gzip)
-}
-
 /// Compress payload with specified algorithm.
 pub fn compress_payload_with(
     payload: &IngestPayload<'_>,

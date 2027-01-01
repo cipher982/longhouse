@@ -60,7 +60,6 @@
 //!   per-tenant containers only with proven savings and equal fault, auth, backup
 //!   and rollback isolation.
 
-#![allow(dead_code)]
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;

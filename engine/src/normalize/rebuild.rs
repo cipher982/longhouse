@@ -9,7 +9,8 @@
 //! envelopes; stripping the witness or media fails them).
 
 // The Machine Agent binary only reaches this through its tests; the hosted normalizer binary runs it.
-#![allow(dead_code)]
+
+#![allow(dead_code)] // `longhouse-normalizer` runs it; the engine only tests it.
 
 use super::cursor::CursorRawRecord;
 use super::render::{

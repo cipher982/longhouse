@@ -294,6 +294,7 @@ impl ConsoleTurnDispatcher {
         }
     }
 
+    #[cfg(test)]
     pub fn cached_session_lock_count(&self) -> usize {
         self.session_locks
             .lock()
@@ -4797,7 +4798,6 @@ pub(crate) mod tests {
             auth_runtime: crate::routes_auth::AuthRuntimeConfig::default(),
             frontend: crate::routes_frontend::FrontendConfig::default(),
             storage: crate::routes_storage::StorageConfig::default(),
-            client_ws_hub: crate::routes_streams::ClientWsHubConfig::default(),
         };
         TenantContext::open(host, cfg).unwrap()
     }
@@ -6169,7 +6169,6 @@ pub(crate) mod tests {
             auth_runtime: crate::routes_auth::AuthRuntimeConfig::default(),
             frontend: crate::routes_frontend::FrontendConfig::default(),
             storage: crate::routes_storage::StorageConfig::default(),
-            client_ws_hub: crate::routes_streams::ClientWsHubConfig::default(),
         };
         let tenant = TenantContext::open(host, cfg).unwrap();
         let state = tenant.app_state();

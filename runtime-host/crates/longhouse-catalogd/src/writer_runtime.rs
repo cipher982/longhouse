@@ -143,11 +143,6 @@ impl CatalogWriteStore {
         }
     }
 
-    /// Release unused SQLite page-cache memory on the writer connection when idle.
-    pub fn shrink_memory(&self) {
-        let _ = self.conn.execute_batch("PRAGMA shrink_memory;");
-    }
-
     pub fn current_commit_seq(conn: &Connection) -> Result<i64, StoreError> {
         conn.query_row(
             "SELECT commit_seq FROM catalog_meta WHERE singleton = 1",

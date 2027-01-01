@@ -46,7 +46,6 @@ def _load_phases() -> list[dict]:
 def render() -> str:
     phases = _load_phases()
     wire = [item["raw_phase"] for item in phases if not item.get("local_health_only", False)]
-    local_only = [item["raw_phase"] for item in phases if item.get("local_health_only", False)]
 
     lines: list[str] = [
         "//! Wire-phase vocabulary, generated from the managed phase contract.",
@@ -55,7 +54,6 @@ def render() -> str:
         "//! Source: server/zerg/config/managed_phase_contract.json",
         "//! Regenerate with `make generate-phase-contract`.",
         "",
-        "#![allow(dead_code)]",
         "",
     ]
 
@@ -73,11 +71,7 @@ def render() -> str:
         "",
     ]
 
-    rendered_local = ", ".join(f"PHASE_{name.upper()}" for name in local_only)
     lines += [
-        "/// Phases that never cross the wire; they exist only in local health.",
-        f"pub const LOCAL_HEALTH_ONLY_PHASES: &[&str] = &[{rendered_local}];",
-        "",
         "/// Is this a phase an adapter is allowed to ship?",
         "pub fn is_wire_phase(value: &str) -> bool {",
         "    WIRE_PHASES.contains(&value)",

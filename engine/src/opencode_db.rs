@@ -1604,6 +1604,7 @@ impl OpenCodeStream {
 /// Parse one OpenCode envelope on a host: `records` are the stored records of
 /// the epoch through `range_end`, by ordinal; `witness` is what the shipper
 /// captured beside them. Equal to the laptop's parse for the parts in range.
+#[allow(dead_code)] // `longhouse-normalizer` uses it.
 pub fn parse_opencode_records(
     records: &[(u64, Vec<u8>)],
     range_start: u64,

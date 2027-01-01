@@ -1071,9 +1071,6 @@ async fn cmd_serve(args: ServeArgs) -> Result<()> {
             .control_registry
             .broadcast_lifecycle(shutdown_state.admission.host_lifecycle_frame())
             .await;
-        shutdown_state
-            .client_ws_hub
-            .close_all(1012, "host.lifecycle");
     })
     .await?;
 
@@ -2937,7 +2934,6 @@ mod tests {
             auth_runtime: crate::routes_auth::AuthRuntimeConfig::default(),
             frontend: crate::routes_frontend::FrontendConfig::default(),
             storage: crate::routes_storage::StorageConfig::default(),
-            client_ws_hub: crate::routes_streams::ClientWsHubConfig::default(),
         };
         tenant_cfg.projectors.openrouter_api_key = Some(secret_val.clone());
         tenant_cfg.projectors.control_plane_internal_secret = Some(secret_val.clone());
@@ -3072,7 +3068,6 @@ mod tests {
                 auth_runtime: crate::routes_auth::AuthRuntimeConfig::default(),
                 frontend: crate::routes_frontend::FrontendConfig::default(),
                 storage: crate::routes_storage::StorageConfig::default(),
-                client_ws_hub: crate::routes_streams::ClientWsHubConfig::default(),
             },
         )
         .unwrap();

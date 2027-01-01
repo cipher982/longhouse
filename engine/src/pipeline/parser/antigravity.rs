@@ -578,9 +578,6 @@ struct AntigravityTaskNotice<'a> {
     event: AntigravityTaskEvent,
     /// The message the runtime addressed to the model, envelope removed.
     body: &'a str,
-    /// What the task printed, for a finished or cancelled task.
-    #[allow(dead_code)]
-    result: Option<&'a str>,
 }
 
 /// A runtime message about one background task: `[Message] timestamp=...
@@ -601,22 +598,20 @@ fn antigravity_task_notice(text: &str) -> Option<AntigravityTaskNotice<'_>> {
     if body.starts_with("Background command is still running") {
         return None;
     }
-    let (first, rest) = body.split_once('\n').unwrap_or((body, ""));
-    let (event, result) =
-        if first.starts_with("Task id ") && first.ends_with("finished with result:") {
-            (AntigravityTaskEvent::Finished, Some(rest.trim()))
-        } else if first.starts_with("Task id ") && first.ends_with("was canceled with result:") {
-            (AntigravityTaskEvent::Cancelled, Some(rest.trim()))
-        } else if first.starts_with("Task id ") {
-            return None;
-        } else {
-            (AntigravityTaskEvent::TimerFired, None)
-        };
+    let first = body.lines().next().unwrap_or(body);
+    let event = if first.starts_with("Task id ") && first.ends_with("finished with result:") {
+        AntigravityTaskEvent::Finished
+    } else if first.starts_with("Task id ") && first.ends_with("was canceled with result:") {
+        AntigravityTaskEvent::Cancelled
+    } else if first.starts_with("Task id ") {
+        return None;
+    } else {
+        AntigravityTaskEvent::TimerFired
+    };
     Some(AntigravityTaskNotice {
         task_id,
         event,
         body,
-        result: result.filter(|text| !text.is_empty()),
     })
 }
 

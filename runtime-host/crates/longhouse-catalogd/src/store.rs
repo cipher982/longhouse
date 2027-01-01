@@ -193,16 +193,6 @@ impl CatalogReadStore {
         }
     }
 
-    /// Release excess idle SQLite connections and trim page-cache memory when idle.
-    pub fn shrink_memory(&self) {
-        if let Ok(mut guard) = self.pool.lock() {
-            guard.idle.truncate(1);
-            for conn in &guard.idle {
-                let _ = conn.execute_batch("PRAGMA shrink_memory;");
-            }
-        }
-    }
-
     /// Execute a read closure inside an explicit `BEGIN` ... `ROLLBACK` snapshot
     /// with a `CLOCK_MONOTONIC` progress handler enforcing `deadline_mono_ns`.
     ///
@@ -1997,7 +1987,6 @@ fn map_rebuild_checked_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
 }
 
 // Keep BTreeMap import used if needed in future write-lane expansion
-#[allow(dead_code)]
 fn _keep_btreemap() -> BTreeMap<String, String> {
     BTreeMap::new()
 }

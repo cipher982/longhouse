@@ -19,16 +19,6 @@ fn variant_base_model_key(provider: &str, model_lower: &str) -> String {
     model_lower.to_string()
 }
 
-/// Mirrors `zerg.catalogd.store_mixins.machines._ranked_model_history`:
-/// Newest use per model id (case-insensitive), target `device_id`'s models first.
-pub fn rank_model_history(
-    used: &[(String, DateTime<Utc>, String)],
-    device_id: &str,
-    limit: usize,
-) -> Vec<Value> {
-    rank_model_history_for_provider("", used, device_id, limit)
-}
-
 /// Rank model history for a provider. On variant-effort harnesses (Antigravity,
 /// Cursor), `limit` counts distinct base model families so four effort tiers of
 /// one model never crowd out other models in the picker.
@@ -135,7 +125,7 @@ mod tests {
             ("claude-sonnet-4".into(), t1, "dev-a".into()),
             ("CLAUDE-SONNET-4".into(), t2, "dev-b".into()),
         ];
-        let ranked = rank_model_history(&rows, "dev-a", 10);
+        let ranked = rank_model_history_for_provider("", &rows, "dev-a", 10);
         assert_eq!(ranked.len(), 2);
         // dev-a model comes first even though dev-b's gpt-5 is newer
         assert_eq!(ranked[0]["device_id"], "dev-a");

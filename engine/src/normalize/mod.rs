@@ -97,6 +97,7 @@ pub(crate) const CURSOR_PARSER_REVISION: &str = "cursor-store-render-v16-input-i
 
 /// What the host normalizer reports: every parser revision a rebuild can run.
 /// A bump of either makes the host render shadow compare stored envelopes again.
+#[allow(dead_code)] // `longhouse-normalizer` uses it.
 pub(crate) fn normalizer_revision() -> String {
     format!("{PARSER_REVISION}+{CURSOR_PARSER_REVISION}")
 }

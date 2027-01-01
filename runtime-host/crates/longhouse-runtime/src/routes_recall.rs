@@ -13,7 +13,6 @@
 //!   320-byte bounded snippets, 12 KiB serialized response ceiling, honest coverage summaries, and
 //!   diagnostic / `Server-Timing` headers.
 
-#![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -2281,7 +2280,6 @@ mod tests {
             auth_runtime: crate::routes_auth::AuthRuntimeConfig::default(),
             frontend: crate::routes_frontend::FrontendConfig::default(),
             storage: crate::routes_storage::StorageConfig::default(),
-            client_ws_hub: crate::routes_streams::ClientWsHubConfig::default(),
         }
     }
 

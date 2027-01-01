@@ -9,6 +9,7 @@ mod antigravity_helm_live;
 mod antigravity_step_errors;
 mod antigravity_subagents;
 mod antigravity_workspace;
+mod archive_resume;
 mod bench;
 mod build_identity;
 mod claude_channel_control;
@@ -16,7 +17,6 @@ mod claude_channel_server;
 mod claude_helm_live;
 mod claude_lifecycle_hook;
 // Shared with the longhouse launcher, which uses the launch half (the route).
-mod archive_resume;
 #[allow(dead_code)]
 mod claude_owner_input;
 mod claude_permission_gate;

@@ -44,18 +44,11 @@ pub(super) struct ScannedCodexSessionMeta {
 }
 
 #[derive(Debug, Default)]
-#[allow(dead_code)]
 pub(super) struct CodexPayloadParentage {
     pub(super) forked_from_session_id: Option<String>,
     pub(super) is_sidechain: bool,
-    /// Native spawn metadata stays separate. The session metadata projection
-    /// intentionally has only one display-name slot, while the provider fact
-    /// carries every field Codex supplied.
     pub(super) subagent_depth: Option<u32>,
     pub(super) subagent_name: Option<String>,
-    pub(super) agent_nickname: Option<String>,
-    pub(super) agent_role: Option<String>,
-    pub(super) agent_path: Option<String>,
 }
 
 /// Scan the start of a JSONL file for Codex `session_meta` identity fields.
@@ -131,10 +124,7 @@ pub(super) fn codex_payload_parentage(payload: &CodexPayload) -> CodexPayloadPar
                 .or(forked_from_session_id),
             is_sidechain: true,
             subagent_depth: source.depth,
-            subagent_name: source.agent_nickname.clone().or(source.agent_role.clone()),
-            agent_nickname: source.agent_nickname,
-            agent_role: source.agent_role,
-            agent_path: source.agent_path,
+            subagent_name: source.agent_nickname.or(source.agent_role),
         };
     }
 
@@ -147,9 +137,6 @@ pub(super) fn codex_payload_parentage(payload: &CodexPayload) -> CodexPayloadPar
         is_sidechain: false,
         subagent_depth: None,
         subagent_name: None,
-        agent_nickname: None,
-        agent_role: None,
-        agent_path: None,
     }
 }
 

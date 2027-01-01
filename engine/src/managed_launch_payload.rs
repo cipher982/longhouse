@@ -35,7 +35,6 @@ pub enum PermissionMode {
 }
 
 impl PermissionMode {
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn as_wire(self) -> &'static str {
         match self {
             PermissionMode::Bypass => "bypass",
@@ -216,7 +215,6 @@ fn git_output(cwd: &Path, args: &[&str]) -> Option<String> {
 
 /// The shared keys every managed registration must carry. Used by the contract
 /// test so a new launcher cannot ship with a narrower payload.
-#[cfg_attr(not(test), allow(dead_code))]
 pub const REQUIRED_REGISTRATION_KEYS: &[&str] = &[
     "cwd",
     "provider",

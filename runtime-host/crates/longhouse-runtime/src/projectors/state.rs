@@ -11,7 +11,6 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, Notify};
 use uuid::Uuid;
 
-use crate::catalog_backend::CatalogBackend;
 use crate::speed_slos::{
     Histogram, SloLedger, SparseHistogram, CATALOG_WRITER_QUEUE_WAIT_SECONDS, RETENTION_S,
     STREAM_PUSH_SECONDS,
@@ -209,11 +208,6 @@ pub(super) struct StorageTelemetryState {
 
 #[derive(Debug, Default)]
 pub(super) struct IoLedgerState {
-    pub(super) envelopes: u64,
-    pub(super) source_bytes: u64,
-    pub(super) stored_bytes: u64,
-    pub(super) wire_bytes: u64,
-    pub(super) coalesced_preview_frames: u64,
     pub(super) samples: VecDeque<Value>,
 }
 
@@ -235,6 +229,7 @@ pub struct ProjectorsRuntimeState {
     pub(super) shadow_wake: Notify,
     pub(super) storage_telemetry: Mutex<Option<StorageTelemetryState>>,
     pub(super) io_ledger: Mutex<IoLedgerState>,
+    #[allow(dead_code)] // Read by `enqueue_apns_push`.
     apns_tx: mpsc::Sender<ApnsPushRequest>,
     pub(super) apns_rx: Mutex<Option<mpsc::Receiver<ApnsPushRequest>>>,
     pub(super) apns_token_cache: Mutex<Option<CachedApnsToken>>,
@@ -275,6 +270,7 @@ impl ProjectorsRuntimeState {
     }
 
     /// Number of currently running tenant-scoped projector tasks.
+    #[cfg(test)]
     pub fn active_task_count(&self) -> usize {
         self.active_tasks.load(Ordering::Acquire)
     }
@@ -433,31 +429,6 @@ impl ProjectorsRuntimeState {
         pushes.get(session_id)
     }
 
-    /// Bounded per-tenant push log with optional catalogd fallback when the local
-    /// in-memory ring has no entries for `session_id` (e.g. immediately after restart).
-    pub async fn recent_pushes_with_catalog_fallback(
-        &self,
-        catalog: &CatalogBackend,
-        session_id: &str,
-    ) -> Vec<Value> {
-        let local = self.recent_pushes(session_id);
-        if !local.is_empty() {
-            return local;
-        }
-        if let Ok(resp) = catalog
-            .call(
-                "notification.session.pushes.list.v2",
-                json!({ "session_id": session_id, "limit": PUSH_RING_PER_SESSION }),
-            )
-            .await
-        {
-            if let Some(arr) = resp.get("pushes").and_then(Value::as_array) {
-                return arr.iter().take(PUSH_RING_PER_SESSION).cloned().collect();
-            }
-        }
-        Vec::new()
-    }
-
     /// Non-blocking enqueue onto the tenant's bounded APNs push queue.
     /// Returns `false` if the queue is full (never blocks request handlers).
     ///
@@ -474,6 +445,7 @@ impl ProjectorsRuntimeState {
     /// reason. Each event class has its own debounce stamp: sharing one caused
     /// cross-suppression between blocked and long-run pushes. Session attention
     /// and ops alerts never share a channel.
+    #[allow(dead_code)] // No producer until the attention policy is built.
     pub fn enqueue_apns_push(&self, req: ApnsPushRequest) -> bool {
         match self.apns_tx.try_send(req) {
             Ok(()) => true,
@@ -532,23 +504,6 @@ impl ProjectorsRuntimeState {
             urgent.remove(session_id);
         }
         taken
-    }
-
-    /// Record committed transcript envelope IO counters for the per-tenant IO ledger.
-    pub fn record_ingest_io(&self, source_bytes: u64, stored_bytes: u64, wire_bytes: u64) {
-        let mut io = self.io_ledger.lock().unwrap_or_else(|e| e.into_inner());
-        io.envelopes = io.envelopes.saturating_add(1);
-        io.source_bytes = io.source_bytes.saturating_add(source_bytes);
-        io.stored_bytes = io.stored_bytes.saturating_add(stored_bytes);
-        io.wire_bytes = io.wire_bytes.saturating_add(wire_bytes);
-    }
-
-    /// The in-process half of `GET /api/speed`: the ledger, request routes, the
-    /// ingest hop, the event loop, exemplars and catalog writer timings. The
-    /// route adds what it measures elsewhere (machine ship, web
-    /// vitals, the canary). Default `"1h"` window.
-    pub fn speed_snapshot(&self) -> Value {
-        self.speed_snapshot_for_window("1h")
     }
 
     /// Snapshot matching `GET /api/speed` (`SpeedResponse`) for `"1h"`, `"24h"`, or `"7d"`.
@@ -979,13 +934,6 @@ impl ProjectorsRuntimeState {
     pub fn io_ledger_snapshot(&self) -> Value {
         let io = self.io_ledger.lock().unwrap_or_else(|e| e.into_inner());
         json!({
-            "ingest": {
-                "envelopes": io.envelopes,
-                "source_bytes": io.source_bytes,
-                "stored_bytes": io.stored_bytes,
-                "wire_bytes": io.wire_bytes,
-                "coalesced_preview_frames": io.coalesced_preview_frames,
-            },
             "total": io.samples.len(),
             "sample_count": io.samples.len(),
             "latest": io.samples.back().cloned().unwrap_or(Value::Null),

@@ -23,6 +23,7 @@ pub struct BenchResult {
 }
 
 pub struct SyntheticBenchFiles {
+    /// Dropping it removes the files.
     #[allow(dead_code)]
     tempdir: SyntheticTempDir,
     pub files: Vec<PathBuf>,

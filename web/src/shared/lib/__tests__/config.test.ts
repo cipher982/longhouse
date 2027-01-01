@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 function setRequiredRuntimeConfig() {
   window.API_BASE_URL = "/api";
-  window.WS_BASE_URL = "wss://longhouse.ai/api/ws";
   window.__APP_MODE__ = "production";
 }
 
@@ -14,7 +13,6 @@ async function loadConfigModule() {
 afterEach(() => {
   vi.unstubAllEnvs();
   delete window.API_BASE_URL;
-  delete window.WS_BASE_URL;
   delete window.__APP_MODE__;
   delete window.__UMAMI_WEBSITE_ID__;
   delete window.__UMAMI_SCRIPT_SRC__;
@@ -23,10 +21,9 @@ afterEach(() => {
 });
 
 describe("config required runtime values", () => {
-  it("loads in production without WS_BASE_URL (a self-hosted host with no public URL serves it empty)", async () => {
+  it("loads in production with only API_BASE_URL", async () => {
     vi.stubEnv("MODE", "production");
     window.API_BASE_URL = "/api";
-    window.WS_BASE_URL = "";
     window.__APP_MODE__ = "production";
 
     const { config } = await loadConfigModule();

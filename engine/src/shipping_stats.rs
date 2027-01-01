@@ -16,7 +16,6 @@ const SHIP_STATS_ACTIVE_WINDOW: Duration = Duration::from_secs(10 * 60);
 const SHIP_STATS_MAX_RECORDS: usize = 50_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum ShipAttemptOutcome {
     Ok,
     RateLimited,
@@ -42,7 +41,6 @@ impl ShipAttemptOutcome {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum ShipLane {
     Live,
     Repair,

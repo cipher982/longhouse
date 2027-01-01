@@ -67,7 +67,6 @@ const SHELL: Record<string, unknown> = {
  */
 const CONFIG_JS = [
   'window.API_BASE_URL="/api";',
-  'window.WS_BASE_URL="";',
   'window.__APP_MODE__="production";',
   'window.__GOOGLE_CLIENT_ID__="";',
   "window.__SINGLE_TENANT__=true;",

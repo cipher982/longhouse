@@ -8,7 +8,6 @@
 //! - Pure string predicates (`str_is_truthy`, `str_is_falsey`, `lookup_*`) allow unit tests
 //!   to pass `FnMut(&str) -> Option<String>` closures without mutating process environment.
 
-#![allow(dead_code)]
 
 use std::str::FromStr;
 

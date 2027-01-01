@@ -14,7 +14,6 @@ use longhouse_search_core::episodes::{
 use longhouse_search_core::visibility::SessionScopeFilter;
 use serde_json::{json, Value};
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, Mutex};
 use uuid::Uuid;
 
@@ -136,52 +135,6 @@ impl SearchDaemonState {
         })
         .await
         .map_err(RpcDispatchError::from)
-    }
-
-    /// Evict the resident dense index if it has not been accessed for at least `idle_ttl`.
-    /// Returns reclaimed resident bytes (`0` if still active or already unloaded).
-    pub fn evict_idle_dense_indexes(&self, idle_ttl: Duration) -> usize {
-        if !self.dense.ready() {
-            return 0;
-        }
-        let is_idle = match self.dense.last_accessed() {
-            Some(ts) => ts.elapsed() >= idle_ttl,
-            None => true,
-        };
-        if is_idle {
-            self.dense.evict()
-        } else {
-            0
-        }
-    }
-
-    /// Unconditionally evict the resident dense index, returning reclaimed bytes.
-    pub fn evict_all_dense_indexes(&self) -> usize {
-        self.dense.evict()
-    }
-
-    /// Trim SQLite page-cache memory across writer, reader pool, and worklog connections.
-    pub async fn shrink_memory(&self) {
-        let _ = self
-            .run_write(|store| {
-                store.shrink_memory();
-                Ok(())
-            })
-            .await;
-        for reader in &self.readers {
-            let reader = Arc::clone(reader);
-            let _ = tokio::task::spawn_blocking(move || {
-                let mut guard = reader.blocking_lock();
-                guard.shrink_memory();
-            })
-            .await;
-        }
-        let _ = self
-            .run_worklog(|store| {
-                store.shrink_memory();
-                Ok(())
-            })
-            .await;
     }
 
     /// Direct in-process dense vector search operating on `&[f32]` with zero base64
@@ -1106,7 +1059,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dense_search_direct_lazily_reloads_after_eviction_and_shrink_memory_succeeds() {
+    async fn dense_search_direct_loads_the_index_on_first_use() {
         let dir = std::env::temp_dir().join(format!("searchd-rpc-lazy-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let db_path = dir.join("search.db");
@@ -1149,8 +1102,7 @@ mod tests {
             .unwrap();
 
         let dense = Arc::new(ResidentDenseIndex::new("test-model", 2));
-        dense.refresh_from_db(&writer_conn).unwrap();
-        assert!(dense.ready());
+        assert!(!dense.ready());
 
         let (writer_tx, mut writer_rx) = mpsc::channel::<WriterJob>(16);
         let mut writer_store = SearchStore::new(writer_conn, objects_root.clone());
@@ -1176,25 +1128,12 @@ mod tests {
             owner_id: "1",
             ..Default::default()
         };
-        let before = state
-            .dense_search_direct("test-model", 2, &[1.0, 0.0], &filter, 5)
-            .await
-            .unwrap();
-        assert_eq!(before["results"].as_array().unwrap().len(), 1);
-
-        // Evict resident dense index and trim SQLite memory.
-        let reclaimed = state.evict_all_dense_indexes();
-        assert!(reclaimed > 0);
-        assert!(!dense.ready());
-        state.shrink_memory().await;
-
-        // Next dense_search_direct must lazily reload from SQLite and return identical results.
-        let after = state
+        let found = state
             .dense_search_direct("test-model", 2, &[1.0, 0.0], &filter, 5)
             .await
             .unwrap();
         assert!(dense.ready());
-        assert_eq!(after["results"], before["results"]);
+        assert_eq!(found["results"].as_array().unwrap().len(), 1);
 
         drop(state);
         let _ = writer_handle.join();

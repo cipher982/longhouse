@@ -320,7 +320,6 @@ mod tests {
     use crate::routes_frontend::FrontendConfig;
     use crate::routes_health::BuildInfo;
     use crate::routes_storage::StorageConfig;
-    use crate::routes_streams::ClientWsHubConfig;
     use crate::routes_utility::UtilityConfig;
 
     fn make_test_host() -> Arc<HostContext> {
@@ -386,7 +385,6 @@ mod tests {
             utility: UtilityConfig::default(),
             frontend: FrontendConfig::default(),
             storage: StorageConfig::default(),
-            client_ws_hub: ClientWsHubConfig::default(),
         }
     }
 

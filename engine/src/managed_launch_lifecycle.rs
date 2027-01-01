@@ -173,7 +173,7 @@ const OUTCOME_RETRY_POLL: Duration = Duration::from_millis(250);
 // the host's own budget or it fails resumes the host would have served. The
 // wait that patience buys is bounded elsewhere: `CONNECT_TIMEOUT` keeps a dead
 // or partitioned host from consuming the full budget in silence.
-#[allow(dead_code)]
+#[allow(dead_code)] // The `longhouse` launcher uses it.
 const REGISTRATION_TIMEOUT: Duration = RECOVERY_REGISTRATION_TIMEOUT;
 
 /// What the Runtime Host allows itself for `POST
@@ -362,8 +362,7 @@ enum RegistrationRetryOutcome {
     Recovered,
     Exhausted,
     Stopped,
-    // Used by the `longhouse` launcher binary.
-    #[allow(dead_code)]
+    #[allow(dead_code)] // The `longhouse` launcher uses it.
     Abandoned,
 }
 
@@ -543,7 +542,6 @@ fn prune_stale_retry_receipts(directory: &std::path::Path) {
 /// daemon retires it. A launch writes its receipt before the provider's state
 /// file exists, and a recovering launch rewrites it on every attempt, so a
 /// recent write means the launch may still be in flight.
-#[allow(dead_code)] // Engine-only; the facade compiles this module too.
 pub const RETRY_RECEIPT_RETIRE_GRACE: Duration = Duration::from_secs(10 * 60);
 
 /// Retire launch-recovery receipts whose session this machine no longer
@@ -562,7 +560,6 @@ pub const RETRY_RECEIPT_RETIRE_GRACE: Duration = Duration::from_secs(10 * 60);
 /// forward). A partial scan makes live sessions look absent. The resumable
 /// contract is a separate file under `managed-local/contracts` and is not
 /// touched here. Returns how many receipts were removed.
-#[allow(dead_code)] // Engine-only; the facade compiles this module too.
 pub fn retire_unobserved_retry_receipts(
     agent_dir: &std::path::Path,
     observed: &std::collections::HashSet<String>,
@@ -601,7 +598,6 @@ pub fn retire_unobserved_retry_receipts(
     retired
 }
 
-#[allow(dead_code)] // Engine-only; the facade compiles this module too.
 fn retry_receipt_session_id(path: &std::path::Path) -> Option<String> {
     let raw = std::fs::read_to_string(path).ok()?;
     let payload: Value = serde_json::from_str(&raw).ok()?;
@@ -619,11 +615,11 @@ fn retry_receipt_session_id(path: &std::path::Path) -> Option<String> {
 }
 
 #[derive(Debug, Deserialize)]
-#[allow(dead_code)] // Fields are split across the facade and engine binary consumers.
 pub struct ManagedLaunchResponse {
     pub session_id: String,
     pub run_id: String,
     pub provider_session_id: Option<String>,
+    #[allow(dead_code)] // The `longhouse` launcher uses it.
     pub permission_mode: Option<String>,
     pub hook_token: Option<String>,
     pub managed_transport: Option<String>,
@@ -917,7 +913,7 @@ fn outcome_backoff(attempt: u32) -> Duration {
 /// Every provider gets the same deadline, status/body error, response decode,
 /// and launch-identity validation. Provider drivers validate only their own
 /// transport-specific fields after this returns.
-#[allow(dead_code)]
+#[allow(dead_code)] // The `longhouse` launcher uses it.
 pub fn register_managed_launch(
     runtime: &tokio::runtime::Runtime,
     url: &str,
@@ -2165,8 +2161,7 @@ impl ManagedRegistrationRetry {
     /// Give up on recovery from the launcher side. A detached launch returns
     /// immediately and takes the retry thread with it, so the receipt must be
     /// settled here rather than left reporting a recovery that is not running.
-    // Used by the `longhouse` launcher binary.
-    #[allow(dead_code)]
+    #[allow(dead_code)] // The `longhouse` launcher uses it.
     pub fn abandon(&self) {
         self.stop_recovery_as(RegistrationRetryOutcome::Abandoned);
     }

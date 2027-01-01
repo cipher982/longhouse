@@ -405,7 +405,7 @@ fn slash_commands_a_provider_runs_mid_turn_go_now() {
 
 /// The engine's parser, compiled in as it is, to hold the two equal.
 #[path = "../../../../../engine/crates/longhouse-core/src/slash_input.rs"]
-#[allow(dead_code)]
+#[allow(dead_code)] // The engine uses the rest.
 mod engine_slash_input;
 
 #[test]

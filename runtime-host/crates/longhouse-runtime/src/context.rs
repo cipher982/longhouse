@@ -45,7 +45,7 @@ use crate::routes_health::{load_build_info, resolve_frontend_dist_dir, BuildInfo
 use crate::routes_ingest::IngestRuntimeState;
 use crate::routes_session_chat::SessionChatRuntimeState;
 use crate::routes_storage::StorageConfig;
-use crate::routes_streams::{ClientWsHub, ClientWsHubConfig};
+use crate::routes_streams::CanaryMarkers;
 use crate::routes_utility::{UtilityConfig, UtilityRuntimeState};
 use crate::search_backend::SearchBackend;
 use crate::{AppState, RuntimeMetrics};
@@ -79,12 +79,10 @@ impl TenantCancel {
         self.tx.send_replace(true);
     }
 
-    #[allow(dead_code)]
     pub fn is_cancelled(&self) -> bool {
         *self.tx.borrow()
     }
 
-    #[allow(dead_code)]
     pub async fn cancelled(&self) {
         let mut rx = self.tx.subscribe();
         if *rx.borrow() {
@@ -233,7 +231,6 @@ pub struct TenantConfig {
     pub utility: UtilityConfig,
     pub frontend: FrontendConfig,
     pub storage: StorageConfig,
-    pub client_ws_hub: ClientWsHubConfig,
 }
 
 impl TenantConfig {
@@ -354,7 +351,6 @@ impl TenantConfig {
             utility: UtilityConfig::from_env(),
             frontend,
             storage: StorageConfig::from_env(),
-            client_ws_hub: ClientWsHubConfig::from_env(),
         })
     }
 }
@@ -430,7 +426,7 @@ impl TenantTasks {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.inner.lock().as_ref().map_or(0, JoinSet::len)
     }
@@ -499,7 +495,6 @@ impl TenantLifecycle {
         }
     }
 
-    #[allow(dead_code)]
     pub fn in_flight_count(&self) -> usize {
         self.in_flight.load(Ordering::Acquire)
     }
@@ -509,7 +504,6 @@ impl TenantLifecycle {
             .store(monotonic_offset_ms(self.origin), Ordering::Release);
     }
 
-    #[allow(dead_code)]
     pub fn idle_duration(&self) -> Duration {
         let now_ms = monotonic_offset_ms(self.origin);
         let last_ms = self.last_activity_ms.load(Ordering::Acquire);
@@ -646,7 +640,7 @@ impl TenantContext {
             console_dispatcher: Arc::new(ConsoleTurnDispatcher::new()),
             session_chat: Arc::new(SessionChatRuntimeState::default()),
             preview_hub: Arc::new(crate::live_preview::LivePreviewHub::new()),
-            client_ws_hub: Arc::new(ClientWsHub::with_config(config.client_ws_hub)),
+            canary_markers: Arc::new(CanaryMarkers::default()),
             timeline_reads: Arc::default(),
             sse_limiter: Arc::new(SseStreamLimiter::default()),
             http,
@@ -676,12 +670,10 @@ impl TenantContext {
         self.state.clone()
     }
 
-    #[allow(dead_code)]
     pub fn lifecycle(&self) -> &Arc<TenantLifecycle> {
         &self.state.lifecycle
     }
 
-    #[allow(dead_code)]
     pub fn shutdown(&self) {
         self.state.lifecycle.shutdown();
     }
@@ -695,7 +687,6 @@ impl TenantContext {
         let state = &self.state;
         state.lifecycle.cancel.cancel();
         state.admission.begin_drain();
-        state.client_ws_hub.close_all(1012, "host.lifecycle");
         state
             .control_registry
             .broadcast_lifecycle(state.admission.host_lifecycle_frame())
@@ -764,7 +755,6 @@ mod tests {
             utility: UtilityConfig::default(),
             frontend: FrontendConfig::default(),
             storage: StorageConfig::default(),
-            client_ws_hub: ClientWsHubConfig::default(),
         }
     }
 

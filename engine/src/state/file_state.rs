@@ -20,11 +20,8 @@ use super::file_identity::strongest_matching_file_identity;
 /// A tracked session file.
 #[derive(Debug, Clone)]
 #[cfg(test)]
-#[allow(dead_code)]
 pub struct TrackedFile {
-    pub path: String,
     pub provider: String,
-    pub queued_offset: u64,
     pub acked_offset: u64,
     pub session_id: Option<String>,
 }
@@ -283,16 +280,14 @@ impl<'a> FileState<'a> {
     #[cfg(test)]
     pub fn get_session(&self, file_path: &str) -> Result<Option<TrackedFile>> {
         let result = self.conn.query_row(
-            "SELECT path, provider, queued_offset, acked_offset, session_id
+            "SELECT provider, acked_offset, session_id
              FROM file_state WHERE path = ?",
             [file_path],
             |row| {
                 Ok(TrackedFile {
-                    path: row.get(0)?,
-                    provider: row.get(1)?,
-                    queued_offset: row.get::<_, i64>(2)? as u64,
-                    acked_offset: row.get::<_, i64>(3)? as u64,
-                    session_id: row.get(4)?,
+                    provider: row.get(0)?,
+                    acked_offset: row.get::<_, i64>(1)? as u64,
+                    session_id: row.get(2)?,
                 })
             },
         );

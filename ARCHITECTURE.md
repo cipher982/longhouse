@@ -171,7 +171,7 @@ which paths are generated and where one concept lives across server, web and iOS
 | `engine/` | Rust Machine Agent (`longhouse-engine`) and the native `longhouse` CLI (`engine/src/longhouse.rs`) |
 | `ios/` | SwiftUI iOS app, widget and Live Activity (read/steer client) |
 | `desktop/` | macOS menu bar app, the control center for this Mac's install: connect, sync status, repair, local history search (Swift package `desktop/LonghouseMenuBarHarness/`) |
-| `schemas/` | Source-of-truth contracts: `schemas/openapi.json`, `schemas/routes.json`, `schemas/managed_providers.yml`, `schemas/session_state_contract.yml`, WS protocol, transcript shapes |
+| `schemas/` | Source-of-truth contracts: `schemas/openapi.json`, `schemas/routes.json`, `schemas/managed_providers.yml`, `schemas/session_state_contract.yml`, transcript shapes |
 | `config/` | Checked-in config: `config/models.json`, `config/tool-tiers.json`, `config/provider-brands.json`, fixtures |
 | `tests/fixtures/` | Cross-client fixtures that server, web and iOS tests all read |
 | `e2e/` | Playwright end-to-end suites and probes |

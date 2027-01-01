@@ -9,28 +9,20 @@
 
 use anyhow::{anyhow, Result};
 use longhouse_catalog_core::schema_fence::{FenceVerdict, SchemaFenceState};
-use longhouse_catalog_core::writer_policy::{
-    CATALOG_WRITER_DERIVED_MAX_DEPTH_DEFAULT, CATALOG_WRITER_MAX_DEPTH_DEFAULT,
-    EMBEDDING_PROJECTOR_ID,
-};
-use longhouse_catalogd::dispatch_writer::{
-    dispatch_writer_request, env_e2e_reset_enabled, WriterContext,
-};
+use longhouse_catalog_core::writer_policy::EMBEDDING_PROJECTOR_ID;
+use longhouse_catalogd::dispatch_writer::{dispatch_writer_request, WriterContext};
 use longhouse_catalogd::store::CatalogReadStore;
 use longhouse_catalogd::writer_runtime::{CatalogFileLock, CatalogWriteStore, WriterExecutor};
 use longhouse_core::catalog_rpc::{
     monotonic_ns_now, CatalogClient, CatalogRpcRequest, PROTOCOL_VERSION,
 };
 use parking_lot::Mutex;
-use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-
-use crate::env_config::env_parse_or;
 
 /// Budget for managed-local launch writes. The Machine Agent's recovery
 /// deadline is sized around this value, so keep the two in step.
@@ -40,9 +32,7 @@ pub const MANAGED_LAUNCH_CATALOG_TIMEOUT_SECONDS: u64 = 10;
 pub struct CatalogBackendError {
     pub code: String,
     pub message: String,
-    #[allow(dead_code)]
     pub retryable: bool,
-    #[allow(dead_code)]
     pub details: Option<Value>,
 }
 
@@ -89,31 +79,6 @@ pub enum CatalogBackend {
 }
 
 impl CatalogBackend {
-    /// Open `longhouse-catalogd` directly in-process against `database_path` (0 UDS hops),
-    /// reading writer depth & e2e reset defaults from process env.
-    #[allow(dead_code)]
-    pub fn open_inprocess(
-        database_path: PathBuf,
-        runtime_boot_id: Option<String>,
-        embedding_projector_id: Option<String>,
-    ) -> Result<Self> {
-        let max_depth =
-            env_parse_or("CATALOGD_WRITER_MAX_DEPTH", CATALOG_WRITER_MAX_DEPTH_DEFAULT).max(1);
-        let derived_max_depth = env_parse_or(
-            "CATALOGD_WRITER_DERIVED_MAX_DEPTH",
-            CATALOG_WRITER_DERIVED_MAX_DEPTH_DEFAULT,
-        )
-        .max(1);
-        Self::open_inprocess_with_config(
-            database_path,
-            runtime_boot_id,
-            embedding_projector_id,
-            max_depth,
-            derived_max_depth,
-            env_e2e_reset_enabled(),
-        )
-    }
-
     /// Open `longhouse-catalogd` directly in-process from explicit typed configuration
     /// (zero environment reads, cleanly droppable and re-openable in the same process).
     pub fn open_inprocess_with_config(
@@ -206,7 +171,6 @@ impl CatalogBackend {
     }
 
     /// Subscribe to writer-driven catalog commit events when running in-process.
-    #[allow(dead_code)]
     pub fn subscribe_events(&self) -> Option<longhouse_catalogd::events::CatalogEventStream> {
         match self {
             Self::InProcess(handle) => Some(handle.ctx.events.subscribe()),
@@ -217,31 +181,6 @@ impl CatalogBackend {
     pub fn shutdown(&self) {
         if let Self::InProcess(handle) = self {
             handle.shutdown();
-        }
-    }
-
-    /// Release unused SQLite page-cache memory across in-process catalog connections.
-    #[allow(dead_code)]
-    pub async fn shrink_memory(&self) {
-        if let Self::InProcess(handle) = self {
-            let ctx = Arc::clone(&handle.ctx);
-            let _ = tokio::task::spawn_blocking(move || {
-                ctx.read_store.shrink_memory();
-            })
-            .await;
-            let _ = handle
-                .ctx
-                .writer
-                .submit(
-                    "maintenance.shrink_memory",
-                    longhouse_catalog_core::writer_policy::WriterLane::Derived,
-                    None,
-                    |store| {
-                        store.shrink_memory();
-                        Ok(())
-                    },
-                )
-                .await;
         }
     }
 
@@ -297,28 +236,6 @@ impl CatalogBackend {
                     })
             }
         }
-    }
-
-    /// Invoke a catalog RPC and deserialize its result into a strongly typed struct.
-    #[allow(dead_code)]
-    pub async fn call_typed<T: DeserializeOwned>(
-        &self,
-        method: &str,
-        params: Value,
-    ) -> Result<T, CatalogBackendError> {
-        let val = self.call(method, params).await?;
-        serde_json::from_value(val).map_err(|e| CatalogBackendError {
-            code: "invalid_catalog_response".to_string(),
-            message: format!("{method} response decode error: {e}"),
-            retryable: false,
-            details: None,
-        })
-    }
-
-    /// Health ping against `catalogd` (`ping.v2`).
-    #[allow(dead_code)]
-    pub async fn ping(&self) -> Result<Value, CatalogBackendError> {
-        self.call("ping.v2", json!({})).await
     }
 
     /// Read projection coverage status (`projector.coverage.read.v2`).

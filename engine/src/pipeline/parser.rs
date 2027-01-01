@@ -147,7 +147,6 @@ pub struct ParsedSourceLine {
 }
 
 #[derive(Debug, Clone, Serialize)]
-#[allow(dead_code)] // Phase 2 media store/upload consumes this parser side channel.
 pub struct ParsedMediaObject {
     pub source_offset: u64,
     pub sha256: String,
@@ -245,7 +244,6 @@ impl SessionMetadata {
 pub struct ParseResult {
     pub events: Vec<ParsedEvent>,
     pub source_lines: Vec<ParsedSourceLine>,
-    #[allow(dead_code)] // Phase 2 media store/upload consumes this parser side channel.
     pub media_objects: Vec<ParsedMediaObject>,
     /// Provider facts parsed from non-transcript lines (see `ParsedProviderFact`).
     pub provider_facts: Vec<ParsedProviderFact>,

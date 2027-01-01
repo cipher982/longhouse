@@ -69,10 +69,8 @@ proofs, and what evidence they leave: [`docs/runbooks/maintainer-testing.md`](do
 Do not edit `server/zerg/generated/`, `web/src/generated/` or
 `ios/Sources/Shared/Generated/` by hand. The
 [Generated files table](ARCHITECTURE.md#generated-files) names each output's
-source and generator. The two you will use most:
-
-- WebSocket contract: edit `schemas/ws-protocol-asyncapi.yml`, then `make regen-ws`.
-- HTTP routes or response models: `make generate-sdk`.
+source and generator. The one you will use most is `make generate-sdk`, for HTTP routes
+and response models.
 
 `make validate` fails when a generated file is stale.
 

@@ -100,7 +100,6 @@ use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::import_scope::ImportScope;
@@ -336,8 +335,6 @@ pub struct CursorStoreRawSnapshot {
     pub store_incarnation: String,
     pub created_at_ms: Option<i64>,
     pub root_message_blob_ids: RootMessageBlobIds,
-    #[allow(dead_code)]
-    pub source_revision: String,
     pub records: Vec<Vec<u8>>,
 }
 
@@ -895,7 +892,6 @@ pub fn cursor_store_raw_snapshot_from(
         store_incarnation,
         created_at_ms: snapshot.created_at_ms,
         root_message_blob_ids: snapshot.root_message_blob_ids.clone(),
-        source_revision: revision_for_records(&records),
         records,
     })
 }
@@ -1539,15 +1535,6 @@ pub(crate) fn hex_bytes(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn revision_for_records(records: &[Vec<u8>]) -> String {
-    let mut digest = Sha256::new();
-    for record in records {
-        digest.update((record.len() as u64).to_be_bytes());
-        digest.update(record);
-    }
-    format!("{:x}", digest.finalize())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1835,7 +1822,6 @@ mod tests {
 
         let first = cursor_store_raw_snapshot(&path).unwrap();
         let second = cursor_store_raw_snapshot(&path).unwrap();
-        assert_eq!(first.source_revision, second.source_revision);
         assert_eq!(first.records, second.records);
         assert_eq!(first.records.len(), 5);
 

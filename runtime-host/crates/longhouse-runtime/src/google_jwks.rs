@@ -268,13 +268,6 @@ impl GoogleJwksVerifier {
         }
     }
 
-    #[allow(dead_code)]
-    pub fn seed_keys(&self, keys: HashMap<String, RsaJwk>, ttl_seconds: f64) {
-        let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        guard.keys = keys;
-        guard.expires_at = now_epoch_f64() + ttl_seconds;
-    }
-
     async fn fetch_keys(
         &self,
         http: &reqwest::Client,

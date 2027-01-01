@@ -14,7 +14,6 @@
 //!   refused; Matryoshka prefix truncation (`..dims`) is followed by L2 renormalization;
 //!   NaN, Inf, and near-zero norms (`<= 1e-6`) are rejected loudly.
 
-#![allow(dead_code)]
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -72,6 +71,7 @@ const MIN_VECTOR_NORM: f64 = 1e-6;
 // Configuration (resolved once at startup)
 // ---------------------------------------------------------------------------
 
+#[cfg_attr(not(feature = "local-embedder"), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub struct EmbedderConfig {
     pub remote_url: Option<String>,
@@ -454,6 +454,7 @@ pub fn decode_vectors_f32_le_b64(
 }
 
 /// Refuse missing files, directories, and symlinks on model/tokenizer artifacts.
+#[cfg_attr(not(feature = "local-embedder"), allow(dead_code))]
 pub fn verify_regular_non_symlink(path: &Path, label: &str) -> Result<(), EmbedderError> {
     let meta = std::fs::symlink_metadata(path).map_err(|_| EmbedderError::Unavailable {
         retryable: false,
@@ -551,6 +552,7 @@ impl DisabledBackend {
         }
     }
 
+    #[cfg(not(feature = "local-embedder"))]
     fn unsupported_local_feature() -> Self {
         Self {
             reason: "local-embedder feature is not compiled into this binary".to_string(),
@@ -1636,6 +1638,7 @@ impl HostEmbedder {
     }
 
     /// Construct a [`HostEmbedder`] backed by a custom/mock [`EmbedderBackend`] for tests.
+    #[cfg(test)]
     pub fn with_mock_backend(config: EmbedderConfig, backend: Arc<dyn EmbedderBackend>) -> Self {
         Self::from_parts(config, backend, true)
     }
@@ -1841,6 +1844,7 @@ impl HostEmbedder {
         self.embed_documents_admitted(texts).await
     }
 
+    #[cfg(test)]
     pub async fn truncate_document(&self, text: &str) -> Result<(String, bool), EmbedderError> {
         let _admit = self.try_admit(false)?;
         self.truncate_document_admitted(text).await

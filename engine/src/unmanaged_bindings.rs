@@ -350,7 +350,6 @@ pub struct ProcessInfo {
 ///
 /// The lookup is batched because it probes all candidate descriptors in one
 /// pass rather than starting an `lsof` subprocess for every process.
-#[allow(dead_code)]
 pub trait ProcessScanner {
     /// Open files per PID. A PID that is absent from the map holds none (it can
     /// exit between the process inventory and this probe); a PID that cannot be

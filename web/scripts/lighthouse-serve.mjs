@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 const DIST = fileURLToPath(new URL("../dist/", import.meta.url));
 const PORT = Number(process.env.LIGHTHOUSE_PORT || 4319);
-const CONFIG_JS = 'window.API_BASE_URL="/api";\nwindow.WS_BASE_URL="";\nwindow.__SINGLE_TENANT__=false;\n';
+const CONFIG_JS = 'window.API_BASE_URL="/api";\nwindow.__SINGLE_TENANT__=false;\n';
 const TYPES = {
   ".html": "text/html; charset=utf-8",
   ".js": "application/javascript",

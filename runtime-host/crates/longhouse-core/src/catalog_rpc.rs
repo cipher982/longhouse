@@ -88,38 +88,6 @@ pub fn encode_request_frame(request: &CatalogRpcRequest) -> Result<Vec<u8>, Cata
     Ok(frame)
 }
 
-/// Decode one complete `CatalogRpcResponse` frame from bytes.
-pub fn decode_response_frame(frame: &[u8]) -> Result<CatalogRpcResponse, CatalogRpcClientError> {
-    if frame.len() < HEADER_BYTES {
-        return Err(CatalogRpcClientError::Protocol {
-            code: "invalid_request".to_string(),
-            message: "truncated frame header".to_string(),
-        });
-    }
-    if &frame[..4] != MAGIC {
-        return Err(CatalogRpcClientError::Protocol {
-            code: "invalid_request".to_string(),
-            message: "invalid frame magic".to_string(),
-        });
-    }
-    let len = u32::from_be_bytes([frame[4], frame[5], frame[6], frame[7]]) as usize;
-    if len > MAX_PAYLOAD_BYTES {
-        return Err(CatalogRpcClientError::FrameTooLarge);
-    }
-    if frame.len() != HEADER_BYTES + len {
-        return Err(CatalogRpcClientError::Protocol {
-            code: "invalid_request".to_string(),
-            message: "frame length mismatch".to_string(),
-        });
-    }
-    serde_json::from_slice::<CatalogRpcResponse>(&frame[HEADER_BYTES..]).map_err(|err| {
-        CatalogRpcClientError::Protocol {
-            code: "invalid_request".to_string(),
-            message: format!("invalid response JSON: {err}"),
-        }
-    })
-}
-
 async fn read_response_frame(
     stream: &mut UnixStream,
 ) -> Result<CatalogRpcResponse, CatalogRpcClientError> {

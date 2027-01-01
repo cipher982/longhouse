@@ -561,7 +561,7 @@ pub(crate) fn output_with_timeout(mut command: Command, timeout: Duration) -> Op
 /// `pid`, `tty`, and `stat` are whitespace-delimited single tokens; `lstart` is
 /// a fixed-width 24-char field like `Sun Apr 27 10:15:23 2026`; `command` is the
 /// remainder (and may contain spaces), so it stays last.
-#[allow(dead_code)]
+#[cfg_attr(target_os = "linux", allow(dead_code))] // Linux reads /proc.
 pub fn parse_process_fact(line: &str) -> Option<(u32, ProcessFact)> {
     parse_process_fact_impl(line, true)
 }
@@ -571,7 +571,7 @@ fn parse_process_fact_for_inventory(line: &str) -> Option<(u32, ProcessFact)> {
     parse_process_fact_impl(line, false)
 }
 
-#[allow(dead_code)]
+#[cfg_attr(target_os = "linux", allow(dead_code))] // Linux reads /proc.
 fn parse_process_fact_impl(line: &str, parse_all_start_times: bool) -> Option<(u32, ProcessFact)> {
     let trimmed = line.trim_start();
     let (pid_text, rest) = trimmed.split_once(char::is_whitespace)?;
@@ -743,7 +743,7 @@ pub fn try_collect_process_lineage() -> Option<Vec<ProcessLineage>> {
 
 /// Parse one `ps -axo pid=,ppid=,pgid=,stat=,command=` line. `command` stays last
 /// because it may contain spaces.
-#[allow(dead_code)]
+#[cfg_attr(target_os = "linux", allow(dead_code))] // Linux reads /proc.
 pub fn parse_process_lineage(line: &str) -> Option<ProcessLineage> {
     let trimmed = line.trim_start();
     let (pid_text, rest) = trimmed.split_once(char::is_whitespace)?;

@@ -165,12 +165,6 @@ export default defineConfig(({ mode }) => {
           changeOrigin: true,
           configure: remoteProxyConfigure,
         },
-        "/api/ws": {
-          target: proxyTarget,
-          ws: true,
-          changeOrigin: true,
-          configure: remoteProxyConfigure,
-        },
         "/api": {
           target: proxyTarget,
           changeOrigin: true,

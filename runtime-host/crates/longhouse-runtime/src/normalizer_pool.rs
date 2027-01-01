@@ -28,7 +28,6 @@
 //!   or future cancellation, the child process is killed (`SIGKILL`), reaped to
 //!   prevent zombies, and discarded so the next request spawns a fresh worker.
 
-#![allow(dead_code)]
 
 use std::collections::HashSet;
 use std::fmt;
@@ -566,11 +565,13 @@ impl NormalizerPool {
     }
 
     /// Total number of worker child processes spawned by this pool so far.
+    #[cfg(test)]
     pub fn spawn_count(&self) -> u64 {
         self.spawn_count.load(Ordering::Relaxed)
     }
 
     /// Number of currently idle workers waiting in the pool.
+    #[cfg(test)]
     pub fn idle_worker_count(&self) -> usize {
         self.idle_workers
             .lock()

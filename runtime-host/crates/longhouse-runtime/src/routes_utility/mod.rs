@@ -277,7 +277,7 @@ pub(super) async fn require_admin_caller(
     Ok(caller)
 }
 
-pub(super) fn require_canary_token(headers: &HeaderMap, cfg: &UtilityConfig) -> Result<(), Response> {
+pub(crate) fn require_canary_token(headers: &HeaderMap, cfg: &UtilityConfig) -> Result<(), Response> {
     let presented = headers.get("x-canary-token").and_then(|v| v.to_str().ok());
     if !ct_eq_secret(presented, cfg.canary_token.as_deref()) {
         return Err((

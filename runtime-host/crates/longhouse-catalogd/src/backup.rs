@@ -47,14 +47,6 @@ pub struct RestoreReceipt {
     pub commit_seq: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RequiredObjectRecord {
-    pub kind: String,
-    pub path: String,
-    pub sha256: String,
-    pub size: u64,
-}
-
 /// Compute lowercase hex SHA-256 and byte length of a file.
 pub fn sha256_file(path: &Path) -> Result<(String, u64), StoreError> {
     let mut file = File::open(path).map_err(|err| {
@@ -350,93 +342,6 @@ fn verify_and_restore_snapshot_inner(
     })
 }
 
-/// Enumerate all required storage objects referenced by a catalog snapshot,
-/// matching `server/zerg/catalogd/backup.py::_required_objects`.
-pub fn list_required_objects(conn: &Connection) -> Result<Vec<RequiredObjectRecord>, StoreError> {
-    let mut objects = Vec::new();
-    {
-        let mut stmt = conn.prepare(
-            "SELECT object_path, object_hash, compressed_size \
-             FROM raw_objects AS raw \
-             WHERE raw.reclaimed_at IS NULL \
-               AND (raw.retired_at IS NULL OR NOT EXISTS ( \
-                   SELECT 1 FROM session_tombstones AS t WHERE t.session_id = raw.session_id \
-               ))",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-            ))
-        })?;
-        for row in rows {
-            let (path, sha256, size) = row?;
-            objects.push(RequiredObjectRecord {
-                kind: "raw".to_string(),
-                path,
-                sha256,
-                size: non_negative_u64(size, "raw_objects.compressed_size")?,
-            });
-        }
-    }
-    {
-        let mut stmt = conn.prepare(
-            "SELECT object_path, object_hash, compressed_size \
-             FROM render_objects \
-             WHERE retired_at IS NULL",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-            ))
-        })?;
-        for row in rows {
-            let (path, sha256, size) = row?;
-            objects.push(RequiredObjectRecord {
-                kind: "render".to_string(),
-                path,
-                sha256,
-                size: non_negative_u64(size, "render_objects.compressed_size")?,
-            });
-        }
-    }
-    {
-        let mut stmt = conn.prepare(
-            "SELECT media.object_path, media.media_hash, media.byte_size \
-             FROM media_objects AS media \
-             WHERE media.state = 'present' AND media.deleted_at IS NULL \
-               AND EXISTS ( \
-                   SELECT 1 FROM session_media_refs AS ref \
-                   WHERE ref.media_hash = media.media_hash \
-                     AND ref.state = 'active' AND ref.retired_at IS NULL \
-               )",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-            ))
-        })?;
-        for row in rows {
-            let (path, sha256, size) = row?;
-            objects.push(RequiredObjectRecord {
-                kind: "media".to_string(),
-                path,
-                sha256,
-                size: non_negative_u64(size, "media_objects.byte_size")?,
-            });
-        }
-    }
-    objects.sort_by(|a, b| {
-        (&a.path, &a.kind, &a.sha256).cmp(&(&b.path, &b.kind, &b.sha256))
-    });
-    Ok(objects)
-}
-
 fn verify_conn_schema_fence(conn: &Connection) -> Result<(String, i64, i64), StoreError> {
     let user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     let (catalog_id, meta_schema_version, commit_seq): (String, i64, i64) = conn.query_row(
@@ -564,11 +469,6 @@ fn validate_canonical_sha256(value: &str, field: &str) -> Result<(), StoreError>
         )));
     }
     Ok(())
-}
-
-fn non_negative_u64(val: i64, field: &str) -> Result<u64, StoreError> {
-    u64::try_from(val)
-        .map_err(|_| StoreError::Sqlite(format!("{field} is negative: {val}")))
 }
 
 fn hex_lower(bytes: &[u8]) -> String {

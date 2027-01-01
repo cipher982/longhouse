@@ -235,7 +235,6 @@ impl Entry {
         cfg.frontend.public_site_url = Some(origin.clone());
         cfg.frontend.control_plane_url = Some(control.to_owned());
         cfg.frontend.google_client_id = None;
-        cfg.client_ws_hub.allowed_origins = vec![origin];
         Ok(cfg)
     }
 }

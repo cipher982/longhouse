@@ -513,8 +513,7 @@ impl PtyWriteGuard<'_> {
 /// Relay between the user's terminal and the provider until the provider
 /// exits, `stop` is set, or a side fails. Returns the child's wait status when
 /// the loop itself reaped it (macOS), or `None`.
-// Used by the `longhouse` launcher binary.
-#[allow(dead_code)]
+#[allow(dead_code)] // The `longhouse` launcher uses it.
 pub fn relay(
     child: &PtyChild,
     writer: &PtyWriter,

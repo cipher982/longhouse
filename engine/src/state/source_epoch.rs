@@ -63,7 +63,7 @@ impl EpochStartReason {
 pub enum SourceChangeHint {
     None,
     Rewrite,
-    #[allow(dead_code)]
+    #[cfg(test)]
     Rewind,
 }
 
@@ -1092,6 +1092,7 @@ fn rotation_reason(
         match observed.change_hint {
             SourceChangeHint::None => None,
             SourceChangeHint::Rewrite => Some(EpochStartReason::Rewrite),
+            #[cfg(test)]
             SourceChangeHint::Rewind => Some(EpochStartReason::Rewind),
         }
     }

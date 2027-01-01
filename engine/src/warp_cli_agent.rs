@@ -26,7 +26,6 @@ fn is_warp_env(
         && client_version.is_some_and(|value| !value.trim().is_empty())
 }
 
-#[allow(dead_code)]
 pub(crate) fn is_warp_env_current() -> bool {
     let term_program = std::env::var("TERM_PROGRAM").ok();
     let protocol_version = std::env::var("WARP_CLI_AGENT_PROTOCOL_VERSION").ok();
@@ -39,7 +38,6 @@ pub(crate) fn is_warp_env_current() -> bool {
 }
 
 #[cfg(unix)]
-#[allow(dead_code)]
 pub(crate) fn viewer_locks_want_warp(dir: &Path) -> Option<bool> {
     let entries = std::fs::read_dir(dir).ok()?;
     let mut active_viewers = 0usize;
@@ -72,7 +70,6 @@ pub(crate) fn viewer_locks_want_warp(dir: &Path) -> Option<bool> {
 }
 
 #[cfg(not(unix))]
-#[allow(dead_code)]
 pub(crate) fn viewer_locks_want_warp(_dir: &Path) -> Option<bool> {
     None
 }
@@ -245,12 +242,10 @@ pub(crate) struct WarpSessionState {
     pub updated_at: String,
 }
 
-#[allow(dead_code)]
 pub(crate) fn has_warp_state_file() -> bool {
     std::env::var_os(WARP_STATE_FILE_ENV).is_some_and(|value| !value.is_empty())
 }
 
-#[allow(dead_code)]
 pub(crate) fn record_warp_state(
     agent: &str,
     event: &str,
@@ -291,13 +286,13 @@ pub(crate) fn record_warp_state(
     }
 }
 
-#[allow(dead_code)]
+#[allow(dead_code)] // The `longhouse` launcher uses it.
 pub(crate) fn read_warp_state(path: &Path) -> Option<WarpSessionState> {
     let bytes = std::fs::read(path).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
-#[allow(dead_code)]
+#[allow(dead_code)] // The `longhouse` launcher uses it.
 pub(crate) fn replay_markers_for_state(state: &WarpSessionState) -> Vec<String> {
     if state.last_event == "session_end" {
         return Vec::new();
@@ -325,7 +320,7 @@ pub(crate) fn replay_markers_for_state(state: &WarpSessionState) -> Vec<String> 
     markers
 }
 
-#[allow(dead_code)]
+#[allow(dead_code)] // The `longhouse` launcher uses it.
 pub(crate) fn emit_replay_markers(path: &Path) {
     if !is_warp_env_current() || !std::io::stdout().is_terminal() {
         return;

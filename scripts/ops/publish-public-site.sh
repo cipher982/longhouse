@@ -80,7 +80,6 @@ else
 fi
 cat > "$STAGE/config.js" <<JS
 window.API_BASE_URL="/api";
-window.WS_BASE_URL="";
 window.__APP_MODE__="demo";
 window.__SINGLE_TENANT__=false;
 window.__GOOGLE_CLIENT_ID__="";

@@ -45,11 +45,6 @@ pub const ACTIVE_PROJECTORS: &[&str] = &[
     "embeddings-5090578d9565-256d-p3",
 ];
 
-/// Providers whose pre-witness history could be given a derived witness.
-/// Nothing in the Rust host derives one today (the port dropped the Python
-/// derivation), so history shipped before witnesses stays on its laptop render.
-pub const DERIVED_WITNESS_PROVIDERS: &[&str] = &["antigravity", "claude", "codex", "omp", "pi"];
-
 /// Mirrors `zerg.provider_contract.internal_sessions.SYNTHETIC_BENCH_PROJECTS`.
 pub const SYNTHETIC_BENCH_PROJECTS: &[&str] = &["longhouse-bench"];
 

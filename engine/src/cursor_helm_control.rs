@@ -55,7 +55,6 @@ fn state_file_path(session_id: &str, state_root: Option<&Path>) -> Result<PathBu
 }
 
 #[derive(Debug, Deserialize)]
-#[allow(dead_code)]
 struct CursorHelmStateFile {
     session_id: Option<String>,
     #[serde(default)]

@@ -127,7 +127,6 @@ enum ControlOutbound {
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct ConnectedMachine {
     pub owner_id: i64,
     pub device_id: String,

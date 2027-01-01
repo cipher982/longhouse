@@ -19,9 +19,6 @@ const LONG_TEXT_CHARS: usize = 1000;
 pub struct PreviewEvent {
     pub owner_id: i64,
     pub session_id: String,
-    pub provider: Option<String>,
-    pub source: Option<String>,
-    pub seq: i64,
     pub transcript_preview: Value,
     pub published_at_ms: i64,
 }
@@ -144,10 +141,6 @@ impl LivePreviewHub {
         self.tx.subscribe()
     }
 
-    pub fn publish(&self, event: PreviewEvent) {
-        let _ = self.tx.send(event);
-    }
-
     /// Filter one applied runtime batch to what subscribers have not seen and
     /// publish it in observed-time order. One head per session and lane keeps a
     /// replay or straggler from rewinding reply text, thinking, or a tool call.
@@ -237,7 +230,6 @@ impl LivePreviewHub {
             else {
                 continue;
             };
-            let seq = item.get("seq").and_then(Value::as_i64).unwrap_or(0);
             let transcript_preview = item
                 .get("transcript_preview")
                 .cloned()
@@ -245,15 +237,6 @@ impl LivePreviewHub {
             let _ = self.tx.send(PreviewEvent {
                 owner_id,
                 session_id,
-                provider: item
-                    .get("provider")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                source: item
-                    .get("source")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                seq,
                 transcript_preview,
                 published_at_ms: Utc::now().timestamp_millis(),
             });
@@ -539,7 +522,7 @@ mod tests {
             events.push(ev);
         }
         assert_eq!(events.len(), 3);
-        assert_eq!(events[0].seq, 1);
+        assert_eq!(events[0].transcript_preview["kind"], json!("tool"));
         assert_eq!(events[1].transcript_preview["text"], json!("hello"));
         assert_eq!(events[2].transcript_preview["kind"], json!("thinking"));
 

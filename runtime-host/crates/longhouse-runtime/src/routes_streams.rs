@@ -1,47 +1,22 @@
-//! Workstream 4C: Event-driven real-time SSE and WebSocket streams for `longhouse-runtime`.
+//! The Runtime Host's live event streams (server-sent events).
 //!
-//! Exports:
-//! - [`ClientWsHub`]: per-tenant WebSocket connection & topic hub with bounded connection
-//!   capacity, bounded per-client outbound queues (evicting slow clients cleanly instead of
-//!   accumulating memory), origin guard, and live canary marker fan-out.
-//! - [`router`]: Axum router registering all 5 real-time endpoints:
-//!   1. `GET /api/timeline/sessions/stream`
-//!   2. `GET /api/timeline/machines/stream`
-//!   3. `GET /api/timeline/sessions/{session_id}/workspace/stream`
-//!   4. `GET /api/telemetry/canary-stream`
-//!   5. `WS /api/ws`
-//!
-//! Architectural invariants:
-//! - Zero process-global mutable tenant state and zero `std::env::var` reads inside handlers.
-//! - Subscribe-before-snapshot + lag resync: every SSE stream and WS topic subscription
-//!   subscribes to `state.catalog.subscribe_events()` (or falls back cleanly to a 1s tick
-//!   in UDS mode) BEFORE taking its initial snapshot, tracks `last_commit_seq`, wakes
-//!   immediately on matching `CatalogStreamItem::Event`, and runs an authoritative snapshot
-//!   resync on `CatalogStreamItem::Lagged { missed }`.
-//! - Cooperative cancellation: every spawned stream/WS task selects on BOTH
-//!   `state.lifecycle.cancel.cancelled()` AND `state.admission.subscribe_drain()` so dropping
-//!   a `TenantContext` terminates all streams immediately with zero drop cycles.
-//!
-//! Coordinator wiring checklist:
-//! 1. `main.rs`: `mod routes_streams;`, add `pub client_ws_hub: Arc<routes_streams::ClientWsHub>`
-//!    to `AppState`, merge `routes_streams::router()` inside `if single_binary { ... }`.
-//! 2. `context.rs`: initialize `client_ws_hub: Arc::new(crate::routes_streams::ClientWsHub::default())`
-//!    (or `ClientWsHub::with_config(...)` / `ClientWsHub::from_env()` at startup).
-//! 3. `control_channel.rs`: make `SseStreamGuard` and `SseStreamLimiter::try_acquire` `pub`.
-//! 4. `route_inventory.rs`: add the 5 routes to `native_rust_routes()`.
+//! - Every stream subscribes to `state.catalog.subscribe_events()` (or falls back to a 1 s
+//!   tick over UDS) BEFORE taking its first snapshot, tracks `last_commit_seq`, wakes on a
+//!   matching `CatalogStreamItem::Event`, and takes a fresh snapshot on
+//!   `CatalogStreamItem::Lagged`.
+//! - Every stream task selects on both `state.lifecycle.cancel.cancelled()` and
+//!   `state.admission.subscribe_drain()`, so dropping a `TenantContext` ends all of them.
+//! - Handlers read no environment and keep no process-global tenant state.
 
 mod timeline;
 pub(crate) use timeline::TimelineReads;
 use timeline::timeline_sessions_stream_handler;
 
 use crate::routes_workspace::fetch_machines_directory_body;
-use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -63,9 +38,9 @@ use uuid::Uuid;
 
 use crate::agent_auth::{verify_agents_caller, AgentAuthError};
 use crate::control_channel::SseStreamGuard;
-use crate::env_config::env_nonempty;
 use crate::http_util::{json_err, str_field};
 use crate::routes_auth::{authenticate_user, credential_revoked, presented_credential};
+use crate::routes_utility::require_canary_token;
 use crate::routes_workspace::projection::{
     build_session_delta_json, connected_machines_map_for_facts, hex_encode,
     inject_console_control_facts, workspace_revision_for_state, workspace_transcript_revision,
@@ -76,95 +51,15 @@ use crate::AppState;
 // Constants
 // ---------------------------------------------------------------------------
 
-pub const DEFAULT_WS_MAX_CONNECTIONS: usize = 256;
-pub const DEFAULT_WS_PER_CLIENT_QUEUE: usize = 128;
-
 const MACHINES_PING_SECS: u64 = 15;
 const WORKSPACE_HEARTBEAT_SECS: u64 = 15;
 const CANARY_HEARTBEAT_SECS: u64 = 5;
 const UDS_FALLBACK_TICK_SECS: u64 = 1;
-const WS_HEARTBEAT_SECS: u64 = 30;
-const WS_PONG_TIMEOUT_SECS: u64 = 65;
-const WS_SEND_TIMEOUT_SECS: u64 = 2;
 const SSE_CHANNEL_CAPACITY: usize = 64;
-const CLOSE_PROTOCOL_ERROR: u16 = 1002;
-const CLOSE_SERVICE_RESTART: u16 = 1012;
-const CLOSE_TRY_AGAIN_LATER: u16 = 1013;
-const CLOSE_UNAUTHORIZED: u16 = 4401;
-const CLOSE_HEARTBEAT_TIMEOUT: u16 = 4408;
 
 // ---------------------------------------------------------------------------
-// Per-tenant ClientWsHub (zero process-global state)
+// Canary markers
 // ---------------------------------------------------------------------------
-
-/// Typed configuration for [`ClientWsHub`] resolved once at startup or passed explicitly.
-#[derive(Debug, Clone)]
-pub struct ClientWsHubConfig {
-    pub max_connections: usize,
-    pub per_client_queue: usize,
-    pub allowed_origins: Vec<String>,
-    pub canary_token: Option<String>,
-}
-
-impl Default for ClientWsHubConfig {
-    fn default() -> Self {
-        Self {
-            max_connections: DEFAULT_WS_MAX_CONNECTIONS,
-            per_client_queue: DEFAULT_WS_PER_CLIENT_QUEUE,
-            allowed_origins: Vec::new(),
-            canary_token: None,
-        }
-    }
-}
-
-impl ClientWsHubConfig {
-    /// Resolve startup-only env configuration once (never called inside request handlers).
-    pub fn from_env() -> Self {
-        let mut allowed_origins = Vec::new();
-        for key in ["PUBLIC_SITE_URL", "APP_PUBLIC_URL", "PUBLIC_API_URL"] {
-            if let Some(val) = env_nonempty(key) {
-                if let Some(origin) = normalize_origin(&val) {
-                    if !allowed_origins.contains(&origin) {
-                        allowed_origins.push(origin);
-                    }
-                }
-            }
-        }
-        if let Some(raw) = env_nonempty("ALLOWED_CORS_ORIGINS") {
-            for part in raw.split(',') {
-                let trimmed = part.trim();
-                if trimmed.is_empty() || trimmed == "*" {
-                    continue;
-                }
-                if let Some(origin) = normalize_origin(trimmed) {
-                    if !allowed_origins.contains(&origin) {
-                        allowed_origins.push(origin);
-                    }
-                }
-            }
-        }
-        let canary_token = env_nonempty("LONGHOUSE_CANARY_TOKEN");
-        Self {
-            max_connections: DEFAULT_WS_MAX_CONNECTIONS,
-            per_client_queue: DEFAULT_WS_PER_CLIENT_QUEUE,
-            allowed_origins,
-            canary_token,
-        }
-    }
-}
-
-/// Outbound frame delivered to a WebSocket client's bounded channel.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WsOutbound {
-    Text(String),
-    Close { code: u16, reason: String },
-}
-
-/// Error returned when registering a client in [`ClientWsHub`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WsHubError {
-    CapacityExceeded,
-}
 
 /// Live canary producer observation broadcast on a per-tenant channel.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,423 +71,43 @@ pub struct CanaryMarker {
     pub pubsub_seq: i64,
 }
 
-struct WsClientEntry {
-    owner_id: i64,
-    is_admin: bool,
-    tx: mpsc::Sender<WsOutbound>,
-    topics: HashSet<String>,
-    last_pong: Instant,
+/// One tenant's canary markers, from ingest to `/api/telemetry/canary-stream`.
+pub struct CanaryMarkers {
+    tx: broadcast::Sender<CanaryMarker>,
+    next_seq: AtomicU64,
 }
 
-#[derive(Default)]
-struct WsHubInner {
-    clients: HashMap<String, WsClientEntry>,
-    topic_subscribers: HashMap<String, HashSet<String>>,
-}
-
-/// Per-tenant WebSocket connection & topic subscription hub.
-///
-/// Enforces a hard connection cap and bounded per-client outbound channels so slow
-/// consumers are evicted cleanly instead of growing memory unboundedly.
-pub struct ClientWsHub {
-    max_connections: usize,
-    per_client_queue: usize,
-    allowed_origins: Vec<String>,
-    canary_token: Option<String>,
-    inner: Mutex<WsHubInner>,
-    canary_tx: broadcast::Sender<CanaryMarker>,
-    canary_seq_counter: AtomicU64,
-}
-
-impl Default for ClientWsHub {
+impl Default for CanaryMarkers {
     fn default() -> Self {
-        Self::with_config(ClientWsHubConfig::default())
+        Self {
+            tx: broadcast::channel(256).0,
+            next_seq: AtomicU64::new(1),
+        }
     }
 }
 
-impl ClientWsHub {
-    /// Construct a hub with explicit connection and per-client queue bounds (zero env reads).
-    pub fn new(max_connections: usize, per_client_queue: usize) -> Self {
-        Self::with_config(ClientWsHubConfig {
-            max_connections: max_connections.max(1),
-            per_client_queue: per_client_queue.max(1),
-            ..ClientWsHubConfig::default()
-        })
-    }
-
-    /// Construct a hub from explicit typed configuration (zero env reads).
-    pub fn with_config(config: ClientWsHubConfig) -> Self {
-        let (canary_tx, _) = broadcast::channel(256);
-        let allowed_origins = config
-            .allowed_origins
-            .into_iter()
-            .filter_map(|o| normalize_origin(&o))
-            .collect();
-        Self {
-            max_connections: config.max_connections.max(1),
-            per_client_queue: config.per_client_queue.max(1),
-            allowed_origins,
-            canary_token: config
-                .canary_token
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty()),
-            inner: Mutex::new(WsHubInner::default()),
-            canary_tx,
-            canary_seq_counter: AtomicU64::new(1),
-        }
-    }
-
-    /// Construct a hub reading startup-only env configuration once (never call in handlers).
-    #[allow(dead_code)]
-    pub fn from_env() -> Self {
-        Self::with_config(ClientWsHubConfig::from_env())
-    }
-
-    /// Register a new WebSocket client, enforcing `max_connections`.
-    pub fn try_register(
-        &self,
-        client_id: String,
-        owner_id: i64,
-        is_admin: bool,
-    ) -> Result<mpsc::Receiver<WsOutbound>, WsHubError> {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.clients.len() >= self.max_connections && !guard.clients.contains_key(&client_id) {
-            return Err(WsHubError::CapacityExceeded);
-        }
-        // Clean any prior registration under the same id.
-        remove_client_locked(&mut guard, &client_id);
-
-        let (tx, rx) = mpsc::channel(self.per_client_queue);
-        guard.clients.insert(
-            client_id,
-            WsClientEntry {
-                owner_id,
-                is_admin,
-                tx,
-                topics: HashSet::new(),
-                last_pong: Instant::now(),
-            },
-        );
-        Ok(rx)
-    }
-
-    /// Remove a client and prune all of its topic memberships.
-    pub fn unregister(&self, client_id: &str) {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        remove_client_locked(&mut guard, client_id);
-    }
-
-    /// Subscribe an active client to `topic`. Returns `false` if the client is not registered.
-    pub fn subscribe(&self, client_id: &str, topic: &str) -> bool {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(client) = guard.clients.get_mut(client_id) else {
-            return false;
-        };
-        client.topics.insert(topic.to_string());
-        guard
-            .topic_subscribers
-            .entry(topic.to_string())
-            .or_default()
-            .insert(client_id.to_string());
-        true
-    }
-
-    /// Unsubscribe an active client from `topic`, pruning empty topic sets.
-    pub fn unsubscribe(&self, client_id: &str, topic: &str) -> bool {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let removed_client = guard
-            .clients
-            .get_mut(client_id)
-            .is_some_and(|c| c.topics.remove(topic));
-        if let Some(subs) = guard.topic_subscribers.get_mut(topic) {
-            subs.remove(client_id);
-            if subs.is_empty() {
-                guard.topic_subscribers.remove(topic);
-            }
-        }
-        removed_client
-    }
-
-    /// Record a heartbeat pong for `client_id`.
-    pub fn record_pong(&self, client_id: &str) {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(client) = guard.clients.get_mut(client_id) {
-            client.last_pong = Instant::now();
-        }
-    }
-
-    /// Check whether `client_id` has exceeded the pong watchdog timeout.
-    pub fn is_pong_stale(&self, client_id: &str, max_age: Duration) -> bool {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard
-            .clients
-            .get(client_id)
-            .is_some_and(|c| c.last_pong.elapsed() > max_age)
-    }
-
-    /// Return a snapshot of the topics currently subscribed by `client_id`.
-    pub fn client_topics(&self, client_id: &str) -> Vec<String> {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard
-            .clients
-            .get(client_id)
-            .map(|c| c.topics.iter().cloned().collect())
-            .unwrap_or_default()
-    }
-
-    /// Return whether `client_id` is currently registered as an admin.
-    pub fn client_is_admin(&self, client_id: &str) -> bool {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.clients.get(client_id).is_some_and(|c| c.is_admin)
-    }
-
-    /// Current number of active registered WS clients in this tenant hub.
-    pub fn client_count(&self) -> usize {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.clients.len()
-    }
-
-    pub fn max_connections(&self) -> usize {
-        self.max_connections
-    }
-
-    /// Current number of subscribers for a specific `topic`.
-    #[allow(dead_code)]
-    pub fn topic_subscriber_count(&self, topic: &str) -> usize {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.topic_subscribers.get(topic).map_or(0, HashSet::len)
-    }
-
-    /// Send a JSON payload to one client through its bounded queue.
-    ///
-    /// If the client's bounded channel is full or closed, the client is immediately evicted
-    /// so slow consumers never leak memory or stall producers.
-    pub fn send_to_client(&self, client_id: &str, payload: &Value) -> bool {
-        let serialized = payload.to_string();
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(client) = guard.clients.get(client_id) else {
-            return false;
-        };
-        match client.tx.try_send(WsOutbound::Text(serialized)) {
-            Ok(()) => true,
-            Err(_) => {
-                tracing::debug!(
-                    client_id,
-                    "evicting slow or closed WebSocket client (bounded outbound queue full)"
-                );
-                remove_client_locked(&mut guard, client_id);
-                false
-            }
-        }
-    }
-
-    /// Fan out a JSON payload to every subscriber of `topic`, evicting any slow/closed client.
-    pub fn broadcast_topic(&self, topic: &str, payload: &Value) -> usize {
-        self.broadcast_topic_for_owner(topic, None, payload)
-    }
-
-    /// Fan out a JSON payload to subscribers of `topic`, optionally scoped to one `owner_id`.
-    ///
-    /// Slow clients whose bounded outbound queue is full are evicted immediately.
-    pub fn broadcast_topic_for_owner(
-        &self,
-        topic: &str,
-        owner_filter: Option<i64>,
-        payload: &Value,
-    ) -> usize {
-        let serialized = payload.to_string();
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(sub_ids) = guard.topic_subscribers.get(topic) else {
-            return 0;
-        };
-        let targets: Vec<String> = sub_ids.iter().cloned().collect();
-        let mut delivered = 0usize;
-        let mut evict = Vec::new();
-
-        for cid in targets {
-            let Some(client) = guard.clients.get(&cid) else {
-                evict.push(cid);
-                continue;
-            };
-            if let Some(expected_owner) = owner_filter {
-                if client.owner_id != expected_owner {
-                    continue;
-                }
-            }
-            match client.tx.try_send(WsOutbound::Text(serialized.clone())) {
-                Ok(()) => delivered += 1,
-                Err(_) => evict.push(cid),
-            }
-        }
-
-        for cid in evict {
-            tracing::debug!(
-                client_id = %cid,
-                topic,
-                "evicting slow or closed WebSocket client during topic fan-out"
-            );
-            remove_client_locked(&mut guard, &cid);
-        }
-
-        delivered
-    }
-
-    /// Close and unregister all connected clients in this tenant hub (e.g. during drain).
-    #[allow(dead_code)]
-    pub fn close_all(&self, code: u16, reason: &str) -> usize {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let count = guard.clients.len();
-        for (_cid, client) in guard.clients.drain() {
-            let _ = client.tx.try_send(WsOutbound::Close {
-                code,
-                reason: reason.to_string(),
-            });
-        }
-        guard.topic_subscribers.clear();
-        count
-    }
-
-    /// Same-site Origin check for browser WebSocket upgrades matching `websocket.py`.
-    ///
-    /// Loopback origins (`localhost`, `127.0.0.1`, `::1`), same-host origins matching the
-    /// request `Host` header, and explicitly configured `allowed_origins` are accepted.
-    pub fn is_origin_allowed(&self, origin: &str, host_header: Option<&str>) -> bool {
-        let Some((_scheme, origin_host, origin_port)) = parse_origin_parts(origin) else {
-            return false;
-        };
-        if matches!(
-            origin_host.as_str(),
-            "localhost" | "127.0.0.1" | "::1" | "[::1]"
-        ) {
-            return true;
-        }
-        if let Some(normalized) = normalize_origin(origin) {
-            if self
-                .allowed_origins
-                .iter()
-                .any(|allowed| allowed == &normalized)
-            {
-                return true;
-            }
-        }
-        if let Some(host_raw) = host_header.map(str::trim).filter(|s| !s.is_empty()) {
-            let (req_host, req_port) = split_host_port(host_raw);
-            if origin_host.eq_ignore_ascii_case(&req_host)
-                && (origin_port == req_port || (origin_port.is_none() && req_port.is_none()))
-            {
-                return true;
-            }
-        }
-        false
-    }
-
-    /// Constant-time verification of `X-Canary-Token` matching `telemetry.py`.
-    pub fn canary_token_matches(&self, candidate: Option<&str>) -> bool {
-        let Some(expected) = self.canary_token.as_deref().filter(|s| !s.is_empty()) else {
-            return false;
-        };
-        let Some(provided) = candidate.filter(|s| !s.is_empty()) else {
-            return false;
-        };
-        constant_time_eq(expected.as_bytes(), provided.as_bytes())
-    }
-
-    /// Publish a live canary marker to any subscribed `/api/telemetry/canary-stream` listeners.
-    pub fn publish_canary_marker(
-        &self,
-        session_id: impl Into<String>,
-        canary_seq: i64,
-        canary_emitted_at_ms: i64,
-    ) -> usize {
-        let pubsub_seq = self.canary_seq_counter.fetch_add(1, Ordering::Relaxed) as i64;
-        let marker = CanaryMarker {
-            session_id: session_id.into(),
+impl CanaryMarkers {
+    pub fn publish(&self, session_id: String, canary_seq: i64, canary_emitted_at_ms: i64) {
+        // No listener is normal: the stream is only open while a canary runs.
+        let _ = self.tx.send(CanaryMarker {
+            session_id,
             canary_seq,
             canary_emitted_at_ms,
             server_fanout_at_ms: now_ms(),
-            pubsub_seq,
-        };
-        self.canary_tx.send(marker).unwrap_or(0)
+            pubsub_seq: self.next_seq.fetch_add(1, Ordering::Relaxed) as i64,
+        });
     }
 
-    /// Subscribe to live per-tenant canary markers.
-    pub fn subscribe_canary_markers(&self) -> broadcast::Receiver<CanaryMarker> {
-        self.canary_tx.subscribe()
+    pub fn subscribe(&self) -> broadcast::Receiver<CanaryMarker> {
+        self.tx.subscribe()
     }
-}
-
-fn remove_client_locked(inner: &mut WsHubInner, client_id: &str) {
-    if let Some(entry) = inner.clients.remove(client_id) {
-        for topic in entry.topics {
-            if let Some(subs) = inner.topic_subscribers.get_mut(&topic) {
-                subs.remove(client_id);
-                if subs.is_empty() {
-                    inner.topic_subscribers.remove(&topic);
-                }
-            }
-        }
-    }
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    crate::routes_auth::constant_time_eq(a, b)
-}
-
-fn normalize_origin(raw: &str) -> Option<String> {
-    let (scheme, host, port) = parse_origin_parts(raw)?;
-    let default_port = match scheme.as_str() {
-        "http" => Some(80),
-        "https" => Some(443),
-        _ => None,
-    };
-    if port.is_some() && port != default_port {
-        Some(format!("{scheme}://{host}:{}", port.unwrap()))
-    } else {
-        Some(format!("{scheme}://{host}"))
-    }
-}
-
-fn parse_origin_parts(raw: &str) -> Option<(String, String, Option<u16>)> {
-    let trimmed = raw.trim();
-    let (scheme_raw, rest) = trimmed.split_once("://")?;
-    let scheme = scheme_raw.to_ascii_lowercase();
-    if scheme != "http" && scheme != "https" {
-        return None;
-    }
-    let authority = rest.split(['/', '?', '#']).next()?.trim();
-    if authority.is_empty() || authority.contains('@') {
-        return None;
-    }
-    let (host, port) = split_host_port(authority);
-    if host.is_empty() {
-        return None;
-    }
-    Some((scheme, host.to_ascii_lowercase(), port))
-}
-
-fn split_host_port(authority: &str) -> (String, Option<u16>) {
-    let authority = authority.trim();
-    if let Some(rest) = authority.strip_prefix('[') {
-        if let Some((v6, tail)) = rest.split_once(']') {
-            let port = tail.strip_prefix(':').and_then(|p| p.parse::<u16>().ok());
-            return (format!("[{v6}]"), port);
-        }
-    }
-    if let Some((h, p)) = authority.rsplit_once(':') {
-        if !h.contains(':') {
-            if let Ok(port) = p.parse::<u16>() {
-                return (h.to_string(), Some(port));
-            }
-        }
-    }
-    (authority.to_string(), None)
 }
 
 // ---------------------------------------------------------------------------
 // Public Router
 // ---------------------------------------------------------------------------
 
-/// Router mounting all 5 real-time SSE and WebSocket endpoints.
+/// Router mounting the real-time SSE endpoints.
 pub fn router() -> Router<AppState> {
     Router::new()
         .route(
@@ -611,44 +126,22 @@ pub fn router() -> Router<AppState> {
             "/api/telemetry/canary-stream",
             get(telemetry_canary_stream_handler),
         )
-        .route("/api/ws", get(client_ws_handler))
 }
 
 // ---------------------------------------------------------------------------
 // Shared Auth, Time, and Catalog Wake Helpers
 // ---------------------------------------------------------------------------
 
-enum BrowserAuthResult {
-    Authenticated {
-        owner_id: i64,
-        is_admin: bool,
-        user: Option<Value>,
-        /// What the caller signed in with; a stream ends when it stops resolving.
-        credential: Option<String>,
-    },
-    Http(Response),
-}
-
-async fn authorize_browser_caller(headers: &HeaderMap, state: &AppState) -> BrowserAuthResult {
-    match authenticate_user(headers, state).await {
-        Ok(caller) => {
-            let is_admin = caller.auth_disabled
-                || caller
-                    .user
-                    .get("role")
-                    .and_then(Value::as_str)
-                    .is_some_and(|r| r.eq_ignore_ascii_case("ADMIN"));
-            BrowserAuthResult::Authenticated {
-                owner_id: caller.owner_id,
-                is_admin,
-                user: Some(caller.user),
-                credential: (!caller.auth_disabled)
-                    .then(|| presented_credential(headers))
-                    .flatten(),
-            }
-        }
-        Err(resp) => BrowserAuthResult::Http(resp),
-    }
+/// The caller's owner id, and what they signed in with (a stream ends when it stops resolving).
+async fn authorize_browser_caller(
+    headers: &HeaderMap,
+    state: &AppState,
+) -> Result<(i64, Option<String>), Response> {
+    let caller = authenticate_user(headers, state).await?;
+    let credential = (!caller.auth_disabled)
+        .then(|| presented_credential(headers))
+        .flatten();
+    Ok((caller.owner_id, credential))
 }
 
 fn now_ms() -> i64 {
@@ -974,12 +467,8 @@ pub async fn timeline_machines_stream_handler(
     req: Request,
 ) -> Response {
     let (owner_id, credential) = match authorize_browser_caller(req.headers(), &state).await {
-        BrowserAuthResult::Authenticated {
-            owner_id,
-            credential,
-            ..
-        } => (owner_id, credential),
-        BrowserAuthResult::Http(resp) => return resp,
+        Ok(caller) => caller,
+        Err(resp) => return resp,
     };
 
     let Some(sse_guard) = state.sse_limiter.try_acquire(owner_id) else {
@@ -1174,7 +663,6 @@ pub struct WorkspaceStreamQuery {
     /// Required to skip the initial refresh. A stale or absent revision forces a read.
     pub known_workspace_fingerprint: Option<String>,
     pub stream_epoch: Option<String>,
-    #[allow(dead_code)]
     pub preview_kinds: Option<String>,
     pub include_state: Option<bool>,
 }
@@ -1234,12 +722,8 @@ pub async fn timeline_session_workspace_stream_handler(
     req: Request,
 ) -> Response {
     let (owner_id, credential) = match authorize_browser_caller(req.headers(), &state).await {
-        BrowserAuthResult::Authenticated {
-            owner_id,
-            credential,
-            ..
-        } => (owner_id, credential),
-        BrowserAuthResult::Http(resp) => return resp,
+        Ok(caller) => caller,
+        Err(resp) => return resp,
     };
 
     let Ok(parsed_uuid) = Uuid::parse_str(session_id.trim()) else {
@@ -1814,13 +1298,9 @@ pub async fn telemetry_canary_stream_handler(
     Query(query): Query<CanaryStreamQuery>,
     req: Request,
 ) -> Response {
-    // Factor 1: X-Canary-Token (constant-time comparison against per-tenant config).
-    let header_token = req
-        .headers()
-        .get("x-canary-token")
-        .and_then(|v| v.to_str().ok());
-    if !state.client_ws_hub.canary_token_matches(header_token) {
-        return json_err(StatusCode::UNAUTHORIZED, "canary token required");
+    // Factor 1: X-Canary-Token.
+    if let Err(resp) = require_canary_token(req.headers(), &state.utility.config) {
+        return resp;
     }
 
     // Factor 2: Agent caller authentication (`X-Agents-Token` or `auth_disabled`).
@@ -1840,7 +1320,7 @@ pub async fn telemetry_canary_stream_handler(
 
     // Subscribe BEFORE owner-scoped canonical session lookup.
     let catalog_wake = CatalogWakeSource::from_state(&state);
-    let canary_rx = state.client_ws_hub.subscribe_canary_markers();
+    let canary_rx = state.canary_markers.subscribe();
 
     let initial_snap = match lookup_owned_session(&state, &canonical_sid, owner_id).await {
         Ok(Some(snap)) => snap,
@@ -2061,965 +1541,6 @@ fn build_canary_sse_stream(
 }
 
 // ---------------------------------------------------------------------------
-// 5. WS /api/ws (Browser & client topic WebSocket backed by ClientWsHub)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Deserialize, Default)]
-pub struct ClientWsQuery {
-    pub initial_topics: Option<String>,
-}
-
-fn make_envelope(message_type: &str, topic: &str, data: Value, req_id: Option<&str>) -> Value {
-    json!({
-        "v": 1,
-        "type": message_type.to_ascii_lowercase(),
-        "topic": topic,
-        "req_id": req_id,
-        "ts": now_ms(),
-        "data": data,
-    })
-}
-
-async fn close_ws(socket: &mut WebSocket, code: u16, reason: &str) {
-    let _ = socket
-        .send(Message::Close(Some(CloseFrame {
-            code,
-            reason: reason.to_string().into(),
-        })))
-        .await;
-}
-
-pub async fn client_ws_handler(
-    ws: WebSocketUpgrade,
-    State(state): State<AppState>,
-    Query(query): Query<ClientWsQuery>,
-    req: Request,
-) -> Response {
-    // 1. Pre-upgrade Origin guard (fail closed with 403 Forbidden).
-    if let Some(origin) = req.headers().get("origin").and_then(|v| v.to_str().ok()) {
-        let host = req.headers().get("host").and_then(|v| v.to_str().ok());
-        if !state.client_ws_hub.is_origin_allowed(origin, host) {
-            tracing::info!(origin, "WS /api/ws rejected cross-origin handshake");
-            return json_err(StatusCode::FORBIDDEN, "Forbidden origin");
-        }
-    }
-
-    // 2. Pre-upgrade browser/device authentication (fail closed with 401/503).
-    let (owner_id, is_admin, user_snapshot, credential) =
-        match authorize_browser_caller(req.headers(), &state).await {
-            BrowserAuthResult::Authenticated {
-                owner_id,
-                is_admin,
-                user,
-                credential,
-            } => (owner_id, is_admin, user, credential),
-            BrowserAuthResult::Http(resp) => return resp,
-        };
-
-    // 3. Respect runtime admission drain (close 1012 so client reconnects cleanly).
-    if !state.admission.is_open() || state.lifecycle.cancel.is_cancelled() {
-        return ws.on_upgrade(|mut socket| async move {
-            close_ws(&mut socket, CLOSE_SERVICE_RESTART, "host.lifecycle").await;
-        });
-    }
-
-    // 4. Fast pre-upgrade capacity check (actual registration happens inside `on_upgrade`
-    //    so a failed HTTP upgrade handshake can never leak a ClientWsHub slot).
-    if state.client_ws_hub.client_count() >= state.client_ws_hub.max_connections() {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            [("Retry-After", "5")],
-            Json(json!({"detail": "Too many active WebSocket connections"})),
-        )
-            .into_response();
-    }
-
-    let initial_topics: Vec<String> = query
-        .initial_topics
-        .as_deref()
-        .map(|raw| {
-            raw.split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let guard = state.lifecycle.acquire_in_flight();
-    ws.on_upgrade(move |mut socket| async move {
-        let _guard = guard;
-        let client_id = Uuid::new_v4().to_string();
-        let outbound_rx =
-            match state
-                .client_ws_hub
-                .try_register(client_id.clone(), owner_id, is_admin)
-            {
-                Ok(rx) => rx,
-                Err(WsHubError::CapacityExceeded) => {
-                    close_ws(&mut socket, 1013, "Too many active WebSocket connections").await;
-                    return;
-                }
-            };
-        handle_client_ws_socket(
-            socket,
-            state,
-            client_id,
-            owner_id,
-            user_snapshot,
-            credential,
-            initial_topics,
-            outbound_rx,
-        )
-        .await;
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn handle_client_ws_socket(
-    mut socket: WebSocket,
-    state: AppState,
-    client_id: String,
-    owner_id: i64,
-    user_snapshot: Option<Value>,
-    credential: Option<String>,
-    initial_topics: Vec<String>,
-    mut outbound_rx: mpsc::Receiver<WsOutbound>,
-) {
-    // Subscribe to CatalogEventBus and ControlRegistry BEFORE any initial snapshot or topic state!
-    let mut catalog_wake = CatalogWakeSource::from_state(&state);
-    let mut connect_rx = state.control_registry.subscribe_connect_events();
-    let mut drain_rx = state.admission.subscribe_drain();
-    let cancel = state.lifecycle.cancel.clone();
-    let revoked = credential_revoked(state.clone(), credential);
-    tokio::pin!(revoked);
-
-    // Auto-subscribe to personal user topic & global system topic (matching TopicConnectionManager).
-    state
-        .client_ws_hub
-        .subscribe(&client_id, &format!("user:{owner_id}"));
-    state.client_ws_hub.subscribe(&client_id, "system");
-
-    // Send `auth_ready` handshake frame (exact parity with websocket.py).
-    let auth_ready = json!({
-        "type": "auth_ready",
-        "runtime_epoch": state.admission.runtime_epoch,
-        "admission": state.admission.admission_str(),
-        "host_lifecycle": state.admission.host_lifecycle_frame(),
-    });
-    if socket
-        .send(Message::Text(auth_ready.to_string().into()))
-        .await
-        .is_err()
-    {
-        state.client_ws_hub.unregister(&client_id);
-        return;
-    }
-
-    // Handle initial_topics if provided in the query string.
-    if !initial_topics.is_empty() {
-        let msg_id = format!("auto-subscribe-{}", Uuid::new_v4());
-        handle_ws_subscribe(
-            &state,
-            &client_id,
-            owner_id,
-            user_snapshot.as_ref(),
-            &initial_topics,
-            &msg_id,
-        )
-        .await;
-    }
-
-    let mut heartbeat = tokio::time::interval(Duration::from_secs(WS_HEARTBEAT_SECS));
-    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    heartbeat.tick().await;
-
-    let mut last_commit_seq: i64 = -1;
-
-    loop {
-        tokio::select! {
-            biased;
-            _ = cancel.cancelled() => {
-                let lc = make_envelope(
-                    "host_lifecycle",
-                    "system",
-                    state.admission.host_lifecycle_frame(),
-                    None,
-                );
-                let _ = socket.send(Message::Text(lc.to_string().into())).await;
-                close_ws(&mut socket, CLOSE_SERVICE_RESTART, "host.lifecycle").await;
-                break;
-            }
-            _ = drain_rx.changed() => {
-                if *drain_rx.borrow() {
-                    let lc = make_envelope(
-                        "host_lifecycle",
-                        "system",
-                        state.admission.host_lifecycle_frame(),
-                        None,
-                    );
-                    let _ = socket.send(Message::Text(lc.to_string().into())).await;
-                    close_ws(&mut socket, CLOSE_SERVICE_RESTART, "host.lifecycle").await;
-                    break;
-                }
-            }
-            _ = &mut revoked => {
-                close_ws(&mut socket, CLOSE_UNAUTHORIZED, "Unauthorized").await;
-                break;
-            }
-            outbound = outbound_rx.recv() => {
-                match outbound {
-                    Some(WsOutbound::Text(txt)) => {
-                        let send_res = tokio::time::timeout(
-                            Duration::from_secs(WS_SEND_TIMEOUT_SECS),
-                            socket.send(Message::Text(txt.into())),
-                        )
-                        .await;
-                        if !matches!(send_res, Ok(Ok(()))) {
-                            break;
-                        }
-                    }
-                    Some(WsOutbound::Close { code, reason }) => {
-                        close_ws(&mut socket, code, &reason).await;
-                        break;
-                    }
-                    None => {
-                        // Hub evicted this client (slow consumer or close_all).
-                        close_ws(&mut socket, CLOSE_TRY_AGAIN_LATER, "Backpressure disconnect").await;
-                        break;
-                    }
-                }
-            }
-            inbound = socket.recv() => {
-                match inbound {
-                    Some(Ok(Message::Text(txt))) => {
-                        let close_code = dispatch_ws_client_message(
-                            &state,
-                            &client_id,
-                            owner_id,
-                            user_snapshot.as_ref(),
-                            &txt,
-                        )
-                        .await;
-                        if let Some((code, reason)) = close_code {
-                            // Flush any queued error envelope before closing.
-                            while let Ok(WsOutbound::Text(pending)) = outbound_rx.try_recv() {
-                                let _ = socket.send(Message::Text(pending.into())).await;
-                            }
-                            close_ws(&mut socket, code, reason).await;
-                            break;
-                        }
-                    }
-                    Some(Ok(Message::Ping(payload))) => {
-                        state.client_ws_hub.record_pong(&client_id);
-                        if socket.send(Message::Pong(payload)).await.is_err() {
-                            break;
-                        }
-                    }
-                    Some(Ok(Message::Pong(_))) => {
-                        state.client_ws_hub.record_pong(&client_id);
-                    }
-                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
-                    Some(Ok(Message::Binary(_))) => {}
-                }
-            }
-            _ = heartbeat.tick() => {
-                if state
-                    .client_ws_hub
-                    .is_pong_stale(&client_id, Duration::from_secs(WS_PONG_TIMEOUT_SECS))
-                {
-                    close_ws(&mut socket, CLOSE_HEARTBEAT_TIMEOUT, "Heartbeat timeout").await;
-                    break;
-                }
-                let ping_env = make_envelope("ping", "system", json!({}), None);
-                if !state.client_ws_hub.send_to_client(&client_id, &ping_env) {
-                    break;
-                }
-            }
-            conn_ev = connect_rx.recv() => {
-                match conn_ev {
-                    Ok((ev_owner, device_id, online)) if ev_owner == owner_id => {
-                        let topics = state.client_ws_hub.client_topics(&client_id);
-                        if topics.iter().any(|t| t == "machines") {
-                            let env = make_envelope(
-                                "machines_update",
-                                "machines",
-                                json!({
-                                    "device_id": device_id,
-                                    "online": online,
-                                    "server_now_ms": now_ms(),
-                                }),
-                                None,
-                            );
-                            if !state.client_ws_hub.send_to_client(&client_id, &env) {
-                                break;
-                            }
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        let topics = state.client_ws_hub.client_topics(&client_id);
-                        if topics.iter().any(|t| t == "machines") {
-                            let env = make_envelope(
-                                "machines_update",
-                                "machines",
-                                json!({"resync": true, "server_now_ms": now_ms()}),
-                                None,
-                            );
-                            if !state.client_ws_hub.send_to_client(&client_id, &env) {
-                                break;
-                            }
-                        }
-                    }
-                    Err(broadcast::error::RecvError::Closed) => break,
-                }
-            }
-            sig = catalog_wake.next() => {
-                match sig {
-                    WakeSignal::Event(ev) => {
-                        if ev.commit_seq <= last_commit_seq {
-                            continue;
-                        }
-                        last_commit_seq = ev.commit_seq;
-                        if !forward_catalog_event_to_ws_client(&state, &client_id, owner_id, &ev) {
-                            break;
-                        }
-                    }
-                    WakeSignal::Lagged { missed } => {
-                        if !resync_ws_client_after_lag(&state, &client_id, owner_id, missed).await {
-                            break;
-                        }
-                    }
-                    WakeSignal::FallbackTick => {
-                        // In UDS mode without in-process event bus, check for commit_seq progress
-                        // only if the client holds active catalog-backed subscriptions.
-                        let topics = state.client_ws_hub.client_topics(&client_id);
-                        let has_catalog_topic = topics.iter().any(|t| {
-                            t == "timeline" || t == "machines" || t.starts_with("session:")
-                        });
-                        if has_catalog_topic {
-                            if let Ok(snap) = state
-                                .catalog
-                                .call(
-                                    "session.timeline.list.v2",
-                                    json!({
-                                        "owner_id": owner_id,
-                                        "days_back": state.default_list_days_back,
-                                        "limit": 1,
-                                        "offset": 0,
-                                        "include_state_heads": false,
-                                    }),
-                                )
-                                .await
-                            {
-                                let seq = snap
-                                    .get("commit_seq")
-                                    .and_then(parse_i64_value)
-                                    .unwrap_or(0);
-                                if last_commit_seq >= 0 && seq > last_commit_seq {
-                                    last_commit_seq = seq;
-                                    let ev = CatalogChangeEvent {
-                                        commit_seq: seq,
-                                        kind: CatalogEventKind::GenericMutation,
-                                        owner_id: Some(owner_id),
-                                        session_id: None,
-                                        device_id: None,
-                                        ancestors: Vec::new(),
-                                    };
-                                    if !forward_catalog_event_to_ws_client(
-                                        &state, &client_id, owner_id, &ev,
-                                    ) {
-                                        break;
-                                    }
-                                } else if last_commit_seq < 0 {
-                                    last_commit_seq = seq;
-                                }
-                            }
-                        }
-                    }
-                    WakeSignal::Closed => break,
-                }
-            }
-        }
-    }
-
-    state.client_ws_hub.unregister(&client_id);
-}
-
-fn forward_catalog_event_to_ws_client(
-    state: &AppState,
-    client_id: &str,
-    owner_id: i64,
-    ev: &CatalogChangeEvent,
-) -> bool {
-    if ev.owner_id.is_some_and(|id| id != owner_id) {
-        return true;
-    }
-    let topics = state.client_ws_hub.client_topics(client_id);
-    if topics.is_empty() {
-        return true;
-    }
-    let ts_ms = now_ms();
-    for topic in topics {
-        if topic == "timeline" && timeline_event_relevant(ev, owner_id) {
-            let env = make_envelope(
-                "timeline_update",
-                "timeline",
-                json!({
-                    "commit_seq": ev.commit_seq,
-                    "kind": ev.kind,
-                    "session_id": ev.session_id,
-                    "server_now_ms": ts_ms,
-                }),
-                None,
-            );
-            if !state.client_ws_hub.send_to_client(client_id, &env) {
-                return false;
-            }
-        } else if topic == "machines"
-            && matches!(
-                ev.kind,
-                CatalogEventKind::MachineUpdated | CatalogEventKind::GenericMutation
-            )
-        {
-            let env = make_envelope(
-                "machines_update",
-                "machines",
-                json!({
-                    "commit_seq": ev.commit_seq,
-                    "device_id": ev.device_id,
-                    "server_now_ms": ts_ms,
-                }),
-                None,
-            );
-            if !state.client_ws_hub.send_to_client(client_id, &env) {
-                return false;
-            }
-        } else if let Some(sid) = topic.strip_prefix("session:") {
-            if workspace_event_matches(ev, owner_id, sid) {
-                let env = make_envelope(
-                    "session_update",
-                    &topic,
-                    json!({
-                        "session_id": sid,
-                        "commit_seq": ev.commit_seq,
-                        "kind": ev.kind,
-                        "change_kind": change_kind_for_catalog_event(ev.kind),
-                        "server_now_ms": ts_ms,
-                    }),
-                    None,
-                );
-                if !state.client_ws_hub.send_to_client(client_id, &env) {
-                    return false;
-                }
-            }
-        }
-    }
-    true
-}
-
-async fn resync_ws_client_after_lag(
-    state: &AppState,
-    client_id: &str,
-    owner_id: i64,
-    missed: u64,
-) -> bool {
-    let topics = state.client_ws_hub.client_topics(client_id);
-    let ts_ms = now_ms();
-    for topic in topics {
-        if topic == "timeline" {
-            let env = make_envelope(
-                "timeline_update",
-                "timeline",
-                json!({
-                    "resync": true,
-                    "missed": missed,
-                    "server_now_ms": ts_ms,
-                }),
-                None,
-            );
-            if !state.client_ws_hub.send_to_client(client_id, &env) {
-                return false;
-            }
-        } else if topic == "machines" {
-            let machines_data = match fetch_machines_directory_body(state, owner_id).await {
-                Ok((body, seq)) => json!({
-                    "resync": true,
-                    "missed": missed,
-                    "commit_seq": seq,
-                    "machines": body.get("machines").cloned().unwrap_or_else(|| json!([])),
-                    "server_now_ms": ts_ms,
-                }),
-                Err(_) => json!({
-                    "resync": true,
-                    "missed": missed,
-                    "server_now_ms": ts_ms,
-                }),
-            };
-            let env = make_envelope("machines_update", "machines", machines_data, None);
-            if !state.client_ws_hub.send_to_client(client_id, &env) {
-                return false;
-            }
-        } else if let Some(sid) = topic.strip_prefix("session:") {
-            let data = match lookup_owned_session(state, sid, owner_id).await {
-                Ok(Some(snap)) => json!({
-                    "session_id": snap.effective_session_id,
-                    "resync": true,
-                    "missed": missed,
-                    "commit_seq": snap.commit_seq,
-                    "transcript_revision": snap.transcript_revision,
-                    "server_now_ms": ts_ms,
-                }),
-                _ => json!({
-                    "session_id": sid,
-                    "resync": true,
-                    "missed": missed,
-                    "server_now_ms": ts_ms,
-                }),
-            };
-            let env = make_envelope("session_update", &topic, data, None);
-            if !state.client_ws_hub.send_to_client(client_id, &env) {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-/// Dispatch one inbound text JSON frame from a WS client.
-/// Returns `Some((close_code, reason))` when a protocol error requires closing the socket.
-async fn dispatch_ws_client_message(
-    state: &AppState,
-    client_id: &str,
-    owner_id: i64,
-    user_snapshot: Option<&Value>,
-    raw_text: &str,
-) -> Option<(u16, &'static str)> {
-    let parsed: Value = match serde_json::from_str::<Value>(raw_text) {
-        Ok(v) if v.is_object() => v,
-        _ => {
-            let err_env = make_envelope(
-                "error",
-                "system",
-                json!({"error": "Invalid JSON payload", "details": Value::Null}),
-                None,
-            );
-            state.client_ws_hub.send_to_client(client_id, &err_env);
-            return None;
-        }
-    };
-
-    // Normalize either strict Envelope `{v: 1, type, topic, ts, data, req_id}` or
-    // lightweight shorthand `{type: "ping"|"pong"|"subscribe"|"unsubscribe", ...}`.
-    let (msg_type, req_id, data) = if let Some(v_field) = parsed.get("v") {
-        let valid_v = v_field.as_i64() == Some(1);
-        let msg_type = parsed.get("type").and_then(Value::as_str);
-        let has_topic = parsed.get("topic").and_then(Value::as_str).is_some();
-        let has_ts = parsed.get("ts").and_then(Value::as_i64).is_some();
-        let data_obj = parsed.get("data").filter(|d| d.is_object());
-        match (valid_v, msg_type, has_topic, has_ts, data_obj) {
-            (true, Some(t), true, true, Some(d)) => {
-                let req_id = parsed
-                    .get("req_id")
-                    .and_then(Value::as_str)
-                    .map(String::from);
-                (t.to_ascii_lowercase(), req_id, d.clone())
-            }
-            _ => {
-                let err_env = make_envelope(
-                    "error",
-                    "system",
-                    json!({
-                        "error": "INVALID_ENVELOPE: all messages must use envelope format",
-                        "details": Value::Null,
-                    }),
-                    None,
-                );
-                state.client_ws_hub.send_to_client(client_id, &err_env);
-                return Some((CLOSE_PROTOCOL_ERROR, "Invalid envelope"));
-            }
-        }
-    } else if let Some(t) = parsed.get("type").and_then(Value::as_str) {
-        let lower = t.to_ascii_lowercase();
-        if !matches!(
-            lower.as_str(),
-            "ping" | "pong" | "subscribe" | "unsubscribe"
-        ) {
-            let err_env = make_envelope(
-                "error",
-                "system",
-                json!({
-                    "error": "INVALID_ENVELOPE: all messages must use envelope format",
-                    "details": Value::Null,
-                }),
-                None,
-            );
-            state.client_ws_hub.send_to_client(client_id, &err_env);
-            return Some((CLOSE_PROTOCOL_ERROR, "Invalid envelope"));
-        }
-        let req_id = parsed
-            .get("req_id")
-            .or_else(|| parsed.get("message_id"))
-            .and_then(Value::as_str)
-            .map(String::from);
-        let data = parsed
-            .get("data")
-            .filter(|d| d.is_object())
-            .cloned()
-            .unwrap_or_else(|| parsed.clone());
-        (lower, req_id, data)
-    } else {
-        let err_env = make_envelope(
-            "error",
-            "system",
-            json!({
-                "error": "INVALID_ENVELOPE: all messages must use envelope format",
-                "details": Value::Null,
-            }),
-            None,
-        );
-        state.client_ws_hub.send_to_client(client_id, &err_env);
-        return Some((CLOSE_PROTOCOL_ERROR, "Invalid envelope"));
-    };
-
-    match msg_type.as_str() {
-        "ping" => {
-            let ts = data.get("timestamp").and_then(Value::as_i64);
-            if data
-                .get("timestamp")
-                .is_some_and(|v| !v.is_null() && ts.is_none_or(|n| n < 0))
-            {
-                send_ws_error(state, client_id, "INVALID_PAYLOAD", req_id.as_deref());
-                return Some((CLOSE_PROTOCOL_ERROR, "Invalid payload"));
-            }
-            let pong = make_envelope(
-                "pong",
-                "system",
-                json!({"timestamp": ts}),
-                req_id.as_deref(),
-            );
-            state.client_ws_hub.send_to_client(client_id, &pong);
-        }
-        "pong" => {
-            state.client_ws_hub.record_pong(client_id);
-        }
-        "subscribe" => {
-            let Some(topics_val) = data.get("topics").and_then(Value::as_array) else {
-                send_ws_error(state, client_id, "INVALID_PAYLOAD", req_id.as_deref());
-                return Some((CLOSE_PROTOCOL_ERROR, "Invalid payload"));
-            };
-            let mut topics = Vec::with_capacity(topics_val.len());
-            for item in topics_val {
-                let Some(s) = item.as_str() else {
-                    send_ws_error(state, client_id, "INVALID_PAYLOAD", req_id.as_deref());
-                    return Some((CLOSE_PROTOCOL_ERROR, "Invalid payload"));
-                };
-                topics.push(s.to_string());
-            }
-            let msg_id = data
-                .get("message_id")
-                .and_then(Value::as_str)
-                .or(req_id.as_deref())
-                .unwrap_or("unknown");
-            handle_ws_subscribe(state, client_id, owner_id, user_snapshot, &topics, msg_id).await;
-        }
-        "unsubscribe" => {
-            let Some(topics_val) = data.get("topics").and_then(Value::as_array) else {
-                send_ws_error(state, client_id, "INVALID_PAYLOAD", req_id.as_deref());
-                return Some((CLOSE_PROTOCOL_ERROR, "Invalid payload"));
-            };
-            let mut topics = Vec::with_capacity(topics_val.len());
-            for item in topics_val {
-                let Some(s) = item.as_str() else {
-                    send_ws_error(state, client_id, "INVALID_PAYLOAD", req_id.as_deref());
-                    return Some((CLOSE_PROTOCOL_ERROR, "Invalid payload"));
-                };
-                state.client_ws_hub.unsubscribe(client_id, s);
-                topics.push(s.to_string());
-            }
-            let msg_id = data
-                .get("message_id")
-                .and_then(Value::as_str)
-                .or(req_id.as_deref())
-                .unwrap_or("");
-            let ack = make_envelope(
-                "unsubscribe_success",
-                "system",
-                json!({"message_id": msg_id, "topics": topics}),
-                Some(msg_id),
-            );
-            state.client_ws_hub.send_to_client(client_id, &ack);
-        }
-        other => {
-            send_ws_error(
-                state,
-                client_id,
-                &format!("Unknown message type: {other}"),
-                req_id.as_deref(),
-            );
-        }
-    }
-    None
-}
-
-fn send_ws_error(state: &AppState, client_id: &str, msg: &str, req_id: Option<&str>) {
-    let details = req_id.map(|id| json!({"message_id": id}));
-    let env = make_envelope(
-        "error",
-        "system",
-        json!({"error": msg, "details": details}),
-        req_id,
-    );
-    state.client_ws_hub.send_to_client(client_id, &env);
-}
-
-fn send_subscribe_ack(state: &AppState, client_id: &str, message_id: &str, topics: &[String]) {
-    let env = make_envelope(
-        "subscribe_ack",
-        "system",
-        json!({"message_id": message_id, "topics": topics}),
-        Some(message_id),
-    );
-    state.client_ws_hub.send_to_client(client_id, &env);
-}
-
-fn send_subscribe_error(
-    state: &AppState,
-    client_id: &str,
-    message_id: &str,
-    error: &str,
-    topics: &[String],
-    error_code: &str,
-) {
-    let env = make_envelope(
-        "subscribe_error",
-        "system",
-        json!({
-            "message_id": message_id,
-            "topics": topics,
-            "error": error,
-            "error_code": error_code,
-        }),
-        Some(message_id),
-    );
-    state.client_ws_hub.send_to_client(client_id, &env);
-}
-
-async fn handle_ws_subscribe(
-    state: &AppState,
-    client_id: &str,
-    owner_id: i64,
-    user_snapshot: Option<&Value>,
-    topics: &[String],
-    message_id: &str,
-) {
-    for topic in topics {
-        let trimmed = topic.trim();
-        if trimmed.is_empty() {
-            send_subscribe_error(
-                state,
-                client_id,
-                message_id,
-                &format!("Invalid topic format: {topic}"),
-                &[topic.clone()],
-                "INVALID_FORMAT",
-            );
-            continue;
-        }
-
-        if trimmed == "timeline" {
-            state.client_ws_hub.subscribe(client_id, "timeline");
-            send_subscribe_ack(state, client_id, message_id, &[trimmed.to_string()]);
-            continue;
-        }
-
-        if trimmed == "machines" {
-            state.client_ws_hub.subscribe(client_id, "machines");
-            if let Ok((body, seq)) = fetch_machines_directory_body(state, owner_id).await {
-                let initial = make_envelope(
-                    "machines_update",
-                    "machines",
-                    json!({
-                        "commit_seq": seq,
-                        "machines": body.get("machines").cloned().unwrap_or_else(|| json!([])),
-                        "server_now_ms": now_ms(),
-                    }),
-                    Some(message_id),
-                );
-                state.client_ws_hub.send_to_client(client_id, &initial);
-            }
-            send_subscribe_ack(state, client_id, message_id, &[trimmed.to_string()]);
-            continue;
-        }
-
-        let Some((prefix, topic_id)) = trimmed.split_once(':') else {
-            send_subscribe_error(
-                state,
-                client_id,
-                message_id,
-                &format!("Invalid topic format: {topic}"),
-                &[topic.clone()],
-                "INVALID_FORMAT",
-            );
-            continue;
-        };
-
-        match prefix {
-            "user" => {
-                let Ok(requested_uid) = topic_id.parse::<i64>() else {
-                    send_subscribe_error(
-                        state,
-                        client_id,
-                        message_id,
-                        &format!("Invalid topic format: {topic}"),
-                        &[topic.clone()],
-                        "INVALID_FORMAT",
-                    );
-                    continue;
-                };
-                if requested_uid <= 0 || requested_uid != owner_id {
-                    send_subscribe_error(
-                        state,
-                        client_id,
-                        message_id,
-                        "Not allowed to subscribe to this user",
-                        &[trimmed.to_string()],
-                        "FORBIDDEN",
-                    );
-                    continue;
-                }
-                let user_val = if let Some(u) = user_snapshot {
-                    Some(u.clone())
-                } else {
-                    state
-                        .catalog
-                        .call(
-                            "auth.user.get.v2",
-                            json!({"user_id": owner_id, "touch_last_login": false}),
-                        )
-                        .await
-                        .ok()
-                        .filter(|v| v.get("found").and_then(Value::as_bool) == Some(true))
-                        .and_then(|v| v.get("user").cloned())
-                };
-                let user_data = match user_val {
-                    Some(u) => json!({
-                        "id": u.get("id").and_then(Value::as_i64).unwrap_or(owner_id),
-                        "email": u.get("email").cloned().unwrap_or(Value::Null),
-                        "display_name": u.get("display_name").cloned().unwrap_or(Value::Null),
-                        "avatar_url": u.get("avatar_url").cloned().unwrap_or(Value::Null),
-                    }),
-                    None if state.auth.auth_disabled => json!({
-                        "id": owner_id,
-                        "email": Value::Null,
-                        "display_name": Value::Null,
-                        "avatar_url": Value::Null,
-                    }),
-                    None => {
-                        send_subscribe_error(
-                            state,
-                            client_id,
-                            message_id,
-                            &format!("User {requested_uid} not found"),
-                            &[trimmed.to_string()],
-                            "NOT_FOUND",
-                        );
-                        continue;
-                    }
-                };
-                state.client_ws_hub.subscribe(client_id, trimmed);
-                let state_env = make_envelope("user_update", trimmed, user_data, Some(message_id));
-                state.client_ws_hub.send_to_client(client_id, &state_env);
-                send_subscribe_ack(state, client_id, message_id, &[trimmed.to_string()]);
-            }
-            "ops" if topic_id == "events" => {
-                let is_admin = state.client_ws_hub.client_is_admin(client_id)
-                    || user_snapshot
-                        .and_then(|u| u.get("role"))
-                        .and_then(Value::as_str)
-                        .is_some_and(|r| r.eq_ignore_ascii_case("ADMIN"));
-                if !is_admin {
-                    send_subscribe_error(
-                        state,
-                        client_id,
-                        message_id,
-                        "Admin privileges required",
-                        &[trimmed.to_string()],
-                        "FORBIDDEN",
-                    );
-                    continue;
-                }
-                state.client_ws_hub.subscribe(client_id, trimmed);
-                send_subscribe_ack(state, client_id, message_id, &[trimmed.to_string()]);
-            }
-            "session" => {
-                let Ok(parsed_uuid) = Uuid::parse_str(topic_id.trim()) else {
-                    send_subscribe_error(
-                        state,
-                        client_id,
-                        message_id,
-                        &format!("Invalid topic format: {topic}"),
-                        &[topic.clone()],
-                        "INVALID_FORMAT",
-                    );
-                    continue;
-                };
-                let canonical_sid = parsed_uuid.to_string();
-                match lookup_owned_session(state, &canonical_sid, owner_id).await {
-                    Ok(Some(snap)) => {
-                        let canonical_topic = format!("session:{}", snap.effective_session_id);
-                        state.client_ws_hub.subscribe(client_id, &canonical_topic);
-                        let state_env = make_envelope(
-                            "session_state",
-                            &canonical_topic,
-                            json!({
-                                "session_id": snap.effective_session_id,
-                                "commit_seq": snap.commit_seq,
-                                "transcript_revision": snap.transcript_revision,
-                                "server_now_ms": now_ms(),
-                            }),
-                            Some(message_id),
-                        );
-                        state.client_ws_hub.send_to_client(client_id, &state_env);
-                        send_subscribe_ack(state, client_id, message_id, &[canonical_topic]);
-                    }
-                    Ok(None) => {
-                        send_subscribe_error(
-                            state,
-                            client_id,
-                            message_id,
-                            &format!("Session {canonical_sid} not found"),
-                            &[trimmed.to_string()],
-                            "NOT_FOUND",
-                        );
-                    }
-                    Err(_) => {
-                        send_subscribe_error(
-                            state,
-                            client_id,
-                            message_id,
-                            "Catalog temporarily unavailable",
-                            &[trimmed.to_string()],
-                            "UNAVAILABLE",
-                        );
-                    }
-                }
-            }
-            _ => {
-                send_subscribe_error(
-                    state,
-                    client_id,
-                    message_id,
-                    &format!("Unsupported topic type: {prefix}"),
-                    &[trimmed.to_string()],
-                    "UNSUPPORTED",
-                );
-            }
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Unit & Integration Tests
 // ---------------------------------------------------------------------------
 
@@ -3027,14 +1548,14 @@ async fn handle_ws_subscribe(
 mod tests {
     use super::*;
 
+    use std::collections::HashMap;
     use std::path::Path;
     use std::sync::Arc;
 
     use axum::body::Body;
-    use axum::http::{header, HeaderValue, Method, Request as HttpRequest};
+    use axum::http::{header, Method, Request as HttpRequest};
     use futures_util::{SinkExt, StreamExt};
     use longhouse_catalogd::events::CatalogEventBus;
-    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::Message as TungMessage;
     use tower::ServiceExt;
 
@@ -3069,7 +1590,6 @@ mod tests {
         root: &Path,
         tenant_id: &str,
         auth: AuthConfig,
-        hub: Option<ClientWsHub>,
     ) -> (TenantContext, AppState, std::path::PathBuf) {
         let dir = root.join(tenant_id);
         std::fs::create_dir_all(&dir).unwrap();
@@ -3099,17 +1619,16 @@ mod tests {
             internal_api_secret: Some("internal-secret".to_string()),
             public_origin_configured: false,
             projectors: crate::projectors::ProjectorsConfig::default(),
-            utility: crate::routes_utility::UtilityConfig::default(),
+            utility: crate::routes_utility::UtilityConfig {
+                canary_token: Some("secret-canary-tok".to_string()),
+                ..Default::default()
+            },
             auth_runtime: crate::routes_auth::AuthRuntimeConfig::default(),
             frontend: crate::routes_frontend::FrontendConfig::default(),
             storage: crate::routes_storage::StorageConfig::default(),
-            client_ws_hub: ClientWsHubConfig::default(),
         };
         let tenant = TenantContext::open(test_host(), cfg).unwrap();
-        let mut state = tenant.app_state();
-        if let Some(custom_hub) = hub {
-            state.client_ws_hub = Arc::new(custom_hub);
-        }
+        let state = tenant.app_state();
         (tenant, state, db_path)
     }
 
@@ -3189,96 +1708,6 @@ mod tests {
         let _ = merged;
     }
 
-    #[test]
-    fn client_ws_hub_enforces_capacity_topic_fanout_owner_scoping_and_slow_client_eviction() {
-        let hub = ClientWsHub::new(2, 2);
-
-        let mut rx_a = hub.try_register("c-a".to_string(), 1, false).unwrap();
-        let mut rx_b = hub.try_register("c-b".to_string(), 2, false).unwrap();
-        assert_eq!(hub.client_count(), 2);
-
-        // Connection cap enforced cleanly.
-        assert_eq!(
-            hub.try_register("c-c".to_string(), 1, false).unwrap_err(),
-            WsHubError::CapacityExceeded
-        );
-
-        assert!(hub.subscribe("c-a", "timeline"));
-        assert!(hub.subscribe("c-b", "timeline"));
-        assert!(hub.subscribe("c-a", "session:111"));
-        assert_eq!(hub.topic_subscriber_count("timeline"), 2);
-        assert_eq!(hub.topic_subscriber_count("session:111"), 1);
-
-        // Owner-scoped fan-out delivers only to owner 1.
-        let delivered = hub.broadcast_topic_for_owner(
-            "timeline",
-            Some(1),
-            &json!({"type": "timeline_update", "owner": 1}),
-        );
-        assert_eq!(delivered, 1);
-        assert!(rx_a.try_recv().is_ok());
-        assert!(rx_b.try_recv().is_err());
-
-        // Slow-client eviction: fill c-b's queue (cap=2) without reading, then push a 3rd message.
-        assert_eq!(hub.broadcast_topic("timeline", &json!({"n": 1})), 2);
-        let _ = rx_a.try_recv(); // c-a stays healthy
-        assert_eq!(hub.broadcast_topic("timeline", &json!({"n": 2})), 2);
-        let _ = rx_a.try_recv(); // c-a stays healthy
-
-        // 3rd push overflows c-b (queue full -> evicted!) while c-a still receives it.
-        assert_eq!(hub.broadcast_topic("timeline", &json!({"n": 3})), 1);
-        assert_eq!(hub.client_count(), 1);
-        assert_eq!(hub.topic_subscriber_count("timeline"), 1);
-        assert!(rx_a.try_recv().is_ok());
-
-        // Drain c-b's 2 buffered frames, then observe channel closed because hub dropped tx.
-        assert!(rx_b.try_recv().is_ok());
-        assert!(rx_b.try_recv().is_ok());
-        assert!(matches!(
-            rx_b.try_recv(),
-            Err(mpsc::error::TryRecvError::Disconnected)
-        ));
-
-        // Unsubscribe cleans up empty topic entries.
-        assert!(hub.unsubscribe("c-a", "timeline"));
-        assert_eq!(hub.topic_subscriber_count("timeline"), 0);
-
-        // Slot freed by eviction allows a new registration.
-        let _rx_c = hub.try_register("c-c".to_string(), 3, false).unwrap();
-        assert_eq!(hub.client_count(), 2);
-
-        // close_all drains everyone.
-        assert_eq!(hub.close_all(CLOSE_SERVICE_RESTART, "host.lifecycle"), 2);
-        assert_eq!(hub.client_count(), 0);
-    }
-
-    #[test]
-    fn client_ws_hub_origin_guard_and_canary_token_validation() {
-        let hub = ClientWsHub::with_config(ClientWsHubConfig {
-            allowed_origins: vec!["https://app.longhouse.ai".to_string()],
-            canary_token: Some("canary-secret-xyz".to_string()),
-            ..ClientWsHubConfig::default()
-        });
-
-        assert!(hub.is_origin_allowed("http://localhost:5173", Some("127.0.0.1:8080")));
-        assert!(hub.is_origin_allowed("http://127.0.0.1:3000", None));
-        assert!(hub.is_origin_allowed("https://app.longhouse.ai", Some("api.other.test")));
-        assert!(hub.is_origin_allowed(
-            "https://david010.longhouse.ai",
-            Some("david010.longhouse.ai")
-        ));
-        assert!(!hub.is_origin_allowed("https://evil.example.com", Some("david010.longhouse.ai")));
-        assert!(!hub.is_origin_allowed("not-a-url", Some("localhost")));
-
-        assert!(hub.canary_token_matches(Some("canary-secret-xyz")));
-        assert!(!hub.canary_token_matches(Some("wrong")));
-        assert!(!hub.canary_token_matches(Some("")));
-        assert!(!hub.canary_token_matches(None));
-
-        let unconfigured = ClientWsHub::default();
-        assert!(!unconfigured.canary_token_matches(Some("anything")));
-    }
-
     #[tokio::test]
     async fn workspace_and_canary_streams_enforce_owner_isolation_and_cancel_cleanly() {
         let tmp = std::env::temp_dir().join(format!(
@@ -3287,10 +1716,6 @@ mod tests {
         ));
         std::fs::create_dir_all(&tmp).unwrap();
         let secret = "test-jwt-secret-streams-123";
-        let hub = ClientWsHub::with_config(ClientWsHubConfig {
-            canary_token: Some("secret-canary-tok".to_string()),
-            ..ClientWsHubConfig::default()
-        });
         let (_tenant, state, db_path) = make_tenant(
             &tmp,
             "owner-iso",
@@ -3300,7 +1725,6 @@ mod tests {
                 default_owner_id: 1,
                 control_plane_auth: false,
             },
-            Some(hub),
         );
 
         let owner1_session = Uuid::new_v4().to_string();
@@ -3408,7 +1832,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let canary_rx = state.client_ws_hub.subscribe_canary_markers();
+        let canary_rx = state.canary_markers.subscribe();
         let wake = CatalogWakeSource::from_state(&state);
         let guard = state.sse_limiter.try_acquire(1).unwrap();
         let mut canary_stream = Box::pin(build_canary_sse_stream(
@@ -3428,9 +1852,7 @@ mod tests {
         assert!(format!("{conn_ev:?}").contains("connected"));
 
         let emitted_ms = now_ms();
-        state
-            .client_ws_hub
-            .publish_canary_marker(owner1_canary.clone(), 42, emitted_ms);
+        state.canary_markers.publish(owner1_canary.clone(), 42, emitted_ms);
         let obs_ev = tokio::time::timeout(Duration::from_millis(500), canary_stream.next())
             .await
             .unwrap()
@@ -3470,7 +1892,6 @@ mod tests {
                 default_owner_id: 1,
                 control_plane_auth: false,
             },
-            None,
         );
         seed_session(&db_path, 1, &Uuid::new_v4().to_string(), "claude", "revoke");
         let token = crate::routes_auth::test_session_token(&state, 1).await;
@@ -3510,216 +1931,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn client_ws_auth_origin_topics_catalog_forwarding_and_tenant_cancel() {
-        let tmp =
-            std::env::temp_dir().join(format!("longhouse-streams-ws-{}", Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&tmp).unwrap();
-        let secret = ["ws", "jwt", "test", "987654"].join("-");
-        let (_tenant, state, db_path) = make_tenant(
-            &tmp,
-            "ws-e2e",
-            AuthConfig {
-                auth_disabled: false,
-                jwt_secret: Some(secret.clone()),
-                default_owner_id: 1,
-                control_plane_auth: false,
-            },
-            None,
-        );
-
-        let sid = Uuid::new_v4().to_string();
-        seed_session(&db_path, 1, &sid, "claude", "ws-proj");
-
-        let app = router().with_state(state.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server_task = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-
-        let jwt = crate::routes_auth::test_session_token(&state, 1).await;
-
-        // 1. Bad Origin rejected pre-upgrade with 403 Forbidden.
-        let mut bad_origin_req = format!("ws://{addr}/api/ws").into_client_request().unwrap();
-        bad_origin_req.headers_mut().insert(
-            "Origin",
-            HeaderValue::from_static("https://evil.example.com"),
-        );
-        bad_origin_req.headers_mut().insert(
-            "Authorization",
-            HeaderValue::from_str(&format!("Bearer {jwt}")).unwrap(),
-        );
-        let err = tokio_tungstenite::connect_async(bad_origin_req)
-            .await
-            .unwrap_err();
-        assert!(
-            format!("{err}").contains("403"),
-            "expected 403 Forbidden for bad origin, got {err}"
-        );
-
-        // 2. Missing credentials rejected pre-upgrade with 401 Unauthorized.
-        let unauth_req = format!("ws://{addr}/api/ws").into_client_request().unwrap();
-        let err = tokio_tungstenite::connect_async(unauth_req)
-            .await
-            .unwrap_err();
-        assert!(
-            format!("{err}").contains("401"),
-            "expected 401 Unauthorized without credentials, got {err}"
-        );
-
-        // 3. Authenticated WS connection via cookie -> auth_ready -> ping/pong -> subscribe -> TenantCancel!
-        let mut authed_req = format!("ws://{addr}/api/ws").into_client_request().unwrap();
-        authed_req
-            .headers_mut()
-            .insert("Origin", HeaderValue::from_static("http://localhost:5173"));
-        authed_req.headers_mut().insert(
-            "Cookie",
-            HeaderValue::from_str(&format!("longhouse_session={jwt}")).unwrap(),
-        );
-        let (mut ws_stream, _resp) = tokio_tungstenite::connect_async(authed_req)
-            .await
-            .expect("authenticated WS handshake must succeed");
-
-        // Receive `auth_ready`.
-        let first = tokio::time::timeout(Duration::from_secs(2), ws_stream.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        let first_json: Value = serde_json::from_str(first.to_text().unwrap()).unwrap();
-        assert_eq!(first_json["type"], "auth_ready");
-        assert_eq!(first_json["admission"], "open");
-        assert_eq!(state.client_ws_hub.client_count(), 1);
-
-        // Send `ping` -> expect `pong`.
-        let ping_frame = make_envelope("ping", "system", json!({"timestamp": 12345}), Some("p1"));
-        ws_stream
-            .send(TungMessage::Text(ping_frame.to_string().into()))
-            .await
-            .unwrap();
-        let pong_msg = tokio::time::timeout(Duration::from_secs(2), ws_stream.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        let pong_json: Value = serde_json::from_str(pong_msg.to_text().unwrap()).unwrap();
-        assert_eq!(pong_json["type"], "pong");
-        assert_eq!(pong_json["data"]["timestamp"], 12345);
-
-        // Subscribe to `session:{sid}`, `timeline`, and forbidden `user:999`.
-        let sub_frame = make_envelope(
-            "subscribe",
-            "system",
-            json!({
-                "topics": [format!("session:{sid}"), "timeline", "user:999"],
-                "message_id": "sub-1",
-            }),
-            Some("sub-1"),
-        );
-        ws_stream
-            .send(TungMessage::Text(sub_frame.to_string().into()))
-            .await
-            .unwrap();
-
-        let mut saw_session_state = false;
-        let mut saw_timeline_ack = false;
-        let mut saw_forbidden_user = false;
-        for _ in 0..4 {
-            let msg = tokio::time::timeout(Duration::from_secs(2), ws_stream.next())
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap();
-            let v: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
-            match v["type"].as_str() {
-                Some("session_state") => saw_session_state = true,
-                Some("subscribe_ack") => {
-                    if v["data"]["topics"]
-                        .as_array()
-                        .is_some_and(|a| a.iter().any(|t| t == "timeline"))
-                    {
-                        saw_timeline_ack = true;
-                    }
-                }
-                Some("subscribe_error") => {
-                    if v["data"]["error_code"] == "FORBIDDEN" {
-                        saw_forbidden_user = true;
-                    }
-                }
-                _ => {}
-            }
-        }
-        assert!(
-            saw_session_state,
-            "expected session_state on session:{sid} subscribe"
-        );
-        assert!(saw_timeline_ack, "expected subscribe_ack for timeline");
-        assert!(
-            saw_forbidden_user,
-            "expected FORBIDDEN subscribe_error for user:999"
-        );
-
-        // Trigger a real in-process catalog mutation -> CatalogEventBus wakes WS via ClientWsHub!
-        let mut_res = state
-            .catalog
-            .call(
-                "session.preferences.update.v2",
-                json!({
-                    "session_id": sid,
-                    "owner_id": 1,
-                    "observed_at": format_utc(Utc::now()),
-                    "user_hidden_from_timeline": true,
-                }),
-            )
-            .await
-            .expect("session.preferences.update.v2 must succeed");
-        assert_eq!(mut_res["found"], true, "mut_res={mut_res}");
-
-        let mut saw_live_update = false;
-        for _ in 0..3 {
-            if let Ok(Some(Ok(msg))) =
-                tokio::time::timeout(Duration::from_millis(800), ws_stream.next()).await
-            {
-                if let Ok(txt) = msg.to_text() {
-                    if txt.contains("session_update") || txt.contains("timeline_update") {
-                        saw_live_update = true;
-                        break;
-                    }
-                }
-            }
-        }
-        assert!(
-            saw_live_update,
-            "expected live CatalogEventBus mutation forwarded through ClientWsHub"
-        );
-
-        // TenantCancel closes the WS cleanly with 1012 and removes client from ClientWsHub.
-        state.lifecycle.cancel.cancel();
-        let mut saw_close_1012 = false;
-        for _ in 0..4 {
-            match tokio::time::timeout(Duration::from_secs(2), ws_stream.next()).await {
-                Ok(Some(Ok(TungMessage::Close(Some(frame))))) => {
-                    if u16::from(frame.code) == CLOSE_SERVICE_RESTART {
-                        saw_close_1012 = true;
-                    }
-                    break;
-                }
-                Ok(Some(Ok(TungMessage::Text(_)))) => continue,
-                Ok(None) => break,
-                _ => break,
-            }
-        }
-        assert!(saw_close_1012, "WS must close with 1012 on TenantCancel");
-
-        // Wait briefly for unregister cleanup.
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(state.client_ws_hub.client_count(), 0);
-
-        server_task.abort();
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[tokio::test]
     async fn machines_sse_wakes_on_control_registry_and_catalog_lag_and_cancels_cleanly() {
         let tmp = std::env::temp_dir().join(format!(
             "longhouse-streams-machines-{}",
@@ -3735,7 +1946,6 @@ mod tests {
                 default_owner_id: 1,
                 control_plane_auth: false,
             },
-            None,
         );
 
         let bus = CatalogEventBus::new(2);
@@ -3806,7 +2016,6 @@ mod tests {
                 default_owner_id: 1,
                 control_plane_auth: false,
             },
-            None,
         );
 
         let sid = Uuid::new_v4().to_string();
@@ -4306,7 +2515,6 @@ mod tests {
                 default_owner_id: 1,
                 control_plane_auth: false,
             },
-            None,
         );
         let id = Uuid::new_v4();
         let sid = id.to_string();
@@ -4400,7 +2608,6 @@ mod tests {
                 default_owner_id: 1,
                 control_plane_auth: false,
             },
-            None,
         );
 
         let sid = Uuid::new_v4().to_string();
@@ -4605,7 +2812,6 @@ mod tests {
                 default_owner_id: 1,
                 control_plane_auth: false,
             },
-            None,
         );
         let sid = Uuid::new_v4().to_string();
         seed_session(&db_path, 1, &sid, "opencode", "preview-kind");
@@ -4790,7 +2996,6 @@ mod tests {
                 default_owner_id: 1,
                 control_plane_auth: false,
             },
-            None,
         );
         let sid = Uuid::new_v4().to_string();
         seed_session(&db_path, 1, &sid, "claude", "control-preview");

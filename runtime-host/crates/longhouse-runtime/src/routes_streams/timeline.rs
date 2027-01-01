@@ -23,7 +23,7 @@ use tokio::sync::{broadcast, mpsc};
 
 use super::{
     authorize_browser_caller, now_ms, parse_i64_value, timeline_event_relevant,
-    tokio_stream_from_mpsc, utc_now_z, BrowserAuthResult, CatalogWakeSource, WakeSignal,
+    tokio_stream_from_mpsc, utc_now_z, CatalogWakeSource, WakeSignal,
     SSE_CHANNEL_CAPACITY,
 };
 use crate::control_channel::{ConnectedMachine, SseStreamGuard};
@@ -473,12 +473,8 @@ pub(super) async fn timeline_sessions_stream_handler(
     req: Request,
 ) -> Response {
     let (owner_id, credential) = match authorize_browser_caller(req.headers(), &state).await {
-        BrowserAuthResult::Authenticated {
-            owner_id,
-            credential,
-            ..
-        } => (owner_id, credential),
-        BrowserAuthResult::Http(resp) => return resp,
+        Ok(caller) => caller,
+        Err(resp) => return resp,
     };
 
     if let Err(resp) =

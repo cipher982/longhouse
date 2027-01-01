@@ -74,8 +74,6 @@ export interface AppConfig {
   enableErrorReporting: boolean;
 
   // Timeouts and intervals
-  wsReconnectInterval: number;
-  wsMaxReconnectAttempts: number;
   queryStaleTime: number;
   queryRetryDelay: number;
 }
@@ -84,7 +82,6 @@ export interface AppConfig {
 declare global {
   interface Window {
     API_BASE_URL?: string;
-    WS_BASE_URL?: string;
   }
 }
 
@@ -222,8 +219,6 @@ function loadConfig(): AppConfig {
     enableErrorReporting: isProduction || import.meta.env.VITE_ENABLE_ERROR_REPORTING === 'true',
 
     // Timeouts and intervals (in milliseconds)
-    wsReconnectInterval: parseInt(import.meta.env.VITE_WS_RECONNECT_INTERVAL || '5000'),
-    wsMaxReconnectAttempts: parseInt(import.meta.env.VITE_WS_MAX_RECONNECT_ATTEMPTS || '5'),
     queryStaleTime: parseInt(import.meta.env.VITE_QUERY_STALE_TIME || '300000'), // 5 minutes
     queryRetryDelay: parseInt(import.meta.env.VITE_QUERY_RETRY_DELAY || '1000'),
   };
@@ -240,14 +235,6 @@ export function validateConfig(): { valid: boolean; errors: string[] } {
 
   if (config.appMode !== 'demo' && !config.apiBaseUrl) {
     errors.push('API base URL is required');
-  }
-
-  if (config.wsReconnectInterval < 1000) {
-    errors.push('WebSocket reconnect interval should be at least 1000ms');
-  }
-
-  if (config.wsMaxReconnectAttempts < 1) {
-    errors.push('WebSocket max reconnect attempts should be at least 1');
   }
 
   return {

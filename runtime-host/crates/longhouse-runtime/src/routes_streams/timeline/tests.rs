@@ -39,7 +39,6 @@ async fn snapshot_subscription_replaces_the_window_even_with_a_resume_id() {
             default_owner_id: 1,
             control_plane_auth: false,
         },
-        None,
     );
     let sid = Uuid::new_v4().to_string();
     for populated in [false, true] {
@@ -160,7 +159,6 @@ async fn timeline_filters_match_visible_catalog_facts_without_hydrating_pages() 
             default_owner_id: 1,
             control_plane_auth: false,
         },
-        None,
     );
     for (owner, provider, project) in [
         (1, "claude", "storage"),
@@ -239,7 +237,6 @@ async fn timeline_batch_hydration_preserves_order_and_owner_boundaries() {
             default_owner_id: 1,
             control_plane_auth: false,
         },
-        None,
     );
     let ids: Vec<_> = (0..4).map(|_| Uuid::new_v4().to_string()).collect();
     seed_session(&db, 1, &ids[3], "omp", "last");
@@ -279,7 +276,6 @@ async fn timeline_snapshot_updates_the_total_even_on_an_empty_page() {
             default_owner_id: 1,
             control_plane_auth: false,
         },
-        None,
     );
     let bus = CatalogEventBus::new(8);
     let mut stream = Box::pin(build_timeline_sessions_sse_stream(
@@ -342,7 +338,6 @@ async fn concurrent_timeline_subscribers_share_bootstrap_and_burst() {
             default_owner_id: 1,
             control_plane_auth: false,
         },
-        None,
     );
     // Hold the read until all eight requests have joined, independent
     // of scheduler delays in CI.
@@ -545,7 +540,6 @@ async fn timeline_sse_wakes_on_catalog_event_resyncs_on_lag_and_cancels_cleanly(
             default_owner_id: 1,
             control_plane_auth: false,
         },
-        None,
     );
 
     let sid1 = Uuid::new_v4().to_string();

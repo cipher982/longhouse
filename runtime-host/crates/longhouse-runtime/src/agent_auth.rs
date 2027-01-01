@@ -24,7 +24,6 @@ const RATE_LIMIT_MAX_BUCKETS: usize = 4096;
 #[derive(Debug, Clone)]
 pub struct AgentPrincipal {
     pub owner_id: i64,
-    #[allow(dead_code)]
     pub device_id: Option<String>,
     pub token_hash: Option<String>,
 }

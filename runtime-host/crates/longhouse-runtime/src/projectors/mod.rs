@@ -21,7 +21,6 @@
 //! - **Non-blocking async:** all filesystem traversal, object reads/writes/deletes,
 //!   zstd work, PEM parsing, and spool IO run inside `tokio::task::spawn_blocking`.
 
-#![allow(dead_code)]
 
 mod apns;
 mod config;

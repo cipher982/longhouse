@@ -159,18 +159,6 @@ impl FrontendConfig {
     }
 }
 
-/// Extract `scheme://netloc` (origin) and `netloc` from an HTTP(S) URL without extra deps.
-fn extract_url_netloc(url: &str) -> Option<&str> {
-    let (_scheme, rest) = url.split_once("://")?;
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let netloc = &rest[..end];
-    if netloc.is_empty() {
-        None
-    } else {
-        Some(netloc)
-    }
-}
-
 fn extract_http_origin(url: &str) -> Option<String> {
     let (scheme, rest) = url.split_once("://")?;
     let scheme_lc = scheme.to_ascii_lowercase();
@@ -206,25 +194,6 @@ pub fn json_for_js_literal(value: &Value) -> String {
 
 /// Render the exact `/config.js` payload matching `server/zerg/main.py:serve_config_js`.
 pub fn render_config_js(cfg: &FrontendConfig) -> String {
-    let base_url = cfg
-        .app_public_url
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .or_else(|| cfg.public_site_url.as_deref().filter(|s| !s.is_empty()))
-        .unwrap_or("");
-    let ws_host = if !base_url.is_empty() {
-        let ws_scheme = if base_url.starts_with("https") {
-            "wss"
-        } else {
-            "ws"
-        };
-        extract_url_netloc(base_url)
-            .map(|netloc| format!("{ws_scheme}://{netloc}"))
-            .unwrap_or_default()
-    } else {
-        String::new()
-    };
-
     let google_client_id = if cfg
         .control_plane_url
         .as_deref()
@@ -237,7 +206,6 @@ pub fn render_config_js(cfg: &FrontendConfig) -> String {
 
     let entries = [
         ("API_BASE_URL", json!("/api")),
-        ("WS_BASE_URL", json!(ws_host)),
         ("__APP_MODE__", json!(cfg.app_mode.as_str())),
         ("__GOOGLE_CLIENT_ID__", json!(google_client_id)),
         ("__SINGLE_TENANT__", json!(cfg.single_tenant)),
@@ -1445,7 +1413,6 @@ mod tests {
         let js = render_config_js(&cfg);
 
         assert!(js.contains("window.API_BASE_URL=\"/api\";\n"));
-        assert!(js.contains("window.WS_BASE_URL=\"wss://longhouse.ai\";\n"));
         assert!(js.contains("window.__APP_MODE__=\"production\";\n"));
         assert!(js.contains("window.__SINGLE_TENANT__=true;\n"));
         assert!(js.contains("window.__EMBEDDINGS_AVAILABLE__=false;\n"));
@@ -2067,7 +2034,6 @@ mod tests {
                 auth_runtime: crate::routes_auth::AuthRuntimeConfig::default(),
                 frontend: FrontendConfig::from_lookup(|_| None, auth_disabled),
                 storage: crate::routes_storage::StorageConfig::default(),
-                client_ws_hub: crate::routes_streams::ClientWsHubConfig::default(),
             },
         )
         .unwrap();

@@ -68,55 +68,56 @@ use std::sync::Arc;
 use std::time::Instant;
 
 #[derive(Default)]
-pub struct RuntimeMetrics {
-    pub rust_requests_total: AtomicU64,
+pub(crate) struct RuntimeMetrics {
+    pub(crate) rust_requests_total: AtomicU64,
     /// Responses by status class: index 0 = 1xx .. 4 = 5xx.
-    pub responses_by_class: [AtomicU64; 5],
-    pub rust_timeline_calls: AtomicU64,
-    pub rust_timeline_total_us: AtomicU64,
+    pub(crate) responses_by_class: [AtomicU64; 5],
+    pub(crate) rust_timeline_calls: AtomicU64,
+    pub(crate) rust_timeline_total_us: AtomicU64,
 }
 
+// `pub(crate)`, never `pub`: a public type at the crate root counts as exported, and the compiler
+// then stops reporting unused methods on everything it holds.
 #[derive(Clone)]
-pub struct AppState {
-    pub stored_bytes_ceiling: u64,
-    pub host: Arc<context::HostContext>,
-    pub catalog: CatalogBackend,
-    pub search: SearchBackend,
-    pub objects_root: PathBuf,
-    #[allow(dead_code)]
-    pub data_dir: PathBuf,
-    pub auth: AuthConfig,
-    pub auth_runtime: Arc<routes_auth::AuthRuntimeState>,
-    pub device_token_cache: DeviceTokenCache,
-    pub rate_limiter: TokenRateLimiter,
-    pub admission: Arc<control_channel::RuntimeAdmission>,
-    pub control_registry: Arc<control_channel::ControlRegistry>,
-    pub console_dispatcher: Arc<control_dispatch::ConsoleTurnDispatcher>,
-    pub session_chat: Arc<routes_session_chat::SessionChatRuntimeState>,
-    pub preview_hub: Arc<live_preview::LivePreviewHub>,
-    pub client_ws_hub: Arc<routes_streams::ClientWsHub>,
-    pub timeline_reads: Arc<routes_streams::TimelineReads>,
-    pub sse_limiter: Arc<control_channel::SseStreamLimiter>,
-    pub http: reqwest::Client,
-    pub health_caches: Arc<routes_health::HealthCaches>,
-    pub import_rate_tracker: Arc<routes_workspace::ImportRateTracker>,
-    pub render_object_cache: Arc<routes_workspace::RenderObjectCache>,
-    pub ingest: Arc<routes_ingest::IngestRuntimeState>,
-    pub projectors: Arc<projectors::ProjectorsRuntimeState>,
-    pub utility: Arc<routes_utility::UtilityRuntimeState>,
-    pub lifecycle: Arc<context::TenantLifecycle>,
-    pub internal_api_secret: Option<String>,
-    pub public_origin_configured: bool,
-    pub default_list_days_back: i64,
-    pub frontend_config: routes_frontend::FrontendConfig,
-    pub storage: routes_storage::StorageConfig,
+pub(crate) struct AppState {
+    pub(crate) stored_bytes_ceiling: u64,
+    pub(crate) host: Arc<context::HostContext>,
+    pub(crate) catalog: CatalogBackend,
+    pub(crate) search: SearchBackend,
+    pub(crate) objects_root: PathBuf,
+    pub(crate) data_dir: PathBuf,
+    pub(crate) auth: AuthConfig,
+    pub(crate) auth_runtime: Arc<routes_auth::AuthRuntimeState>,
+    pub(crate) device_token_cache: DeviceTokenCache,
+    pub(crate) rate_limiter: TokenRateLimiter,
+    pub(crate) admission: Arc<control_channel::RuntimeAdmission>,
+    pub(crate) control_registry: Arc<control_channel::ControlRegistry>,
+    pub(crate) console_dispatcher: Arc<control_dispatch::ConsoleTurnDispatcher>,
+    pub(crate) session_chat: Arc<routes_session_chat::SessionChatRuntimeState>,
+    pub(crate) preview_hub: Arc<live_preview::LivePreviewHub>,
+    pub(crate) canary_markers: Arc<routes_streams::CanaryMarkers>,
+    pub(crate) timeline_reads: Arc<routes_streams::TimelineReads>,
+    pub(crate) sse_limiter: Arc<control_channel::SseStreamLimiter>,
+    pub(crate) http: reqwest::Client,
+    pub(crate) health_caches: Arc<routes_health::HealthCaches>,
+    pub(crate) import_rate_tracker: Arc<routes_workspace::ImportRateTracker>,
+    pub(crate) render_object_cache: Arc<routes_workspace::RenderObjectCache>,
+    pub(crate) ingest: Arc<routes_ingest::IngestRuntimeState>,
+    pub(crate) projectors: Arc<projectors::ProjectorsRuntimeState>,
+    pub(crate) utility: Arc<routes_utility::UtilityRuntimeState>,
+    pub(crate) lifecycle: Arc<context::TenantLifecycle>,
+    pub(crate) internal_api_secret: Option<String>,
+    pub(crate) public_origin_configured: bool,
+    pub(crate) default_list_days_back: i64,
+    pub(crate) frontend_config: routes_frontend::FrontendConfig,
+    pub(crate) storage: routes_storage::StorageConfig,
     /// How many of the host's transcript parsers this tenant's live messages may hold at once.
-    pub parser_share: Arc<tokio::sync::Semaphore>,
+    pub(crate) parser_share: Arc<tokio::sync::Semaphore>,
 }
 
 impl AppState {
     /// Parse one live envelope in the host-wide pool, within this tenant's share of it.
-    pub async fn normalize_raw_envelope(
+    pub(crate) async fn normalize_raw_envelope(
         &self,
         request: &serde_json::Value,
     ) -> Result<serde_json::Value, normalizer_pool::NormalizerError> {

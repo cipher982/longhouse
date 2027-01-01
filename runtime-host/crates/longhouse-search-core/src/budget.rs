@@ -13,7 +13,6 @@ pub const FTS_TOOL_OUTPUT_MAX_BYTES: usize = 8 * 1024;
 pub const WORKLOG_PAGE_BYTES: usize = 700_000;
 pub const WORKLOG_EVENT_CONTENT_BYTES: usize = 128 * 1024;
 pub const WORKLOG_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
-pub const WORKLOG_SNAPSHOT_MAX_PAGES: usize = 200;
 pub const WORKLOG_SNAPSHOT_TTL_SECONDS: f64 = 120.0;
 pub const WORKLOG_SNAPSHOT_LIMIT: usize = 8;
 pub const EMBEDDING_SOURCE_PAGE_BYTES: usize = 6 * 1024 * 1024;

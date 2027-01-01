@@ -138,16 +138,6 @@ repos:
         pass_filenames: false
 
       # -----------------------------------------------------------------------
-      # WebSocket contract drift guard
-      # -----------------------------------------------------------------------
-      - id: ws-contract-drift
-        name: WebSocket contract drift check
-        entry: make validate-ws
-        language: system
-        files: ^(schemas/ws-protocol.*|server/zerg/generated/ws_messages\.py|web/src/generated/ws-messages\.ts)$
-        pass_filenames: false
-
-      # -----------------------------------------------------------------------
       # iOS OpenAPI DTO drift guard
       # -----------------------------------------------------------------------
       - id: ios-api-contract-drift
@@ -155,16 +145,6 @@ repos:
         entry: make validate-ios-api
         language: system
         files: ^(schemas/openapi\.json|scripts/generate/ios_api_models\.py|ios/Sources/Shared/Generated/SessionAPI\.generated\.swift)$
-        pass_filenames: false
-
-      # -----------------------------------------------------------------------
-      # AsyncAPI spec validation
-      # -----------------------------------------------------------------------
-      - id: asyncapi-validate
-        name: AsyncAPI spec validation
-        entry: scripts/qa/validate-asyncapi.sh
-        language: system
-        files: ^schemas/ws-protocol-asyncapi\.yml$
         pass_filenames: false
 
       # -----------------------------------------------------------------------

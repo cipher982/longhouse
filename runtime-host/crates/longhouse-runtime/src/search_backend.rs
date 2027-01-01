@@ -27,7 +27,6 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
-use crate::env_config::{env_is_truthy, env_trimmed};
 
 /// Typed error returned by [`SearchBackend`] operations.
 #[derive(Debug, Clone, thiserror::Error)]
@@ -38,9 +37,6 @@ pub enum SearchBackendError {
     Unavailable(String),
     #[error("{code}: {message}")]
     Rpc { code: String, message: String },
-    #[allow(dead_code)]
-    #[error("search protocol error: {0}")]
-    Protocol(String),
 }
 
 impl SearchBackendError {
@@ -49,7 +45,6 @@ impl SearchBackendError {
         match self {
             Self::Disabled | Self::Unavailable(_) => "searchd_unavailable",
             Self::Rpc { code, .. } => code.as_str(),
-            Self::Protocol(_) => "invalid_search_response",
         }
     }
 }
@@ -140,14 +135,6 @@ pub enum SearchBackend {
 }
 
 impl SearchBackend {
-    /// Open `longhouse-searchd` directly in-process against `db_path` (0 UDS hops),
-    /// resolving e2e reset flag from process env.
-    #[allow(dead_code)]
-    pub fn open_inprocess(db_path: PathBuf, objects_root: PathBuf) -> Result<Self> {
-        let e2e_reset = env_trimmed("ENVIRONMENT") == "test:e2e" && env_is_truthy("TESTING");
-        Self::open_inprocess_with_config(db_path, objects_root, e2e_reset, false)
-    }
-
     /// Open `longhouse-searchd` directly in-process from explicit typed configuration
     /// (zero environment reads, cleanly droppable and re-openable in the same process).
     pub fn open_inprocess_with_config(
@@ -278,43 +265,6 @@ impl SearchBackend {
     pub fn shutdown(&self) {
         if let Self::InProcess(handle) = self {
             handle.shutdown();
-        }
-    }
-
-    /// Evict the resident dense index if idle for at least `idle_ttl`, returning reclaimed bytes.
-    #[allow(dead_code)]
-    pub fn evict_idle_dense_indexes(&self, idle_ttl: Duration) -> usize {
-        match self {
-            Self::InProcess(handle) => handle
-                .state
-                .lock()
-                .as_ref()
-                .map_or(0, |st| st.evict_idle_dense_indexes(idle_ttl)),
-            Self::Uds { .. } | Self::Disabled => 0,
-        }
-    }
-
-    /// Unconditionally evict the resident dense index, returning reclaimed bytes.
-    #[allow(dead_code)]
-    pub fn evict_all_dense_indexes(&self) -> usize {
-        match self {
-            Self::InProcess(handle) => handle
-                .state
-                .lock()
-                .as_ref()
-                .map_or(0, |st| st.evict_all_dense_indexes()),
-            Self::Uds { .. } | Self::Disabled => 0,
-        }
-    }
-
-    /// Release unused SQLite page-cache memory across in-process searchd connections.
-    #[allow(dead_code)]
-    pub async fn shrink_memory(&self) {
-        if let Self::InProcess(handle) = self {
-            let state = handle.state.lock().clone();
-            if let Some(st) = state {
-                st.shrink_memory().await;
-            }
         }
     }
 

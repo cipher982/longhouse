@@ -2037,7 +2037,7 @@ fn speed_ledger_snapshot_and_bounded_rings_enforce_caps() {
     assert_eq!(pushes.last().unwrap()["push_ms"], 34.0);
 
     // Verify GET /api/speed response shape & metrics.
-    let snap = rt.speed_snapshot();
+    let snap = rt.speed_snapshot_for_window("1h");
     assert_eq!(snap["window"], "1h");
     assert_eq!(snap["window_seconds"], 3600);
     assert_eq!(snap["ledger"]["available"], true);
@@ -2087,7 +2087,7 @@ fn catalog_queue_waits_count_from_the_second_writer_stats_poll() {
         json!({"pid": pid, "runtime_boot_id": "boot", "histograms": {"queue_wait": {"counts": counts}}})
     };
     let queue_wait = |rt: &ProjectorsRuntimeState| {
-        rt.speed_snapshot()["slos"]
+        rt.speed_snapshot_for_window("1h")["slos"]
             .as_array()
             .unwrap()
             .iter()

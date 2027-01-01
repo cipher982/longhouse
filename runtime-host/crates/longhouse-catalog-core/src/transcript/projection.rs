@@ -173,11 +173,6 @@ impl RenderPageResult {
     pub fn events(&self) -> &[Value] {
         &self.loaded[self.window.clone()]
     }
-
-    pub fn into_events(mut self) -> Vec<Value> {
-        self.loaded.truncate(self.window.end);
-        self.loaded.split_off(self.window.start)
-    }
 }
 
 /// Turns kept on each side of a page: a turn's end, usage and notices are read

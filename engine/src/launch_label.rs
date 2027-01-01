@@ -147,6 +147,7 @@ pub fn attach(envelope: &mut StorageV2Envelope) {
 
 /// Apply the label a shipped envelope's witness carries to session facts the
 /// host rebuilt, exactly as [`attach`] applied it on the laptop.
+#[allow(dead_code)] // `longhouse-normalizer` uses it.
 pub fn apply_from_witness(envelope: &StorageV2Envelope, session: &mut StorageV2SessionFacts) {
     let label = envelope
         .facts

@@ -71,7 +71,6 @@ pub(crate) fn read_for_bridge(
 }
 
 #[derive(Debug, Deserialize)]
-#[allow(dead_code)]
 struct OpenCodeServerStateFile {
     schema_version: Option<u64>,
     session_id: Option<String>,

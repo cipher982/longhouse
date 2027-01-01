@@ -36,8 +36,8 @@ pub(crate) const STARTUP_NEGOTIATION_BACKOFF: Duration = Duration::from_millis(1
 pub(crate) const STARTUP_NEGOTIATION_TIMEOUT: Duration = Duration::from_secs(5);
 use crate::pipeline::compressor::{content_encoding, CompressionAlgo};
 use crate::storage_v2_wire::{
-    MachineIdentityMismatch, StorageV2BodyEncoding, StorageV2Capabilities, StorageV2Envelope,
-    StorageV2Receipt, StorageV2ResumeQuery, StorageV2SourceManifest, StorageV2SourceResume,
+    MachineIdentityMismatch, StorageV2BodyEncoding, StorageV2Capabilities, StorageV2Receipt,
+    StorageV2ResumeQuery, StorageV2SourceManifest, StorageV2SourceResume,
 };
 use crate::storage_v2_wire::{
     STORAGE_V2_CAPABILITIES_PATH, STORAGE_V2_LANE_HEADER, STORAGE_V2_SOURCE_EPOCHS_PATH,
@@ -1103,26 +1103,6 @@ impl ShipperClient {
             }
         }
         Err(last_error.unwrap_or_else(|| anyhow::anyhow!("capability negotiation never ran")))
-    }
-
-    #[allow(dead_code)] // Kept as the typed convenience boundary for callers/tests.
-    pub async fn ship_storage_v2_envelope(
-        &self,
-        ingest_path: &str,
-        lane: &str,
-        envelope: &StorageV2Envelope,
-        request_timeout: Option<Duration>,
-    ) -> Result<StorageV2Receipt> {
-        let body = serde_json::to_vec(envelope).context("serializing storage-v2 envelope")?;
-        self.ship_storage_v2_body(
-            ingest_path,
-            lane,
-            body,
-            StorageV2BodyEncoding::Identity,
-            &envelope.expected_envelope_id,
-            request_timeout,
-        )
-        .await
     }
 
     /// Ship a previously persisted storage-v2 request body without

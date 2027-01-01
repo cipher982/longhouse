@@ -5383,6 +5383,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn native_state_upload_refuses_bad_bytes_and_reads_back_good_ones() {
+        use tower::ServiceExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "longhouse-native-state-{}",
+            Uuid::new_v4().simple()
+        ));
+        let host = Arc::new(crate::context::HostContext::from_env().unwrap());
+        let tenant = open_test_tenant(&root, host);
+        let state = tenant.app_state();
+        let app = router().with_state(state.clone());
+        let envelope = transcript_envelope(
+            &state.ingest.archive_tenant_id,
+            "codex",
+            include_str!(
+                "../../../../engine/tests/fixtures/adversarial/codex/unknown_payload_type.jsonl"
+            ),
+        );
+        let session_id = envelope["session_id"].as_str().unwrap().to_string();
+        let uri = format!("/api/agents/storage/v2/sessions/{session_id}/native-state");
+        let committed = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/agents/storage/v2/envelopes")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("x-longhouse-storage-lane", "live")
+                    .body(Body::from(envelope.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(committed.status(), StatusCode::OK);
+
+        let put = |body: Vec<u8>, sha: String| {
+            app.clone().oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(&uri)
+                    .header("x-longhouse-provider", "antigravity")
+                    .header("x-longhouse-provider-thread-id", &session_id)
+                    .header("x-longhouse-state-sha256", sha)
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+        };
+        let good = vec![0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x58, 0x00, 0x00, 0x00];
+        for (what, body, sha) in [
+            ("empty", Vec::new(), sha256_hex_bytes(b"")),
+            ("not zstd", b"SQLite format 3".to_vec(), sha256_hex_bytes(b"SQLite format 3")),
+            ("wrong digest", good.clone(), sha256_hex_bytes(b"other bytes")),
+        ] {
+            let refused = put(body, sha).await.unwrap();
+            assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY, "{what}");
+        }
+        let dir = native_state_session_dir(&state.data_dir, 1, Uuid::parse_str(&session_id).unwrap());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "a refused upload left a file");
+
+        let stored = put(good.clone(), sha256_hex_bytes(&good)).await.unwrap();
+        assert_eq!(stored.status(), StatusCode::OK);
+        let read = app
+            .clone()
+            .oneshot(Request::builder().uri(&uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(read.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(read.into_body(), 1024).await.unwrap();
+        assert_eq!(bytes.as_ref(), good.as_slice());
+
+        tenant.shutdown_and_join(Duration::from_secs(2)).await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
     async fn ingest_health_lists_the_unclassified_shapes_ingest_saw_and_only_those() {
         use tower::ServiceExt;
 

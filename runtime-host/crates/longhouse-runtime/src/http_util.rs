@@ -1,7 +1,6 @@
 //! Shared HTTP response errors, JSON field extractors, and connection metadata helpers
 //! for `longhouse-runtime`.
 
-#![allow(dead_code)]
 
 use std::net::SocketAddr;
 use std::pin::Pin;

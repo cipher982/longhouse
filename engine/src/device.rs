@@ -441,7 +441,6 @@ struct NativeRepairServiceStatus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 enum NativeServicePlatform {
     Macos,
     Linux,

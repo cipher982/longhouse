@@ -2125,17 +2125,6 @@
         "update_current_user_notification_settings"
       ],
       "path": "/api/users/me/notifications"
-    },
-    {
-      "include_in_schema": false,
-      "kind": "websocket",
-      "methods": [
-        "WS"
-      ],
-      "names": [
-        "websocket_endpoint"
-      ],
-      "path": "/api/ws"
     }
   ],
   "root_routes": [
