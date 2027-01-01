@@ -3,19 +3,16 @@
 //! The daemon reuses this payload for two related jobs:
 //!
 //! - frequent local status-file writes for ambient UX / debugging
-//! - less frequent server heartbeats to `/api/agents/heartbeat`
+//! - machine reports to the Runtime Host, over its control link
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::hash::{BuildHasher, Hash, Hasher};
+use std::hash::{Hash, Hasher};
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::{LazyLock, OnceLock};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use chrono::DateTime;
-use chrono::Datelike;
-use chrono::SecondsFormat;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -43,18 +40,6 @@ use crate::state::archive_backlog::ArchiveBacklogSnapshot;
 use crate::state::pending_source_envelope::{self, StorageV2OutboxSnapshot};
 use crate::state::session_phase::PhaseLedgerRow;
 
-const MAX_MACHINE_EVIDENCE_FACTS_PER_FAMILY: usize = 2_048;
-/// Facts in one report. Only facts the host has not acknowledged as they now
-/// stand are sent: omitting one deletes nothing, because its freshness is a
-/// read-time lease on the host, and a lease that needs renewing is a changed
-/// fact. Filling the report up with unchanged ones instead cost an idle laptop
-/// 226 KB a minute (2026-12-31), enough to time out behind a backup.
-const MAX_REDUCER_EVIDENCE_FACTS: usize = 256;
-/// The Runtime Host offers Resume for 12 hours after a contract was last
-/// observed (`CONTINUATION_RETENTION_HOURS`), so an unchanged one is restated
-/// well inside that and no more. A heavily used machine retains thousands:
-/// restated every few minutes they filled every report by themselves.
-const CONTINUATION_RENEWAL: chrono::Duration = chrono::Duration::hours(4);
 const ANTIGRAVITY_READINESS_TTL_SECS: i64 = 120;
 
 /// Latest measurement of pending runtime-event files from one collection pass.
@@ -540,14 +525,6 @@ pub struct UnmanagedSessionBinding {
 pub struct MachineEvidence {
     pub schema_version: u16,
     pub observed_at: String,
-    /// Reducer-grade identities are kept beside the additive fact families so
-    /// v1 fact payloads remain readable during the compatibility window.
-    #[serde(default)]
-    pub identities: Vec<EvidenceIdentity>,
-    /// Full identity candidate set used only to prioritize this POST. Kept out
-    /// of the local status file and wire envelope.
-    #[serde(skip)]
-    pub(crate) candidate_identities: Arc<[EvidenceIdentity]>,
     pub run: Vec<RunEvidence>,
     #[serde(default)]
     pub activity: Vec<ActivityEvidence>,
@@ -576,167 +553,6 @@ pub struct RunEvidence {
     pub boot_id: String,
     pub source: String,
     pub observed_at: String,
-}
-
-#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
-pub struct EvidenceIdentity {
-    pub fact_family: String,
-    pub fact_index: usize,
-    pub subject_key: String,
-    pub source: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub source_epoch: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub source_seq: Option<u64>,
-    pub sequenced: bool,
-    pub dedupe_key: String,
-    pub evidence_hash: String,
-}
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct EvidenceIdentityKey {
-    fact_family: String,
-    subject_key: String,
-    source: String,
-    source_epoch: Option<String>,
-}
-
-type EvidenceIdentityKeyRef<'a> = (&'a str, &'a str, &'a str, Option<&'a str>);
-
-impl EvidenceIdentityKey {
-    fn from_identity(identity: &EvidenceIdentity) -> Self {
-        Self {
-            fact_family: identity.fact_family.clone(),
-            subject_key: identity.subject_key.clone(),
-            source: identity.source.clone(),
-            source_epoch: identity.source_epoch.clone(),
-        }
-    }
-
-    fn as_ref_tuple(&self) -> EvidenceIdentityKeyRef<'_> {
-        (
-            &self.fact_family,
-            &self.subject_key,
-            &self.source,
-            self.source_epoch.as_deref(),
-        )
-    }
-
-    fn matches_identity(&self, identity: &EvidenceIdentity) -> bool {
-        self.fact_family == identity.fact_family
-            && self.subject_key == identity.subject_key
-            && self.source == identity.source
-            && self.source_epoch == identity.source_epoch
-    }
-}
-
-fn evidence_identity_key_ref(identity: &EvidenceIdentity) -> EvidenceIdentityKeyRef<'_> {
-    (
-        &identity.fact_family,
-        &identity.subject_key,
-        &identity.source,
-        identity.source_epoch.as_deref(),
-    )
-}
-
-fn evidence_identity_key_fingerprint(
-    identity: &EvidenceIdentity,
-    hash_builder: &impl BuildHasher,
-) -> u64 {
-    hash_builder.hash_one(evidence_identity_key_ref(identity))
-}
-
-fn acknowledged_evidence_hash<'a>(
-    hashes: &'a HashMap<u64, Vec<(EvidenceIdentityKey, String)>>,
-    identity: &EvidenceIdentity,
-) -> Option<&'a str> {
-    let fingerprint = evidence_identity_key_fingerprint(identity, hashes.hasher());
-    hashes
-        .get(&fingerprint)?
-        .iter()
-        .find_map(|(key, hash)| key.matches_identity(identity).then_some(hash.as_str()))
-}
-
-/// Content hashes acknowledged by the Runtime Host, bounded to rows still
-/// present in the latest machine-evidence projection.
-#[derive(Debug, Default)]
-pub(crate) struct AcknowledgedEvidenceHashes {
-    // Fingerprints make per-row probes allocation-free; the full identity key
-    // in each bucket keeps fingerprint collisions exact.
-    hashes: HashMap<u64, Vec<(EvidenceIdentityKey, String)>>,
-    last_pruned: Option<Instant>,
-}
-
-/// How often acknowledgments of rows that left the projection are dropped.
-///
-/// Pruning hashes every candidate key (~5,000) and ran on every status
-/// build. A stale acknowledgment only orders a row that left and came back
-/// with the same content after changed rows, which the host already holds;
-/// the bound keeps memory proportional to the projection.
-const ACKNOWLEDGED_PRUNE_INTERVAL: Duration = Duration::from_secs(30);
-
-impl AcknowledgedEvidenceHashes {
-    pub(crate) fn prune_to_current(&mut self, candidates: &[EvidenceIdentity]) {
-        let acknowledged = self.hashes.values().map(Vec::len).sum::<usize>();
-        let due = self
-            .last_pruned
-            .is_none_or(|at| at.elapsed() >= ACKNOWLEDGED_PRUNE_INTERVAL);
-        if !due && acknowledged <= candidates.len().saturating_mul(2) {
-            return;
-        }
-        self.last_pruned = Some(Instant::now());
-        let current = candidates
-            .iter()
-            .map(evidence_identity_key_ref)
-            .collect::<HashSet<_>>();
-        self.hashes.retain(|_, bucket| {
-            bucket.retain(|(key, _)| current.contains(&key.as_ref_tuple()));
-            !bucket.is_empty()
-        });
-    }
-
-    pub(crate) fn record_send_result(
-        &mut self,
-        result: &std::result::Result<HeartbeatPostAck, String>,
-        identities: &[EvidenceIdentity],
-    ) {
-        let Ok(ack) = result else { return };
-        let applied = match ack.evidence_ack.as_deref().map(str::trim) {
-            Some("applied") => true,
-            Some("partial") => false,
-            _ => return,
-        };
-        for identity in identities {
-            // `partial` counts as answered, or one bad fact would hold up every
-            // good one sent with it: a fact that lapses comes back renewed. A
-            // run's exit is said once and never renewed, so it stays on offer.
-            if !applied && identity.fact_family == "run" {
-                continue;
-            }
-            let fingerprint = evidence_identity_key_fingerprint(identity, self.hashes.hasher());
-            let bucket = self.hashes.entry(fingerprint).or_default();
-            if let Some((_, hash)) = bucket
-                .iter_mut()
-                .find(|(key, _)| key.matches_identity(identity))
-            {
-                *hash = identity.evidence_hash.clone();
-            } else {
-                bucket.push((
-                    EvidenceIdentityKey::from_identity(identity),
-                    identity.evidence_hash.clone(),
-                ));
-            }
-        }
-    }
-
-    pub(crate) fn prioritize(&mut self, evidence: &mut MachineEvidence, rotation: usize) {
-        evidence.identities =
-            changed_evidence_identities(&evidence.candidate_identities, &self.hashes, rotation);
-    }
-
-    #[cfg(test)]
-    fn identity_changed(&self, identity: &EvidenceIdentity) -> bool {
-        acknowledged_evidence_hash(&self.hashes, identity) != Some(identity.evidence_hash.as_str())
-    }
 }
 
 #[derive(Debug, Serialize, Clone, PartialEq, Eq)]
@@ -1713,23 +1529,19 @@ pub(crate) fn stamp_scope_capture_time(evidence: &mut MachineEvidence, captured_
 
 #[cfg(test)]
 pub(crate) fn machine_evidence_from_observations(
-    machine_id: &str,
     codex_observations: &[CodexBridgeObservation],
     antigravity_observations: &[AntigravityHookObservation],
     claude_observations: &[ClaudeChannelObservation],
     opencode_observations: &[OpenCodeServerObservation],
     cursor_observations: &[CursorHelmObservation],
     pi_observations: &[PiHelmObservation],
-    unmanaged_bindings: &[UnmanagedSessionBinding],
     phase_rows: &[PhaseLedgerRow],
     managed_snapshot_complete: bool,
     unmanaged_snapshot_complete: bool,
     now: DateTime<Utc>,
-    continuation_observations: Option<&[crate::managed_resume_scan::ResumeContractObservation]>,
-    evidence_rotation: usize,
+    continuation_observations: &[crate::managed_resume_scan::ResumeContractObservation],
 ) -> MachineEvidence {
     machine_evidence_from_observations_with_omp(
-        machine_id,
         codex_observations,
         antigravity_observations,
         claude_observations,
@@ -1737,281 +1549,17 @@ pub(crate) fn machine_evidence_from_observations(
         cursor_observations,
         pi_observations,
         &[],
-        unmanaged_bindings,
         phase_rows,
         managed_snapshot_complete,
         unmanaged_snapshot_complete,
         now,
         continuation_observations,
-        evidence_rotation,
     )
-}
-
-/// Machine evidence for a status build, reusing the last build's
-/// observation-derived families while their inputs are unchanged.
-///
-/// Most rebuilds are phase changes (15 ms debounce while a session works):
-/// the managed observations are the same snapshot as the previous build, yet
-/// every run, process, control, transcript, readiness and continuation fact
-/// (~5,000 on cinder, mostly retained history) and its identity was derived
-/// again. With `reuse_key` naming that snapshot, those families are reused
-/// for up to [`MACHINE_EVIDENCE_REUSE_MAX_AGE`] and only activity (the phase
-/// rows) is rebuilt. Reused facts keep the `observed_at` of the build that
-/// derived them, which is truthful: that is when they were observed.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn machine_evidence_reusing_observations(
-    reuse_key: u64,
-    machine_id: &str,
-    codex_observations: &[CodexBridgeObservation],
-    antigravity_observations: &[AntigravityHookObservation],
-    claude_observations: &[ClaudeChannelObservation],
-    opencode_observations: &[OpenCodeServerObservation],
-    cursor_observations: &[CursorHelmObservation],
-    pi_observations: &[PiHelmObservation],
-    omp_observations: &[OmpHelmObservation],
-    unmanaged_bindings: &[UnmanagedSessionBinding],
-    phase_rows: &[PhaseLedgerRow],
-    managed_snapshot_complete: bool,
-    unmanaged_snapshot_complete: bool,
-    now: DateTime<Utc>,
-    continuation_observations: &[crate::managed_resume_scan::ResumeContractObservation],
-    evidence_rotation: usize,
-) -> MachineEvidence {
-    let reused = REUSABLE_MACHINE_EVIDENCE.lock().ok().and_then(|cache| {
-        cache
-            .as_ref()
-            .filter(|cached| {
-                cached.key == reuse_key && cached.at.elapsed() < MACHINE_EVIDENCE_REUSE_MAX_AGE
-            })
-            .map(|cached| (cached.evidence.clone(), cached.families.clone()))
-    });
-    let Some((mut evidence, mut families)) = reused else {
-        let evidence = machine_evidence_from_observations_with_omp(
-            machine_id,
-            codex_observations,
-            antigravity_observations,
-            claude_observations,
-            opencode_observations,
-            cursor_observations,
-            pi_observations,
-            omp_observations,
-            unmanaged_bindings,
-            phase_rows,
-            managed_snapshot_complete,
-            unmanaged_snapshot_complete,
-            now,
-            Some(continuation_observations),
-            evidence_rotation,
-        );
-        let families = family_identities(&evidence.candidate_identities);
-        if let Ok(mut cache) = REUSABLE_MACHINE_EVIDENCE.lock() {
-            *cache = Some(ReusableMachineEvidence {
-                key: reuse_key,
-                at: Instant::now(),
-                evidence: evidence.clone(),
-                families,
-            });
-        }
-        return evidence;
-    };
-    let mut activity = activity_evidence_from_phase_rows(
-        phase_rows,
-        codex_observations,
-        antigravity_observations,
-        claude_observations,
-        opencode_observations,
-        cursor_observations,
-        pi_observations,
-        omp_observations,
-    );
-    sort_activity_evidence(&mut activity);
-    activity.truncate(MAX_MACHINE_EVIDENCE_FACTS_PER_FAMILY);
-    families[ACTIVITY_FAMILY] =
-        reducer_evidence_identity_families(&[], &activity, &[], &[])[ACTIVITY_FAMILY].clone();
-    evidence.activity = activity;
-    evidence.identities =
-        select_rotating_identity_window(&families, evidence_rotation, MAX_REDUCER_EVIDENCE_FACTS);
-    evidence.candidate_identities = Arc::from(families.into_iter().flatten().collect::<Vec<_>>());
-    let envelope_observed_at = now.to_rfc3339();
-    for scope in &mut evidence.process_snapshot_scopes {
-        scope.captured_at = envelope_observed_at.clone();
-    }
-    evidence.observed_at = envelope_observed_at;
-    evidence
-}
-
-/// How long observation-derived evidence is reused. The managed observation
-/// scan runs every 5 s and starts a new snapshot (a new key); this bounds the
-/// time-dependent facts (hook liveness, readiness) to the same horizon.
-const MACHINE_EVIDENCE_REUSE_MAX_AGE: Duration = Duration::from_secs(5);
-
-/// Index of the activity family in `reducer_evidence_identity_families`.
-const ACTIVITY_FAMILY: usize = 0;
-
-struct ReusableMachineEvidence {
-    key: u64,
-    at: Instant,
-    evidence: MachineEvidence,
-    families: [Vec<EvidenceIdentity>; 4],
-}
-
-static REUSABLE_MACHINE_EVIDENCE: LazyLock<std::sync::Mutex<Option<ReusableMachineEvidence>>> =
-    LazyLock::new(Default::default);
-
-static DETACHED_CONTROL_OBSERVED_AT: LazyLock<
-    std::sync::Mutex<HashMap<(String, String, String, String), (DateTime<Utc>, String)>>,
-> = LazyLock::new(Default::default);
-
-fn control_observed_at(
-    machine_id: &str,
-    provider: &str,
-    session_id: &str,
-    run_id: Option<&str>,
-    updated_at: &str,
-    state: &str,
-    now: DateTime<Utc>,
-    envelope_observed_at: &str,
-) -> String {
-    let key = (
-        machine_id.to_string(),
-        provider.to_string(),
-        session_id.to_string(),
-        format!("{}:{}", run_id.unwrap_or_default(), updated_at.trim()),
-    );
-    let Ok(mut map) = DETACHED_CONTROL_OBSERVED_AT.lock() else {
-        return envelope_observed_at.to_string();
-    };
-    if state != "detached" {
-        map.remove(&key);
-        return envelope_observed_at.to_string();
-    }
-    if map.len() > 8192 {
-        map.clear();
-    }
-    if let Some((cached_now, cached_ts)) = map.get(&key) {
-        let delta = now.signed_duration_since(*cached_now);
-        if delta >= chrono::Duration::zero() && delta <= chrono::Duration::hours(24) {
-            return cached_ts.clone();
-        }
-    }
-    map.insert(key, (now, envelope_observed_at.to_string()));
-    envelope_observed_at.to_string()
 }
 
 /// Lease on an Antigravity control fact; the Runtime Host serves it as current
 /// until `observed_at` plus this.
 const ANTIGRAVITY_CONTROL_LEASE_TTL_MS: u64 = 15 * 60 * 1000;
-
-/// What each standing fact last said and the timestamps it said it with, keyed
-/// by fact family, machine and subject. See `held_restatement_times`.
-type RestatementKey = (&'static str, String, String);
-
-static RESTATED_FACTS: LazyLock<
-    std::sync::Mutex<HashMap<RestatementKey, (String, DateTime<Utc>, Vec<String>)>>,
-> = LazyLock::new(Default::default);
-
-/// The timestamps to send for a standing fact that is restated only when it
-/// changes or needs renewing.
-///
-/// A standing fact (a control lease, a retained launch contract) is
-/// re-observed on every scan, and its timestamps are part of its evidence
-/// hash, so stamping each scan's time made every heartbeat carry it as a
-/// changed fact. `content` is the fact without its timestamps, the rule
-/// `continuation_evidence_digest` and the Runtime Host's continuation
-/// coalescing use. While it is unchanged, the timestamps it was first stated
-/// with are returned; any change, or `renew_after` passing since then, takes
-/// `current` (this scan's) at once.
-fn held_restatement_times(
-    key: RestatementKey,
-    content: String,
-    observed: DateTime<Utc>,
-    renew_after: chrono::Duration,
-    current: Vec<String>,
-) -> Vec<String> {
-    let Ok(mut stated) = RESTATED_FACTS.lock() else {
-        return current;
-    };
-    if let Some((stated_content, stated_observed, stated_times)) = stated.get(&key) {
-        let age = observed.signed_duration_since(*stated_observed);
-        if *stated_content == content && age >= chrono::Duration::zero() && age < renew_after {
-            return stated_times.clone();
-        }
-    }
-    if stated.len() > 16_384 {
-        stated.clear();
-    }
-    stated.insert(key, (content, observed, current.clone()));
-    current
-}
-
-/// `observed_at` for a control fact, renewed a third of the way into its lease
-/// so the served lease (`observed_at + lease_ttl_ms`) never lapses while the
-/// engine runs. Unchanged Antigravity hook-scan control was restated every
-/// scan (about 69 facts a minute on one machine), and each restatement
-/// rewrote the catalog head and woke the session's stream.
-fn renewed_control_observed_at(
-    machine_id: &str,
-    fact: &ControlEvidence,
-    now: DateTime<Utc>,
-    envelope_observed_at: &str,
-) -> String {
-    let content = serde_json::to_string(&ControlEvidence {
-        observed_at: String::new(),
-        ..fact.clone()
-    })
-    .expect("typed control evidence must serialize");
-    held_restatement_times(
-        (
-            "control",
-            machine_id.to_string(),
-            format!("{}:{}", fact.provider, fact.session_id),
-        ),
-        content,
-        now,
-        chrono::Duration::milliseconds((fact.lease_ttl_ms / 3) as i64),
-        vec![envelope_observed_at.to_string()],
-    )
-    .swap_remove(0)
-}
-
-/// Hold a retained launch contract's `observed_at` and `valid_until` while it
-/// is unchanged. The scan restamps every contract each pass, and each restamp
-/// would otherwise be a changed fact that travels to the host.
-fn renew_continuation_times(machine_id: &str, fact: &mut ContinuationEvidence) {
-    let Some(observed) = parse_utc(Some(&fact.observed_at)) else {
-        return;
-    };
-    let content = serde_json::to_string(&ContinuationEvidence {
-        observed_at: String::new(),
-        valid_until: String::new(),
-        ..fact.clone()
-    })
-    .expect("typed continuation evidence must serialize");
-    let mut times = held_restatement_times(
-        (
-            "continuation",
-            machine_id.to_string(),
-            format!("{}:{}:{}", fact.provider, fact.session_id, fact.raw_locator),
-        ),
-        content,
-        observed,
-        CONTINUATION_RENEWAL,
-        vec![fact.observed_at.clone(), fact.valid_until.clone()],
-    );
-    fact.valid_until = times.pop().unwrap_or_default();
-    fact.observed_at = times.pop().unwrap_or_default();
-}
-
-/// Regroup the flattened candidate identities into their reducer families.
-fn family_identities(candidates: &[EvidenceIdentity]) -> [Vec<EvidenceIdentity>; 4] {
-    let mut families: [Vec<EvidenceIdentity>; 4] = Default::default();
-    for identity in candidates {
-        if let Some(index) = evidence_family_index(&identity.fact_family) {
-            families[index].push(identity.clone());
-        }
-    }
-    families
-}
 
 fn sort_activity_evidence(activity: &mut [ActivityEvidence]) {
     activity.sort_by(|a, b| (&a.provider, &a.session_id).cmp(&(&b.provider, &b.session_id)));
@@ -2095,7 +1643,6 @@ fn activity_evidence_from_phase_rows(
 }
 
 pub(crate) fn machine_evidence_from_observations_with_omp(
-    machine_id: &str,
     codex_observations: &[CodexBridgeObservation],
     antigravity_observations: &[AntigravityHookObservation],
     claude_observations: &[ClaudeChannelObservation],
@@ -2103,13 +1650,11 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
     cursor_observations: &[CursorHelmObservation],
     pi_observations: &[PiHelmObservation],
     omp_observations: &[OmpHelmObservation],
-    _unmanaged_bindings: &[UnmanagedSessionBinding],
     phase_rows: &[PhaseLedgerRow],
     managed_snapshot_complete: bool,
     unmanaged_snapshot_complete: bool,
     now: DateTime<Utc>,
-    continuation_observations: Option<&[crate::managed_resume_scan::ResumeContractObservation]>,
-    evidence_rotation: usize,
+    continuation_observations: &[crate::managed_resume_scan::ResumeContractObservation],
 ) -> MachineEvidence {
     let envelope_observed_at = now.to_rfc3339();
     let boot_id = machine_boot_id();
@@ -2126,7 +1671,7 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
             continue;
         };
         let attached = antigravity_control_is_live(observation, now);
-        let mut fact = ControlEvidence {
+        control.push(ControlEvidence {
             authority_class: "provider_control".to_string(),
             provider: "antigravity".to_string(),
             // PTY-launched sessions record `provider_pid` and own the terminal;
@@ -2148,22 +1693,9 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
             thread_subscription_status: None,
             lease_ttl_ms: ANTIGRAVITY_CONTROL_LEASE_TTL_MS,
             source: "antigravity_hook_scan".to_string(),
-            observed_at: String::new(),
-        };
-        fact.observed_at =
-            renewed_control_observed_at(machine_id, &fact, now, &envelope_observed_at);
-        control.push(fact);
+            observed_at: envelope_observed_at.clone(),
+        });
     }
-    let scanned_continuation;
-    let continuation_observations = if let Some(observations) = continuation_observations {
-        observations
-    } else {
-        scanned_continuation = crate::config::get_longhouse_home()
-            .ok()
-            .map(|home| crate::managed_resume_scan::scan_resume_contracts(&home, now))
-            .unwrap_or_default();
-        &scanned_continuation
-    };
     let mut continuation = continuation_observations
         .iter()
         .cloned()
@@ -2179,10 +1711,6 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
             valid_until: observation.valid_until,
             source: observation.source,
             raw_locator: observation.raw_locator,
-        })
-        .map(|mut fact| {
-            renew_continuation_times(machine_id, &mut fact);
-            fact
         })
         .collect::<Vec<_>>();
 
@@ -2253,16 +1781,7 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
                 thread_subscription_status: obs.thread_subscription_status.clone(),
                 lease_ttl_ms: 15 * 60 * 1000,
                 source: "codex_bridge_scan".to_string(),
-                observed_at: control_observed_at(
-                    machine_id,
-                    "codex",
-                    &obs.session_id,
-                    obs.run_id.as_deref(),
-                    &obs.updated_at,
-                    state,
-                    now,
-                    &envelope_observed_at,
-                ),
+                observed_at: envelope_observed_at.clone(),
             });
         }
     }
@@ -2324,16 +1843,7 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
                 thread_subscription_status: None,
                 lease_ttl_ms: 15 * 60 * 1000,
                 source: "claude_channel_scan".to_string(),
-                observed_at: control_observed_at(
-                    machine_id,
-                    "claude",
-                    &obs.session_id,
-                    Some(run_id.as_str()),
-                    &obs.updated_at,
-                    state,
-                    now,
-                    &envelope_observed_at,
-                ),
+                observed_at: envelope_observed_at.clone(),
             });
         }
     }
@@ -2384,16 +1894,7 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
                 thread_subscription_status: None,
                 lease_ttl_ms: 15 * 60 * 1000,
                 source: "opencode_server_scan".to_string(),
-                observed_at: control_observed_at(
-                    machine_id,
-                    "opencode",
-                    &obs.session_id,
-                    Some(run_id.as_str()),
-                    &obs.updated_at,
-                    state,
-                    now,
-                    &envelope_observed_at,
-                ),
+                observed_at: envelope_observed_at.clone(),
             });
         }
     }
@@ -2436,16 +1937,7 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
                 thread_subscription_status: None,
                 lease_ttl_ms: 15 * 60 * 1000,
                 source: "cursor_helm_scan".to_string(),
-                observed_at: control_observed_at(
-                    machine_id,
-                    "cursor",
-                    &obs.session_id,
-                    Some(run_id.as_str()),
-                    &obs.updated_at,
-                    state,
-                    now,
-                    &envelope_observed_at,
-                ),
+                observed_at: envelope_observed_at.clone(),
             });
         }
     }
@@ -2483,16 +1975,7 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
                 thread_subscription_status: None,
                 lease_ttl_ms: 15 * 60 * 1000,
                 source: "pi_helm_scan".to_string(),
-                observed_at: control_observed_at(
-                    machine_id,
-                    "pi",
-                    &obs.session_id,
-                    obs.run_id.as_deref(),
-                    &obs.updated_at,
-                    state,
-                    now,
-                    &envelope_observed_at,
-                ),
+                observed_at: envelope_observed_at.clone(),
             });
         }
     }
@@ -2541,20 +2024,7 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
                 thread_subscription_status: None,
                 lease_ttl_ms: 15 * 60 * 1000,
                 source: "omp_helm_scan".to_string(),
-                observed_at: control_observed_at(
-                    machine_id,
-                    "omp",
-                    &obs.session_id,
-                    obs.run_id.as_deref(),
-                    &obs.updated_at,
-                    if control_ready {
-                        "attached"
-                    } else {
-                        "detached"
-                    },
-                    now,
-                    &envelope_observed_at,
-                ),
+                observed_at: envelope_observed_at.clone(),
             });
         }
     }
@@ -2601,26 +2071,10 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
         ))
     });
     continuation.sort_by(|a, b| (&a.provider, &a.session_id).cmp(&(&b.provider, &b.session_id)));
-    run.truncate(MAX_MACHINE_EVIDENCE_FACTS_PER_FAMILY);
-    activity.truncate(MAX_MACHINE_EVIDENCE_FACTS_PER_FAMILY);
-    control.truncate(MAX_MACHINE_EVIDENCE_FACTS_PER_FAMILY);
-    continuation.truncate(MAX_MACHINE_EVIDENCE_FACTS_PER_FAMILY);
-
-    let identity_families =
-        reducer_evidence_identity_families(&run, &activity, &control, &continuation);
-    let identities = select_rotating_identity_window(
-        &identity_families,
-        evidence_rotation,
-        MAX_REDUCER_EVIDENCE_FACTS,
-    );
-    let candidate_identities =
-        Arc::from(identity_families.into_iter().flatten().collect::<Vec<_>>());
 
     MachineEvidence {
         schema_version: 3,
         observed_at: envelope_observed_at.clone(),
-        identities,
-        candidate_identities,
         run,
         activity,
         control,
@@ -2648,505 +2102,8 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
     }
 }
 
-fn reducer_evidence_identity_families(
-    run: &[RunEvidence],
-    activity: &[ActivityEvidence],
-    control: &[ControlEvidence],
-    continuation: &[ContinuationEvidence],
-) -> [Vec<EvidenceIdentity>; 4] {
-    let mut families = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
-
-    for (fact_index, fact) in run.iter().enumerate() {
-        families[2].push(evidence_identity(
-            "run",
-            fact_index,
-            format!("run:{}", fact.run_id),
-            &fact.source,
-            Some(fact.run_id.clone()),
-            None,
-            fact,
-        ));
-    }
-
-    for (fact_index, fact) in continuation.iter().enumerate() {
-        families[3].push(evidence_identity(
-            "continuation",
-            fact_index,
-            format!("resume:{}", fact.session_id),
-            &fact.source,
-            Some(stable_component(&fact.raw_locator)),
-            None,
-            fact,
-        ));
-    }
-
-    for (fact_index, fact) in activity.iter().enumerate() {
-        let Some(run_id) = nonempty(fact.run_id.as_deref()) else {
-            continue;
-        };
-        families[0].push(evidence_identity(
-            "activity",
-            fact_index,
-            format!("run:{run_id}"),
-            &fact.source,
-            Some(run_id.to_string()),
-            None,
-            fact,
-        ));
-    }
-
-    for (fact_index, fact) in control.iter().enumerate() {
-        let (Some(connection_id), Some(lease_generation)) = (
-            nonempty(fact.connection_id.as_deref()),
-            nonempty(fact.lease_generation.as_deref()),
-        ) else {
-            continue;
-        };
-        families[1].push(evidence_identity(
-            "control",
-            fact_index,
-            format!("connection:{connection_id}:{lease_generation}"),
-            &fact.source,
-            Some(lease_generation.to_string()),
-            None,
-            fact,
-        ));
-    }
-
-    families
-}
-
-#[cfg(test)]
-fn reducer_evidence_identities(
-    run: &[RunEvidence],
-    activity: &[ActivityEvidence],
-    control: &[ControlEvidence],
-    continuation: &[ContinuationEvidence],
-    rotation: usize,
-) -> Vec<EvidenceIdentity> {
-    let families = reducer_evidence_identity_families(run, activity, control, continuation);
-    select_rotating_identity_window(&families, rotation, MAX_REDUCER_EVIDENCE_FACTS)
-}
-
-/// How many identities each family contributes to one heartbeat.
-///
-/// This is the interleave loop run as a count. Knowing it up front is what lets
-/// each family advance by exactly its own window width.
-#[cfg(test)]
-fn family_shares<T>(families: &[Vec<T>]) -> Vec<usize> {
-    family_shares_for_budget(families, MAX_REDUCER_EVIDENCE_FACTS)
-}
-
-fn family_shares_for_budget<T>(families: &[Vec<T>], budget: usize) -> Vec<usize> {
-    let mut shares = vec![0usize; families.len()];
-    let mut total = 0;
-    let mut index = 0;
-    while total < budget {
-        let before = total;
-        for (slot, family) in shares.iter_mut().zip(families.iter()) {
-            if index >= family.len() {
-                continue;
-            }
-            *slot += 1;
-            total += 1;
-            if total == budget {
-                break;
-            }
-        }
-        if total == before {
-            break;
-        }
-        index += 1;
-    }
-    shares
-}
-
-fn select_rotating_identity_window<T: Clone>(
-    families: &[Vec<T>],
-    rotation: usize,
-    budget: usize,
-) -> Vec<T> {
-    let shares = family_shares_for_budget(families, budget);
-    let mut identities = Vec::with_capacity(budget);
-    let mut index = 0;
-    while identities.len() < budget {
-        let before = identities.len();
-        for (family, share) in families.iter().zip(shares.iter()) {
-            if identities.len() == budget {
-                break;
-            }
-            if index >= family.len() {
-                continue;
-            }
-            let offset = rotation.wrapping_mul(*share) % family.len();
-            let position = (offset + index) % family.len();
-            identities.push(family[position].clone());
-        }
-        if identities.len() == before {
-            break;
-        }
-        index += 1;
-    }
-    identities
-}
-
-fn evidence_family_index(family: &str) -> Option<usize> {
-    match family {
-        "activity" => Some(0),
-        "control" => Some(1),
-        "run" => Some(2),
-        "continuation" => Some(3),
-        _ => None,
-    }
-}
-
-fn select_rotating_identity_refs<'a>(
-    families: &[Vec<&'a EvidenceIdentity>],
-    rotation: usize,
-    budget: usize,
-    shares: &[usize],
-) -> Vec<&'a EvidenceIdentity> {
-    let mut identities = Vec::with_capacity(budget);
-    let mut index = 0;
-    while identities.len() < budget {
-        let before = identities.len();
-        for (family, share) in families.iter().zip(shares.iter()) {
-            if identities.len() == budget {
-                break;
-            }
-            if index >= family.len() {
-                continue;
-            }
-            let offset = rotation.wrapping_mul(*share) % family.len();
-            let position = (offset + index) % family.len();
-            identities.push(family[position]);
-        }
-        if identities.len() == before {
-            break;
-        }
-        index += 1;
-    }
-    identities
-}
-
-/// The facts the host has not acknowledged as they now stand, at most
-/// `MAX_REDUCER_EVIDENCE_FACTS` of them. The rest wait for the next report; the
-/// rotation keeps facts that change every time from holding the others back.
-fn changed_evidence_identities(
-    candidates: &[EvidenceIdentity],
-    acknowledged: &HashMap<u64, Vec<(EvidenceIdentityKey, String)>>,
-    rotation: usize,
-) -> Vec<EvidenceIdentity> {
-    let mut families: [Vec<&EvidenceIdentity>; 4] = std::array::from_fn(|_| Vec::new());
-    for identity in candidates {
-        let Some(family_index) = evidence_family_index(&identity.fact_family) else {
-            continue;
-        };
-        if acknowledged_evidence_hash(acknowledged, identity)
-            != Some(identity.evidence_hash.as_str())
-        {
-            families[family_index].push(identity);
-        }
-    }
-    let changed = families.iter().map(Vec::len).sum::<usize>();
-    let budget = changed.min(MAX_REDUCER_EVIDENCE_FACTS);
-    let shares = family_shares_for_budget(&families, budget);
-    select_rotating_identity_refs(&families, rotation, budget, &shares)
-        .into_iter()
-        .cloned()
-        .collect()
-}
-
-pub(crate) fn prepare_machine_evidence_for_send(
-    payload: &mut HeartbeatPayload,
-    acknowledged: &mut AcknowledgedEvidenceHashes,
-    rotation: usize,
-) -> Result<(), String> {
-    if let Some(evidence) = payload.machine_evidence.as_mut() {
-        acknowledged.prioritize(evidence, rotation);
-        compact_machine_evidence_for_send(evidence)?;
-    }
-    Ok(())
-}
-
-fn compact_machine_evidence_for_send(evidence: &mut MachineEvidence) -> Result<(), String> {
-    for identity in &evidence.identities {
-        if evidence_family_index(&identity.fact_family).is_none() {
-            return Err(format!(
-                "unsupported machine-evidence family {}",
-                identity.fact_family
-            ));
-        }
-    }
-    compact_evidence_family("run", &mut evidence.run, &mut evidence.identities)?;
-    compact_evidence_family("activity", &mut evidence.activity, &mut evidence.identities)?;
-    compact_evidence_family("control", &mut evidence.control, &mut evidence.identities)?;
-    compact_evidence_family(
-        "continuation",
-        &mut evidence.continuation,
-        &mut evidence.identities,
-    )?;
-    Ok(())
-}
-
-fn compact_evidence_family<T>(
-    family: &str,
-    facts: &mut Vec<T>,
-    identities: &mut [EvidenceIdentity],
-) -> Result<(), String> {
-    let mut remapped_indexes = vec![None; facts.len()];
-    for identity in identities
-        .iter()
-        .filter(|identity| identity.fact_family == family)
-    {
-        let Some(index) = remapped_indexes.get_mut(identity.fact_index) else {
-            return Err(format!(
-                "machine-evidence identity index {} is out of bounds for {}",
-                identity.fact_index, family
-            ));
-        };
-        *index = Some(usize::MAX);
-    }
-
-    let mut old_index = 0;
-    let mut compacted_index = 0;
-    facts.retain(|_| {
-        let keep = remapped_indexes[old_index].is_some();
-        if keep {
-            remapped_indexes[old_index] = Some(compacted_index);
-            compacted_index += 1;
-        }
-        old_index += 1;
-        keep
-    });
-    for identity in identities
-        .iter_mut()
-        .filter(|identity| identity.fact_family == family)
-    {
-        let Some(index) = remapped_indexes
-            .get(identity.fact_index)
-            .and_then(|index| *index)
-        else {
-            return Err(format!(
-                "machine-evidence identity index {} is missing from {}",
-                identity.fact_index, family
-            ));
-        };
-        identity.fact_index = index;
-    }
-    Ok(())
-}
-
-/// Identities computed for unchanged facts, keyed by everything the
-/// identity is built from except the fact itself, holding the fact they were
-/// computed for.
-///
-/// The status projection rebuilds every machine-evidence fact (~5,000 on
-/// cinder, mostly retained history) several times a second while a session
-/// ships, and each identity is a serialize, canonicalize and two SHA-256s.
-/// An identity is a pure function of these inputs and the fact, so an equal
-/// fact reuses it. Only `fact_index` (position in this build) is fresh.
-type EvidenceIdentityMemoKey = (String, String, String, Option<String>, Option<u64>);
-
-static EVIDENCE_IDENTITY_MEMO: LazyLock<
-    std::sync::Mutex<
-        HashMap<EvidenceIdentityMemoKey, (Box<dyn std::any::Any + Send>, EvidenceIdentity)>,
-    >,
-> = LazyLock::new(Default::default);
-
-/// Entries kept at once; past this the memo restarts empty. Well above the
-/// fact count of a heavily used machine, so steady state never clears it.
-const EVIDENCE_IDENTITY_MEMO_MAX: usize = 50_000;
-
-fn evidence_identity<T: Serialize + PartialEq + Clone + Send + 'static>(
-    fact_family: &str,
-    fact_index: usize,
-    subject_key: String,
-    source: &str,
-    source_epoch: Option<String>,
-    source_seq: Option<u64>,
-    fact: &T,
-) -> EvidenceIdentity {
-    let key: EvidenceIdentityMemoKey = (
-        fact_family.to_string(),
-        subject_key,
-        source.to_string(),
-        source_epoch,
-        source_seq,
-    );
-    if let Ok(memo) = EVIDENCE_IDENTITY_MEMO.lock() {
-        if let Some((memo_fact, identity)) = memo.get(&key) {
-            if memo_fact.downcast_ref::<T>() == Some(fact) {
-                return EvidenceIdentity {
-                    fact_index,
-                    ..identity.clone()
-                };
-            }
-        }
-    }
-    let identity = compute_evidence_identity(
-        fact_family,
-        fact_index,
-        key.1.clone(),
-        source,
-        key.3.clone(),
-        source_seq,
-        fact,
-    );
-    if let Ok(mut memo) = EVIDENCE_IDENTITY_MEMO.lock() {
-        if memo.len() >= EVIDENCE_IDENTITY_MEMO_MAX && !memo.contains_key(&key) {
-            memo.clear();
-        }
-        memo.insert(key, (Box::new(fact.clone()), identity.clone()));
-    }
-    identity
-}
-
-fn compute_evidence_identity<T: Serialize>(
-    fact_family: &str,
-    fact_index: usize,
-    subject_key: String,
-    source: &str,
-    source_epoch: Option<String>,
-    source_seq: Option<u64>,
-    fact: &T,
-) -> EvidenceIdentity {
-    let value = serde_json::to_value(fact).expect("typed machine evidence must serialize");
-    let bytes = serde_json::to_vec(
-        &canonical_evidence_value(value).expect("typed machine evidence cannot contain floats"),
-    )
-    .expect("canonical machine evidence must serialize");
-    let evidence_hash = format!("{:x}", Sha256::digest(bytes));
-    let sequenced = source_seq.is_some();
-    let position = source_seq
-        .map(|value| value.to_string())
-        .unwrap_or_else(|| evidence_hash.clone());
-    let dedupe_key = stable_component(&format!(
-        "{fact_family}:{subject_key}:{source}:{}:{position}",
-        source_epoch.as_deref().unwrap_or("")
-    ));
-    EvidenceIdentity {
-        fact_family: fact_family.to_string(),
-        fact_index,
-        subject_key,
-        source: source.to_string(),
-        source_epoch,
-        source_seq,
-        sequenced,
-        dedupe_key,
-        evidence_hash,
-    }
-}
-
 fn stable_component(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
-}
-
-fn canonical_evidence_value(value: serde_json::Value) -> Result<serde_json::Value, &'static str> {
-    canonical_evidence_value_for_field(value, None)
-}
-
-fn canonical_evidence_value_for_field(
-    value: serde_json::Value,
-    field: Option<&str>,
-) -> Result<serde_json::Value, &'static str> {
-    match value {
-        serde_json::Value::Array(values) => Ok(serde_json::Value::Array(
-            values
-                .into_iter()
-                .map(|value| canonical_evidence_value_for_field(value, field))
-                .collect::<Result<_, _>>()?,
-        )),
-        // serde_json's default Map is a BTreeMap because the preserve_order
-        // feature is disabled, so rebuilding the object defines sorted keys.
-        serde_json::Value::Object(values) => Ok(serde_json::Value::Object(
-            values
-                .into_iter()
-                .map(|(key, value)| {
-                    let canonical = canonical_evidence_value_for_field(value, Some(&key))?;
-                    Ok((key, canonical))
-                })
-                .collect::<Result<_, &'static str>>()?,
-        )),
-        serde_json::Value::Number(number) if number.is_f64() => {
-            Err("floating-point machine evidence is not canonical")
-        }
-        serde_json::Value::String(value) if field.is_some_and(canonical_timestamp_field) => {
-            // Chrono accepts RFC 3339 leap-second syntax while Python's
-            // datetime does not. Preserve unsupported values identically in
-            // both implementations instead of silently rewriting evidence.
-            let canonical = if !has_canonical_rfc3339_syntax(&value)
-                || value.as_bytes().get(17..19) == Some(b"60")
-            {
-                value
-            } else {
-                match DateTime::parse_from_rfc3339(&value) {
-                    Ok(parsed) => {
-                        let utc = parsed.with_timezone(&Utc);
-                        if (1..=9999).contains(&utc.year()) {
-                            utc.to_rfc3339_opts(SecondsFormat::Micros, true)
-                        } else {
-                            value
-                        }
-                    }
-                    Err(_) => value,
-                }
-            };
-            Ok(serde_json::Value::String(canonical))
-        }
-        other => Ok(other),
-    }
-}
-
-fn has_canonical_rfc3339_syntax(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    if bytes.len() < 20
-        || !bytes[0..4].iter().all(u8::is_ascii_digit)
-        || &bytes[0..4] == b"0000"
-        || bytes[4] != b'-'
-        || !bytes[5..7].iter().all(u8::is_ascii_digit)
-        || bytes[7] != b'-'
-        || !bytes[8..10].iter().all(u8::is_ascii_digit)
-        || bytes[10] != b'T'
-        || !bytes[11..13].iter().all(u8::is_ascii_digit)
-        || bytes[13] != b':'
-        || !bytes[14..16].iter().all(u8::is_ascii_digit)
-        || bytes[16] != b':'
-        || !bytes[17..19].iter().all(u8::is_ascii_digit)
-    {
-        return false;
-    }
-
-    let suffix_start = if bytes[19] == b'.' {
-        let Some(offset) = bytes[20..].iter().position(|byte| !byte.is_ascii_digit()) else {
-            return false;
-        };
-        if offset == 0 {
-            return false;
-        }
-        20 + offset
-    } else {
-        19
-    };
-    let suffix = &bytes[suffix_start..];
-    suffix == b"Z"
-        || (suffix.len() == 6
-            && matches!(suffix[0], b'+' | b'-')
-            && suffix[1..3].iter().all(u8::is_ascii_digit)
-            && suffix[3] == b':'
-            && suffix[4..6].iter().all(u8::is_ascii_digit))
-}
-
-fn canonical_timestamp_field(field: &str) -> bool {
-    matches!(
-        field,
-        "observed_at"
-            | "valid_until"
-            | "source_mtime"
-            | "hook_observed_at"
-            | "claimed_at"
-            | "response_at"
-    )
 }
 
 fn nonempty(value: Option<&str>) -> Option<&str> {
@@ -4078,7 +3035,6 @@ pub struct HeartbeatPostMetrics {
 pub struct HeartbeatSendAttempt {
     pub result: std::result::Result<HeartbeatPostAck, String>,
     pub metrics: HeartbeatPostMetrics,
-    pub sent_evidence_identities: Vec<EvidenceIdentity>,
 }
 
 /// Send one report over the machine's link and return the host's evidence
@@ -4091,17 +3047,12 @@ pub struct HeartbeatSendAttempt {
 )]
 pub async fn send_heartbeat(
     host_link: &crate::host_link::HostLink,
-    mut payload: HeartbeatPayload,
+    payload: HeartbeatPayload,
 ) -> HeartbeatSendAttempt {
     let started = Instant::now();
     let body = serde_json::to_vec(&payload)
         .map_err(|error| error.to_string())
         .and_then(|json| zstd::bulk::compress(&json, 3).map_err(|error| error.to_string()));
-    let sent_evidence_identities = payload
-        .machine_evidence
-        .as_mut()
-        .map(|evidence| std::mem::take(&mut evidence.identities))
-        .unwrap_or_default();
     drop(payload);
     let bytes = body.as_ref().map_or(0, Vec::len);
     let answer = match body {
@@ -4123,7 +3074,6 @@ pub async fn send_heartbeat(
             bytes,
             latency_ms: started.elapsed().as_millis() as u64,
         },
-        sent_evidence_identities,
     }
 }
 
@@ -4381,9 +3331,8 @@ fn status_semantic_digest(status: &serde_json::Value) -> u64 {
 /// The status file's slice of machine evidence: control facts for sessions
 /// this machine currently manages, plus any control path still attached.
 ///
-/// The full evidence envelope (process, run, continuation, transcript,
-/// identities, readiness, activity) is heartbeat payload for the Runtime
-/// Host and stays out of the local file: on cinder it was 2.3 MB of the
+/// The other facts are for the Runtime Host and stay out of the local file: on
+/// cinder they were 2.3 MB of the
 /// 2.9 MB file, almost all of it dead history. Local readers (directed-input
 /// qualification) only read `control` for a live session.
 fn local_status_machine_evidence(payload: &HeartbeatPayload) -> Option<serde_json::Value> {
@@ -5017,31 +3966,6 @@ mod tests {
         assert!(pending.pending_work);
         assert!(!pending.stalled);
         assert_eq!(pending.seconds_without_progress, 0);
-    }
-
-    #[test]
-    fn evidence_identity_memo_matches_a_fresh_computation() {
-        #[derive(Serialize, Clone, PartialEq)]
-        struct Fact {
-            state: &'static str,
-        }
-        let subject = format!("memo-test:{}", uuid::Uuid::new_v4());
-        let identity = |index, fact: &Fact| {
-            evidence_identity("control", index, subject.clone(), "test", None, None, fact)
-        };
-        let fresh = |index, fact: &Fact| {
-            compute_evidence_identity("control", index, subject.clone(), "test", None, None, fact)
-        };
-        let attached = Fact { state: "attached" };
-        let detached = Fact { state: "detached" };
-
-        assert_eq!(identity(0, &attached), fresh(0, &attached));
-        // Reused for an equal fact, at its new position.
-        assert_eq!(identity(7, &attached), fresh(7, &attached));
-        // A changed fact is never answered from the memo.
-        let changed = identity(7, &detached);
-        assert_eq!(changed, fresh(7, &detached));
-        assert_ne!(changed.evidence_hash, fresh(7, &attached).evidence_hash);
     }
 
     #[test]
@@ -6442,83 +5366,6 @@ mod tests {
     }
 
     #[test]
-    fn reused_observation_evidence_equals_a_fresh_build() {
-        let now = DateTime::parse_from_rfc3339("2026-05-08T12:00:02Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let codex = [test_observation(
-            "codex-session",
-            "ws://127.0.0.1:45681/reuse",
-        )];
-        let opencode = [test_opencode_observation(
-            "opencode-session",
-            "attached_tui",
-        )];
-        let cursor = [test_cursor_observation("cursor-session")];
-        let phase = |phase: &str, run_id: Option<&str>| PhaseLedgerRow {
-            session_id: "codex-session".to_string(),
-            provider: "codex".to_string(),
-            phase: phase.to_string(),
-            tool_name: None,
-            source: "codex_bridge".to_string(),
-            observed_at: "2026-05-08T12:00:00Z".to_string(),
-            valid_until: "2026-05-08T12:10:00Z".to_string(),
-            run_id: run_id.map(str::to_string),
-        };
-        let key = u64::from_le_bytes(*b"reusetst");
-        let build = |rows: &[PhaseLedgerRow], reuse: bool| {
-            if reuse {
-                machine_evidence_reusing_observations(
-                    key,
-                    "cinder",
-                    &codex,
-                    &[],
-                    &[],
-                    &opencode,
-                    &cursor,
-                    &[],
-                    &[],
-                    &[],
-                    rows,
-                    true,
-                    true,
-                    now,
-                    &[],
-                    3,
-                )
-            } else {
-                machine_evidence_from_observations_with_omp(
-                    "cinder",
-                    &codex,
-                    &[],
-                    &[],
-                    &opencode,
-                    &cursor,
-                    &[],
-                    &[],
-                    &[],
-                    rows,
-                    true,
-                    true,
-                    now,
-                    Some(&[]),
-                    3,
-                )
-            }
-        };
-        // Prime the reuse slot, then rebuild with only the phase rows changed
-        // (a row without a run id falls back to the observation's run).
-        build(&[phase("running", Some("run-codex-session"))], true);
-        for rows in [
-            vec![phase("thinking", Some("run-codex-session"))],
-            vec![phase("idle", None)],
-            vec![],
-        ] {
-            assert_eq!(build(&rows, true), build(&rows, false));
-        }
-    }
-
-    #[test]
     fn machine_evidence_keeps_provider_fact_families_independent() {
         let now = DateTime::parse_from_rfc3339("2026-05-08T12:00:02Z")
             .unwrap()
@@ -6616,34 +5463,27 @@ mod tests {
         );
         assert!(legacy_filtered.is_empty());
         let evidence = machine_evidence_from_observations(
-            "cinder",
             &codex_observations,
             &antigravity_observations,
             &claude_observations,
             &opencode_observations,
             &cursor_observations,
             &[],
-            &unmanaged_bindings,
             std::slice::from_ref(&phase),
             true,
             true,
             now,
-            Some(&[]),
-            0,
+            &[],
         );
 
         assert_eq!(evidence.schema_version, 3);
         assert!(evidence.run.is_empty());
-        assert!(evidence.identities.iter().any(|identity| {
-            identity.fact_family == "activity" && identity.subject_key == "run:run-codex-session"
-        }));
         for provider in ["codex", "claude", "opencode", "cursor"] {
-            assert!(evidence.identities.iter().any(|identity| {
-                identity.fact_family == "control"
-                    && identity
-                        .subject_key
-                        .starts_with(&format!("connection:connection-{provider}-session:"))
-            }));
+            let connection = format!("connection-{provider}-session");
+            assert!(evidence
+                .control
+                .iter()
+                .any(|fact| fact.connection_id.as_deref() == Some(&connection)));
         }
         // The Antigravity observation above carries no launcher-seeded
         // identity, so it is a Shadow session and must produce no control fact.
@@ -6651,15 +5491,6 @@ mod tests {
             .control
             .iter()
             .any(|fact| fact.provider == "antigravity"));
-        assert!(evidence.identities.iter().all(|identity| {
-            matches!(
-                identity.fact_family.as_str(),
-                "activity" | "control" | "run" | "continuation"
-            )
-        }));
-        assert!(evidence.identities.iter().all(|identity| {
-            identity.dedupe_key.len() == 64 && identity.evidence_hash.len() == 64
-        }));
         assert!(evidence
             .control
             .iter()
@@ -6764,20 +5595,17 @@ mod tests {
         );
 
         let without_activity = machine_evidence_from_observations(
-            "cinder",
             &codex_observations,
             &antigravity_observations,
             &claude_observations,
             &opencode_observations,
             &cursor_observations,
             &[],
-            &unmanaged_bindings,
             &[],
             false,
             false,
             now,
-            Some(&[]),
-            0,
+            &[],
         );
         assert!(without_activity.activity.is_empty());
         assert_eq!(without_activity.control, evidence.control);
@@ -6857,7 +5685,6 @@ mod tests {
     fn process_gone_run_ids(state_dir: &Path) -> Vec<String> {
         let observations = crate::managed_claude_scan::collect_observations_from(state_dir);
         machine_evidence_from_observations(
-            "machine-exit-test",
             &[],
             &[],
             &observations,
@@ -6865,12 +5692,10 @@ mod tests {
             &[],
             &[],
             &[],
-            &[],
             true,
             true,
             Utc::now(),
-            None,
-            0,
+            &[],
         )
         .run
         .into_iter()
@@ -7048,10 +5873,8 @@ mod tests {
     fn antigravity_control(observations: &[AntigravityHookObservation]) -> Vec<ControlEvidence> {
         let now = parse_utc(Some("2026-05-08T12:00:10Z")).unwrap();
         machine_evidence_from_observations(
-            "cinder",
             &[],
             observations,
-            &[],
             &[],
             &[],
             &[],
@@ -7060,8 +5883,7 @@ mod tests {
             true,
             true,
             now,
-            Some(&[]),
-            0,
+            &[],
         )
         .control
         .into_iter()
@@ -7102,179 +5924,6 @@ mod tests {
     }
 
     #[test]
-    fn unchanged_continuation_is_restated_only_at_renewal_and_a_change_goes_out_at_once() {
-        // The resume-contract scan restamps every contract each pass with a
-        // 20-minute `valid_until`. Both timestamps are hashed, so every contract
-        // was a changed fact on every heartbeat.
-        let start = parse_utc(Some("2026-11-30T13:00:00Z")).unwrap();
-        let machine = "continuation-renewal-test";
-        let scan = |now: DateTime<Utc>, state: &str| {
-            crate::managed_resume_scan::ResumeContractObservation {
-                provider: "codex".to_string(),
-                session_id: "continuation-renewal".to_string(),
-                provider_session_id: Some("thread-renewal".to_string()),
-                cwd: Some("/repo".to_string()),
-                contract_state: state.to_string(),
-                unavailable_reason: None,
-                source: "managed_resume_contract_scan".to_string(),
-                raw_locator: "codex/continuation-renewal".to_string(),
-                observed_at: now.to_rfc3339(),
-                valid_until: (now + chrono::Duration::minutes(20)).to_rfc3339(),
-            }
-        };
-        let beat = |now: DateTime<Utc>, state: &str| {
-            let evidence = machine_evidence_from_observations(
-                machine,
-                &[],
-                &[],
-                &[],
-                &[],
-                &[],
-                &[],
-                &[],
-                &[],
-                true,
-                true,
-                now,
-                Some(&[scan(now, state)]),
-                0,
-            );
-            let identity = evidence
-                .candidate_identities
-                .iter()
-                .find(|identity| identity.fact_family == "continuation")
-                .cloned()
-                .expect("continuation identity");
-            (evidence.continuation[0].clone(), identity)
-        };
-        let mut host = AcknowledgedEvidenceHashes::default();
-        let ack = |host: &mut AcknowledgedEvidenceHashes, identity: &EvidenceIdentity| {
-            host.record_send_result(
-                &Ok(HeartbeatPostAck {
-                    evidence_ack: Some("applied".to_string()),
-                }),
-                std::slice::from_ref(identity),
-            );
-        };
-
-        let (first, first_identity) = beat(start, "valid");
-        assert_eq!(first.observed_at, start.to_rfc3339());
-        ack(&mut host, &first_identity);
-        let window = chrono::Duration::minutes(20);
-        let renewal_at = start + CONTINUATION_RENEWAL;
-
-        let mut at = start + chrono::Duration::seconds(60);
-        while at < renewal_at {
-            let (unchanged, identity) = beat(at, "valid");
-            assert_eq!(unchanged.observed_at, first.observed_at, "at {at}");
-            assert_eq!(unchanged.valid_until, first.valid_until, "at {at}");
-            assert!(!host.identity_changed(&identity), "at {at}");
-            at += chrono::Duration::minutes(10);
-        }
-
-        let (renewed, renewed_identity) = beat(renewal_at, "valid");
-        assert_eq!(renewed.observed_at, renewal_at.to_rfc3339());
-        assert_eq!(renewed.valid_until, (renewal_at + window).to_rfc3339());
-        assert!(host.identity_changed(&renewed_identity));
-        ack(&mut host, &renewed_identity);
-
-        // A change is stamped with the scan that saw it.
-        let changed_at = renewal_at + chrono::Duration::seconds(30);
-        let (changed, changed_identity) = beat(changed_at, "invalid");
-        assert_eq!(changed.contract_state, "invalid");
-        assert_eq!(changed.observed_at, changed_at.to_rfc3339());
-        assert!(host.identity_changed(&changed_identity));
-    }
-
-    #[test]
-    fn unchanged_antigravity_control_is_restated_only_at_renewal_and_a_change_goes_out_at_once() {
-        // Every scan used to stamp each Antigravity control fact with the scan
-        // time. `observed_at` is hashed, so a fact that said nothing new was a
-        // changed fact every heartbeat, and the Runtime Host rewrote its head.
-        let start = parse_utc(Some("2026-11-30T12:00:00Z")).unwrap();
-        let machine = "agy-renewal-test";
-        let mut observation = antigravity_observation(None, true);
-        observation.session_id = "agy-renewal".to_string();
-        observation.provider_pid = Some(4242);
-        observation.provider_alive = true;
-        let beat = |observation: &AntigravityHookObservation, now: DateTime<Utc>| {
-            let evidence = machine_evidence_from_observations(
-                machine,
-                &[],
-                std::slice::from_ref(observation),
-                &[],
-                &[],
-                &[],
-                &[],
-                &[],
-                &[],
-                true,
-                true,
-                now,
-                Some(&[]),
-                0,
-            );
-            let control = evidence
-                .control
-                .iter()
-                .find(|fact| fact.session_id == "agy-renewal")
-                .cloned()
-                .expect("owned session has a control fact");
-            let identity = evidence
-                .candidate_identities
-                .iter()
-                .find(|identity| {
-                    identity.fact_family == "control" && identity.source == "antigravity_hook_scan"
-                })
-                .cloned()
-                .expect("control identity");
-            (control, identity)
-        };
-        // What the Runtime Host has already applied; a fact whose hash matches
-        // is not a change, so the heartbeat has nothing new to say about it.
-        let mut host = AcknowledgedEvidenceHashes::default();
-        let ack = |host: &mut AcknowledgedEvidenceHashes, identity: &EvidenceIdentity| {
-            host.record_send_result(
-                &Ok(HeartbeatPostAck {
-                    evidence_ack: Some("applied".to_string()),
-                }),
-                std::slice::from_ref(identity),
-            );
-        };
-
-        let (first, first_identity) = beat(&observation, start);
-        assert_eq!(first.state, "attached");
-        assert_eq!(first.observed_at, start.to_rfc3339());
-        ack(&mut host, &first_identity);
-        let lease = chrono::Duration::milliseconds(first.lease_ttl_ms as i64);
-        let renewal_at = start + lease / 3;
-
-        // Unchanged heartbeats up to the renewal point restate nothing.
-        let mut at = start + chrono::Duration::seconds(60);
-        while at < renewal_at {
-            let (unchanged, identity) = beat(&observation, at);
-            assert_eq!(unchanged.observed_at, first.observed_at, "at {at}");
-            assert!(!host.identity_changed(&identity), "at {at}");
-            at += chrono::Duration::seconds(60);
-        }
-
-        // Renewed a third of the way into the lease, long before it lapses.
-        let (renewed, renewed_identity) = beat(&observation, renewal_at);
-        assert_eq!(renewed.observed_at, renewal_at.to_rfc3339());
-        assert!(host.identity_changed(&renewed_identity));
-        assert!(parse_utc(Some(&first.observed_at)).unwrap() + lease > renewal_at);
-        ack(&mut host, &renewed_identity);
-
-        // A change is stamped with the scan that saw it, not held.
-        let changed_at = renewal_at + chrono::Duration::seconds(30);
-        observation.provider_alive = false;
-        let (changed, changed_identity) = beat(&observation, changed_at);
-        assert_eq!(changed.state, "detached");
-        assert_eq!(changed.observed_at, changed_at.to_rfc3339());
-        assert!(host.identity_changed(&changed_identity));
-    }
-
-    #[test]
     fn pty_owned_antigravity_session_stays_attached_across_long_idle_and_emits_exit_when_dead() {
         let now = parse_utc(Some("2026-05-08T15:00:00Z")).unwrap();
         // Hook last fired 3 hours ago, well past the 120 s hook TTL, while the
@@ -7295,10 +5944,8 @@ mod tests {
         assert_eq!(leases[0].observed_at, now.to_rfc3339());
 
         let live_evidence = machine_evidence_from_observations(
-            "devbox",
             &[],
             std::slice::from_ref(&live_idle),
-            &[],
             &[],
             &[],
             &[],
@@ -7307,8 +5954,7 @@ mod tests {
             true,
             true,
             now,
-            Some(&[]),
-            0,
+            &[],
         );
         assert_eq!(live_evidence.control.len(), 1);
         assert_eq!(live_evidence.control[0].state, "attached");
@@ -7323,10 +5969,8 @@ mod tests {
         let mut exited = live_idle;
         exited.provider_alive = false;
         let dead_evidence = machine_evidence_from_observations(
-            "devbox",
             &[],
             &[exited],
-            &[],
             &[],
             &[],
             &[],
@@ -7335,8 +5979,7 @@ mod tests {
             true,
             true,
             now,
-            Some(&[]),
-            0,
+            &[],
         );
         assert_eq!(dead_evidence.control[0].state, "detached");
         assert_eq!(dead_evidence.control[0].terminal_attached, Some(false));
@@ -7396,427 +6039,6 @@ mod tests {
     }
 
     #[test]
-    fn rotating_identity_budget_sweeps_every_family_even_when_they_share_it() {
-        // The budget is shared, so each family's per-heartbeat window is a
-        // fraction of it. Advancing a family by the whole budget would step it
-        // further than its window is wide and leave gaps that a common factor
-        // can freeze permanently — which is the original starvation bug in a
-        // subtler form. Every family must still be swept.
-        let contracts = (0..600)
-            .map(|index| ContinuationEvidence {
-                authority_class: "retained_launch_contract".to_string(),
-                provider: "codex".to_string(),
-                session_id: format!("session-{index:04}"),
-                provider_session_id: Some(format!("thread-{index:04}")),
-                cwd: Some("/repo".to_string()),
-                contract_state: "valid".to_string(),
-                unavailable_reason: None,
-                observed_at: "2026-05-08T12:00:00Z".to_string(),
-                valid_until: "2026-05-08T12:20:00Z".to_string(),
-                source: "managed_resume_contract_scan".to_string(),
-                raw_locator: format!("codex/session-{index:04}"),
-            })
-            .collect::<Vec<_>>();
-        // 512 is the adversarial length: it shares a large factor with the
-        // 256-row budget, so a budget-sized step would revisit two windows
-        // forever.
-        let controls = (0..512)
-            .map(|index| ControlEvidence {
-                authority_class: "provider_control".to_string(),
-                provider: "antigravity".to_string(),
-                session_id: format!("control-{index:04}"),
-                run_id: Some(format!("run-{index:04}")),
-                provider_session_id: None,
-                connection_id: Some(format!("conn-{index:04}")),
-                lease_generation: Some(format!("gen-{index:04}")),
-                ownership: "managed".to_string(),
-                state: "attached".to_string(),
-                terminal_attached: Some(true),
-                bridge_status: Some("ready".to_string()),
-                thread_subscription_status: None,
-                lease_ttl_ms: 900_000,
-                granted_operations: vec!["send_input".to_string()],
-                source: "antigravity_hook_scan".to_string(),
-                observed_at: "2026-05-08T12:00:00Z".to_string(),
-            })
-            .collect::<Vec<_>>();
-
-        let mut seen_contracts = std::collections::HashSet::new();
-        let mut seen_controls = std::collections::HashSet::new();
-        let shares = family_shares(&[
-            Vec::<u8>::new(),
-            controls.iter().map(|_| 0u8).collect(),
-            Vec::new(),
-            contracts.iter().map(|_| 0u8).collect(),
-        ]);
-        let heartbeats = contracts
-            .len()
-            .div_ceil(shares[3])
-            .max(controls.len().div_ceil(shares[1]))
-            + 1;
-
-        for rotation in 0..heartbeats {
-            let identities = reducer_evidence_identities(&[], &[], &controls, &contracts, rotation);
-            assert!(identities.len() <= MAX_REDUCER_EVIDENCE_FACTS);
-            for identity in identities {
-                if identity.fact_family == "continuation" {
-                    seen_contracts.insert(identity.subject_key);
-                } else {
-                    seen_controls.insert(identity.subject_key);
-                }
-            }
-        }
-
-        assert_eq!(seen_contracts.len(), contracts.len());
-        assert_eq!(seen_controls.len(), controls.len());
-    }
-
-    #[test]
-    fn rotating_identity_budget_eventually_ships_every_continuation_contract() {
-        // A laptop can retain far more launch contracts than one heartbeat's
-        // reducer budget. Every family is sorted identically before every
-        // heartbeat, so a fixed start index published the same prefix forever
-        // and the remainder never reached the Runtime Host at all.
-        let contracts = (0..(MAX_REDUCER_EVIDENCE_FACTS * 3))
-            .map(|index| ContinuationEvidence {
-                authority_class: "retained_launch_contract".to_string(),
-                provider: "codex".to_string(),
-                session_id: format!("session-{index:04}"),
-                provider_session_id: Some(format!("thread-{index:04}")),
-                cwd: Some("/repo".to_string()),
-                contract_state: "valid".to_string(),
-                unavailable_reason: None,
-                observed_at: "2026-05-08T12:00:00Z".to_string(),
-                valid_until: "2026-05-08T12:20:00Z".to_string(),
-                source: "managed_resume_contract_scan".to_string(),
-                raw_locator: format!("codex/session-{index:04}"),
-            })
-            .collect::<Vec<_>>();
-
-        // Consecutive heartbeats, i.e. consecutive counter values. A sweep of
-        // the whole family must complete in ceil(len / budget) of them; give it
-        // a little slack and require full coverage.
-        let mut seen = std::collections::HashSet::new();
-        let heartbeats = contracts.len().div_ceil(MAX_REDUCER_EVIDENCE_FACTS) + 1;
-        for rotation in 0..heartbeats {
-            let identities = reducer_evidence_identities(&[], &[], &[], &contracts, rotation);
-            assert!(identities.len() <= MAX_REDUCER_EVIDENCE_FACTS);
-            for identity in identities {
-                seen.insert(identity.subject_key);
-            }
-        }
-
-        assert_eq!(seen.len(), contracts.len());
-    }
-
-    fn compactable_machine_evidence() -> MachineEvidence {
-        let run = (0..2)
-            .map(|index| RunEvidence {
-                authority_class: "terminal_state".to_string(),
-                provider: "codex".to_string(),
-                session_id: format!("session-{index}"),
-                run_id: format!("run-{index}"),
-                state: "completed".to_string(),
-                end_reason: "provider_exit".to_string(),
-                process_role: "provider".to_string(),
-                pid: 100 + index,
-                process_start_time: format!("start-{index}"),
-                boot_id: "boot".to_string(),
-                source: "run_scan".to_string(),
-                observed_at: format!("2026-05-08T12:00:0{index}Z"),
-            })
-            .collect::<Vec<_>>();
-        let activity = (0..2)
-            .map(|index| ActivityEvidence {
-                authority_class: "provider_runtime".to_string(),
-                provider: "codex".to_string(),
-                session_id: format!("session-{index}"),
-                run_id: Some(format!("run-{index}")),
-                kind: "thinking".to_string(),
-                raw_kind: "thinking".to_string(),
-                tool_name: None,
-                detail: None,
-                source: "phase_ledger".to_string(),
-                observed_at: format!("2026-05-08T12:00:0{index}Z"),
-                valid_until: format!("2026-05-08T12:01:0{index}Z"),
-                raw_locator: None,
-                reason_codes: Vec::new(),
-            })
-            .collect::<Vec<_>>();
-        let control = (0..2)
-            .map(|index| ControlEvidence {
-                authority_class: "managed_control".to_string(),
-                provider: "codex".to_string(),
-                session_id: format!("session-{index}"),
-                run_id: Some(format!("run-{index}")),
-                provider_session_id: Some(format!("thread-{index}")),
-                connection_id: Some(format!("connection-{index}")),
-                lease_generation: Some(format!("generation-{index}")),
-                ownership: "machine_owned".to_string(),
-                state: "attached".to_string(),
-                terminal_attached: Some(true),
-                bridge_status: None,
-                thread_subscription_status: None,
-                lease_ttl_ms: 30_000,
-                granted_operations: Vec::new(),
-                source: "control_scan".to_string(),
-                observed_at: format!("2026-05-08T12:00:0{index}Z"),
-            })
-            .collect::<Vec<_>>();
-        let continuation = (0..2)
-            .map(|index| ContinuationEvidence {
-                authority_class: "retained_launch_contract".to_string(),
-                provider: "codex".to_string(),
-                session_id: format!("session-{index}"),
-                provider_session_id: Some(format!("thread-{index}")),
-                cwd: Some("/repo".to_string()),
-                contract_state: "valid".to_string(),
-                unavailable_reason: None,
-                observed_at: format!("2026-05-08T12:00:0{index}Z"),
-                valid_until: format!("2026-05-08T12:20:0{index}Z"),
-                source: "resume_scan".to_string(),
-                raw_locator: format!("codex/session-{index}"),
-            })
-            .collect::<Vec<_>>();
-        let identities = vec![
-            evidence_identity(
-                "run",
-                1,
-                "run:run-1".to_string(),
-                "run_scan",
-                Some("run-1".to_string()),
-                None,
-                &run[1],
-            ),
-            evidence_identity(
-                "activity",
-                1,
-                "run:run-1".to_string(),
-                "phase_ledger",
-                Some("run-1".to_string()),
-                None,
-                &activity[1],
-            ),
-            evidence_identity(
-                "control",
-                1,
-                "connection:connection-1:generation-1".to_string(),
-                "control_scan",
-                Some("generation-1".to_string()),
-                None,
-                &control[1],
-            ),
-            evidence_identity(
-                "continuation",
-                1,
-                "resume:session-1".to_string(),
-                "resume_scan",
-                Some("continuation-1".to_string()),
-                None,
-                &continuation[1],
-            ),
-        ];
-        MachineEvidence {
-            schema_version: 3,
-            observed_at: "2026-05-08T12:00:00Z".to_string(),
-            candidate_identities: Arc::from(identities.clone()),
-            identities,
-            run,
-            activity,
-            control,
-            process_snapshot_scopes: vec![ProcessSnapshotScope {
-                scope: "managed_state_files".to_string(),
-                complete: true,
-                captured_at: "2026-05-08T12:00:00Z".to_string(),
-                machine_boot_id: Some("boot".to_string()),
-                source: "managed_provider_scan".to_string(),
-                failure_reason: None,
-            }],
-            continuation,
-        }
-    }
-
-    fn canonical_evidence_hash<T: Serialize>(fact: &T) -> String {
-        let value = serde_json::to_value(fact).unwrap();
-        let bytes = serde_json::to_vec(&canonical_evidence_value(value).unwrap()).unwrap();
-        format!("{:x}", Sha256::digest(bytes))
-    }
-
-    #[test]
-    fn compacted_evidence_keeps_only_referenced_rows_and_preserves_hashes() {
-        let mut evidence = compactable_machine_evidence();
-        let original = evidence.clone();
-        let mut expected_identities = original.identities.clone();
-        for identity in &mut expected_identities {
-            identity.fact_index = 0;
-        }
-
-        compact_machine_evidence_for_send(&mut evidence).unwrap();
-
-        assert_eq!(evidence.schema_version, original.schema_version);
-        assert_eq!(evidence.observed_at, original.observed_at);
-        assert_eq!(
-            evidence.process_snapshot_scopes,
-            original.process_snapshot_scopes
-        );
-        assert_eq!(evidence.identities, expected_identities);
-        assert_eq!(evidence.run, vec![original.run[1].clone()]);
-        assert_eq!(evidence.activity, vec![original.activity[1].clone()]);
-        assert_eq!(evidence.control, vec![original.control[1].clone()]);
-        assert_eq!(
-            evidence.continuation,
-            vec![original.continuation[1].clone()]
-        );
-        for identity in &evidence.identities {
-            let row_hash = match identity.fact_family.as_str() {
-                "run" => canonical_evidence_hash(&evidence.run[identity.fact_index]),
-                "activity" => canonical_evidence_hash(&evidence.activity[identity.fact_index]),
-                "control" => canonical_evidence_hash(&evidence.control[identity.fact_index]),
-                "continuation" => {
-                    canonical_evidence_hash(&evidence.continuation[identity.fact_index])
-                }
-                family => panic!("unexpected evidence family {family}"),
-            };
-            assert_eq!(identity.evidence_hash, row_hash);
-        }
-        assert!(serde_json::to_value(&evidence)
-            .unwrap()
-            .get("candidate_identities")
-            .is_none());
-    }
-
-    fn test_evidence_identity(index: usize, hash: &str) -> EvidenceIdentity {
-        EvidenceIdentity {
-            fact_family: "continuation".to_string(),
-            fact_index: index,
-            subject_key: format!("resume:session-{index:04}"),
-            source: "resume_scan".to_string(),
-            source_epoch: Some(format!("epoch-{index:04}")),
-            source_seq: None,
-            sequenced: false,
-            dedupe_key: format!("dedupe-{index:04}"),
-            evidence_hash: hash.to_string(),
-        }
-    }
-
-    fn applied_evidence_ack() -> std::result::Result<HeartbeatPostAck, String> {
-        Ok(HeartbeatPostAck {
-            evidence_ack: Some("applied".to_string()),
-        })
-    }
-
-    #[test]
-    fn a_report_carries_only_what_the_host_has_not_acknowledged() {
-        let mut candidates = (0..300)
-            .map(|index| test_evidence_identity(index, &format!("hash-{index:04}")))
-            .collect::<Vec<_>>();
-        let mut acknowledged = AcknowledgedEvidenceHashes::default();
-        acknowledged.record_send_result(&applied_evidence_ack(), &candidates);
-        candidates[299].evidence_hash = "changed-hash".to_string();
-
-        let selected = changed_evidence_identities(&candidates, &acknowledged.hashes, 0);
-        assert_eq!(selected, candidates[299..]);
-
-        acknowledged.record_send_result(&applied_evidence_ack(), &selected);
-        assert!(changed_evidence_identities(&candidates, &acknowledged.hashes, 1).is_empty());
-    }
-
-    #[test]
-    fn a_partly_refused_report_is_answered_except_for_run_exits() {
-        // A refused lease comes back when it is renewed. An exit is said once.
-        let control = test_evidence_identity(0, "current");
-        let mut exit = test_evidence_identity(1, "current");
-        exit.fact_family = "run".to_string();
-        let sent = [control.clone(), exit.clone()];
-        let mut acknowledged = AcknowledgedEvidenceHashes::default();
-        let partial = Ok(HeartbeatPostAck {
-            evidence_ack: Some("partial".to_string()),
-        });
-        acknowledged.record_send_result(&partial, &sent);
-        assert!(!acknowledged.identity_changed(&control));
-        assert!(acknowledged.identity_changed(&exit));
-        acknowledged.record_send_result(&applied_evidence_ack(), &sent);
-        assert!(!acknowledged.identity_changed(&exit));
-
-        let mut status = HeartbeatTransportStatus::default();
-        assert!(status.record_evidence_ack(Some("partial")));
-        assert_eq!(status.evidence_state, "partial");
-        assert!(status.evidence_refused());
-        status.record_evidence_ack(Some("applied"));
-        assert!(!status.evidence_refused());
-    }
-
-    #[test]
-    fn unacknowledged_evidence_is_not_marked_as_sent() {
-        let identity = test_evidence_identity(0, "current");
-        let mut acknowledged = AcknowledgedEvidenceHashes::default();
-
-        let failed = Err("heartbeat timed out".to_string());
-        acknowledged.record_send_result(&failed, std::slice::from_ref(&identity));
-        assert!(acknowledged.identity_changed(&identity));
-
-        let applied = applied_evidence_ack();
-        acknowledged.record_send_result(&applied, std::slice::from_ref(&identity));
-        assert!(!acknowledged.identity_changed(&identity));
-    }
-
-    #[test]
-    fn rejected_or_unconfirmed_evidence_ack_does_not_mark_rows_as_sent() {
-        let identity = test_evidence_identity(0, "current");
-        let mut acknowledged = AcknowledgedEvidenceHashes::default();
-
-        let rejected = Ok(HeartbeatPostAck {
-            evidence_ack: Some("rejected".to_string()),
-        });
-        acknowledged.record_send_result(&rejected, std::slice::from_ref(&identity));
-        assert!(acknowledged.identity_changed(&identity));
-
-        let unconfirmed = Ok(HeartbeatPostAck { evidence_ack: None });
-        acknowledged.record_send_result(&unconfirmed, std::slice::from_ref(&identity));
-        assert!(acknowledged.identity_changed(&identity));
-    }
-
-    #[test]
-    fn acknowledged_identity_hashes_are_pruned_when_rows_disappear() {
-        let identities = (0..3)
-            .map(|index| test_evidence_identity(index, &format!("hash-{index}")))
-            .collect::<Vec<_>>();
-        let mut acknowledged = AcknowledgedEvidenceHashes::default();
-        let applied = applied_evidence_ack();
-        acknowledged.record_send_result(&applied, &identities);
-
-        acknowledged.prune_to_current(&identities[..1]);
-
-        assert_eq!(acknowledged.hashes.values().map(Vec::len).sum::<usize>(), 1);
-        assert!(!acknowledged.identity_changed(&identities[0]));
-        assert!(acknowledged.identity_changed(&identities[1]));
-    }
-
-    #[test]
-    fn facts_that_change_every_time_do_not_hold_back_the_others() {
-        // 300 facts change before every report, and 300 more changed once.
-        let mut facts = (0..600)
-            .map(|index| test_evidence_identity(index, "first"))
-            .collect::<Vec<_>>();
-        let mut acknowledged = AcknowledgedEvidenceHashes::default();
-        for rotation in 0..40 {
-            for fact in &mut facts[..300] {
-                fact.evidence_hash = format!("report-{rotation}");
-            }
-            let sent = changed_evidence_identities(&facts, &acknowledged.hashes, rotation);
-            assert_eq!(sent.len(), MAX_REDUCER_EVIDENCE_FACTS);
-            acknowledged.record_send_result(&applied_evidence_ack(), &sent);
-            if facts[300..]
-                .iter()
-                .all(|fact| !acknowledged.identity_changed(fact))
-            {
-                return;
-            }
-        }
-        panic!("facts that changed once never reached the host");
-    }
-
-    #[test]
     fn schema_v3_omits_authority_facts_for_pre_v3_managed_state() {
         let now = DateTime::parse_from_rfc3339("2026-05-08T12:00:02Z")
             .unwrap()
@@ -7835,9 +6057,7 @@ mod tests {
         };
 
         let evidence = machine_evidence_from_observations(
-            "cinder",
             &[codex],
-            &[],
             &[],
             &[],
             &[],
@@ -7847,8 +6067,7 @@ mod tests {
             true,
             true,
             now,
-            Some(&[]),
-            0,
+            &[],
         );
 
         assert_eq!(evidence.schema_version, 3);
@@ -7856,7 +6075,6 @@ mod tests {
         assert!(evidence.control.is_empty());
         assert!(evidence.activity.is_empty());
         assert!(evidence.continuation.is_empty());
-        assert!(evidence.identities.is_empty());
         assert_eq!(evidence.process_snapshot_scopes.len(), 2);
     }
 
@@ -7895,7 +6113,6 @@ mod tests {
         let bridge_alive =
             dead_claude_channel_observation("11111111-1111-4111-8111-111111111111", false, true);
         let evidence = machine_evidence_from_observations(
-            "cinder",
             &[],
             &[],
             &[bridge_alive],
@@ -7903,19 +6120,16 @@ mod tests {
             &[],
             &[],
             &[],
-            &[],
             true,
             true,
             now,
-            Some(&[]),
-            0,
+            &[],
         );
         assert!(evidence.run.is_empty());
 
         let fully_dead =
             dead_claude_channel_observation("22222222-2222-4222-8222-222222222222", false, false);
         let evidence = machine_evidence_from_observations(
-            "cinder",
             &[],
             &[],
             &[fully_dead],
@@ -7923,12 +6137,10 @@ mod tests {
             &[],
             &[],
             &[],
-            &[],
             true,
             true,
             now,
-            Some(&[]),
-            0,
+            &[],
         );
         assert_eq!(evidence.run.len(), 1);
         let fact = &evidence.run[0];
@@ -7959,8 +6171,6 @@ mod tests {
             valid_until: (now + chrono::Duration::minutes(20)).to_rfc3339(),
         };
         let evidence = machine_evidence_from_observations(
-            "cinder",
-            &[],
             &[],
             &[],
             &[],
@@ -7971,18 +6181,13 @@ mod tests {
             true,
             true,
             now,
-            Some(std::slice::from_ref(&continuation)),
-            0,
+            std::slice::from_ref(&continuation),
         );
         assert_eq!(evidence.continuation.len(), 1);
         assert_eq!(
             evidence.continuation[0].authority_class,
             "retained_launch_contract"
         );
-        assert!(evidence.identities.iter().any(|identity| {
-            identity.fact_family == "continuation"
-                && identity.subject_key == "resume:11111111-1111-4111-8111-111111111111"
-        }));
     }
 
     #[test]
@@ -8030,10 +6235,8 @@ mod tests {
         };
 
         let evidence = machine_evidence_from_observations(
-            "cinder",
             &[],
             &[hook("helm", Some("run-helm")), hook("shadow", None)],
-            &[],
             &[],
             &[],
             &[],
@@ -8042,8 +6245,7 @@ mod tests {
             true,
             true,
             now,
-            Some(&[]),
-            0,
+            &[],
         );
 
         // Helm carries its launch run; a Shadow session has none to borrow.
@@ -8076,20 +6278,17 @@ mod tests {
         let live = test_cursor_observation("cursor-session");
 
         let evidence = machine_evidence_from_observations(
-            "cinder",
             &[],
             &[],
             &[],
             &[],
             &[live],
             &[],
-            &[],
             std::slice::from_ref(&phase),
             true,
             true,
             now,
-            Some(&[]),
-            0,
+            &[],
         );
         assert_eq!(evidence.activity.len(), 1);
         assert_eq!(
@@ -8121,8 +6320,6 @@ mod tests {
         };
 
         let stranded = machine_evidence_from_observations(
-            "cinder",
-            &[],
             &[],
             &[],
             &[],
@@ -8133,8 +6330,7 @@ mod tests {
             true,
             true,
             now,
-            Some(&[]),
-            0,
+            &[],
         );
         assert!(
             stranded.activity.is_empty(),
@@ -8142,8 +6338,6 @@ mod tests {
         );
 
         let evidence = machine_evidence_from_observations(
-            "cinder",
-            &[],
             &[],
             &[],
             &[],
@@ -8154,8 +6348,7 @@ mod tests {
             true,
             true,
             now,
-            Some(&[]),
-            0,
+            &[],
         );
         assert_eq!(evidence.activity.len(), 1);
         assert_eq!(evidence.activity[0].kind, "idle");
@@ -8248,8 +6441,6 @@ mod tests {
         };
         let with_activity = |activity: Vec<ActivityEvidence>| {
             let mut evidence = machine_evidence_from_observations(
-                "cinder",
-                &[],
                 &[],
                 &[],
                 &[],
@@ -8260,8 +6451,7 @@ mod tests {
                 true,
                 true,
                 now,
-                Some(&[]),
-                0,
+                &[],
             );
             evidence.activity = activity;
             let mut payload = digest_test_payload();
@@ -8296,7 +6486,6 @@ mod tests {
         let now = parse_utc(Some("2026-05-05T12:00:02Z")).unwrap();
         let mut payload = digest_test_payload();
         let mut evidence = machine_evidence_from_observations(
-            "cinder",
             &[],
             &[],
             &[],
@@ -8304,12 +6493,10 @@ mod tests {
             &[],
             &[test_pi_observation("ready", true, true, true)],
             &[],
-            &[],
             true,
             true,
             now,
-            Some(&[]),
-            0,
+            &[],
         );
         evidence.activity.clear();
         payload.machine_evidence = Some(evidence);
@@ -8325,40 +6512,6 @@ mod tests {
             session_snapshot_digest(&payload),
             "control rotation must trigger a heartbeat without a new model turn"
         );
-    }
-
-    #[test]
-    fn canonical_evidence_hash_matches_server_golden_vector() {
-        let vector: serde_json::Value =
-            serde_json::from_str(include_str!("../../schemas/machine-evidence-hash-v1.json"))
-                .unwrap();
-        let value = vector.get("value").unwrap().clone();
-        let canonical = serde_json::to_string(&canonical_evidence_value(value).unwrap()).unwrap();
-        let digest = format!("{:x}", Sha256::digest(canonical.as_bytes()));
-
-        assert_eq!(canonical, vector["canonical_json"].as_str().unwrap());
-        assert_eq!(digest, vector["sha256"].as_str().unwrap());
-        assert!(canonical_evidence_value(serde_json::json!({"float": 1.5})).is_err());
-        for raw in ["-9223372036854775808", "18446744073709551615"] {
-            let value: serde_json::Value = serde_json::from_str(raw).unwrap();
-            assert!(canonical_evidence_value(value).is_ok());
-        }
-        for raw in ["-9223372036854775809", "18446744073709551616"] {
-            let value: serde_json::Value = serde_json::from_str(raw).unwrap();
-            assert!(canonical_evidence_value(value).is_err());
-        }
-        for timestamp in [
-            "2026-99-99T99:99:99Z",
-            "2016-12-31T23:59:60Z",
-            "2026-05-08t12:00:00z",
-            "2026-05-08 12:00:00Z",
-            "0000-01-01T00:00:00Z",
-            "0001-01-01T00:00:00+00:01",
-            "9999-12-31T23:59:59-00:01",
-        ] {
-            let value = serde_json::json!({"observed_at": timestamp});
-            assert_eq!(canonical_evidence_value(value.clone()).unwrap(), value);
-        }
     }
 
     #[test]
@@ -8581,8 +6734,6 @@ mod tests {
         payload.machine_evidence = Some(MachineEvidence {
             schema_version: 3,
             observed_at: "2026-10-11T00:00:00Z".to_string(),
-            identities: Vec::new(),
-            candidate_identities: Arc::from(Vec::new()),
             run: Vec::new(),
             activity: Vec::new(),
             control: vec![
@@ -8631,241 +6782,5 @@ mod tests {
                 .len(),
             3
         );
-    }
-
-    #[test]
-    fn dead_control_evidence_hashes_once_while_live_control_renews_every_beat() {
-        let now1 = DateTime::parse_from_rfc3339("2026-10-22T05:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let now2 = now1 + chrono::Duration::seconds(60);
-        let live_claude = ClaudeChannelObservation {
-            session_id: "zzzzzzzz-zzzz-4zzz-8zzz-zzzzzzzzzzzz".to_string(),
-            run_id: Some("11111111-1111-4111-8111-111111111111".to_string()),
-            connection_id: Some("conn-live".to_string()),
-            lease_generation: Some("gen-live".to_string()),
-            provider_session_id: Some("prov-live".to_string()),
-            state_file: PathBuf::from("/tmp/live.json"),
-            cwd: Some("/repo".to_string()),
-            claude_pid: Some(1001),
-            bridge_pid: Some(1002),
-            ready: true,
-            started_at: "2026-10-22T04:50:00Z".to_string(),
-            updated_at: "2026-10-22T04:50:00Z".to_string(),
-            claude_alive: true,
-            bridge_alive: true,
-            claude_foreground_tui: true,
-        };
-        let dead_claude =
-            dead_claude_channel_observation("00000000-0000-4000-8000-000000000000", false, false);
-        let observations = [dead_claude, live_claude];
-        let first = machine_evidence_from_observations(
-            "cinder-sol-test",
-            &[],
-            &[],
-            &observations,
-            &[],
-            &[],
-            &[],
-            &[],
-            &[],
-            true,
-            true,
-            now1,
-            Some(&[]),
-            0,
-        );
-        let second = machine_evidence_from_observations(
-            "cinder-sol-test",
-            &[],
-            &[],
-            &observations,
-            &[],
-            &[],
-            &[],
-            &[],
-            &[],
-            true,
-            true,
-            now2,
-            Some(&[]),
-            1,
-        );
-        // Live control sorts first even when its session UUID is lexicographically last.
-        assert_eq!(first.control[0].state, "attached");
-        assert_eq!(first.control[1].state, "detached");
-        // Dead control keeps its first-observed detached timestamp so its hash
-        // does not churn across subsequent scans, while live control renews.
-        assert_eq!(first.control[1].observed_at, second.control[1].observed_at);
-        assert_ne!(first.control[0].observed_at, second.control[0].observed_at);
-    }
-
-    #[test]
-    fn quiet_tick_heartbeat_idempotency_across_all_providers_never_starves_live_control() {
-        let now1 = DateTime::parse_from_rfc3339("2026-10-22T06:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let now2 = now1 + chrono::Duration::seconds(60);
-        let mut codex = Vec::new();
-        let mut claude = Vec::new();
-        let mut opencode = Vec::new();
-        let mut cursor = Vec::new();
-        let mut pi = Vec::new();
-        let mut omp = Vec::new();
-
-        for i in 0..51 {
-            let live = i == 50;
-            let suffix = format!("{i:04}");
-            let mut c = test_observation(
-                &format!("codex-{suffix}"),
-                &format!("ws://127.0.0.1:45000/{suffix}"),
-            );
-            c.bridge_pid = 10_000 + i;
-            c.app_server_pid = Some(20_000 + i);
-            c.thread_id = Some(format!("thread-codex-{suffix}"));
-            c.bridge_alive = live;
-            c.app_server_alive = live;
-            c.has_tui_attachment = live;
-            c.updated_at = "2026-10-22T05:00:00Z".to_string();
-            codex.push(c);
-
-            let mut cl = dead_claude_channel_observation(&format!("claude-{suffix}"), live, live);
-            cl.claude_pid = Some(30_000 + i);
-            cl.bridge_pid = Some(40_000 + i);
-            cl.provider_session_id = Some(format!("prov-claude-{suffix}"));
-            cl.run_id = Some(format!("run-claude-{suffix}"));
-            cl.connection_id = Some(format!("conn-claude-{suffix}"));
-            cl.lease_generation = Some(format!("gen-claude-{suffix}"));
-            cl.ready = live;
-            claude.push(cl);
-
-            let mut oc = test_opencode_observation(&format!("opencode-{suffix}"), "attached_tui");
-            oc.pid = Some(50_000 + i);
-            oc.server_alive = live;
-            oc.health_ready = live;
-            oc.has_tui_attachment = live;
-            oc.updated_at = "2026-10-22T05:00:00Z".to_string();
-            opencode.push(oc);
-
-            let mut cu = test_cursor_observation(&format!("cursor-{suffix}"));
-            cu.launcher_pid = Some(60_000 + i);
-            cu.cursor_pid = Some(70_000 + i);
-            cu.live = live;
-            cu.launcher_alive = live;
-            cu.updated_at = "2026-10-22T05:00:00Z".to_string();
-            cursor.push(cu);
-
-            pi.push(PiHelmObservation {
-                session_id: format!("pi-{suffix}"),
-                provider_session_id: Some(format!("prov-pi-{suffix}")),
-                run_id: Some(format!("run-pi-{suffix}")),
-                connection_id: Some(format!("conn-pi-{suffix}")),
-                lease_generation: Some(format!("gen-pi-{suffix}")),
-                state_file: PathBuf::from(format!("/tmp/pi-{suffix}.json")),
-                session_file: None,
-                socket_path: None,
-                cwd: Some("/repo".to_string()),
-                launcher_pid: Some(5000 + i),
-                launcher_process_start_time: Some("start".to_string()),
-                provider_pid: Some(6000 + i),
-                provider_process_start_time: Some("start".to_string()),
-                started_at: "2026-10-22T05:00:00Z".to_string(),
-                updated_at: "2026-10-22T05:00:00Z".to_string(),
-                phase: None,
-                tool_name: None,
-                status: if live { "ready" } else { "stopped" }.to_string(),
-                launcher_alive: live,
-                provider_alive: live,
-                live,
-            });
-
-            omp.push(OmpHelmObservation {
-                session_id: format!("omp-{suffix}"),
-                native_session_id: Some(format!("prov-omp-{suffix}")),
-                run_id: Some(format!("run-omp-{suffix}")),
-                connection_id: Some(format!("conn-omp-{suffix}")),
-                lease_generation: Some(format!("gen-omp-{suffix}")),
-                state_file: PathBuf::from(format!("/tmp/omp-{suffix}.json")),
-                session_file: None,
-                socket_path: None,
-                cwd: Some("/repo".to_string()),
-                launcher_pid: Some(7000 + i),
-                launcher_process_start_time: Some("start".to_string()),
-                provider_pid: Some(8000 + i),
-                provider_process_start_time: Some("start".to_string()),
-                started_at: "2026-10-22T05:00:00Z".to_string(),
-                updated_at: "2026-10-22T05:00:00Z".to_string(),
-                phase: None,
-                tool_name: None,
-                status: if live { "ready" } else { "stopped" }.to_string(),
-                launcher_alive: live,
-                provider_alive: live,
-                live,
-                control_ready: live,
-            });
-        }
-
-        let tick1 = machine_evidence_from_observations_with_omp(
-            "cinder-budget-test",
-            &codex,
-            &[],
-            &claude,
-            &opencode,
-            &cursor,
-            &pi,
-            &omp,
-            &[],
-            &[],
-            true,
-            true,
-            now1,
-            Some(&[]),
-            0,
-        );
-        let mut acknowledged = AcknowledgedEvidenceHashes::default();
-        let applied = applied_evidence_ack();
-        acknowledged.record_send_result(&applied, &tick1.candidate_identities);
-
-        let tick2 = machine_evidence_from_observations_with_omp(
-            "cinder-budget-test",
-            &codex,
-            &[],
-            &claude,
-            &opencode,
-            &cursor,
-            &pi,
-            &omp,
-            &[],
-            &[],
-            true,
-            true,
-            now2,
-            Some(&[]),
-            1,
-        );
-
-        // Only the 6 live control facts (1 per provider) may change hash on a quiet tick;
-        // all 300 dead control facts and all 300 dead run facts must have 0 hash churn.
-        let changed_on_tick2: Vec<&EvidenceIdentity> = tick2
-            .candidate_identities
-            .iter()
-            .filter(|id| acknowledged.identity_changed(id))
-            .collect();
-        assert_eq!(changed_on_tick2.len(), 6);
-        assert!(changed_on_tick2
-            .iter()
-            .all(|id| id.fact_family == "control"));
-
-        let selected =
-            changed_evidence_identities(&tick2.candidate_identities, &acknowledged.hashes, 1);
-        for changed in &changed_on_tick2 {
-            assert!(
-                selected
-                    .iter()
-                    .any(|s| s.subject_key == changed.subject_key),
-                "live control fact {} was starved from the 256-fact window",
-                changed.subject_key
-            );
-        }
     }
 }

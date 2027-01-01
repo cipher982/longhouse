@@ -441,7 +441,7 @@ struct HeartbeatPostResult {
     reason: &'static str,
     result: Result<heartbeat::HeartbeatPostAck, String>,
     metrics: heartbeat::HeartbeatPostMetrics,
-    sent_evidence_identities: Vec<heartbeat::EvidenceIdentity>,
+    told: crate::told_facts::Telling,
     join_elapsed_ms: u64,
     task_elapsed_ms: u64,
 }
@@ -921,7 +921,7 @@ struct DaemonState {
     last_serving_generation: u64,
     host_link_changed: watch::Receiver<crate::host_link::HostLinkStatus>,
     heartbeat_post_tasks: JoinSet<HeartbeatPostResult>,
-    acknowledged_machine_evidence: heartbeat::AcknowledgedEvidenceHashes,
+    told_facts: crate::told_facts::ToldFacts,
     runtime_outbox_retry_after: Option<Instant>,
     runtime_outbox_consecutive_failures: u32,
     runtime_outbox_post_tasks: JoinSet<(usize, usize, u64, u64)>,
@@ -1467,7 +1467,6 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
     let runtime_outbox_post_tasks: JoinSet<(usize, usize, u64, u64)> = JoinSet::new();
     let runtime_outbox_consecutive_failures: u32 = 0;
     let runtime_outbox_retry_after: Option<Instant> = None;
-    let acknowledged_machine_evidence = heartbeat::AcknowledgedEvidenceHashes::default();
     let heartbeat_post_tasks: JoinSet<HeartbeatPostResult> = JoinSet::new();
     let host_link_changed = host_link.subscribe();
     let last_serving_generation = 0_u64;
@@ -1545,7 +1544,7 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
         last_serving_generation,
         host_link_changed,
         heartbeat_post_tasks,
-        acknowledged_machine_evidence,
+        told_facts: crate::told_facts::ToldFacts::default(),
         runtime_outbox_retry_after,
         runtime_outbox_consecutive_failures,
         runtime_outbox_post_tasks,
@@ -2124,30 +2123,6 @@ fn record_flight_sample(
     }));
 }
 
-/// Per-shipment counter for the reducer identity window.
-///
-/// The heartbeat's identity budget is smaller than the fact set on a busy
-/// machine, so the window has to move. A counter sweeps it; wall time does not,
-/// because a periodic cadence can alias against a family's length and republish
-/// the same entries forever.
-///
-/// It advances on **shipment**, not on projection build. Not every build is
-/// POSTed — a change that arrives while a POST is in flight is dropped, and the
-/// periodic heartbeat re-POSTs the previous projection — so advancing per build
-/// would make the shipped windows an irregular subsample of the built ones, and
-/// that subsample can alias exactly as wall time did. Reading the value at build
-/// and advancing at ship means every window that is built is shipped before the
-/// next one is chosen.
-static EVIDENCE_ROTATION: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-fn current_evidence_rotation() -> usize {
-    EVIDENCE_ROTATION.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-fn advance_evidence_rotation() {
-    EVIDENCE_ROTATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-}
-
 fn runtime_truth_signature(payload: &heartbeat::HeartbeatPayload) -> String {
     let vouched = serde_json::to_string(&payload.vouched_sessions).unwrap_or_default();
     let session_digest = payload
@@ -2269,28 +2244,13 @@ fn spawn_heartbeat_post(
     host_link: crate::host_link::HostLink,
     mut payload: heartbeat::HeartbeatPayload,
     reason: &'static str,
-    acknowledged: &mut heartbeat::AcknowledgedEvidenceHashes,
+    told_facts: &crate::told_facts::ToldFacts,
 ) {
-    if let Err(error) = heartbeat::prepare_machine_evidence_for_send(
-        &mut payload,
-        acknowledged,
-        current_evidence_rotation(),
-    ) {
-        tasks.spawn_local(async move {
-            HeartbeatPostResult {
-                reason,
-                result: Err(error),
-                metrics: heartbeat::HeartbeatPostMetrics::default(),
-                sent_evidence_identities: Vec::new(),
-                join_elapsed_ms: 0,
-                task_elapsed_ms: 0,
-            }
-        });
-        return;
-    }
-    // This payload's identity window is now committed to the wire, so the next
-    // projection may choose the next one. See `EVIDENCE_ROTATION`.
-    advance_evidence_rotation();
+    let told = payload
+        .machine_evidence
+        .as_mut()
+        .map(|evidence| told_facts.keep_untold(evidence, chrono::Utc::now()))
+        .unwrap_or_default();
     tasks.spawn_local(async move {
         let join_started = Instant::now();
         let heartbeat_task = tokio::spawn(async move {
@@ -2309,7 +2269,6 @@ fn spawn_heartbeat_post(
                             latency_ms: elapsed_ms,
                             ..heartbeat::HeartbeatPostMetrics::default()
                         },
-                        sent_evidence_identities: Vec::new(),
                     },
                     elapsed_ms,
                 )
@@ -2319,7 +2278,7 @@ fn spawn_heartbeat_post(
             reason,
             result: attempt.result,
             metrics: attempt.metrics,
-            sent_evidence_identities: attempt.sent_evidence_identities,
+            told,
             join_elapsed_ms: join_started.elapsed().as_millis() as u64,
             task_elapsed_ms,
         }
@@ -4522,8 +4481,6 @@ mod tests {
         first.machine_evidence = Some(heartbeat::MachineEvidence {
             schema_version: 3,
             observed_at: "2026-05-05T12:00:00Z".to_string(),
-            identities: Vec::new(),
-            candidate_identities: std::sync::Arc::<[heartbeat::EvidenceIdentity]>::from(Vec::new()),
             run: Vec::new(),
             activity: vec![heartbeat::ActivityEvidence {
                 authority_class: "provider_runtime".to_string(),
@@ -4647,8 +4604,6 @@ mod tests {
         first.machine_evidence = Some(heartbeat::MachineEvidence {
             schema_version: 3,
             observed_at: "2026-08-03T12:00:00Z".to_string(),
-            identities: Vec::new(),
-            candidate_identities: std::sync::Arc::<[heartbeat::EvidenceIdentity]>::from(Vec::new()),
             run: Vec::new(),
             activity: Vec::new(),
             control: Vec::new(),

@@ -1768,27 +1768,16 @@ fn build_runtime_activity_facts(
         }
         let value_json = canonical_value_json(&Value::Object(value_map.clone()));
         let evidence_hash = canonical_evidence_hash(&Value::Object(value_map.clone()));
-        let dedupe_key = sha256_hex(&format!(
-            "runtime-activity:{raw_source}:{}:{rid}",
-            event.dedupe_key
-        ));
-        let raw_locator: String = format!("runtime:{raw_source}:{}", event.dedupe_key)
-            .chars()
-            .take(1024)
-            .collect();
         facts.push(ReducerFact {
             family: "activity".to_string(),
             subject_key: format!("run:{rid}"),
             source: raw_source.to_string(),
             source_epoch: rid.clone(),
-            source_seq: None,
-            dedupe_key,
             evidence_hash,
             value: value_map,
             observed_at: Some(event.occurred_at),
             session_id: Some(sid.clone()),
             valid_until: Some(valid_until),
-            raw_locator: Some(raw_locator),
             value_json: Some(value_json),
         });
     }
@@ -2143,22 +2132,11 @@ fn build_runtime_delegation_facts(
                         subject_key: format!("run:{rid}"),
                         source: raw_source.clone(),
                         source_epoch: rid.clone(),
-                        source_seq: None,
-                        dedupe_key: sha256_hex(&format!(
-                            "runtime-delegation:{raw_source}:{}:{rid}",
-                            event.dedupe_key
-                        )),
                         evidence_hash,
                         value: val_map,
                         observed_at: Some(occurred_at),
                         session_id: Some(sid.clone()),
                         valid_until: Some(valid_until),
-                        raw_locator: Some(
-                            format!("runtime:{raw_source}:{}", event.dedupe_key)
-                                .chars()
-                                .take(1024)
-                                .collect(),
-                        ),
                         value_json: Some(val_json),
                     });
                     continue;
@@ -2367,22 +2345,11 @@ fn build_runtime_delegation_facts(
                         subject_key: format!("run:{rid}"),
                         source: raw_source.clone(),
                         source_epoch: rid.clone(),
-                        source_seq: None,
-                        dedupe_key: sha256_hex(&format!(
-                            "runtime-delegation:{raw_source}:{}:{rid}",
-                            event.dedupe_key
-                        )),
                         evidence_hash,
                         value: val_map,
                         observed_at: Some(occurred_at),
                         session_id: Some(sid.clone()),
                         valid_until: Some(valid_until),
-                        raw_locator: Some(
-                            format!("runtime:{raw_source}:{}", event.dedupe_key)
-                                .chars()
-                                .take(1024)
-                                .collect(),
-                        ),
                         value_json: Some(val_json),
                     });
                     continue;
@@ -2692,22 +2659,11 @@ fn build_runtime_delegation_facts(
                     subject_key,
                     source: raw_source.clone(),
                     source_epoch: rid.clone(),
-                    source_seq: None,
-                    dedupe_key: sha256_hex(&format!(
-                        "runtime-delegation-edge:{raw_source}:{}:{rid}",
-                        event.dedupe_key
-                    )),
                     evidence_hash,
                     value: val_map,
                     observed_at: Some(occurred_at),
                     session_id: Some(sid.clone()),
                     valid_until: None,
-                    raw_locator: Some(
-                        format!("runtime:{raw_source}:{}", event.dedupe_key)
-                            .chars()
-                            .take(1024)
-                            .collect(),
-                    ),
                     value_json: Some(val_json),
                 });
                 continue;
@@ -2961,22 +2917,11 @@ fn build_runtime_delegation_facts(
                 subject_key: format!("run:{rid}"),
                 source: raw_source.clone(),
                 source_epoch: rid.clone(),
-                source_seq: None,
-                dedupe_key: sha256_hex(&format!(
-                    "runtime-delegation:{raw_source}:{}:{rid}",
-                    event.dedupe_key
-                )),
                 evidence_hash,
                 value: val_map,
                 observed_at: Some(occurred_at),
                 session_id: Some(sid.clone()),
                 valid_until: Some(valid_until),
-                raw_locator: Some(
-                    format!("runtime:{raw_source}:{}", event.dedupe_key)
-                        .chars()
-                        .take(1024)
-                        .collect(),
-                ),
                 value_json: Some(val_json),
             });
         }
@@ -3094,7 +3039,7 @@ fn build_runtime_meta_facts(
         }
     }
 
-    let mut dirty: BTreeMap<String, (DateTime<Utc>, String)> = BTreeMap::new();
+    let mut dirty: BTreeMap<String, DateTime<Utc>> = BTreeMap::new();
     for (ev, failure) in candidates {
         let sid = ev.session_id.as_deref().unwrap();
         let occurred_at = ev.occurred_at;
@@ -3214,16 +3159,11 @@ fn build_runtime_meta_facts(
         st.insert("session_id".to_string(), json!(sid));
         st.insert("observed_at".to_string(), json!(format_iso_utc(latest_obs)));
         state_by_session.insert(sid.to_string(), st);
-        let suffix = if ev.dedupe_key.is_empty() {
-            "-".to_string()
-        } else {
-            ev.dedupe_key.clone()
-        };
-        dirty.insert(sid.to_string(), (latest_obs, suffix));
+        dirty.insert(sid.to_string(), latest_obs);
     }
 
     let mut facts = Vec::new();
-    for (sid, (obs_at, suffix)) in dirty {
+    for (sid, obs_at) in dirty {
         let Some(vm) = state_by_session.remove(&sid) else {
             continue;
         };
@@ -3238,22 +3178,11 @@ fn build_runtime_meta_facts(
             subject_key: format!("session:{sid}"),
             source: "runtime_meta".to_string(),
             source_epoch: String::new(),
-            source_seq: None,
-            dedupe_key: sha256_hex(&format!(
-                "runtime-meta:{sid}:{suffix}:{}",
-                format_iso_utc(obs_at)
-            )),
             evidence_hash,
             value: vm,
             observed_at: Some(obs_at),
             session_id: Some(sid.clone()),
             valid_until: None,
-            raw_locator: Some(
-                format!("runtime_meta:{sid}:{suffix}")
-                    .chars()
-                    .take(1024)
-                    .collect(),
-            ),
             value_json: Some(val_json),
         });
     }

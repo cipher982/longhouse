@@ -37,11 +37,10 @@ impl DaemonState {
                         );
                     }
                 }
-                self.acknowledged_machine_evidence
-                    .record_send_result(&result.result, &result.sent_evidence_identities);
-                self.prune_acknowledged_evidence();
                 match result.result {
                     Ok(ack) => {
+                        self.told_facts
+                            .record(result.told, ack.evidence_ack.as_deref());
                         let evidence_was_refused = self.heartbeat_transport.evidence_refused();
                         let evidence_changed = self
                             .heartbeat_transport
@@ -117,16 +116,6 @@ impl DaemonState {
             None => return,
         }
         self.publish_local_status(self.host_link.snapshot());
-    }
-
-    pub(super) fn prune_acknowledged_evidence(&mut self) {
-        let current = self
-            .last_status_projection
-            .as_ref()
-            .and_then(|projection| projection.payload.machine_evidence.as_ref())
-            .map(|evidence| evidence.candidate_identities.as_ref())
-            .unwrap_or_default();
-        self.acknowledged_machine_evidence.prune_to_current(current);
     }
 
     pub(super) fn on_host_link_poll_done(
@@ -249,7 +238,7 @@ impl DaemonState {
                 self.host_link.clone(),
                 projection.payload.clone(),
                 reason,
-                &mut self.acknowledged_machine_evidence,
+                &self.told_facts,
             );
         }
     }

@@ -2121,6 +2121,7 @@ impl CatalogReadStore {
                             | "unsupported_schema"
                             | "oversize_evidence"
                             | "applied"
+                            | "partial"
                             | "failed"
                     ) {
                         return Err(());

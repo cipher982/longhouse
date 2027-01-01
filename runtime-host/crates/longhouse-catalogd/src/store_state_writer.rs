@@ -1456,9 +1456,6 @@ pub fn apply_shadow_reducer(
     received_at: DateTime<Utc>,
     commit_seq: i64,
 ) -> Result<Value, StoreError> {
-    if evidence.error.is_some() {
-        return Ok(json!({"status": "failed", "reason": "invalid_evidence"}));
-    }
     if evidence.status != "ready" {
         return Ok(json!({"status": evidence.status}));
     }
@@ -1483,7 +1480,8 @@ pub fn apply_shadow_reducer(
             Some(&prefetched_connections),
         )?;
         Ok(json!({
-            "status": "applied",
+            "status": if evidence.error.is_none() { "applied" } else { "partial" },
+            "reason": evidence.error,
             "changed_heads": written.changed_heads(),
             "changed_session_ids": written.changed_sessions.into_iter().collect::<Vec<_>>(),
             "duplicates": written.duplicates,

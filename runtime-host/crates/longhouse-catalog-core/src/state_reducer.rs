@@ -1,13 +1,13 @@
 //! Pure machine-evidence validation, state-writer scalar materialization, and
 //! heartbeat lease/idempotency rules.
 //!
-//! Evidence identity is checked once here, at ingest (shape of the dedupe key and
-//! evidence hash); catalogd hashes its own writes. The projector re-hashes only
+//! A machine sends facts and nothing about them: what each is about and its hash
+//! are derived once here, at ingest. The projector re-hashes only
 //! control heads on read, because they grant authority. Axis rules (control
 //! cannot change activity, ended runs never reopen, TTL expiry never produces a
 //! negative fact) are in `schemas/session_state_contract.yml`.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
@@ -17,14 +17,16 @@ use crate::envelope::hex_lower;
 use crate::heads::canonical_value_json;
 use crate::launch::canonical_json_compact;
 use crate::time::{format_python_utc_iso, parse_sqlite_utc};
-use crate::validation::is_lower_sha256;
 
 pub const MAX_MACHINE_EVIDENCE_BYTES: usize = 4 * 1024 * 1024;
+/// Facts in one report. The Machine Agent sends the rest in its next one.
 pub const MAX_REDUCER_FACTS: usize = 256;
+/// The fact families of a report, each a list in `machine_evidence`.
+const REPORTED_FAMILIES: [&str; 4] = ["run", "activity", "control", "continuation"];
 pub const MAX_RAW_LOCATOR_BYTES: usize = 2_048;
 pub const MAX_VALUE_JSON_BYTES: usize = 16 * 1024;
 // A delegation registry is a list of named tasks, so it gets a larger budget than
-// scalar facts. A heartbeat with an over-budget value is refused whole. A 20-task
+// scalar facts. A 20-task
 // registry once overflowed a shared 4 KiB cap and turned the whole parent runtime
 // batch into an HTTP 500.
 pub const MAX_DELEGATION_VALUE_JSON_BYTES: usize = 256 * 1024;
@@ -64,14 +66,11 @@ pub struct ReducerFact {
     pub subject_key: String,
     pub source: String,
     pub source_epoch: String,
-    pub source_seq: Option<i64>,
-    pub dedupe_key: String,
     pub evidence_hash: String,
     pub value: Map<String, Value>,
     pub observed_at: Option<DateTime<Utc>>,
     pub session_id: Option<String>,
     pub valid_until: Option<DateTime<Utc>>,
-    pub raw_locator: Option<String>,
     pub value_json: Option<String>,
 }
 
@@ -79,30 +78,15 @@ pub struct ReducerFact {
 pub struct PreparedHeartbeatEvidence {
     pub status: String,
     pub facts: Vec<ReducerFact>,
+    /// Why the first unusable fact was left out. The others still count.
     pub error: Option<String>,
-}
-
-fn subject_prefix(family: &str) -> Option<&'static str> {
-    match family {
-        "run" => Some("run:"),
-        "process" => Some("process:"),
-        "activity" => Some("run:"),
-        "control" => Some("connection:"),
-        "transcript" => Some("thread:"),
-        "readiness" => Some("readiness:"),
-        "continuation" => Some("resume:"),
-        _ => None,
-    }
 }
 
 fn authority_class(family: &str) -> Option<&'static str> {
     match family {
         "run" => Some("exact_process_exit"),
-        "process" => Some("exact_process_identity"),
         "activity" => Some("provider_runtime"),
         "control" => Some("provider_control"),
-        "transcript" => Some("source_cursor"),
-        "readiness" => Some("operation_proof"),
         "continuation" => Some("retained_launch_contract"),
         _ => None,
     }
@@ -286,300 +270,103 @@ fn validate_run_snapshot_scope(
     Ok(())
 }
 
-fn validate_subject_key(
-    family: &str,
-    subject_key: &str,
-    value: &Map<String, Value>,
-) -> Result<(), String> {
-    let expected = match family {
-        "run" | "activity" => format!("run:{}", required_component(value, "run_id", false)?),
-        "process" => {
-            let provider = required_component(value, "provider", false)?;
-            let boot_id = required_component(value, "boot_id", true)?;
-            let pid = value
-                .get("pid")
-                .filter(|v| !v.is_boolean())
-                .and_then(Value::as_i64)
-                .filter(|&p| p > 0)
-                .ok_or_else(|| "process reducer identity requires a positive pid".to_string())?;
-            let process_start = required_component(value, "process_start_time", true)?;
-            let generation = stable_component(&format!("{provider}:{pid}:{process_start}"));
-            let parts: Vec<&str> = subject_key.splitn(6, ':').collect();
-            if parts.len() != 6
-                || parts[2] != provider
-                || parts[3] != stable_component(boot_id)
-                || parts[4] != pid.to_string()
-                || parts[5] != generation
-                || !is_lower_sha256(parts[1])
-            {
-                return Err("process reducer identity does not match its fact".into());
-            }
-            return Ok(());
+/// What a fact is about, and the run or lease its observations are ordered in.
+fn subject_and_epoch(family: &str, value: &Map<String, Value>) -> Result<(String, String), String> {
+    Ok(match family {
+        "control" => {
+            let connection = required_component(value, "connection_id", false)?;
+            let generation = required_component(value, "lease_generation", false)?;
+            (format!("connection:{connection}:{generation}"), generation.to_string())
         }
-        "control" => format!(
-            "connection:{}:{}",
-            required_component(value, "connection_id", false)?,
-            required_component(value, "lease_generation", false)?
+        "continuation" => (
+            format!("resume:{}", required_component(value, "session_id", false)?),
+            stable_component(required_component(value, "raw_locator", true)?),
         ),
-        "transcript" => {
-            let provider = required_component(value, "provider", false)?;
-            let psid = required_component(value, "provider_session_id", true)?;
-            format!("thread:{provider}:{}", stable_component(psid))
+        _ => {
+            let run_id = required_component(value, "run_id", false)?;
+            (format!("run:{run_id}"), run_id.to_string())
         }
-        "readiness" => format!(
-            "readiness:{}:{}",
-            required_component(value, "session_id", false)?,
-            required_component(value, "operation", false)?
-        ),
-        _ => format!("resume:{}", required_component(value, "session_id", false)?),
-    };
-    if subject_key != expected {
-        return Err(format!(
-            "machine evidence {family} identity does not match its fact"
-        ));
-    }
-    Ok(())
+    })
 }
 
-/// Mirrors `prepare_heartbeat_evidence` in `state_writer.py`.
 pub fn prepare_heartbeat_evidence(evidence: Option<&Value>) -> PreparedHeartbeatEvidence {
-    let Some(ev_val) = evidence else {
-        return PreparedHeartbeatEvidence {
-            status: "no_evidence".into(),
-            facts: Vec::new(),
-            error: None,
-        };
+    let refused = |status: &str| PreparedHeartbeatEvidence {
+        status: status.into(),
+        facts: Vec::new(),
+        error: None,
     };
-    let Some(ev_obj) = ev_val.as_object() else {
-        return PreparedHeartbeatEvidence {
-            status: "no_evidence".into(),
-            facts: Vec::new(),
-            error: None,
-        };
+    let Some(evidence) = evidence.and_then(Value::as_object) else {
+        return refused("no_evidence");
     };
-    let encoded_len = serde_json::to_string(ev_val).map(|s| s.len()).unwrap_or(0);
+    let encoded_len = serde_json::to_string(evidence).map_or(0, |s| s.len());
     if encoded_len > MAX_MACHINE_EVIDENCE_BYTES {
-        return PreparedHeartbeatEvidence {
-            status: "oversize_evidence".into(),
-            facts: Vec::new(),
-            error: None,
-        };
+        return refused("oversize_evidence");
     }
-    if ev_obj.get("schema_version").and_then(Value::as_i64) != Some(3)
-        || ev_obj.get("schema_version").is_some_and(Value::is_boolean)
-    {
-        return PreparedHeartbeatEvidence {
-            status: "unsupported_schema".into(),
-            facts: Vec::new(),
-            error: None,
-        };
+    if evidence.get("schema_version").and_then(Value::as_i64) != Some(3) {
+        return refused("unsupported_schema");
     }
-
-    match extract_v3_facts(ev_obj) {
-        Ok(facts) => {
-            if facts.len() > MAX_REDUCER_FACTS {
-                PreparedHeartbeatEvidence {
-                    status: "refused".into(),
-                    facts: Vec::new(),
-                    error: Some(format!(
-                        "shadow reducer batch exceeds {MAX_REDUCER_FACTS} facts"
-                    )),
-                }
-            } else {
-                PreparedHeartbeatEvidence {
-                    status: "ready".into(),
-                    facts,
-                    error: None,
-                }
+    let reported: Vec<(&str, &Value)> = REPORTED_FAMILIES
+        .into_iter()
+        .filter_map(|family| Some((family, evidence.get(family)?.as_array()?)))
+        .flat_map(|(family, rows)| rows.iter().map(move |row| (family, row)))
+        .collect();
+    if reported.len() > MAX_REDUCER_FACTS {
+        return refused("oversize_evidence");
+    }
+    let mut prepared = refused("ready");
+    for (family, fact) in reported {
+        match reducer_fact(evidence, family, fact) {
+            Ok(fact) => prepared.facts.push(fact),
+            Err(error) => {
+                prepared.error.get_or_insert(error);
             }
         }
-        Err(err) => PreparedHeartbeatEvidence {
-            status: "refused".into(),
-            facts: Vec::new(),
-            error: Some(err),
-        },
     }
+    prepared
 }
 
-fn extract_v3_facts(evidence: &Map<String, Value>) -> Result<Vec<ReducerFact>, String> {
-    let Some(identities) = evidence.get("identities").and_then(Value::as_array) else {
-        return Err(format!(
-            "machine evidence identities must contain at most {MAX_REDUCER_FACTS} rows"
-        ));
-    };
-    if identities.len() > MAX_REDUCER_FACTS {
-        return Err(format!(
-            "machine evidence identities must contain at most {MAX_REDUCER_FACTS} rows"
-        ));
+fn reducer_fact(
+    evidence: &Map<String, Value>,
+    family: &str,
+    fact: &Value,
+) -> Result<ReducerFact, String> {
+    let value = fact.as_object().ok_or("machine evidence fact must be an object")?;
+    validate_v3_authority(family, value)?;
+    if family == "run" {
+        validate_run_snapshot_scope(evidence, value)?;
     }
-
-    for family in [
-        "run",
-        "process",
-        "activity",
-        "control",
-        "transcript",
-        "readiness",
-        "continuation",
-    ] {
-        if let Some(rows) = evidence.get(family).and_then(Value::as_array) {
-            for row in rows {
-                let Some(obj) = row.as_object() else {
-                    return Err("machine evidence fact must be an object".into());
-                };
-                validate_v3_authority(family, obj)?;
-                if family == "run" {
-                    validate_run_snapshot_scope(evidence, obj)?;
-                }
-            }
-        }
+    validate_no_floats(fact)?;
+    let value_json = canonical_value_json(fact);
+    if value_json.len() > MAX_VALUE_JSON_BYTES {
+        return Err("fact value exceeds bound".into());
     }
-
-    let mut seen: HashSet<(String, usize)> = HashSet::new();
-    let mut facts: Vec<ReducerFact> = Vec::with_capacity(identities.len());
-
-    for ident_val in identities {
-        let Some(ident) = ident_val.as_object() else {
-            return Err("machine evidence identity must be an object".into());
-        };
-        let Some(family) = ident
-            .get("fact_family")
-            .and_then(Value::as_str)
-            .filter(|f| subject_prefix(f).is_some())
-        else {
-            return Err("machine evidence identity has an invalid fact reference".into());
-        };
-        let Some(fact_index) = ident
-            .get("fact_index")
-            .filter(|v| !v.is_boolean())
-            .and_then(Value::as_u64)
-            .map(|n| n as usize)
-        else {
-            return Err("machine evidence identity has an invalid fact reference".into());
-        };
-        let Some(family_rows) = evidence.get(family).and_then(Value::as_array) else {
-            return Err("machine evidence identity references a missing fact".into());
-        };
-        let Some(fact_val) = family_rows.get(fact_index) else {
-            return Err("machine evidence identity references a missing fact".into());
-        };
-        let Some(fact_obj) = fact_val.as_object() else {
-            return Err("machine evidence fact must be an object".into());
-        };
-        let Some(source) = ident.get("source").and_then(Value::as_str) else {
-            return Err("machine evidence identity source does not match its fact".into());
-        };
-        if fact_obj.get("source").and_then(Value::as_str) != Some(source) {
-            return Err("machine evidence identity source does not match its fact".into());
-        }
-        let prefix = subject_prefix(family).unwrap();
-        let Some(subject_key) = ident
-            .get("subject_key")
-            .and_then(Value::as_str)
-            .filter(|s| s.starts_with(prefix))
-        else {
-            return Err(format!(
-                "machine evidence {family} subject is not reducer-grade"
-            ));
-        };
-        validate_subject_key(family, subject_key, fact_obj)?;
-
-        let source_epoch = match ident.get("source_epoch") {
-            None | Some(Value::Null) => String::new(),
-            Some(Value::String(s)) if s.len() <= 255 => s.clone(),
-            _ => return Err("machine evidence source_epoch must be a bounded string or null".into()),
-        };
-        let source_seq = match ident.get("source_seq") {
-            None | Some(Value::Null) => None,
-            Some(v) if !v.is_boolean() => match v.as_i64() {
-                Some(n) if n >= 0 => Some(n),
-                _ => return Err("machine evidence source_seq must be non-negative or null".into()),
-            },
-            _ => return Err("machine evidence source_seq must be non-negative or null".into()),
-        };
-        if ident.get("sequenced").and_then(Value::as_bool) != Some(source_seq.is_some()) {
-            return Err("machine evidence sequence declaration is inconsistent".into());
-        }
-        let Some(dedupe_key) = ident
-            .get("dedupe_key")
-            .and_then(Value::as_str)
-            .filter(|s| is_lower_sha256(s))
-        else {
-            return Err("machine evidence dedupe_key must be lowercase sha256".into());
-        };
-        let Some(evidence_hash) = ident
-            .get("evidence_hash")
-            .and_then(Value::as_str)
-            .filter(|s| is_lower_sha256(s))
-        else {
-            return Err("machine evidence evidence_hash must be lowercase sha256".into());
-        };
-
-        validate_no_floats(fact_val)?;
-        let value_json = canonical_value_json(fact_val);
-        let computed_hash = hex_lower(&Sha256::digest(value_json.as_bytes()));
-        if computed_hash != evidence_hash {
-            return Err(
-                "machine evidence evidence_hash does not match canonical fact content".into(),
-            );
-        }
-
-        if !seen.insert((family.to_string(), fact_index)) {
-            return Err("machine evidence identity is duplicated".into());
-        }
-
-        let observed_at = fact_obj
-            .get("observed_at")
-            .and_then(Value::as_str)
+    let (subject_key, source_epoch) = subject_and_epoch(family, value)?;
+    let source = required_component(value, "source", true)?.to_string();
+    let evidence_hash = stable_component(&value_json);
+    let time = |field: &str| match value.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(time) => time
+            .as_str()
             .and_then(parse_sqlite_utc)
-            .ok_or_else(|| "observed_at must be a valid RFC3339 timestamp".to_string())?;
-        let valid_until = match fact_obj.get("valid_until") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) => Some(
-                parse_sqlite_utc(s)
-                    .ok_or_else(|| "valid_until must be a valid RFC3339 timestamp".to_string())?,
-            ),
-            _ => return Err("valid_until must be a valid RFC3339 timestamp".into()),
-        };
-        let raw_locator = match fact_obj.get("raw_locator") {
-            Some(Value::String(s)) => {
-                if s.len() > MAX_RAW_LOCATOR_BYTES {
-                    return Err("fact raw_locator exceeds bound".into());
-                }
-                Some(s.clone())
-            }
-            _ => None,
-        };
-        let value_limit = if family == "delegation" {
-            MAX_DELEGATION_VALUE_JSON_BYTES
-        } else {
-            MAX_VALUE_JSON_BYTES
-        };
-        if value_json.len() > value_limit {
-            return Err("fact value exceeds bound".into());
-        }
-
-        facts.push(ReducerFact {
-            family: family.to_string(),
-            subject_key: subject_key.to_string(),
-            source: source.to_string(),
-            source_epoch,
-            source_seq,
-            dedupe_key: dedupe_key.to_string(),
-            evidence_hash: evidence_hash.to_string(),
-            value: fact_obj.clone(),
-            observed_at: Some(observed_at),
-            session_id: fact_obj
-                .get("session_id")
-                .and_then(Value::as_str)
-                .map(ToString::to_string),
-            valid_until,
-            raw_locator,
-            value_json: Some(value_json),
-        });
+            .map(Some)
+            .ok_or_else(|| format!("{field} must be a valid RFC3339 timestamp")),
+    };
+    let raw_locator = value.get("raw_locator").and_then(Value::as_str);
+    if raw_locator.is_some_and(|locator| locator.len() > MAX_RAW_LOCATOR_BYTES) {
+        return Err("fact raw_locator exceeds bound".into());
     }
-
-    Ok(facts)
+    Ok(ReducerFact {
+        family: family.to_string(),
+        subject_key,
+        source,
+        source_epoch,
+        evidence_hash,
+        value: value.clone(),
+        observed_at: Some(time("observed_at")?.ok_or("a fact needs observed_at")?),
+        session_id: value.get("session_id").and_then(Value::as_str).map(str::to_string),
+        valid_until: time("valid_until")?,
+        value_json: Some(value_json),
+    })
 }
 
 #[derive(Debug, Clone, Default)]
@@ -855,5 +642,57 @@ mod tests {
         let (cnt, vu) = materialize_delegation_scalars(&dclips);
         assert_eq!(cnt, 2);
         assert!(vu.is_some());
+    }
+
+    fn exit(run: &str) -> Value {
+        json!({
+            "authority_class": "exact_process_exit", "provider": "omp", "session_id": "s1", "run_id": run,
+            "state": "ended", "end_reason": "process_gone", "process_role": "provider", "pid": 7,
+            "process_start_time": "t", "boot_id": "b", "source": "omp_helm_scan",
+            "observed_at": "2027-01-01T00:00:00Z",
+        })
+    }
+
+    fn report(runs: &[Value]) -> PreparedHeartbeatEvidence {
+        prepare_heartbeat_evidence(Some(&json!({
+            "schema_version": 3,
+            "run": runs,
+            "process_snapshot_scopes": [{
+                "scope": "managed_state_files", "source": "managed_provider_scan", "complete": true,
+                "machine_boot_id": "b",
+            }],
+        })))
+    }
+
+    #[test]
+    fn a_fact_needs_nothing_but_itself() {
+        let prepared = report(&[exit("r1")]);
+        assert_eq!(prepared.error, None);
+        let [fact] = &prepared.facts[..] else { panic!("{prepared:?}") };
+        assert_eq!((fact.subject_key.as_str(), fact.source_epoch.as_str()), ("run:r1", "r1"));
+        assert_eq!(fact.evidence_hash, crate::heads::canonical_evidence_hash(&exit("r1")));
+    }
+
+    #[test]
+    fn one_unusable_fact_does_not_cost_the_others() {
+        let mut alive = exit("r1");
+        alive["state"] = json!("running");
+        let prepared = report(&[alive, exit("r2")]);
+        assert!(prepared.error.is_some());
+        assert_eq!(prepared.facts.len(), 1);
+        assert_eq!(prepared.facts[0].subject_key, "run:r2");
+    }
+
+    #[test]
+    fn an_exit_counts_only_with_a_complete_scan_of_the_same_boot() {
+        let mut other_boot = exit("r1");
+        other_boot["boot_id"] = json!("before the restart");
+        assert!(report(&[other_boot]).facts.is_empty());
+    }
+
+    #[test]
+    fn a_report_with_too_many_facts_is_refused_whole() {
+        let runs: Vec<Value> = (0..=MAX_REDUCER_FACTS).map(|n| exit(&n.to_string())).collect();
+        assert_eq!(report(&runs).status, "oversize_evidence");
     }
 }

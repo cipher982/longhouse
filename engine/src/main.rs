@@ -151,6 +151,7 @@ mod storage_v2_contract;
 mod storage_v2_shipper;
 mod storage_v2_wire;
 mod text;
+mod told_facts;
 mod turn_claims;
 mod unmanaged_bindings;
 mod update;

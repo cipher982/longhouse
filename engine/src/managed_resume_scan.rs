@@ -52,14 +52,6 @@ pub fn resume_contract_dirs(longhouse_home: &Path) -> [PathBuf; 7] {
 ///
 /// A failed inventory is deliberately passed through as `None`: an owner
 /// cannot be declared dead just because the identity probe was unavailable.
-pub fn scan_resume_contracts(
-    longhouse_home: &Path,
-    now: DateTime<Utc>,
-) -> Vec<ResumeContractObservation> {
-    let process_facts = crate::process_identity::try_collect_process_facts_by_pid();
-    scan_resume_contracts_with_process_facts(longhouse_home, now, process_facts.as_ref())
-}
-
 pub fn scan_resume_contracts_with_process_facts(
     longhouse_home: &Path,
     now: DateTime<Utc>,
@@ -565,6 +557,14 @@ fn nonempty(value: Option<&Value>) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn scan_resume_contracts(
+        longhouse_home: &Path,
+        now: DateTime<Utc>,
+    ) -> Vec<ResumeContractObservation> {
+        let process_facts = crate::process_identity::try_collect_process_facts_by_pid();
+        scan_resume_contracts_with_process_facts(longhouse_home, now, process_facts.as_ref())
+    }
 
     #[test]
     fn claude_contract_becomes_bounded_resume_proof() {
