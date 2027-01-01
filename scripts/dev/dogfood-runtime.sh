@@ -11,7 +11,6 @@ SERVER_PROJECT="$ROOT_DIR/server"
 DESKTOP_PACKAGE_PATH="$ROOT_DIR/desktop/LonghouseMenuBarHarness"
 ARTIFACT_DIR="$ROOT_DIR/artifacts/dogfood-runtime"
 LH="$HOME/.local/bin/longhouse"
-LH_SERVER="$HOME/.local/bin/longhouse-server"
 APP_IDENTITY=/Applications/Longhouse.app/Contents/Resources/build-identity.json
 GH_REPO=cipher982/longhouse
 CI_WORKFLOW=contract-first-ci.yml
@@ -26,7 +25,6 @@ ENGINE_PROFILE="${LONGHOUSE_DOGFOOD_ENGINE_PROFILE:-ci}"
 READY_TIMEOUT="${LONGHOUSE_DOGFOOD_READY_TIMEOUT_SECS:-120}"
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 MENUBAR=1
-SKIP_ENGINE=0
 FORCE=0
 FULL_HEALTH="${LONGHOUSE_DOGFOOD_FULL_HEALTH:-0}"
 SWIFT_BUILD_DIR=""
@@ -52,7 +50,7 @@ AUTO_INTERVAL_SECS="${LONGHOUSE_DOGFOOD_AUTO_INTERVAL_SECS:-60}"
 AUTO_RETRY_SECS="${LONGHOUSE_DOGFOOD_AUTO_RETRY_SECS:-7200}"
 # CI takes longer than this, and each look can spend a request of the GitHub budget every agent shares.
 AUTO_LOOK_MINS=5
-AUTO_TOOLS=(git uv cargo bun curl python3 gh)
+AUTO_TOOLS=(git uv cargo curl python3 gh)
 [[ "$(uname -s)" != "Darwin" ]] || AUTO_TOOLS+=(swift)
 
 cleanup_dogfood_scratch() {
@@ -81,12 +79,12 @@ resolve_longhouse_home() {
 usage() {
   cat <<'EOF'
 Usage:
-  scripts/dev/dogfood-runtime.sh refresh [--sha <rev>] [--force] [--here] [--no-menubar] [--skip-engine] [--claude-dir <path>]
+  scripts/dev/dogfood-runtime.sh refresh [--sha <rev>] [--force] [--here] [--no-menubar] [--claude-dir <path>]
   scripts/dev/dogfood-runtime.sh check [--claude-dir <path>]
   scripts/dev/dogfood-runtime.sh autorefresh on|off|status
 
 Purpose:
-  Refresh installs the real local Longhouse runtime from one exact commit: the
+  Refresh installs this machine's agent, CLI and Mac app from one exact commit: the
   newest main commit that passed CI and has the same server as the one this
   machine's Runtime Host serves (/api/health build.commit), unless
   --sha names another. An explicit SHA needs green CI. Refresh skips an
@@ -181,67 +179,6 @@ install_engine_from_source() {
   install -m 755 "$engine_binary" "$HOME/.local/bin/longhouse-engine"
   "$LH" verify-pair >/dev/null
   log "Native pair ready: $("$LH" build-identity)"
-}
-
-install_server_cli_from_source() (
-  # Build the same archive as the release, with shared Cargo artifacts across
-  # exact checkouts. The Runtime Host workspace has its own SQLite flags.
-  local target="${LONGHOUSE_CARGO_TARGET_OWNER:-$ROOT_DIR}/.build/dogfood-runtime-target"
-  local normalizer version
-  cd "$ROOT_DIR"
-  python3 scripts/build/generate_build_identity.py
-  ensure_frontend_dist
-  python3 scripts/build/cargo.py exec -- build --locked --manifest-path engine/Cargo.toml \
-    --profile "$ENGINE_PROFILE" --bin longhouse-normalizer
-  normalizer="$(python3 scripts/build/cargo.py artifact --profile "$ENGINE_PROFILE" --bin longhouse-normalizer)"
-  (cd runtime-host && CARGO_TARGET_DIR="$target" cargo build --locked --profile "$ENGINE_PROFILE" \
-    -p longhouse-runtime --features local-embedder --bin longhouse-server)
-  version="$(git rev-parse --short=12 HEAD)"
-  mkdir -p "$HOME/.local/share/longhouse/runtime"
-  stage="$(mktemp -d "$HOME/.local/share/longhouse/runtime/stage.XXXXXXXX")"
-  trap 'rm -rf "$stage"' EXIT
-  bash scripts/release/package-runtime-host.sh --target local --server "$target/$ENGINE_PROFILE/longhouse-server" \
-    --normalizer "$normalizer" --web-dist web/dist --output "$stage/runtime.tar.gz"
-  export LONGHOUSE_TELEMETRY=0
-  source "$TOOLS_DIR/scripts/install.sh"
-  publish_runtime_archive "$stage/runtime.tar.gz" "$version" "$stage"
-)
-
-ensure_frontend_dist() {
-  local dist_index="$ROOT_DIR/web/dist/index.html"
-  local needs_build=0
-  local reason="missing"
-
-  if [[ -f "$dist_index" ]]; then
-    reason="stale"
-    needs_build=0
-    if find \
-      "$ROOT_DIR/web/src" \
-      "$ROOT_DIR/web/public" \
-      "$ROOT_DIR/web/index.html" \
-      "$ROOT_DIR/web/package.json" \
-      "$ROOT_DIR/web/vite.config.ts" \
-      "$ROOT_DIR/bun.lock" \
-      -newer "$dist_index" -print -quit | grep -q .; then
-      needs_build=1
-    fi
-  else
-    needs_build=1
-  fi
-
-  if (( needs_build == 0 )); then
-    log "==> Reusing existing frontend dist"
-    return
-  fi
-
-  require_cmd bun
-  log "==> Building frontend dist for Runtime Host ($reason)"
-  (
-    cd "$ROOT_DIR"
-    bun install --frozen-lockfile --silent
-    cd "$ROOT_DIR/web"
-    bun run build >/dev/null
-  )
 }
 
 build_desktop_app_bundle() {
@@ -371,12 +308,8 @@ run_check() {
 # this script since 2026-11-28 carry, so the post-install check leaves it out.
 installed_mismatch() {
   local sha="$1" short="${1:0:8}" got
-  if (( SKIP_ENGINE == 0 )); then
-    got="$("$LH" build-identity 2>/dev/null || true)"
-    [[ "$got" == *"+$short"* ]] || { echo "Installed longhouse reports '$got', not $short."; return; }
-  fi
-  got="$("$LH_SERVER" version --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["build"]["commit"])' 2>/dev/null || true)"
-  [[ "$got" == "$sha" ]] || { echo "Installed longhouse-server reports '$got', not $short."; return; }
+  got="$("$LH" build-identity 2>/dev/null || true)"
+  [[ "$got" == *"+$short"* ]] || { echo "Installed longhouse reports '$got', not $short."; return; }
   if [[ "${2:-}" == app && "$(uname -s)" == "Darwin" ]] && (( MENUBAR == 1 )); then
     got="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["commit"])' "$APP_IDENTITY" 2>/dev/null || true)"
     [[ "$got" == "$sha" ]] || echo "Longhouse.app reports '${got:-no build identity}', not $short."
@@ -441,8 +374,7 @@ run_refresh_exact() {
   (( status == 0 )) || exit "$status"
   mismatch="$(installed_mismatch "$sha")"
   [[ -z "$mismatch" ]] || fail "$mismatch"
-  (( SKIP_ENGINE == 1 )) || log "Installed exactly ${sha:0:8}: $("$LH" build-identity)"
-  log "longhouse-server exactly ${sha:0:8}: $("$LH_SERVER" version)"
+  log "Installed exactly ${sha:0:8}: $("$LH" build-identity)"
 }
 
 reload_launch_agent() {
@@ -494,12 +426,7 @@ run_refresh() {
   require_cmd python3
   url="$(resolve_url)"
 
-  if (( SKIP_ENGINE == 0 )); then
-    install_engine_from_source
-  else
-    log "==> Skipping engine rebuild"
-  fi
-  install_server_cli_from_source
+  install_engine_from_source
 
   if [[ "$(uname -s)" == "Darwin" ]] && (( MENUBAR == 1 )); then
     SWIFT_BUILD_DIR="$(mktemp -d -t longhouse-dogfood-swift.XXXXXX)"
@@ -566,7 +493,7 @@ auto_nothing_ships() {
   installed="$("$LH" build-identity 2>/dev/null | sed -n 's/.*+\([0-9a-f]\{8,\}\).*/\1/p' | head -1)"
   [[ -n "$installed" ]] || return 1
   installed="$(git -C "$ROOT_DIR" rev-parse --verify --quiet "${installed}^{commit}")" || return 1
-  # A failed refresh can leave a new engine beside a missing or stale server.
+  # A failed refresh can leave a new engine beside a stale app.
   [[ -z "$(installed_mismatch "$installed" app)" ]] || return 1
   git -C "$ROOT_DIR" merge-base --is-ancestor "$installed" "$sha" 2>/dev/null || return 1
   python3 - "$ROOT_DIR" "$installed" "$sha" <<'PY'
@@ -575,8 +502,6 @@ from pathlib import Path
 root, base, head = sys.argv[1:]
 sys.path.insert(0, str(Path(root) / "scripts" / "ops"))
 import cut_release
-# Local refresh builds the engine, Runtime Host and app. The release workflow alone
-# builds the standalone runtime daemons and publishes the installer.
 changes = cut_release.shipped_changes(base, head, Path(root))
 sys.exit(any(cut_release.is_refresh_input(path) for path in changes))
 PY
@@ -863,11 +788,6 @@ while [[ $# -gt 0 ]]; do
       ;;
     --no-menubar)
       MENUBAR=0
-      FORWARD_ARGS+=("$1")
-      shift
-      ;;
-    --skip-engine)
-      SKIP_ENGINE=1
       FORWARD_ARGS+=("$1")
       shift
       ;;

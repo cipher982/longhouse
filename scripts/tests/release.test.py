@@ -207,10 +207,11 @@ def test_release_and_local_refresh_inputs() -> None:
     for path in ("runtime-host/Cargo.lock", "runtime-host/.cargo/config.toml",
                  "runtime-host/crates/longhouse-runtime/src/main.rs",
                  "runtime-host/crates/longhouse-searchd/src/main.rs", "runtime-host/crates/longhouse-catalog-core/src/lib.rs"):
-        assert cr.is_release_input(path) and cr.is_refresh_input(path), path
-    assert cr.is_release_input("scripts/install.sh") and not cr.is_refresh_input("scripts/install.sh")
-    for path in ("web/vite.config.ts", "web/scripts/prerender-page.mjs", "video/src/demo/index.ts",
-                 "web/public/a.test.ts", "engine/src/daemon/mod.rs"):
+        assert cr.is_release_input(path) and not cr.is_refresh_input(path), path
+    for path in ("scripts/install.sh", "web/vite.config.ts", "web/scripts/prerender-page.mjs",
+                 "video/src/demo/index.ts", "web/public/a.test.ts"):
+        assert cr.is_release_input(path) and not cr.is_refresh_input(path), path
+    for path in ("engine/src/daemon/mod.rs", "desktop/x.swift"):
         assert cr.is_refresh_input(path), path
     for path in ("web/src/a.test.tsx", "config/shell-salience-fixtures.json", "engine/README.md",
                  "server/zerg/runtime.py", "server/pyproject.toml", "server/uv.lock"):

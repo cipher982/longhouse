@@ -71,16 +71,12 @@ when the provider exited, three times, with no way for the sender to tell.
   once derived it separately and disagreed (a Console turn with no recent signal
   read "saved" on web and polled forever on iOS, 2026-12-17).
 - `delivered` means the provider has the input, not that the model saw it.
-  Confirm with `longhouse-server tail <id>`.
+  Confirm in the provider's own transcript.
 - Agent-to-agent messages use the coordination tools (`send`, `inbox`, `reply`).
   In a Helm session they answer `registration_pending` until launch registration
   recovers, then work without a restart; if the launcher exited first (detached
   launch) they stay pending until relaunch. OMP gets its credential through its
   extension; Cursor only when authority exists at launch.
-- `longhouse-server continue <session_id> <text>` (`auto`; `--steer` or `--follow-up` to force one) sends with
-  the owner's device credential, so the target reads it as the owner typing.
-  Inside a managed session, `continue` to another target is refused unless
-  `--as-owner` says the words are the owner's.
 
 ## Provider rules and traps
 

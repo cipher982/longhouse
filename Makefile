@@ -945,7 +945,6 @@ validate-dogfood-runtime: ## @internal Dogfood runtime helper regression tests
 	@bash scripts/tests/dogfood-runtime.test.sh
 	@python3 scripts/tests/dogfood-refresh-exact.test.py
 	@python3 scripts/tests/dogfood-target.test.py
-	@python3 scripts/tests/dogfood-server-cli-install.test.py
 	@python3 scripts/tests/ci-receipts.test.py
 	@python3 scripts/tests/terminal-truth-cover.test.py
 	@python3 scripts/tests/release-plan.test.py

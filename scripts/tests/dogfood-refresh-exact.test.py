@@ -3,7 +3,7 @@
 
 The real dogfood-runtime.sh runs against a fixture clone whose committed copy of the script (the one
 the disposable checkout runs) is a stub that records where and what it was asked to build and "installs"
-a longhouse-server that reports its commit, so nothing here builds or installs anything. Fake `gh` and
+a longhouse that reports its commit, so nothing here builds or installs anything. Fake `gh` and
 `curl` answer the CI and Runtime Host questions.
 """
 
@@ -31,11 +31,12 @@ set -euo pipefail
 } >> "$FIXTURE_ROOT/inner"
 [[ "${FIXTURE_INNER_FAIL:-0}" != 1 ]]
 sha="$(git -C "$here" rev-parse HEAD)"
-cat > "$HOME/.local/bin/longhouse-server" <<EOF
+cat > "$HOME/.local/bin/longhouse" <<EOF
 #!/usr/bin/env bash
-echo '{"build":{"commit":"${FIXTURE_SERVER_SHA:-$sha}"}}'
+[[ \\$1 == local-health ]] && { echo '{}'; exit; }
+echo "0.1.0-dev+${FIXTURE_BUILT_SHA:-${sha:0:8}}"
 EOF
-chmod +x "$HOME/.local/bin/longhouse-server"
+chmod +x "$HOME/.local/bin/longhouse"
 """
 
 FAKE_GH = """#!/usr/bin/env bash
@@ -88,19 +89,12 @@ lh_run_heavy() {
 """)
         self.home = self.root / "home"
         (self.home / ".local" / "bin").mkdir(parents=True)
-        self.write_server_cli("00000000")  # nothing installed yet
+        self.write_engine_cli("00000000")  # nothing installed yet
         self.bin = self.root / "bin"
         self.bin.mkdir()
         for name, body in (("gh", FAKE_GH), ("curl", FAKE_CURL)):
             (self.bin / name).write_text(body)
             (self.bin / name).chmod(0o755)
-
-    def write_server_cli(self, sha: str) -> None:
-        cli = self.home / ".local" / "bin" / "longhouse-server"
-        cli.write_text(f"""#!/usr/bin/env bash
-echo '{{"build":{{"commit":"{sha}"}}}}'
-""")
-        cli.chmod(0o755)
 
     def write_engine_cli(self, sha: str) -> None:
         cli = self.home / ".local" / "bin" / "longhouse"
@@ -135,7 +129,7 @@ echo '{{"build":{{"commit":"{sha}"}}}}'
         self.assertEqual(list(self.lanes.iterdir()) if self.lanes.exists() else [], [])
 
     def test_it_builds_the_requested_commit_in_a_disposable_checkout_with_the_primary_target(self):
-        result = self.refresh("--sha", self.first, "--skip-engine", "--no-menubar")
+        result = self.refresh("--sha", self.first, "--no-menubar")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         inner = self.inner()
         self.assertEqual(inner["head"], self.first)  # exactly that commit, not the checkout's HEAD or working tree
@@ -143,36 +137,26 @@ echo '{{"build":{{"commit":"{sha}"}}}}'
         self.assertEqual(inner["pwd"], inner["here"])
         self.assertEqual(inner["owner"], str(self.repo))  # the primary checkout's Cargo target
         self.assertEqual(inner["checkout"], "1")
-        self.assertEqual(inner["args"], "refresh --skip-engine --no-menubar")  # --sha is not forwarded
+        self.assertEqual(inner["args"], "refresh --no-menubar")  # --sha is not forwarded
         self.assert_cleaned_up()
 
     def test_a_failed_refresh_still_removes_its_checkout(self):
-        result = self.refresh("--sha", self.first, "--skip-engine", "--no-menubar", FIXTURE_INNER_FAIL="1")
+        result = self.refresh("--sha", self.first, "--no-menubar", FIXTURE_INNER_FAIL="1")
         self.assertNotEqual(result.returncode, 0)
         self.assert_cleaned_up()
 
     def test_the_installed_binary_must_report_the_requested_commit(self):
-        self.write_engine_cli(self.first)
-        self.assertEqual(self.refresh("--sha", self.first, "--no-menubar", "--force").returncode, 0)
-        self.write_engine_cli("deadbeef")
-        result = self.refresh("--sha", self.first, "--no-menubar", "--force")
+        result = self.refresh("--sha", self.first, "--no-menubar", FIXTURE_BUILT_SHA="deadbeef")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("not " + self.first[:8], result.output)
         self.assert_cleaned_up()
 
     def test_here_builds_this_working_tree_in_place(self):
         # --here builds without a disposable checkout. It needs a real runtime, so only its routing is checked.
-        result = self.refresh("--here", "--skip-engine", CLAUDE_CONFIG_DIR=str(self.root / "claude"))
+        result = self.refresh("--here", CLAUDE_CONFIG_DIR=str(self.root / "claude"))
         self.assertFalse((self.root / "inner").exists())
         self.assertFalse(self.lanes.exists())
         self.assertIn("No canonical machine state", result.output)
-
-    def test_longhouse_server_must_report_the_requested_commit(self):
-        result = self.refresh("--sha", self.first, "--skip-engine", "--no-menubar", FIXTURE_SERVER_SHA="deadbeefcafe")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("longhouse-server reports", result.output)
-        self.assertIn("not " + self.first[:8], result.output)
-        self.assert_cleaned_up()
 
     def test_by_default_it_installs_the_commit_dogfood_target_picks_for_the_served_one(self):
         self.write_runtime_url()
@@ -182,7 +166,7 @@ echo '{{"build":{{"commit":"{sha}"}}}}'
 assert sys.argv[1:3] == ["--served", "{self.first}"], sys.argv
 print("{self.second}")
 """)
-        result = self.refresh("--skip-engine", "--no-menubar", FIXTURE_SERVED_SHA=self.first)
+        result = self.refresh("--no-menubar", FIXTURE_SERVED_SHA=self.first)
         self.assertEqual(result.returncode, 0, result.output)
         self.assertEqual(self.inner()["head"], self.second)
 
@@ -194,32 +178,31 @@ print("{self.second}")
     def test_when_no_target_can_be_picked_it_installs_the_served_commit_not_the_tip(self):
         self.write_runtime_url()
         # The served commit is not re-checked against CI: Release deployed it.
-        result = self.refresh("--skip-engine", "--no-menubar", FIXTURE_SERVED_SHA=self.first, FIXTURE_CI_STATE="failure")
+        result = self.refresh("--no-menubar", FIXTURE_SERVED_SHA=self.first, FIXTURE_CI_STATE="failure")
         self.assertEqual(result.returncode, 0, result.output)
         self.assertEqual(self.inner()["head"], self.first)
         self.assertIn("serves " + self.first[:10], result.output)
         self.assert_cleaned_up()
 
     def test_with_no_runtime_host_answer_it_asks_for_a_sha(self):
-        result = self.refresh("--skip-engine", "--no-menubar")
+        result = self.refresh("--no-menubar")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("No canonical machine state", result.output)
         self.assertFalse((self.root / "inner").exists())
         self.assert_cleaned_up()
 
     def test_a_commit_whose_ci_did_not_pass_is_refused_unless_forced(self):
-        result = self.refresh("--sha", self.second, "--skip-engine", "--no-menubar", FIXTURE_CI_STATE="failure")
+        result = self.refresh("--sha", self.second, "--no-menubar", FIXTURE_CI_STATE="failure")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("is 'failure', not success", result.output)
         self.assertFalse((self.root / "inner").exists())
         self.assert_cleaned_up()
-        result = self.refresh("--sha", self.second, "--skip-engine", "--no-menubar", "--force", FIXTURE_CI_STATE="failure")
+        result = self.refresh("--sha", self.second, "--no-menubar", "--force", FIXTURE_CI_STATE="failure")
         self.assertEqual(result.returncode, 0, result.output)
         self.assertEqual(self.inner()["head"], self.second)
 
     def test_a_commit_already_installed_is_not_rebuilt(self):
         self.write_engine_cli(self.first)
-        self.write_server_cli(self.first)
         result = self.refresh("--sha", self.first, "--no-menubar")
         self.assertEqual(result.returncode, 0, result.output)
         self.assertIn("already runs " + self.first[:8], result.output)

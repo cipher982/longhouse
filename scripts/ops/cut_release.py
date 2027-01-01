@@ -182,8 +182,8 @@ def is_release_input(path: str) -> bool:
 
 
 def is_refresh_input(path: str) -> bool:
-    """Refresh builds the native server and pair. Only a release runs the public installer."""
-    return is_release_input(path) and path != "scripts/install.sh"
+    """A development machine builds its agent, CLI and Mac app, and never a server."""
+    return is_release_input(path) and not path.startswith(("runtime-host/", "scripts/install.sh")) and not web_input(path)
 
 
 def candidate_head(commit: str, cwd: Path = ROOT) -> str:
