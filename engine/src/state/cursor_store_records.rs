@@ -439,14 +439,14 @@ pub fn drain_receipted_cursor_records(conn: &Connection) -> Result<u64> {
     Ok(drained_records)
 }
 
-/// Delete the rows of every ended epoch the host holds in full, and return how
-/// many went.
+/// Delete the rows of every ended epoch that has nothing left to send, and
+/// return how many went.
 ///
 /// Rows outlive their bytes only so that capture can tell which records an epoch
 /// already holds. Capture reads the open epoch alone and an ended one never
 /// reopens, so its rows answer nothing. On one laptop (2026-12-31) they were 3.0
-/// of 3.3 million rows, about a gigabyte. Only the drain empties a record, and
-/// only once it is receipted, so a row with bytes left keeps its whole epoch.
+/// of 3.3 million rows, about a gigabyte. A record that still has bytes is still
+/// owed to the host and keeps its whole epoch.
 ///
 /// One statement per epoch, so the writer is never held for all of them.
 pub fn forget_ended_epochs(conn: &Connection) -> Result<usize> {
@@ -455,13 +455,15 @@ pub fn forget_ended_epochs(conn: &Connection) -> Result<usize> {
             "SELECT source_epoch FROM source_epoch_registry AS epoch
              WHERE ended_at IS NOT NULL
                AND EXISTS (SELECT 1 FROM cursor_store_raw_record AS raw
-                           WHERE raw.source_epoch = epoch.source_epoch)
-               AND source_epoch NOT IN (SELECT source_epoch FROM cursor_store_raw_record
-                                        WHERE record_bytes_len > 0)",
+                           WHERE raw.source_epoch = epoch.source_epoch)",
         )?
         .query_map([], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut forget = conn.prepare("DELETE FROM cursor_store_raw_record WHERE source_epoch = ?1")?;
+    let mut forget = conn.prepare(
+        "DELETE FROM cursor_store_raw_record WHERE source_epoch = ?1
+           AND NOT EXISTS (SELECT 1 FROM cursor_store_raw_record
+                           WHERE source_epoch = ?1 AND record_bytes_len > 0)",
+    )?;
     ended
         .iter()
         .try_fold(0, |total, epoch| Ok(total + forget.execute([epoch])?))
@@ -1229,7 +1231,7 @@ mod tests {
     }
 
     #[test]
-    fn only_an_ended_epoch_the_host_holds_in_full_is_forgotten() {
+    fn only_an_ended_epoch_with_nothing_left_to_send_is_forgotten() {
         let dir = tempfile::tempdir().unwrap();
         let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
         let [received, unsent, open] = [(); 3].map(|()| Uuid::new_v4());
