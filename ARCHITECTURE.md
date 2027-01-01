@@ -190,7 +190,6 @@ Never edit these by hand. `make validate` fails when one is stale.
 | Output | Source | Written by |
 | --- | --- | --- |
 | `web/src/generated/openapi-types.ts`, `ios/Sources/Shared/Generated/SessionAPI.generated.swift` | `schemas/openapi.json` | `make generate-sdk` (`scripts/generate/ios_api_models.py`) |
-| `web/src/generated/ws-messages.ts`, `server/zerg/generated/ws_messages.py` | `schemas/ws-protocol-asyncapi.yml` | `make regen-ws` (`scripts/generate/generate-ws-types-modern.py`) |
 | `web/src/generated/provider-brands.ts`, `server/zerg/generated/provider_brands.py`, `ios/Sources/Shared/Generated/ProviderBrands.generated.swift`, `desktop/LonghouseMenuBarHarness/Sources/LonghouseMenuBarCore/ProviderBrands.generated.swift` | `config/provider-brands.json`, `schemas/managed_providers.yml` (managed provider ids) | `make generate-provider-brands` (`scripts/generate/provider_brands.py`) |
 | `web/src/generated/provider-capabilities.ts` | `schemas/managed_providers.yml` | `make generate-provider-capabilities` (`scripts/generate/provider_capabilities_ts.py`) |
 | `web/src/shared/session/model/toolTiers.generated.ts` | `config/tool-tiers.json` | `scripts/generate/tool_tiers.py` (`make validate-tool-tiers` checks) |
