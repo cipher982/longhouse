@@ -1243,43 +1243,42 @@ mod tests {
         assert!(!legacy.process_group_is_from_this_boot());
     }
 
-    fn age(root: &std::path::Path) {
-        for entry in fs::read_dir(root).unwrap().flatten() {
-            fs::OpenOptions::new()
-                .write(true)
-                .open(entry.path())
-                .unwrap()
-                .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
-                .unwrap();
-        }
-    }
-
-    /// A scan lists the registry once per source it examines; the claims only
-    /// need reading again when one of them changed.
+    /// A scan lists the registry once per source it examines, and a live run
+    /// writes its claim every few seconds among thousands of finished ones.
     #[test]
-    fn listing_an_unchanged_registry_again_does_not_read_it_again() {
+    fn the_shared_list_follows_each_write_without_reading_the_other_runs_again() {
         let temp = tempfile::tempdir().unwrap();
         let registry = TurnClaimRegistry::new(temp.path().to_path_buf());
-        registry
-            .claim(&id(1), &id(2), &id(3), None, None, "codex")
-            .unwrap();
-        age(temp.path());
-
-        let first = registry.list_all_shared().unwrap();
-        for _ in 0..4 {
-            assert!(std::sync::Arc::ptr_eq(
-                &first,
-                &registry.list_all_shared().unwrap()
-            ));
+        let list = || registry.list_all_shared().unwrap();
+        for run in [1, 4] {
+            registry
+                .claim(&id(run), &id(2), &id(3), None, None, "codex")
+                .unwrap();
         }
-        assert_eq!(registry.list_all().unwrap().len(), 1);
+        let first = list();
+        assert!(std::sync::Arc::ptr_eq(&first, &list()));
 
-        // A claim that moved on is what the next listing says.
         registry.mark_terminal(&id(1), "completed", None).unwrap();
-        age(temp.path());
-        let after = registry.list_all_shared().unwrap();
-        assert_eq!(after.len(), 1);
-        assert_eq!(after[0].state, "terminal");
+        registry
+            .claim(&id(5), &id(2), &id(3), None, None, "codex")
+            .unwrap();
+        let second = list();
+        assert!(std::sync::Arc::ptr_eq(&first[1], &second[1]), "read again");
+        assert_eq!(first[0].state, "claimed", "a list given out never changes");
+        let listed: Vec<_> = second.iter().map(|claim| format!("{claim:?}")).collect();
+        let stored = [1, 4, 5].map(|run| format!("{:?}", registry.read(&id(run)).unwrap()));
+        assert_eq!(listed, stored);
+
+        // Another process wrote: this one has not seen what.
+        let other = rusqlite::Connection::open(temp.path().join("execution.sqlite3")).unwrap();
+        other
+            .execute("DELETE FROM runs WHERE run=?1", [id(4)])
+            .unwrap();
+        other
+            .execute("UPDATE meta SET revision=revision+1", [])
+            .unwrap();
+        registry.mark_terminal(&id(5), "completed", None).unwrap();
+        assert_eq!(list().len(), 2);
     }
 
     #[test]

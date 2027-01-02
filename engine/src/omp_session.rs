@@ -969,9 +969,11 @@ fn bind_discovered_source_with_state(
     }
     Ok((SourceOwnership::Unclaimed, Some(cached_state_ownership)))
 }
-/// Resolve source and launch ownership once per source identity. Watcher events
-/// for managed claims and state invalidate both snapshots without changing the
-/// binding checks performed for each envelope.
+/// Resolve launch ownership once per source identity. Watcher events for managed
+/// claims and state invalidate it without changing the binding checks performed
+/// for each envelope. Turn claims are not kept here: the journal shares one list,
+/// and a list per source held 800 MB on a machine with 2,667 OMP sessions and
+/// 1,607 claims (2027-01-01).
 pub(crate) fn bind_discovered_source(
     conn: &rusqlite::Connection,
     path: &Path,
@@ -985,8 +987,9 @@ pub(crate) fn bind_discovered_source(
         return Ok(SourceOwnership::Pending);
     };
     let generation = discovered_source_cache::generation();
+    let claims = crate::turn_claims::default_registry()?.list_all_shared()?;
     if let Some(metadata) = metadata.as_ref() {
-        if let Some((state_ownership, claims)) =
+        if let Some(state_ownership) =
             discovered_source_cache::lookup(path, metadata, &header, generation)
         {
             if discovered_source_cache::generation() == generation {
@@ -1004,18 +1007,10 @@ pub(crate) fn bind_discovered_source(
         }
     }
 
-    let claims = crate::turn_claims::default_registry()?.list_all_shared()?;
     let (ownership, state_ownership) =
         bind_discovered_source_with_state(conn, path, &header, &claims, None)?;
     if let (Some(metadata), Some(state_ownership)) = (metadata.as_ref(), state_ownership.as_ref()) {
-        discovered_source_cache::store(
-            path,
-            metadata,
-            header,
-            generation,
-            state_ownership,
-            &claims,
-        );
+        discovered_source_cache::store(path, metadata, header, generation, state_ownership);
     }
     Ok(ownership)
 }
@@ -1063,10 +1058,9 @@ mod discovered_source_cache {
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
     use super::SourceOwnership;
-    use crate::turn_claims::TurnClaim;
 
     const MAX_ENTRIES: usize = 4096;
     /// Watcher events invalidate the cache, but an event can be dropped
@@ -1082,7 +1076,6 @@ mod discovered_source_cache {
         inode: u64,
         header: super::OmpSessionHeader,
         source_ownership: SourceOwnership,
-        claims: Arc<Vec<Arc<TurnClaim>>>,
     }
 
     static GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -1112,7 +1105,7 @@ mod discovered_source_cache {
         metadata: &std::fs::Metadata,
         header: &super::OmpSessionHeader,
         generation: u64,
-    ) -> Option<(SourceOwnership, Arc<Vec<Arc<TurnClaim>>>)> {
+    ) -> Option<SourceOwnership> {
         if !cfg!(unix) {
             return None;
         }
@@ -1127,7 +1120,7 @@ mod discovered_source_cache {
         {
             return None;
         }
-        Some((entry.source_ownership.clone(), Arc::clone(&entry.claims)))
+        Some(entry.source_ownership.clone())
     }
 
     pub(super) fn store(
@@ -1136,7 +1129,6 @@ mod discovered_source_cache {
         header: super::OmpSessionHeader,
         generation: u64,
         source_ownership: &SourceOwnership,
-        claims: &Arc<Vec<Arc<TurnClaim>>>,
     ) {
         if !cfg!(unix) || generation != GENERATION.load(Ordering::Acquire) {
             return;
@@ -1161,7 +1153,6 @@ mod discovered_source_cache {
                 inode,
                 header,
                 source_ownership: source_ownership.clone(),
-                claims: Arc::clone(claims),
             },
         );
     }
@@ -1183,7 +1174,6 @@ mod discovered_source_cache {
             let generation_before = generation();
             let ownership =
                 SourceOwnership::Managed("11111111-2222-3333-4444-555555555555".to_string());
-            let claims = Arc::new(Vec::new());
 
             let header = super::super::read_session_header(&path).unwrap();
             store(
@@ -1192,10 +1182,9 @@ mod discovered_source_cache {
                 header.clone(),
                 generation_before,
                 &ownership,
-                &claims,
             );
             assert_eq!(
-                lookup(&path, &metadata, &header, generation_before).map(|(value, _)| value),
+                lookup(&path, &metadata, &header, generation_before),
                 Some(ownership.clone())
             );
 
@@ -1211,7 +1200,6 @@ mod discovered_source_cache {
                 header.clone(),
                 generation_before,
                 &ownership,
-                &claims,
             );
             let changed = super::super::read_session_header(&path).unwrap();
             assert!(lookup(
@@ -1265,6 +1253,39 @@ mod tests {
         format!(
             r#"{{"type":"session","version":3,"id":"{id}","timestamp":"2026-09-09T00:00:00Z","cwd":"/workspace"}}"#
         )
+    }
+
+    /// Every claim write makes a new list. One kept per OMP session held 800 MB.
+    #[test]
+    fn a_judged_source_does_not_keep_the_claims_it_was_judged_by() {
+        let _guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        temp_env::with_var(
+            "LONGHOUSE_HOME",
+            Some(temp.path().join("longhouse")),
+            || {
+                let new_id = || Uuid::new_v4().to_string();
+                let registry = crate::turn_claims::default_registry().unwrap();
+                let claim = || {
+                    registry
+                        .claim(&new_id(), &new_id(), &new_id(), None, None, "omp")
+                        .unwrap();
+                    std::sync::Arc::downgrade(&registry.list_all_shared().unwrap())
+                };
+                let conn = crate::state::db::open_db(Some(&temp.path().join("agent.db"))).unwrap();
+                let path = temp.path().join("session.jsonl");
+                std::fs::write(&path, format!("{}\n", session_line("native"))).unwrap();
+
+                let first = claim();
+                bind_discovered_source(&conn, &path).unwrap();
+                assert!(
+                    first.upgrade().is_some(),
+                    "the journal shares the current list"
+                );
+                claim();
+                assert!(first.upgrade().is_none());
+            },
+        );
     }
 
     #[test]

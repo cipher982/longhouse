@@ -245,8 +245,24 @@ pub fn save(root: &Path, mut claim: TurnClaim) -> Result<TurnClaim> {
             "INSERT INTO runs VALUES(?,?) ON CONFLICT(run) DO UPDATE SET body=excluded.body",
             params![claim.run_id, serde_json::to_vec(&claim)?],
         )?;
-        tx.execute("UPDATE meta SET revision=revision+1", [])?;
+        let revision: i64 = tx.query_row(
+            "UPDATE meta SET revision=revision+1 RETURNING revision",
+            [],
+            |r| r.get(0),
+        )?;
         tx.commit()?;
+        // The shared list takes this write as it is. Reading every run again
+        // took 104 ms and 31 MB for 3,720 of them (2027-01-01). Another process
+        // may have written since the list was read; then it is read again.
+        if let Some((seen, claims)) = &mut s.snapshot {
+            if *seen + 1 == revision {
+                *seen = revision;
+                let claims = Arc::make_mut(claims);
+                claims.retain(|other| other.run_id != claim.run_id);
+                let at = claims.partition_point(|other| other.claimed_at <= claim.claimed_at);
+                claims.insert(at, Arc::new(claim.clone()));
+            }
+        }
         if changed {
             // A disposable watcher hint, never consulted for ownership.
             let hint = json!({"provider":claim.provider,"source_path":claim.source_path});
