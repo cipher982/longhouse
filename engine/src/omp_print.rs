@@ -5772,7 +5772,7 @@ for line in sys.stdin:
     }
 
     /// The start time could not be read when OMP was spawned. The next look at
-    /// its processes recorded it, and that is enough to go on with the run.
+    /// its processes has it, and then a restart knows OMP again.
     #[test]
     fn a_restart_goes_on_with_an_omp_whose_start_time_was_read_late() {
         let _home_guard = crate::console_adapter::longhouse_home_test_guard();
@@ -5784,21 +5784,25 @@ for line in sys.stdin:
             let (started, run_id) = start_fake_turn(temp.path(), "scenario=responding", None).await;
             let started = started.unwrap();
             wait_for_active_response(&started).await;
-            refresh_owned_processes(&run_id);
             (started, run_id)
         });
         drop(killed);
         crate::console_lifecycle::unregister(&started.launch_id);
         let mut claim = registry.read(&run_id).unwrap();
-        claim.process_start_time = None;
+        let start_time = claim.process_start_time.take();
+        claim.owned_processes.clear();
         let root = crate::config::get_agent_dir().unwrap().join("turn-claims");
         crate::execution_journal::save(&root, claim).unwrap();
+        refresh_owned_processes(&run_id);
+        let seen = registry.read(&run_id).unwrap().process_start_time;
+        assert!(seen.is_some() && seen == start_time);
 
         let recovered = machine_agent_runtime()
             .block_on(recover_omp_print_turns("omp-recovery-test", None))
             .unwrap();
 
         assert_eq!(recovered, 1);
+        crate::console_lifecycle::unregister(&started.launch_id);
         assert!(stop_if_running(started.process_group_id.unwrap()));
         restore_test_longhouse_home(previous);
     }

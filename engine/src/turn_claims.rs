@@ -323,14 +323,12 @@ pub struct TurnClaim {
 
 impl TurnClaim {
     /// This claim as a question about its provider process alone. A process that
-    /// one started and left behind does not make it alive. The provider's own
-    /// entry stays: it has the start time when the spawn could not read it.
+    /// one started and left behind does not make it alive.
     pub fn leader(&self) -> Self {
-        let mut leader = self.clone();
-        leader
-            .owned_processes
-            .retain(|owned| Some(owned.pid) == self.pid);
-        leader
+        Self {
+            owned_processes: Vec::new(),
+            ..self.clone()
+        }
     }
 
     fn finish(&mut self, terminal_state: &str, error: Option<String>) {
@@ -890,9 +888,17 @@ impl TurnClaimRegistry {
         merged.sort_by_key(|identity| identity.pid);
         merged.dedup_by_key(|identity| identity.pid);
         merged.truncate(256);
-        if merged == claim.owned_processes {
+        // The spawn cannot always read the provider's start time (9 of 1,558 runs
+        // on one Mac). Without it nobody can tell the provider from a process
+        // that later gets its pid, so the first look that has it fills it in.
+        let started = claim.process_start_time.clone().or_else(|| {
+            let provider = merged.iter().find(|one| Some(one.pid) == claim.pid)?;
+            provider.process_start_time.clone()
+        });
+        if merged == claim.owned_processes && started == claim.process_start_time {
             return Ok(claim);
         }
+        claim.process_start_time = started;
         claim.owned_processes = merged;
         self.write(claim)
     }
