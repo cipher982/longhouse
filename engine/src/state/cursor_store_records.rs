@@ -111,7 +111,7 @@ pub fn append_unseen_cursor_records(
     // transaction that SQLite refuses to upgrade, at once and without the busy
     // wait, whenever another connection holds the writer.
     let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let mut next = next_position(&transaction, &epoch)?;
+    let mut next = next_position(&transaction, source_epoch)?;
     for bytes in records {
         let hash = hex_hash(bytes);
         let record_bytes_len =
@@ -191,6 +191,8 @@ pub fn referenced_payloads(conn: &Connection) -> Result<Vec<String>> {
     Ok(referenced)
 }
 
+/// Rows kept for an epoch. Not its length: receipted rows of an ended one go.
+#[cfg(test)]
 pub fn cursor_record_count(conn: &Connection, source_epoch: Uuid) -> Result<u64> {
     let count: i64 = conn.query_row(
         "SELECT COUNT(*) FROM cursor_store_raw_record WHERE source_epoch = ?1",
@@ -713,7 +715,8 @@ pub fn record_store_rest(conn: &Connection, store_path: &str, rest: &StoreRest) 
     Ok(())
 }
 
-pub fn active_cursor_record_count(
+/// [`next_position`] of a source's open epoch, zero without one.
+pub fn active_logical_len(
     conn: &Connection,
     provider: &str,
     opaque_source_id: &str,
@@ -731,7 +734,7 @@ pub fn active_cursor_record_count(
         return Ok(0);
     };
     let epoch = Uuid::parse_str(&epoch).context("active Cursor source epoch is not a UUID")?;
-    cursor_record_count(conn, epoch)
+    next_position(conn, epoch)
 }
 
 pub fn cursor_records_from(
@@ -787,17 +790,20 @@ pub fn cursor_records_from(
     Ok(result)
 }
 
-fn next_position(conn: &Connection, source_epoch: &str) -> Result<u64> {
+/// An epoch's logical length: the position its next record gets. Positions are
+/// never reused, so it holds after receipted rows are deleted.
+pub fn next_position(conn: &Connection, source_epoch: Uuid) -> Result<u64> {
+    let source_epoch = source_epoch.to_string();
     let highest: Option<i64> = conn.query_row(
         "SELECT MAX(source_position) FROM cursor_store_raw_record WHERE source_epoch = ?1",
-        [source_epoch],
+        [&source_epoch],
         |row| row.get(0),
     )?;
     let durable: Option<i64> = conn
         .query_row(
             "SELECT last_position FROM source_epoch_lane_state
              WHERE source_epoch = ?1 AND lane = 'durable'",
-            [source_epoch],
+            [&source_epoch],
             |row| row.get(0),
         )
         .optional()?;
@@ -1250,6 +1256,11 @@ mod tests {
 
         let rows = |epoch| cursor_record_count(&conn, epoch).unwrap();
         assert_eq!([rows(received), rows(unsent), rows(open)], [0, 2, 2]);
+        assert_eq!(
+            next_position(&conn, received).unwrap(),
+            2,
+            "its length stays"
+        );
         let owed = cursor_records_from(&conn, unsent, 1, 10, 1024).unwrap();
         assert_eq!(owed[0].bytes, b"two");
     }

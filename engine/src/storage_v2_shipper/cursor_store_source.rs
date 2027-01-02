@@ -910,8 +910,7 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
         None => cursor_store_root::CursorRootOrderRelation::Inconclusive,
     };
     let incarnation = snapshot.store_incarnation.clone();
-    let existing_len =
-        cursor_store_records::active_cursor_record_count(conn, provider, &opaque_source_id)?;
+    let existing_len = cursor_store_records::active_logical_len(conn, provider, &opaque_source_id)?;
     let active_incarnation =
         source_epoch::active_source_incarnation(conn, provider, &opaque_source_id)?;
     let active_render_revision =
@@ -1101,8 +1100,7 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
         cycle_stamp,
     )?;
     let source_capture_has_more = blob_visit.has_more;
-    let captured_logical_len =
-        cursor_store_records::cursor_record_count(conn, resolution.source_epoch)?;
+    let captured_logical_len = cursor_store_records::next_position(conn, resolution.source_epoch)?;
     // Refresh max_observed_len after adding local records.  The renderer
     // revision is stable across ordinary root appends and deliberately rotates
     // the epoch when replay is required by a parser upgrade.
@@ -1123,7 +1121,7 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
         cursor_store_records::oldest_undrained_epoch(conn, provider, &opaque_source_id)?
             .unwrap_or(active_source_epoch);
     let resolution = source_epoch::resolution_for_epoch(conn, target_source_epoch)?;
-    let logical_len = cursor_store_records::cursor_record_count(conn, target_source_epoch)?;
+    let logical_len = cursor_store_records::next_position(conn, target_source_epoch)?;
     let wire_predecessor = source_epoch::wire_predecessor_for_epoch(conn, target_source_epoch)?;
 
     if let Some(blocked) = pending_source_envelope::load_for_epoch(conn, target_source_epoch)? {
