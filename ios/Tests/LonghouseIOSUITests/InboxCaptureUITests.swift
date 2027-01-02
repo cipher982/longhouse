@@ -43,6 +43,14 @@ final class TimelineUITests: FixtureUITestCase {
         XCTAssertTrue(app.staticTexts["search-2"].waitToExist(timeout: 5))
     }
 
+    func testALinkOpensItsSessionWhileAnotherIsOpen() {
+        let app = FixtureApp.open(FixtureApp.Fixture(environment: ["LONGHOUSE_UI_TEST_INBOX_GALLERY_FIXTURE": "1"]))
+        for session in ["first-linked", "second-linked"] {
+            app.open(URL(string: "ai.longhouse.ios://session/\(session)")!)
+            XCTAssertTrue(app.staticTexts[session].waitToExist(timeout: 10), "\(session) did not open")
+        }
+    }
+
     /// The timeline lists the gallery's sessions and keeps them through a scroll.
     func testTimelineListsSessionsAndScrolls() {
         let app = FixtureApp.open(FixtureApp.Fixture(environment: ["LONGHOUSE_UI_TEST_INBOX_GALLERY_FIXTURE": "1"]))

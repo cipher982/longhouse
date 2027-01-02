@@ -106,8 +106,8 @@ export function sessionModelUnavailable(
  *   - unknown:   no current evidence — grey, static.
  *   - closed:    ended — dimmed, static.
  * Drives `data-signal` on the row; CSS owns the colors. The client adds only
- * what the server cannot know: its own clock, a muted session, and a global
- * connectivity banner that owns severity.
+ * what the server cannot know: its own clock and a global connectivity banner
+ * that owns severity.
  */
 export type TimelineSignal = SessionSignal;
 

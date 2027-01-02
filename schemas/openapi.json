@@ -18990,7 +18990,7 @@
     },
     "/api/agents/machine-sleeps": {
       "post": {
-        "description": "When this machine slept, so its sessions' timelines can say so.\n\nNot gated by the presence policy: it says when the machine itself was\nasleep, not whether a person was at it.",
+        "description": "When this machine slept, so its sessions' timelines can say so.",
         "operationId": "record_machine_sleeps_agents_machine_sleeps_post",
         "requestBody": {
           "content": {

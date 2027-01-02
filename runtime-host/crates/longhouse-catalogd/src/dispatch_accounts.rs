@@ -1,4 +1,4 @@
-//! RPC handlers for accounts, device tokens, sign-in sessions, notifications, presence, and sleeps.
+//! RPC handlers for accounts, device tokens, sign-in sessions, machine links, sleeps, and app installs.
 
 use longhouse_catalog_core::validation::{
     is_bounded_nonempty_str, is_canonical_uuid, is_lower_sha256, require_exact_keys, strict_i64,

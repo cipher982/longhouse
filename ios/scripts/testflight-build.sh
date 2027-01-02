@@ -178,7 +178,7 @@ ipa="$(find "$out/export" -maxdepth 1 -name '*.ipa' | head -1)"
 [ -n "$ipa" ] || fail "export produced no .ipa"
 
 # The exported signatures must carry every entitlement the project requests: a dropped
-# one (the unsigned-archive failure) uploads fine and breaks push or the widget on device.
+# one (the unsigned-archive failure) uploads fine and breaks the widget on device.
 mkdir "$work/ipa"
 ditto -x -k "$ipa" "$work/ipa"
 for i in "${!bundles[@]}"; do
@@ -191,7 +191,7 @@ want = plistlib.load(open(sys.argv[1], "rb"))
 got = plistlib.load(open(sys.argv[2], "rb"))
 bad = sorted(k for k, v in want.items() if got.get(k) != v)
 sys.exit(f"exported {sys.argv[3]} lacks or changed entitlements: {bad}" if bad else 0)
-' "$work/entitlements.$i.plist" "$work/exported.$i.plist" "$(basename "$exported")" || fail "export dropped entitlements"
+' "${entitlement_files[$i]}" "$work/exported.$i.plist" "$(basename "$exported")" || fail "export dropped entitlements"
 done
 
 if [ "$upload" = 1 ]; then

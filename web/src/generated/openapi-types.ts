@@ -167,9 +167,6 @@ export interface paths {
         /**
          * Record Machine Sleeps
          * @description When this machine slept, so its sessions' timelines can say so.
-         *
-         *     Not gated by the presence policy: it says when the machine itself was
-         *     asleep, not whether a person was at it.
          */
         post: operations["record_machine_sleeps_agents_machine_sleeps_post"];
         delete?: never;

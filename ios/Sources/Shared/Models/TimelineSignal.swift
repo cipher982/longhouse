@@ -76,8 +76,7 @@ enum TimelineSignal {
     /// The row's signal: the Runtime Host's served attention axis
     /// (`presentation.signal`) on this device's clock. The app adds only what
     /// the server cannot know: `suppressed` forces `.quiet` while a global
-    /// connectivity banner owns severity, and a parked or muted session's
-    /// attention rests quiet.
+    /// connectivity banner owns severity.
     static func resolve(for session: SessionSummary, suppressed: Bool = false, asOf now: Date = Date()) -> TimelineSignal {
         let signal = session.stateFacts.servedSignal(asOf: now)
         if signal == .closed || session.isClosed { return .closed }
