@@ -31,6 +31,7 @@ struct LonghouseApp: App {
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .background { ClientJourney.background() }
+                    if phase == .active { appState.reportInstall() }
                     RunBreadcrumb.shared.updateScene(Self.sceneName(phase))
                 }
                 .task {
@@ -157,6 +158,7 @@ final class AppState: ObservableObject {
     @Published var hostedAuthAttemptURL: String?
     /// A session a link asked for. The timeline opens it, once there is one.
     @Published var requestedSessionID: String?
+    private var installReportedTo: String?
     private var signedOutObserver: NSObjectProtocol?
 
     init() {
@@ -492,14 +494,19 @@ final class AppState: ObservableObject {
     }
 
     /// Tells the server which build this phone runs. TestFlight only knows that
-    /// a build is available, so `make ios-status` reads Running from this.
-    private func reportInstall() {
-        guard let build = (try? BuildIdentityLoader.loadFromMainBundle().get())?.qualifiedVersion,
-              let api = LonghouseAPI(host: serverURL)
-        else { return }
-        Task { [logger] in
+    /// a build is available, so `make ios-status` reads Running from this. Every
+    /// return to the app tries again until the server has it.
+    @discardableResult
+    func reportInstall() -> Task<Void, Never>? {
+        let server = serverURL
+        guard isAuthenticated, installReportedTo != server,
+              let build = (try? BuildIdentityLoader.loadFromMainBundle().get())?.qualifiedVersion,
+              let api = LonghouseAPI(host: server)
+        else { return nil }
+        return Task {
             do {
                 try await api.reportAppInstall(buildID: build)
+                installReportedTo = server
             } catch {
                 logger.error("install report failed error=\(error.localizedDescription, privacy: .public)")
             }

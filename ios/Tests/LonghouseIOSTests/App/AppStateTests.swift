@@ -14,6 +14,23 @@ struct AppStateTests {
         #expect(appState.requestedSessionID == "session-123")
     }
 
+    @Test @MainActor
+    func theBuildReportRepeatsUntilTheServerHasIt() async {
+        URLProtocol.registerClass(InstallReportServer.self)
+        defer { URLProtocol.unregisterClass(InstallReportServer.self) }
+        let appState = AppState()
+        appState.serverURL = "https://\(InstallReportServer.host)"
+        await appState.reportInstall()?.value
+        #expect(InstallReportServer.requests == 0, "nothing to report before sign-in")
+
+        appState.isAuthenticated = true
+        InstallReportServer.answers = [nil, 404, 204]
+        for expected in [1, 2, 3, 3] {
+            await appState.reportInstall()?.value
+            #expect(InstallReportServer.requests == expected)
+        }
+    }
+
     @Test
     func widgetOrderingPutsAttentionBeforeRecent() throws {
         let sessions = [
@@ -101,5 +118,27 @@ struct AppStateTests {
                 pendingInteractionKind: presenceState == "blocked" ? "question" : nil
             )
         )
+    }
+}
+
+/// Answers the build report with each status in turn; nil is no connection.
+private final class InstallReportServer: URLProtocol {
+    static let host = "install-report-test.longhouse.ai"
+    nonisolated(unsafe) static var answers: [Int?] = []
+    nonisolated(unsafe) static var requests = 0
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == host }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        Self.requests += 1
+        guard let status = Self.answers.isEmpty ? nil : Self.answers.removeFirst() else {
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            return
+        }
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocolDidFinishLoading(self)
     }
 }

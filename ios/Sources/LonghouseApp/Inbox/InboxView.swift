@@ -263,7 +263,7 @@ struct TimelineView: View {
                 let targets = warmSessions
                 let serverURL = appState.serverURL
                 guard !targets.isEmpty, let api = LonghouseAPI(host: serverURL) else { return }
-                // Let a direct tap, push, or a burst of timeline changes win.
+                // Let a direct tap, a link, or a burst of timeline changes win.
                 try? await Task.sleep(nanoseconds: 350_000_000)
                 for id in targets {
                     guard !Task.isCancelled else { return }

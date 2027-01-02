@@ -99,7 +99,7 @@ async fn cancel_or_catalog_wait(
     }
 }
 
-/// Start all applicable background projector, reconciler, push, telemetry, and
+/// Start all applicable background projector, reconciler, telemetry, and
 /// speed-ledger loops owned by this tenant.
 ///
 /// Every spawned task is owned by `state.lifecycle.tasks` (`TenantTasks`), holds an
