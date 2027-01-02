@@ -84,7 +84,6 @@ async function answer(route: Route): Promise<void> {
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
   };
   if (p in SHELL) return json(SHELL[p]);
-  if (p === "/api/users/me/client-presence") return route.fulfill({ status: 204, body: "" });
   if (p === "/api/timeline/sessions") return json(buildRailSessionsFixture(fixture.session), 400);
   if (p === `${BASE_PATH}/workspace`) return json(fixture.workspace, WORKSPACE_MS);
   if (p === `${BASE_PATH}/transcript`) {

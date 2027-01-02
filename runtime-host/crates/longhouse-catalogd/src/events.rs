@@ -171,11 +171,6 @@ pub fn classify_mutation(
     params: &Value,
     result: &Value,
 ) -> Option<CatalogChangeEvent> {
-    // Presence beacons only feed notification delivery. Opening a tab
-    // must not rebuild every timeline and machine directory.
-    if method == "notification.presence.upsert.v2" {
-        return None;
-    }
     if is_non_mutating_method(method) {
         return None;
     }
@@ -575,16 +570,6 @@ mod tests {
             ancestors: Vec::new(),
         });
         assert_eq!(delivered, 0);
-    }
-
-    #[test]
-    fn notification_beacons_do_not_wake_session_readers() {
-        assert!(classify_mutation(
-            "notification.presence.upsert.v2",
-            &json!({"owner_id":1}),
-            &json!({"commit_seq":"50"})
-        )
-        .is_none());
     }
 
     #[test]

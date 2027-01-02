@@ -2,8 +2,6 @@
 //! - `GET  /api/agents/storage/v2/capabilities`
 //! - `POST /api/agents/storage/v2/sources/resume`
 //! - `GET  /api/agents/storage/v2/source-epochs/{source_epoch}/manifest`
-//! - `GET  /api/agents/machine-presence/policy`
-//! - `POST /api/agents/machine-presence`
 //! - `POST /api/agents/machine-sleeps`
 
 use axum::extract::{Path, Query, Request, State};
@@ -472,36 +470,6 @@ pub async fn storage_v2_source_epoch_manifest_handler(
             "commit_seq": result.get("commit_seq"),
             "observed_at": result.get("observed_at"),
         })),
-    )
-        .into_response()
-}
-
-pub async fn machine_presence_policy_handler(
-    State(state): State<AppState>,
-    req: Request,
-) -> Response {
-    let principal = match verify_agents_caller(req.headers(), &state).await {
-        Ok(p) => p,
-        Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
-    };
-    if let Err(msg) = resolve_presence_machine_id(&principal, req.headers()) {
-        return (StatusCode::BAD_REQUEST, Json(json!({"detail": msg}))).into_response();
-    }
-    // Previously shipped agents ask before sampling idle time.
-    Json(json!({"enabled":false,"min_interval_seconds":60})).into_response()
-}
-
-pub async fn machine_presence_update_handler(
-    State(state): State<AppState>,
-    req: Request,
-) -> Response {
-    if let Err(AgentAuthError::Http(code, body)) = verify_agents_caller(req.headers(), &state).await
-    {
-        return (code, Json(body)).into_response();
-    }
-    (
-        StatusCode::FORBIDDEN,
-        Json(json!({"detail":"Machine presence collection is disabled"})),
     )
         .into_response()
 }

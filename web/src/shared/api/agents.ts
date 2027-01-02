@@ -470,7 +470,6 @@ export interface SessionPreferencesUpdate {
   done_through?: string;
   read_through?: string;
   hidden?: boolean;
-  notification_muted?: boolean;
 }
 
 export interface SessionPreferencesResponse {
@@ -479,7 +478,6 @@ export interface SessionPreferencesResponse {
   done_at: string | null;
   last_read_at: string | null;
   hidden: boolean;
-  notification_muted: boolean;
 }
 export type SessionRateLimit = components["schemas"]["SessionRateLimitResponse"];
 export type SessionWorktree = components["schemas"]["SessionWorktreeResponse"];

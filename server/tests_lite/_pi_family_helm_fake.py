@@ -975,7 +975,6 @@ class FakeRuntimeHost:
                 "done_at": None,
                 "last_read_at": None,
                 "hidden": session["hidden"],
-                "notification_muted": False,
             }
         if action in {"input", "send-live", "interrupt-live", "terminate-live"} and self.reconnecting > 0:
             return 424, {"detail": {"code": "machine_unreachable", "message": "Managed control channel is not connected"}}

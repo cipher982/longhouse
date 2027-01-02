@@ -67,7 +67,7 @@ fn optional_str(val: &Value, field: &str) -> Result<Option<String>, String> {
         .ok_or_else(|| format!("{field} must be a string or null"))
 }
 
-/// Dispatch an accounts/devices/refresh/presence/APNs RPC.
+/// Dispatch an accounts/devices/machine link/app install RPC.
 /// Returns `Some(response)` if handled, or `None` if `request.method` belongs to another domain.
 pub async fn try_dispatch_accounts_request(
     ctx: Arc<WriterContext>,
@@ -93,12 +93,6 @@ pub async fn try_dispatch_accounts_request(
         "auth.session.create.v2" => handle_create_session(ctx, request, deadline_mono_ns).await,
         "auth.session.resolve.v2" => handle_resolve_session(ctx, request, deadline_mono_ns).await,
         "auth.session.delete.v2" => handle_delete_sessions(ctx, request, deadline_mono_ns).await,
-        "notification.presence.upsert.v2" => {
-            handle_upsert_notification_presence(ctx, request, deadline_mono_ns).await
-        }
-        "notification.presence.visible.read.v2" => {
-            handle_read_visible_notification_presence(ctx, request, deadline_mono_ns).await
-        }
         "machine.link.open.v2" | "machine.link.close.v2" => {
             handle_machine_link(ctx, request, deadline_mono_ns).await
         }
@@ -106,14 +100,8 @@ pub async fn try_dispatch_accounts_request(
         "machine.sleeps.record.v2" => {
             handle_record_machine_sleeps(ctx, request, deadline_mono_ns).await
         }
-        "notification.apns.device.upsert.v2" => {
-            handle_upsert_apns_device(ctx, request, deadline_mono_ns).await
-        }
-        "notification.apns.live_activity.upsert.v2" => {
-            handle_upsert_apns_live_activity(ctx, request, deadline_mono_ns).await
-        }
-        "notification.apns.live_activity.end.v2" => {
-            handle_end_apns_live_activity(ctx, request, deadline_mono_ns).await
+        "app.install.report.v2" => {
+            handle_report_app_install(ctx, request, deadline_mono_ns).await
         }
         _ => return None,
     };
@@ -930,165 +918,6 @@ async fn handle_revoke_device(
     ok_response(id, result)
 }
 
-async fn handle_upsert_notification_presence(
-    ctx: Arc<WriterContext>,
-    request: &CatalogRpcRequest,
-    deadline_mono_ns: Option<u128>,
-) -> CatalogRpcResponse {
-    let id = request.id.clone();
-    let params = match require_exact_keys(
-        &request.params,
-        &[
-            "client_id",
-            "client_type",
-            "observed_at",
-            "owner_id",
-            "route",
-            "session_id",
-            "visible",
-        ],
-        "notification.presence.upsert.v2 has invalid parameters",
-    ) {
-        Ok(p) => p,
-        Err(e) => return error_response(id, "invalid_request", e.message, false, None),
-    };
-    let owner_id = match require_pos_i64(&params["owner_id"], "owner_id") {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-    let Some(client_id_s) = params["client_id"].as_str() else {
-        return error_response(
-            id,
-            "invalid_request",
-            "client_id must contain 8 to 128 characters",
-            false,
-            None,
-        );
-    };
-    let cid_len = client_id_s.chars().count();
-    if !(8..=128).contains(&cid_len) {
-        return error_response(
-            id,
-            "invalid_request",
-            "client_id must contain 8 to 128 characters",
-            false,
-            None,
-        );
-    }
-    let client_id = client_id_s.to_string();
-    if params["client_type"].as_str() != Some("web") {
-        return error_response(
-            id,
-            "invalid_request",
-            "client_type is not recognized",
-            false,
-            None,
-        );
-    }
-    let visible = match require_bool(&params["visible"], "visible") {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-    let route = match optional_str(&params["route"], "route") {
-        Ok(Some(s)) if s.chars().count() <= 512 => Some(s),
-        Ok(None) => None,
-        _ => {
-            return error_response(
-                id,
-                "invalid_request",
-                "route must be null or at most 512 characters",
-                false,
-                None,
-            );
-        }
-    };
-    let session_id = match optional_str(&params["session_id"], "session_id") {
-        Ok(Some(s)) if s.chars().count() <= 80 => Some(s),
-        Ok(None) => None,
-        _ => {
-            return error_response(
-                id,
-                "invalid_request",
-                "session_id must be null or at most 80 characters",
-                false,
-                None,
-            );
-        }
-    };
-    let observed_at = match parse_dt(&params["observed_at"], "observed_at") {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-
-    let result = match ctx
-        .writer
-        .submit(
-            "upsert_notification_presence",
-            WriterLane::Primary,
-            deadline_mono_ns,
-            move |store| {
-                store.upsert_notification_presence(
-                    owner_id,
-                    &client_id,
-                    "web",
-                    visible,
-                    route.as_deref(),
-                    session_id.as_deref(),
-                    observed_at,
-                )
-            },
-        )
-        .await
-    {
-        Ok(r) => r,
-        Err(err) => return map_writer_err(id, err),
-    };
-    if result.get("idempotency_conflict").and_then(|v| v.as_bool()) == Some(true) {
-        return error_response(
-            id,
-            "conflict",
-            "presence identity was reused with different content",
-            false,
-            None,
-        );
-    }
-    ok_response(id, result)
-}
-
-async fn handle_read_visible_notification_presence(
-    ctx: Arc<WriterContext>,
-    request: &CatalogRpcRequest,
-    deadline_mono_ns: Option<u128>,
-) -> CatalogRpcResponse {
-    let id = request.id.clone();
-    let params = match require_exact_keys(
-        &request.params,
-        &["owner_id", "threshold"],
-        "notification.presence.visible.read.v2 requires owner_id and threshold",
-    ) {
-        Ok(p) => p,
-        Err(e) => return error_response(id, "invalid_request", e.message, false, None),
-    };
-    let owner_id = match require_pos_i64(&params["owner_id"], "owner_id") {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-    let threshold = match parse_dt(&params["threshold"], "threshold") {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-    let res = tokio::task::spawn_blocking(move || {
-        ctx.read_store
-            .recent_visible_web_presence(owner_id, threshold, deadline_mono_ns)
-    })
-    .await;
-    match res {
-        Ok(Ok(val)) => ok_response(id, val),
-        Ok(Err(err)) => map_read_err(id, err),
-        Err(err) => error_response(id, "internal", err.to_string(), false, None),
-    }
-}
-
 async fn handle_machine_link(
     ctx: Arc<WriterContext>,
     request: &CatalogRpcRequest,
@@ -1266,269 +1095,37 @@ async fn handle_record_machine_sleeps(
     ok_response(id, result)
 }
 
-async fn handle_upsert_apns_device(
+async fn handle_report_app_install(
     ctx: Arc<WriterContext>,
     request: &CatalogRpcRequest,
     deadline_mono_ns: Option<u128>,
 ) -> CatalogRpcResponse {
     let id = request.id.clone();
-    let params = match require_exact_keys(
+    let parsed = require_exact_keys(
         &request.params,
-        &[
-            "app_build_id",
-            "device_token",
-            "observed_at",
-            "owner_id",
-            "platform",
-            "push_environment",
-            "registration_id",
-        ],
-        "notification.apns.device.upsert.v2 has invalid parameters",
-    ) {
-        Ok(p) => p,
-        Err(e) => return error_response(id, "invalid_request", e.message, false, None),
-    };
-    let owner_id = match require_pos_i64(&params["owner_id"], "owner_id") {
+        &["app_build_id", "delivery", "observed_at", "owner_id"],
+        "app.install.report.v2 has invalid parameters",
+    )
+    .map_err(|e| e.message)
+    .and_then(|params| {
+        Ok((
+            require_pos_i64(&params["owner_id"], "owner_id")?,
+            require_bounded_str(&params["delivery"], "delivery", 16)?,
+            require_bounded_str(&params["app_build_id"], "app_build_id", 255)?,
+            parse_dt(&params["observed_at"], "observed_at")?,
+        ))
+    });
+    let (owner_id, delivery, app_build_id, observed_at) = match parsed {
         Ok(v) => v,
         Err(m) => return error_response(id, "invalid_request", m, false, None),
     };
-    let platform = match params["platform"].as_str() {
-        Some(s @ ("ios" | "ios_widget")) => s.to_string(),
-        _ => {
-            return error_response(
-                id,
-                "invalid_request",
-                "APNs platform or environment is invalid",
-                false,
-                None,
-            );
-        }
-    };
-    let push_environment = match params["push_environment"].as_str() {
-        Some(s @ ("sandbox" | "production")) => s.to_string(),
-        _ => {
-            return error_response(
-                id,
-                "invalid_request",
-                "APNs platform or environment is invalid",
-                false,
-                None,
-            );
-        }
-    };
-    let Some(reg_s) = params["registration_id"].as_str() else {
-        return error_response(
-            id,
-            "invalid_request",
-            "registration_id must be a canonical UUID",
-            false,
-            None,
-        );
-    };
-    if !is_canonical_uuid(reg_s) {
-        return error_response(
-            id,
-            "invalid_request",
-            "registration_id must be a canonical UUID",
-            false,
-            None,
-        );
-    }
-    let registration_id = reg_s.to_string();
-    let device_token = match require_bounded_str(&params["device_token"], "device_token", 255) {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-    let app_build_id = match optional_bounded_str(&params["app_build_id"], "app_build_id", 255) {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-    let observed_at = match parse_dt(&params["observed_at"], "observed_at") {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-
     let result = match ctx
         .writer
         .submit(
-            "upsert_apns_device",
+            "report_app_install",
             WriterLane::Primary,
             deadline_mono_ns,
-            move |store| {
-                store.upsert_apns_device(
-                    &registration_id,
-                    owner_id,
-                    &platform,
-                    &device_token,
-                    &push_environment,
-                    app_build_id.as_deref(),
-                    observed_at,
-                )
-            },
-        )
-        .await
-    {
-        Ok(r) => r,
-        Err(err) => return map_writer_err(id, err),
-    };
-    ok_response(id, result)
-}
-
-async fn handle_upsert_apns_live_activity(
-    ctx: Arc<WriterContext>,
-    request: &CatalogRpcRequest,
-    deadline_mono_ns: Option<u128>,
-) -> CatalogRpcResponse {
-    let id = request.id.clone();
-    let params = match require_exact_keys(
-        &request.params,
-        &[
-            "activity_id",
-            "app_build_id",
-            "observed_at",
-            "owner_id",
-            "push_environment",
-            "push_token",
-            "registration_id",
-            "session_id",
-        ],
-        "notification.apns.live_activity.upsert.v2 has invalid parameters",
-    ) {
-        Ok(p) => p,
-        Err(e) => return error_response(id, "invalid_request", e.message, false, None),
-    };
-    let owner_id = match require_pos_i64(&params["owner_id"], "owner_id") {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-    let push_environment = match params["push_environment"].as_str() {
-        Some(s @ ("sandbox" | "production")) => s.to_string(),
-        _ => {
-            return error_response(
-                id,
-                "invalid_request",
-                "APNs environment is invalid",
-                false,
-                None,
-            );
-        }
-    };
-    let Some(reg_s) = params["registration_id"].as_str() else {
-        return error_response(
-            id,
-            "invalid_request",
-            "registration_id must be a canonical UUID",
-            false,
-            None,
-        );
-    };
-    if !is_canonical_uuid(reg_s) {
-        return error_response(
-            id,
-            "invalid_request",
-            "registration_id must be a canonical UUID",
-            false,
-            None,
-        );
-    }
-    let registration_id = reg_s.to_string();
-    let Some(sid_s) = params["session_id"].as_str() else {
-        return error_response(
-            id,
-            "invalid_request",
-            "session_id must be a canonical UUID",
-            false,
-            None,
-        );
-    };
-    if !is_canonical_uuid(sid_s) {
-        return error_response(
-            id,
-            "invalid_request",
-            "session_id must be a canonical UUID",
-            false,
-            None,
-        );
-    }
-    let session_id = sid_s.to_string();
-    let activity_id = match require_bounded_str(&params["activity_id"], "activity_id", 255) {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-    let push_token = match require_bounded_str(&params["push_token"], "push_token", 255) {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-    let app_build_id = match optional_bounded_str(&params["app_build_id"], "app_build_id", 255) {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-    let observed_at = match parse_dt(&params["observed_at"], "observed_at") {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-
-    let result = match ctx
-        .writer
-        .submit(
-            "upsert_apns_live_activity",
-            WriterLane::Primary,
-            deadline_mono_ns,
-            move |store| {
-                store.upsert_apns_live_activity(
-                    &registration_id,
-                    owner_id,
-                    &session_id,
-                    &activity_id,
-                    &push_token,
-                    &push_environment,
-                    app_build_id.as_deref(),
-                    observed_at,
-                )
-            },
-        )
-        .await
-    {
-        Ok(r) => r,
-        Err(err) => return map_writer_err(id, err),
-    };
-    ok_response(id, result)
-}
-
-async fn handle_end_apns_live_activity(
-    ctx: Arc<WriterContext>,
-    request: &CatalogRpcRequest,
-    deadline_mono_ns: Option<u128>,
-) -> CatalogRpcResponse {
-    let id = request.id.clone();
-    let params = match require_exact_keys(
-        &request.params,
-        &["activity_id", "ended_at", "owner_id"],
-        "notification.apns.live_activity.end.v2 has invalid parameters",
-    ) {
-        Ok(p) => p,
-        Err(e) => return error_response(id, "invalid_request", e.message, false, None),
-    };
-    let owner_id = match require_pos_i64(&params["owner_id"], "owner_id") {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-    let activity_id = match require_bounded_str(&params["activity_id"], "activity_id", 255) {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-    let ended_at = match parse_dt(&params["ended_at"], "ended_at") {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-
-    let result = match ctx
-        .writer
-        .submit(
-            "end_apns_live_activity",
-            WriterLane::Primary,
-            deadline_mono_ns,
-            move |store| store.end_apns_live_activity(owner_id, &activity_id, ended_at),
+            move |store| store.report_app_install(owner_id, &delivery, &app_build_id, observed_at),
         )
         .await
     {

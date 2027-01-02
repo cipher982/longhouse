@@ -1670,39 +1670,6 @@ pub fn dispatch_reader_request(
             store.authenticate_device(token_hash, deadline_mono_ns)
         }
 
-        "notification.presence.visible.read.v2" => {
-            let map = match require_exact_keys(
-                &request.params,
-                &["owner_id", "threshold"],
-                "notification.presence.visible.read.v2 requires owner_id and threshold",
-            ) {
-                Ok(m) => m,
-                Err(e) => return map_validation_err(request.id.clone(), e),
-            };
-            let owner_id = match bounded_int(
-                &map["owner_id"],
-                1,
-                i64::MAX,
-                "owner_id must be a positive integer",
-            ) {
-                Ok(v) => v,
-                Err(e) => return map_validation_err(request.id.clone(), e),
-            };
-            let Some(threshold) = map["threshold"]
-                .as_str()
-                .and_then(longhouse_catalog_core::time::parse_sqlite_utc)
-            else {
-                return error_response(
-                    request.id.clone(),
-                    "invalid_request",
-                    "threshold must be a valid ISO 8601 timestamp",
-                    false,
-                    None,
-                );
-            };
-            store.recent_visible_web_presence(owner_id, threshold, deadline_mono_ns)
-        }
-
         "storage.health.v2" => {
             let map = match require_exact_keys(
                 &request.params,
@@ -2039,11 +2006,11 @@ pub fn dispatch_reader_request(
             store.list_recent_launches(owner_id, deadline_mono_ns)
         }
 
-        "notification.apns.device.list.v2" => {
+        "app.install.list.v2" => {
             let map = match require_exact_keys(
                 &request.params,
                 &["owner_id"],
-                "notification.apns.device.list.v2 requires owner_id",
+                "app.install.list.v2 requires owner_id",
             ) {
                 Ok(m) => m,
                 Err(e) => return map_validation_err(request.id.clone(), e),

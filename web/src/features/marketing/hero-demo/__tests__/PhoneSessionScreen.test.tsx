@@ -120,7 +120,6 @@ describe("PhoneSessionScreen", () => {
     );
 
     expect(screen.queryByRole("button", { name: "Back" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Notifications" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add attachment" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
   });

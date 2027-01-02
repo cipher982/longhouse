@@ -31,7 +31,7 @@ pub mod visibility;
 pub mod writer_policy;
 
 /// Must stay pinned equal to `zerg.catalogd.schema.CATALOG_SCHEMA_VERSION`.
-pub const CATALOG_SCHEMA_VERSION: i64 = 5;
+pub const CATALOG_SCHEMA_VERSION: i64 = 6;
 
 /// Must stay pinned equal to `zerg.catalogd.schema.CATALOG_SCHEMA_GENERATION`.
 pub const CATALOG_SCHEMA_GENERATION: &str =
@@ -53,6 +53,7 @@ pub const RESUME_SEED_TOKEN: &str = "_RESUME_SEED_";
 
 /// Read-only methods routed to catalog readers.
 pub const READER_METHODS: &[&str] = &[
+    "app.install.list.v2",
     "auth.device.list.v2",
     "auth.device.validate.v2",
     "auth.owner.get.v2",
@@ -65,8 +66,6 @@ pub const READER_METHODS: &[&str] = &[
     "machine.models.list.v2",
     "machine.sleeps.read.v2",
     "machine.workspace.list.v2",
-    "notification.apns.device.list.v2",
-    "notification.presence.visible.read.v2",
     "projector.coverage.read.v2",
     "projector.state.list_lag.v2",
     "render.shadow.candidates.v2",
@@ -165,7 +164,7 @@ mod tests {
 
     #[test]
     fn reader_methods_are_sorted_and_complete() {
-        assert_eq!(READER_METHODS.len(), 68);
+        assert_eq!(READER_METHODS.len(), 67);
         for window in READER_METHODS.windows(2) {
             assert!(
                 window[0] < window[1],

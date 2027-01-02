@@ -12,7 +12,6 @@ use serde_json::{json, Value};
 use crate::context::TenantCancel;
 use crate::AppState;
 
-use super::apns::deliver_apns_push_once;
 use super::config::ProjectorsConfig;
 use super::embeddings::step_embeddings_v2_once;
 use super::render_reclaim::step_render_reclaim_once;
@@ -405,37 +404,7 @@ pub fn spawn_tenant_projectors_with_config(state: AppState, cfg: ProjectorsConfi
         });
     }
 
-    // 7. APNs push delivery worker (consumes tenant's bounded mpsc receiver)
-    let maybe_rx = state
-        .projectors
-        .apns_rx
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .take();
-    if let Some(mut rx) = maybe_rx {
-        let guard = state.projectors.acquire_task_guard();
-        let st = state.clone();
-        state.lifecycle.spawn_task(async move {
-            let _guard = guard;
-            let cancel = st.lifecycle.cancel.clone();
-            loop {
-                tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => break,
-                    maybe_req = rx.recv() => {
-                        match maybe_req {
-                            Some(req) => {
-                                let _ = deliver_apns_push_once(&st, &req).await;
-                            }
-                            None => break,
-                        }
-                    }
-                }
-            }
-        });
-    }
-
-    // 8. Storage telemetry snapshot loop
+    // 7. Storage telemetry snapshot loop
     if cfg.storage_telemetry_enabled || state.stored_bytes_ceiling != 0 {
         let guard = state.projectors.acquire_task_guard();
         let st = state.clone();
@@ -455,7 +424,7 @@ pub fn spawn_tenant_projectors_with_config(state: AppState, cfg: ProjectorsConfi
         });
     }
 
-    // 9. IO ledger sampling loop
+    // 8. IO ledger sampling loop
     if cfg.io_ledger_enabled {
         let guard = state.projectors.acquire_task_guard();
         let st = state.clone();
@@ -476,7 +445,7 @@ pub fn spawn_tenant_projectors_with_config(state: AppState, cfg: ProjectorsConfi
         });
     }
 
-    // 10. Event-loop lag sampler & speed ledger writer-stats refresher
+    // 9. Event-loop lag sampler & speed ledger writer-stats refresher
     if cfg.speed_ledger_enabled {
         let guard = state.projectors.acquire_task_guard();
         let st = state.clone();

@@ -155,40 +155,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/agents/machine-presence": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Update Machine Presence */
-        post: operations["update_machine_presence_agents_machine_presence_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/machine-presence/policy": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Machine Presence Policy */
-        get: operations["get_machine_presence_policy_agents_machine_presence_policy_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/agents/machine-sleeps": {
         parameters: {
             query?: never;
@@ -1067,7 +1033,7 @@ export interface paths {
         head?: never;
         /**
          * Patch Session Preferences
-         * @description Update user-owned session preferences (done, read_through, hidden, notification_muted).
+         * @description Update user-owned session preferences (done, read_through, hidden).
          */
         patch: operations["patch_session_preferences_agents_sessions__session_id__preferences_patch"];
         trace?: never;
@@ -1708,7 +1674,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/devices/apns-live-activity/end": {
+    "/api/devices/app-install": {
         parameters: {
             query?: never;
             header?: never;
@@ -1718,50 +1684,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * End Apns Live Activity
-         * @description Mark an ActivityKit update token as ended after the user stops watching.
+         * Report App Install
+         * @description The phone says which build of the app it runs, once per launch.
          */
-        post: operations["end_apns_live_activity_devices_apns_live_activity_end_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/devices/apns-live-activity/register": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Register Apns Live Activity
-         * @description Register or refresh an ActivityKit update token for one watched session.
-         */
-        post: operations["register_apns_live_activity_devices_apns_live_activity_register_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/devices/apns-register": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Register Apns Device
-         * @description Register or refresh an APNs device token for the current browser user.
-         */
-        post: operations["register_apns_device_devices_apns_register_post"];
+        post: operations["report_app_install_devices_app_install_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3440,148 +3366,10 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/users/me/client-presence": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Update Current User Client Presence
-         * @description Record whether a browser client is actively watching Longhouse.
-         */
-        post: operations["update_current_user_client_presence_users_me_client_presence_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/users/me/notifications": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Read Current User Notification Settings
-         * @description Return the authenticated user's mobile notification settings.
-         */
-        get: operations["read_current_user_notification_settings_users_me_notifications_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        /**
-         * Update Current User Notification Settings
-         * @description Update mobile notification preferences for the authenticated user.
-         */
-        patch: operations["update_current_user_notification_settings_users_me_notifications_patch"];
-        trace?: never;
-    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        /**
-         * APNSLiveActivityEndRequest
-         * @description Mark one ActivityKit registration as ended by the current user.
-         */
-        APNSLiveActivityEndRequest: {
-            /** Activity Id */
-            activity_id: string;
-        };
-        /**
-         * APNSLiveActivityRegisterRequest
-         * @description Register or refresh one ActivityKit push token for a watched session.
-         */
-        APNSLiveActivityRegisterRequest: {
-            /** Activity Id */
-            activity_id: string;
-            /** App Build Id */
-            app_build_id?: string | null;
-            /**
-             * Push Environment
-             * @default sandbox
-             * @enum {string}
-             */
-            push_environment: "sandbox" | "production";
-            /** Push Token */
-            push_token: string;
-            /** Session Id */
-            session_id: string;
-        };
-        /**
-         * APNSLiveActivityRegisterResponse
-         * @description Response for ActivityKit push-token registration upsert.
-         */
-        APNSLiveActivityRegisterResponse: {
-            /** Activity Id */
-            activity_id: string;
-            /** App Build Id */
-            app_build_id?: string | null;
-            /** Id */
-            id: string;
-            /**
-             * Last Seen At
-             * Format: date-time
-             */
-            last_seen_at: string;
-            /** Push Environment */
-            push_environment: string;
-            /** Push Token Suffix */
-            push_token_suffix: string;
-            /** Session Id */
-            session_id: string;
-        };
-        /**
-         * APNSRegisterRequest
-         * @description Register or refresh an iOS APNs device token for the current user.
-         */
-        APNSRegisterRequest: {
-            /** App Build Id */
-            app_build_id?: string | null;
-            /** Device Token */
-            device_token: string;
-            /**
-             * Platform
-             * @default ios
-             * @enum {string}
-             */
-            platform: "ios" | "ios_widget";
-            /**
-             * Push Environment
-             * @default sandbox
-             * @enum {string}
-             */
-            push_environment: "sandbox" | "production";
-        };
-        /**
-         * APNSRegisterResponse
-         * @description Response for APNs device registration upsert.
-         */
-        APNSRegisterResponse: {
-            /** App Build Id */
-            app_build_id?: string | null;
-            /** Device Token Suffix */
-            device_token_suffix: string;
-            /** Id */
-            id: string;
-            /**
-             * Last Seen At
-             * Format: date-time
-             */
-            last_seen_at: string;
-            /** Platform */
-            platform: string;
-            /** Push Environment */
-            push_environment: string;
-        };
         /** AccountDeletionRequest */
         AccountDeletionRequest: {
             /**
@@ -5006,14 +4794,28 @@ export interface components {
              * App Build Id
              * @description The build's version and commit, as the app shows it in Settings.
              */
-            app_build_id?: string | null;
+            app_build_id: string;
             /**
              * Delivery
              * @enum {string}
              */
             delivery: "testflight" | "direct";
             /** Last Seen At */
-            last_seen_at?: string | null;
+            last_seen_at: string;
+        };
+        /**
+         * AppInstallReport
+         * @description The build a phone runs, as the app itself reports it.
+         */
+        AppInstallReport: {
+            /** App Build Id */
+            app_build_id: string;
+            /**
+             * Delivery
+             * @description testflight for a Release build, direct for one installed from Xcode.
+             * @enum {string}
+             */
+            delivery: "testflight" | "direct";
         };
         /** AppInstallsResponse */
         AppInstallsResponse: {
@@ -5445,59 +5247,6 @@ export interface components {
              * @description Every provider the machine reported or the owner ran, by provider id. One read serves the whole picker.
              */
             providers?: components["schemas"]["MachineProviderModels"][];
-        };
-        /** MachinePresenceIn */
-        MachinePresenceIn: {
-            /** Idle Seconds */
-            idle_seconds?: number | null;
-            /** Measured At */
-            measured_at?: string | null;
-            /**
-             * Source
-             * @default unknown
-             */
-            source: string;
-            /**
-             * State
-             * @enum {string}
-             */
-            state: "active" | "idle_5m" | "idle_10m" | "locked" | "unknown";
-        };
-        /** MachinePresencePolicyResponse */
-        MachinePresencePolicyResponse: {
-            /** Enabled */
-            enabled: boolean;
-            /**
-             * Min Interval Seconds
-             * @default 60
-             */
-            min_interval_seconds: number;
-        };
-        /** MachinePresenceResponse */
-        MachinePresenceResponse: {
-            /** Device Id */
-            device_id: string;
-            /** Idle Seconds */
-            idle_seconds: number | null;
-            /**
-             * Measured At
-             * Format: date-time
-             */
-            measured_at: string;
-            /** Owner Id */
-            owner_id: number;
-            /**
-             * Received At
-             * Format: date-time
-             */
-            received_at: string;
-            /** Source */
-            source: string;
-            /**
-             * State
-             * @enum {string}
-             */
-            state: "active" | "idle_5m" | "idle_10m" | "locked" | "unknown";
         };
         /** MachineProjectCount */
         MachineProjectCount: {
@@ -8203,11 +7952,6 @@ export interface components {
             hidden: boolean;
             /** Last Read At */
             last_read_at?: string | null;
-            /**
-             * Notification Muted
-             * @default false
-             */
-            notification_muted: boolean;
             /** Session Id */
             session_id: string;
         };
@@ -8230,11 +7974,6 @@ export interface components {
              * @description Hide or restore the session in default timeline and search.
              */
             hidden?: boolean | null;
-            /**
-             * Notification Muted
-             * @description When true, suppress Tier 1/2 pushes for this session.
-             */
-            notification_muted?: boolean | null;
             /**
              * Read Through
              * @description Result timestamp the client observed; max-writes last_read_at.
@@ -11043,76 +10782,6 @@ export interface components {
              */
             used_percent?: number | null;
         };
-        /** UserClientPresenceHeartbeat */
-        UserClientPresenceHeartbeat: {
-            /** Client Id */
-            client_id: string;
-            /**
-             * Client Type
-             * @default web
-             * @constant
-             */
-            client_type: "web";
-            /** Route */
-            route?: string | null;
-            /** Session Id */
-            session_id?: string | null;
-            /** Visible */
-            visible: boolean;
-        };
-        /** UserClientPresenceResponse */
-        UserClientPresenceResponse: {
-            /** Client Id */
-            client_id: string;
-            /**
-             * Client Type
-             * @constant
-             */
-            client_type: "web";
-            /**
-             * Last Seen At
-             * Format: date-time
-             */
-            last_seen_at: string;
-            /** Route */
-            route: string | null;
-            /** Session Id */
-            session_id: string | null;
-            /** Visible */
-            visible: boolean;
-        };
-        /** UserNotificationSettingsResponse */
-        UserNotificationSettingsResponse: {
-            /** Apns Enabled */
-            apns_enabled: boolean;
-            /**
-             * Notify Only When Away
-             * @default false
-             */
-            notify_only_when_away: boolean;
-            /** Quiet Hours End */
-            quiet_hours_end?: string | null;
-            /** Quiet Hours Start */
-            quiet_hours_start?: string | null;
-            /**
-             * Time Sensitive Blocked
-             * @default false
-             */
-            time_sensitive_blocked: boolean;
-        };
-        /** UserNotificationSettingsUpdate */
-        UserNotificationSettingsUpdate: {
-            /** Apns Enabled */
-            apns_enabled?: boolean | null;
-            /** Notify Only When Away */
-            notify_only_when_away?: boolean | null;
-            /** Quiet Hours End */
-            quiet_hours_end?: string | null;
-            /** Quiet Hours Start */
-            quiet_hours_start?: string | null;
-            /** Time Sensitive Blocked */
-            time_sensitive_blocked?: boolean | null;
-        };
         /** UserOut */
         UserOut: {
             /** Avatar Url */
@@ -11673,59 +11342,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IngestHealthResponse"];
-                };
-            };
-        };
-    };
-    update_machine_presence_agents_machine_presence_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["MachinePresenceIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MachinePresenceResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_machine_presence_policy_agents_machine_presence_policy_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MachinePresencePolicyResponse"];
                 };
             };
         };
@@ -14397,7 +14013,7 @@ export interface operations {
             };
         };
     };
-    end_apns_live_activity_devices_apns_live_activity_end_post: {
+    report_app_install_devices_app_install_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -14406,7 +14022,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["APNSLiveActivityEndRequest"];
+                "application/json": components["schemas"]["AppInstallReport"];
             };
         };
         responses: {
@@ -14416,72 +14032,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    register_apns_live_activity_devices_apns_live_activity_register_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["APNSLiveActivityRegisterRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["APNSLiveActivityRegisterResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    register_apns_device_devices_apns_register_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["APNSRegisterRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["APNSRegisterResponse"];
-                };
             };
             /** @description Validation Error */
             422: {
@@ -17350,92 +16900,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UserOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    update_current_user_client_presence_users_me_client_presence_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["UserClientPresenceHeartbeat"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UserClientPresenceResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    read_current_user_notification_settings_users_me_notifications_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UserNotificationSettingsResponse"];
-                };
-            };
-        };
-    };
-    update_current_user_notification_settings_users_me_notifications_patch: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["UserNotificationSettingsUpdate"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UserNotificationSettingsResponse"];
                 };
             };
             /** @description Validation Error */

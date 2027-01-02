@@ -81,7 +81,6 @@ pub fn advance_transcript_revision(
 fn delete_bounded_live_session_state(
     conn: &Connection,
     session_key: &str,
-    deleted_ts: &str,
 ) -> Result<i64, StoreError> {
     let mut stmt = conn
         .prepare("SELECT id FROM live_session_threads WHERE session_id = ?1")
@@ -162,18 +161,6 @@ fn delete_bounded_live_session_state(
         let q = format!("DELETE FROM {table} WHERE session_id = ?1");
         removed += conn.execute(&q, [session_key]).map_err(StoreError::from)? as i64;
     }
-
-    conn.execute(
-        "UPDATE notification_client_presence SET session_id = NULL, updated_at = ?1 WHERE session_id = ?2",
-        params![deleted_ts, session_key],
-    )
-    .map_err(StoreError::from)?;
-    conn.execute(
-        "UPDATE apns_live_activity_registrations SET ended_at = ?1, updated_at = ?1 \
-         WHERE session_id = ?2 AND ended_at IS NULL",
-        params![deleted_ts, session_key],
-    )
-    .map_err(StoreError::from)?;
 
     Ok(removed)
 }
@@ -971,7 +958,7 @@ impl CatalogWriteStore {
                 [session_id],
             )
             .map_err(StoreError::from)?;
-            let live_deleted = delete_bounded_live_session_state(conn, session_id, &del_ts)?;
+            let live_deleted = delete_bounded_live_session_state(conn, session_id)?;
 
             Ok(json!({
                 "changed": true,

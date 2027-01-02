@@ -16,7 +16,6 @@ import { useBodyScrollLock } from "@/shared/hooks/useBodyScrollLock";
 import { useClickOutside } from "@/shared/hooks/useClickOutside";
 import { useDocumentVisible } from "@/shared/hooks/useDocumentVisible";
 import { useEscapeKey } from "@/shared/hooks/useEscapeKey";
-import { useWebClientPresence } from "./useWebClientPresence";
 import { useConfirm } from "@/shared/ui/confirm";
 import { MACHINE_RECONCILIATION_MS, useMachineDirectory, useMachineDirectoryStream } from "@/features/machines/useMachines";
 import { LonghouseLogo } from "@/shared/ui/LonghouseLogo";
@@ -464,7 +463,6 @@ function NavStatus({ compact = false }: { compact?: boolean }) {
 }
 
 export default function Layout({ children }: PropsWithChildren) {
-  useWebClientPresence();
   const queryClient = useQueryClient();
   useEffect(() => {
     const stopMonitoring = startHostLinkMonitoring(() =>

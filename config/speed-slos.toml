@@ -48,7 +48,6 @@ description = "Routes the web and iOS apps call to show a page or act on a sessi
 prefixes = ["/api/timeline/", "/api/sessions/", "/api/users/me", "/api/system/capabilities", "/api/speed"]
 exclude = [
   "/api/timeline/sessions/{session_id}/export",  # a download, not a page read
-  "/api/users/me/client-presence",               # a background presence beacon
 ]
 
 [[slo]]

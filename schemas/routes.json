@@ -108,28 +108,6 @@
         "POST"
       ],
       "names": [
-        "update_machine_presence"
-      ],
-      "path": "/api/agents/machine-presence"
-    },
-    {
-      "include_in_schema": true,
-      "kind": "http",
-      "methods": [
-        "GET"
-      ],
-      "names": [
-        "get_machine_presence_policy"
-      ],
-      "path": "/api/agents/machine-presence/policy"
-    },
-    {
-      "include_in_schema": true,
-      "kind": "http",
-      "methods": [
-        "POST"
-      ],
-      "names": [
         "record_machine_sleeps"
       ],
       "path": "/api/agents/machine-sleeps"
@@ -972,31 +950,9 @@
         "POST"
       ],
       "names": [
-        "end_apns_live_activity"
+        "report_app_install"
       ],
-      "path": "/api/devices/apns-live-activity/end"
-    },
-    {
-      "include_in_schema": true,
-      "kind": "http",
-      "methods": [
-        "POST"
-      ],
-      "names": [
-        "register_apns_live_activity"
-      ],
-      "path": "/api/devices/apns-live-activity/register"
-    },
-    {
-      "include_in_schema": true,
-      "kind": "http",
-      "methods": [
-        "POST"
-      ],
-      "names": [
-        "register_apns_device"
-      ],
-      "path": "/api/devices/apns-register"
+      "path": "/api/devices/app-install"
     },
     {
       "include_in_schema": true,
@@ -2101,30 +2057,6 @@
         "upload_current_user_avatar"
       ],
       "path": "/api/users/me/avatar"
-    },
-    {
-      "include_in_schema": true,
-      "kind": "http",
-      "methods": [
-        "POST"
-      ],
-      "names": [
-        "update_current_user_client_presence"
-      ],
-      "path": "/api/users/me/client-presence"
-    },
-    {
-      "include_in_schema": true,
-      "kind": "http",
-      "methods": [
-        "GET",
-        "PATCH"
-      ],
-      "names": [
-        "read_current_user_notification_settings",
-        "update_current_user_notification_settings"
-      ],
-      "path": "/api/users/me/notifications"
     }
   ],
   "root_routes": [
@@ -2222,9 +2154,9 @@
   ],
   "schema_version": 1,
   "summary": {
-    "api_endpoint_count": 204,
-    "api_hidden_path_count": 22,
-    "api_path_count": 190,
+    "api_endpoint_count": 198,
+    "api_hidden_path_count": 21,
+    "api_path_count": 185,
     "root_endpoint_count": 11,
     "root_path_count": 8
   }

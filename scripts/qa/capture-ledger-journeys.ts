@@ -320,7 +320,7 @@ const server = createServer(async (request, response) => {
       }
       if (request.method !== "GET") {
         apiWrites.push(`${request.method} ${path}`);
-        if (path.endsWith("/read") || path.endsWith("/client-presence")) {
+        if (path.endsWith("/read")) {
           json({ ok: true });
           return;
         }

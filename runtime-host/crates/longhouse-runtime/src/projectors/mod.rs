@@ -1,4 +1,4 @@
-//! Tenant-scoped background projectors, push delivery worker, render maintenance,
+//! Tenant-scoped background projectors, render maintenance,
 //! title reconciler, storage telemetry, IO ledger, and speed/event-loop telemetry.
 //!
 //! Architectural invariants:
@@ -13,16 +13,14 @@
 //!   `std::env::var`.
 //! - **Zero process-global mutable tenant state:** all runtime projector metrics,
 //!   push logs, speed ring buffers, title health snapshots, storage telemetry
-//!   snapshots, IO ledger samples, and APNs provider JWT caches live inside
+//!   snapshots, and IO ledger samples live inside
 //!   per-tenant [`ProjectorsRuntimeState`] (owned by `AppState` as
 //!   `pub projectors: Arc<projectors::ProjectorsRuntimeState>`).
 //! - **Bounded queues & ring buffers:** every queue, push ring, latency buffer,
 //!   exemplar heap, backoff map, and batch size enforces an explicit hard cap.
 //! - **Non-blocking async:** all filesystem traversal, object reads/writes/deletes,
-//!   zstd work, PEM parsing, and spool IO run inside `tokio::task::spawn_blocking`.
+//!   zstd work, and spool IO run inside `tokio::task::spawn_blocking`.
 
-
-mod apns;
 mod config;
 mod embeddings;
 mod render_reclaim;
@@ -38,7 +36,6 @@ mod titles;
 pub(crate) mod tests;
 
 #[allow(unused_imports)]
-pub use apns::*;
 pub use config::*;
 #[allow(unused_imports)]
 pub use embeddings::*;
@@ -73,7 +70,6 @@ use crate::AppState;
 pub const SEARCH_PROJECTOR_ID: &str = "search-v2";
 pub const SEMANTIC_PROJECTOR_ID: &str = "semantic-v2";
 
-pub const APNS_QUEUE_CAPACITY: usize = 256;
 pub const PUSH_RING_SESSIONS: usize = 512;
 pub const PUSH_RING_PER_SESSION: usize = 20;
 

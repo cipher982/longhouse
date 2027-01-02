@@ -489,7 +489,6 @@ impl CatalogWriteStore {
         done: Option<bool>,
         done_through: Option<DateTime<Utc>>,
         expected_version: Option<&str>,
-        notification_muted: Option<bool>,
         user_hidden_from_timeline: Option<bool>,
         observed_at: DateTime<Utc>,
         last_read_at: Option<DateTime<Utc>>,
@@ -538,19 +537,18 @@ impl CatalogWriteStore {
 
             let current = conn
                 .query_row(
-                    "SELECT notification_muted, user_hidden_from_timeline, user_hidden_at, \
+                    "SELECT user_hidden_from_timeline, user_hidden_at, \
                             last_console_result_at, last_read_at, done_at, last_user_input_at \
                      FROM live_session_catalog WHERE session_id = ?1 LIMIT 1",
                     [session_id],
                     |r| {
                         Ok((
                             r.get::<_, Option<i64>>(0)?.unwrap_or(0) != 0,
-                            r.get::<_, Option<i64>>(1)?.unwrap_or(0) != 0,
+                            r.get::<_, Option<String>>(1)?,
                             r.get::<_, Option<String>>(2)?,
                             r.get::<_, Option<String>>(3)?,
                             r.get::<_, Option<String>>(4)?,
                             r.get::<_, Option<String>>(5)?,
-                            r.get::<_, Option<String>>(6)?,
                         ))
                     },
                 )
@@ -558,7 +556,6 @@ impl CatalogWriteStore {
                 .map_err(StoreError::from)?;
 
             let Some((
-                cur_muted,
                 cur_hidden,
                 cur_hidden_at_s,
                 cur_result_s,
@@ -570,20 +567,19 @@ impl CatalogWriteStore {
                 // Fallback to sessions table when no live_session_catalog row exists.
                 let storage_cur = conn
                     .query_row(
-                        "SELECT notification_muted, user_hidden_from_timeline, last_user_input_at \
+                        "SELECT user_hidden_from_timeline, last_user_input_at \
                          FROM sessions WHERE session_id = ?1 LIMIT 1",
                         [session_id],
                         |r| {
                             Ok((
                                 r.get::<_, Option<i64>>(0)?.unwrap_or(0) != 0,
-                                r.get::<_, Option<i64>>(1)?.unwrap_or(0) != 0,
-                                r.get::<_, Option<String>>(2)?,
+                                r.get::<_, Option<String>>(1)?,
                             ))
                         },
                     )
                     .optional()
                     .map_err(StoreError::from)?;
-                let Some((st_muted, st_hidden, st_input_s)) = storage_cur else {
+                let Some((st_hidden, st_input_s)) = storage_cur else {
                     let cseq = Self::current_commit_seq(conn)?;
                     return Ok(json!({
                         "found": false,
@@ -594,12 +590,6 @@ impl CatalogWriteStore {
 
                 let st_input_dt = st_input_s.as_deref().and_then(parse_sqlite_utc);
                 let mut changed = false;
-                let next_muted = if let Some(m) = notification_muted {
-                    changed = true;
-                    m
-                } else {
-                    st_muted
-                };
                 let (next_hidden, next_hidden_at): (bool, Option<String>) =
                     if let Some(h) = user_hidden_from_timeline {
                         changed = true;
@@ -623,11 +613,10 @@ impl CatalogWriteStore {
                     if user_hidden_from_timeline.is_some() {
                         conn.execute(
                             "UPDATE sessions \
-                             SET notification_muted = ?1, user_hidden_from_timeline = ?2, \
-                                 user_hidden_at = ?3, last_user_input_at = ?4, updated_at = ?5 \
-                             WHERE session_id = ?6",
+                             SET user_hidden_from_timeline = ?1, user_hidden_at = ?2, \
+                                 last_user_input_at = ?3, updated_at = ?4 \
+                             WHERE session_id = ?5",
                             params![
-                                i64::from(next_muted),
                                 i64::from(next_hidden),
                                 next_hidden_at,
                                 next_input_ts,
@@ -639,9 +628,9 @@ impl CatalogWriteStore {
                     } else {
                         conn.execute(
                             "UPDATE sessions \
-                             SET notification_muted = ?1, last_user_input_at = ?2, updated_at = ?3 \
-                             WHERE session_id = ?4",
-                            params![i64::from(next_muted), next_input_ts, obs_ts, session_id],
+                             SET last_user_input_at = ?1, updated_at = ?2 \
+                             WHERE session_id = ?3",
+                            params![next_input_ts, obs_ts, session_id],
                         )
                         .map_err(StoreError::from)?;
                     }
@@ -654,7 +643,6 @@ impl CatalogWriteStore {
                 return Ok(json!({
                     "found": true,
                     "preferences": {
-                        "notification_muted": next_muted,
                         "user_hidden_from_timeline": next_hidden,
                         "last_read_at": Value::Null,
                         "done_at": Value::Null,
@@ -683,19 +671,12 @@ impl CatalogWriteStore {
             let cur_input_dt = cur_input_s.as_deref().and_then(parse_sqlite_utc);
 
             let mut catalog_changed = false;
-            let mut eff_muted = cur_muted;
             let mut eff_hidden = cur_hidden;
             let mut eff_hidden_at_s = cur_hidden_at_s;
             let mut eff_read_dt = cur_read_dt;
             let mut eff_done_dt = cur_done_dt;
             let mut eff_input_dt = cur_input_dt;
 
-            if let Some(m) = notification_muted {
-                if m != cur_muted {
-                    eff_muted = m;
-                    catalog_changed = true;
-                }
-            }
             if let Some(h) = user_hidden_from_timeline {
                 if h != cur_hidden {
                     eff_hidden = h;
@@ -753,12 +734,10 @@ impl CatalogWriteStore {
                 let input_ts = eff_input_dt.map(format_sqlite_naive_utc);
                 conn.execute(
                     "UPDATE live_session_catalog \
-                     SET notification_muted = ?1, user_hidden_from_timeline = ?2, \
-                         user_hidden_at = ?3, last_read_at = ?4, done_at = ?5, \
-                         last_user_input_at = ?6, updated_at = ?7 \
-                     WHERE session_id = ?8",
+                     SET user_hidden_from_timeline = ?1, user_hidden_at = ?2, \
+                         last_read_at = ?3, done_at = ?4, last_user_input_at = ?5, updated_at = ?6 \
+                     WHERE session_id = ?7",
                     params![
-                        i64::from(eff_muted),
                         i64::from(eff_hidden),
                         eff_hidden_at_s,
                         read_ts,
@@ -774,14 +753,10 @@ impl CatalogWriteStore {
             let mut storage_changed = conn
                 .execute(
                     "UPDATE sessions \
-                     SET notification_muted = ?1, user_hidden_from_timeline = ?2, \
-                         user_hidden_at = ?3, updated_at = ?4 \
-                     WHERE session_id = ?5 \
-                       AND (notification_muted IS NOT ?1 \
-                            OR user_hidden_from_timeline IS NOT ?2 \
-                            OR user_hidden_at IS NOT ?3)",
+                     SET user_hidden_from_timeline = ?1, user_hidden_at = ?2, updated_at = ?3 \
+                     WHERE session_id = ?4 \
+                       AND (user_hidden_from_timeline IS NOT ?1 OR user_hidden_at IS NOT ?2)",
                     params![
-                        i64::from(eff_muted),
                         i64::from(eff_hidden),
                         eff_hidden_at_s,
                         obs_ts,
@@ -824,7 +799,6 @@ impl CatalogWriteStore {
                 "found": true,
                 "preferences": {
                     "preference_version": if catalog_changed { Some(obs_ts.as_str()) } else { expected_version },
-                    "notification_muted": eff_muted,
                     "user_hidden_from_timeline": eff_hidden,
                     "last_read_at": eff_read_dt.map(format_python_utc_iso),
                     "done_at": eff_done_dt.map(format_python_utc_iso),

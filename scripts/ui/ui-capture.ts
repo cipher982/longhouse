@@ -1967,10 +1967,6 @@ async function sealOrFallback(route: Route, scene: SceneName, pathname: string):
   }
   // App chrome every fixture page polls; landing scenes keep their own (404) frames.
   if (!LANDING_SCENES.includes(scene) && scene !== FIRST_RUN_SCENE) {
-    if (pathname === "/api/users/me/client-presence") {
-      await route.fulfill({ status: 204, body: "" });
-      return;
-    }
     // The nav's machine count reads the directory on every page.
     if (pathname === "/api/timeline/machines") {
       await route.fulfill({

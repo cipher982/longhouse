@@ -6,4 +6,3 @@ export * from "./sessionChat";
 export * from "./launch";
 export * from "./telemetry";
 export * from "./speed";
-export * from "./clientPresence";

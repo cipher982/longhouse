@@ -194,7 +194,7 @@ curl -H "X-Agents-Token: $LONGHOUSE_DEVICE_TOKEN" \\
   -H "Content-Type: application/json" \\
   -d '{"done": true}'
 
-# Fields: done (bool), done_through (ISO), read_through (ISO), hidden (bool), notification_muted (bool)`}
+# Fields: done (bool), done_through (ISO), read_through (ISO), hidden (bool)`}
       </CodeBlock>
 
 

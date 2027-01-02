@@ -56,6 +56,11 @@ pub const RETIRED_TABLES: &[&str] = &[
     "runner_jobs",
     "runner_enroll_tokens",
     "runners",
+    "notification_client_presence",
+    "notification_events",
+    "apns_device_registrations",
+    "apns_live_activity_registrations",
+    "apns_widget_push_states",
 ];
 
 pub const RETIRED_FACT_REDUCER_TABLES: &[&str] = &[
@@ -166,44 +171,6 @@ pub const SCHEMA_TABLES: &[TableSpec] = &[
 )",
     },
     TableSpec {
-        name: "notification_client_presence",
-        create_sql: r"CREATE TABLE notification_client_presence (
-	id INTEGER NOT NULL,
-	owner_id INTEGER NOT NULL,
-	client_id VARCHAR NOT NULL,
-	client_type VARCHAR DEFAULT 'web' NOT NULL,
-	visible BOOLEAN DEFAULT 0 NOT NULL,
-	route VARCHAR,
-	session_id VARCHAR,
-	last_seen_at DATETIME NOT NULL,
-	created_at DATETIME DEFAULT (CURRENT_TIMESTAMP) NOT NULL,
-	updated_at DATETIME DEFAULT (CURRENT_TIMESTAMP) NOT NULL,
-	PRIMARY KEY (id),
-	CONSTRAINT uq_notification_client_presence_owner_client UNIQUE (owner_id, client_id)
-)",
-    },
-    TableSpec {
-        name: "notification_events",
-        create_sql: r"CREATE TABLE notification_events (
-	id VARCHAR(36) NOT NULL,
-	owner_id INTEGER NOT NULL,
-	session_id VARCHAR(64),
-	event_type VARCHAR(64) NOT NULL,
-	state_key VARCHAR(255),
-	collapse_key VARCHAR(255),
-	event_started_at DATETIME NOT NULL,
-	eligible_at DATETIME NOT NULL,
-	delivered_at DATETIME,
-	failed_at DATETIME,
-	resolved_at DATETIME,
-	dismissed_at DATETIME,
-	channel_results JSON,
-	created_at DATETIME DEFAULT (CURRENT_TIMESTAMP) NOT NULL,
-	updated_at DATETIME DEFAULT (CURRENT_TIMESTAMP) NOT NULL,
-	PRIMARY KEY (id)
-)",
-    },
-    TableSpec {
         name: "machine_presence",
         create_sql: r"CREATE TABLE machine_presence (
 	id INTEGER NOT NULL,
@@ -233,53 +200,16 @@ pub const SCHEMA_TABLES: &[TableSpec] = &[
 	CONSTRAINT uq_machine_sleeps_owner_device_slept UNIQUE (owner_id, device_id, slept_at)
 )",
     },
+    // The build each of the owner's phones last said it runs: one row for
+    // TestFlight and App Store builds, one for builds installed from Xcode.
     TableSpec {
-        name: "apns_device_registrations",
-        create_sql: r"CREATE TABLE apns_device_registrations (
-	id VARCHAR(36) NOT NULL,
+        name: "app_installs",
+        create_sql: r"CREATE TABLE app_installs (
 	owner_id INTEGER NOT NULL,
-	platform VARCHAR(32) DEFAULT 'ios' NOT NULL,
-	device_token VARCHAR(255) NOT NULL,
-	push_environment VARCHAR(32) DEFAULT 'sandbox' NOT NULL,
-	app_build_id VARCHAR(255),
-	created_at DATETIME NOT NULL,
-	updated_at DATETIME NOT NULL,
+	delivery VARCHAR(16) NOT NULL,
+	app_build_id VARCHAR(255) NOT NULL,
 	last_seen_at DATETIME NOT NULL,
-	revoked_at DATETIME,
-	PRIMARY KEY (id),
-	CONSTRAINT uq_apns_registration_owner_token UNIQUE (owner_id, device_token)
-)",
-    },
-    TableSpec {
-        name: "apns_live_activity_registrations",
-        create_sql: r"CREATE TABLE apns_live_activity_registrations (
-	id VARCHAR(36) NOT NULL,
-	owner_id INTEGER NOT NULL,
-	session_id VARCHAR(64) NOT NULL,
-	activity_id VARCHAR(255) NOT NULL,
-	push_token VARCHAR(255) NOT NULL,
-	push_environment VARCHAR(32) DEFAULT 'sandbox' NOT NULL,
-	app_build_id VARCHAR(255),
-	last_state_hash VARCHAR(64),
-	last_push_at DATETIME,
-	created_at DATETIME NOT NULL,
-	updated_at DATETIME NOT NULL,
-	last_seen_at DATETIME NOT NULL,
-	ended_at DATETIME,
-	PRIMARY KEY (id),
-	CONSTRAINT uq_apns_live_activity_owner_activity UNIQUE (owner_id, activity_id),
-	CONSTRAINT uq_apns_live_activity_owner_token UNIQUE (owner_id, push_token)
-)",
-    },
-    TableSpec {
-        name: "apns_widget_push_states",
-        create_sql: r"CREATE TABLE apns_widget_push_states (
-	owner_id INTEGER NOT NULL,
-	state_hash VARCHAR(64),
-	last_push_at DATETIME,
-	created_at DATETIME NOT NULL,
-	updated_at DATETIME NOT NULL,
-	PRIMARY KEY (owner_id)
+	PRIMARY KEY (owner_id, delivery)
 )",
     },
     TableSpec {
@@ -320,7 +250,6 @@ pub const SCHEMA_TABLES: &[TableSpec] = &[
 	done_at DATETIME,
 	last_user_input_at DATETIME,
 	primary_thread_id VARCHAR(36),
-	notification_muted BOOLEAN DEFAULT 0 NOT NULL,
 	origin_kind VARCHAR(64),
 	hidden_from_default_timeline INTEGER DEFAULT 0 NOT NULL,
 	user_hidden_from_timeline INTEGER DEFAULT 0 NOT NULL,
@@ -329,9 +258,6 @@ pub const SCHEMA_TABLES: &[TableSpec] = &[
 	launch_surface VARCHAR(32),
 	permission_mode VARCHAR(32) DEFAULT 'bypass' NOT NULL,
 	permission_mode_source VARCHAR(32),
-	last_attention_push_state VARCHAR(64),
-	last_attention_push_at DATETIME,
-	last_attention_notification_id VARCHAR(36),
 	created_at DATETIME,
 	updated_at DATETIME,
 	PRIMARY KEY (session_id)
@@ -904,7 +830,6 @@ pub const SCHEMA_TABLES: &[TableSpec] = &[
 	media_state VARCHAR(16) DEFAULT 'complete' NOT NULL,
 	missing_media_hashes_json TEXT DEFAULT '[]' NOT NULL,
 	last_user_input_at DATETIME,
-	notification_muted INTEGER DEFAULT 0 NOT NULL,
 	origin_kind VARCHAR(64),
 	hidden_from_default_timeline INTEGER DEFAULT 0 NOT NULL,
 	user_hidden_from_timeline INTEGER DEFAULT 0 NOT NULL,
@@ -1336,56 +1261,6 @@ pub const SCHEMA_INDEXES: &[IndexSpec] = &[
         create_sql: r"CREATE INDEX ix_device_tokens_owner_id ON device_tokens (owner_id)",
     },
     IndexSpec {
-        table: "notification_client_presence",
-        name: "ix_notification_client_presence_owner_id",
-        create_sql: r"CREATE INDEX ix_notification_client_presence_owner_id ON notification_client_presence (owner_id)",
-    },
-    IndexSpec {
-        table: "notification_client_presence",
-        name: "ix_notification_client_presence_owner_visible_seen",
-        create_sql: r"CREATE INDEX ix_notification_client_presence_owner_visible_seen ON notification_client_presence (owner_id, visible, last_seen_at)",
-    },
-    IndexSpec {
-        table: "notification_client_presence",
-        name: "ix_notification_client_presence_owner_seen",
-        create_sql: r"CREATE INDEX ix_notification_client_presence_owner_seen ON notification_client_presence (owner_id, last_seen_at)",
-    },
-    IndexSpec {
-        table: "notification_client_presence",
-        name: "ix_notification_client_presence_session_id",
-        create_sql: r"CREATE INDEX ix_notification_client_presence_session_id ON notification_client_presence (session_id)",
-    },
-    IndexSpec {
-        table: "notification_events",
-        name: "ix_notification_events_session_id",
-        create_sql: r"CREATE INDEX ix_notification_events_session_id ON notification_events (session_id)",
-    },
-    IndexSpec {
-        table: "notification_events",
-        name: "ix_live_notification_events_owner_unresolved",
-        create_sql: r"CREATE INDEX ix_live_notification_events_owner_unresolved ON notification_events (owner_id, resolved_at)",
-    },
-    IndexSpec {
-        table: "notification_events",
-        name: "ix_notification_events_collapse_key",
-        create_sql: r"CREATE INDEX ix_notification_events_collapse_key ON notification_events (collapse_key)",
-    },
-    IndexSpec {
-        table: "notification_events",
-        name: "ix_notification_events_event_type",
-        create_sql: r"CREATE INDEX ix_notification_events_event_type ON notification_events (event_type)",
-    },
-    IndexSpec {
-        table: "notification_events",
-        name: "ix_live_notification_events_owner_session_type",
-        create_sql: r"CREATE INDEX ix_live_notification_events_owner_session_type ON notification_events (owner_id, session_id, event_type)",
-    },
-    IndexSpec {
-        table: "notification_events",
-        name: "ix_notification_events_owner_id",
-        create_sql: r"CREATE INDEX ix_notification_events_owner_id ON notification_events (owner_id)",
-    },
-    IndexSpec {
         table: "machine_presence",
         name: "ix_live_machine_presence_owner_received",
         create_sql: r"CREATE INDEX ix_live_machine_presence_owner_received ON machine_presence (owner_id, received_at)",
@@ -1399,31 +1274,6 @@ pub const SCHEMA_INDEXES: &[IndexSpec] = &[
         table: "machine_sleeps",
         name: "ix_machine_sleeps_owner_device_woke",
         create_sql: r"CREATE INDEX ix_machine_sleeps_owner_device_woke ON machine_sleeps (owner_id, device_id, woke_at)",
-    },
-    IndexSpec {
-        table: "apns_device_registrations",
-        name: "ix_apns_device_registrations_owner_id",
-        create_sql: r"CREATE INDEX ix_apns_device_registrations_owner_id ON apns_device_registrations (owner_id)",
-    },
-    IndexSpec {
-        table: "apns_device_registrations",
-        name: "ix_apns_registration_owner_platform",
-        create_sql: r"CREATE INDEX ix_apns_registration_owner_platform ON apns_device_registrations (owner_id, platform)",
-    },
-    IndexSpec {
-        table: "apns_live_activity_registrations",
-        name: "ix_apns_live_activity_registrations_session_id",
-        create_sql: r"CREATE INDEX ix_apns_live_activity_registrations_session_id ON apns_live_activity_registrations (session_id)",
-    },
-    IndexSpec {
-        table: "apns_live_activity_registrations",
-        name: "ix_apns_live_activity_registrations_owner_id",
-        create_sql: r"CREATE INDEX ix_apns_live_activity_registrations_owner_id ON apns_live_activity_registrations (owner_id)",
-    },
-    IndexSpec {
-        table: "apns_live_activity_registrations",
-        name: "ix_apns_live_activity_owner_session",
-        create_sql: r"CREATE INDEX ix_apns_live_activity_owner_session ON apns_live_activity_registrations (owner_id, session_id, ended_at)",
     },
     IndexSpec {
         table: "live_session_catalog",
@@ -3422,7 +3272,8 @@ fn migrate_catalog_schema(conn: &Connection, from_version: i64) -> Result<(), St
                 1 => migrate_v1_hide_empty_human_launch_shells(tx)?,
                 2 => migrate_v2_replace_session_messages(tx)?,
                 3 => migrate_v3_enforce_provider_session_alias_routing(tx)?,
-                4 => migrate_v4_drop_loop_mode_columns(tx)?,
+                4 => drop_columns_everywhere(tx, &["loop_mode"])?,
+                5 => drop_columns_everywhere(tx, PUSH_COLUMNS)?,
                 other => {
                     return Err(StoreError::Sqlite(format!(
                         "missing catalog schema migration {other}->{next_version}"
@@ -3485,16 +3336,26 @@ fn migrate_v3_enforce_provider_session_alias_routing(tx: &Connection) -> Result<
     Ok(())
 }
 
-fn migrate_v4_drop_loop_mode_columns(tx: &Connection) -> Result<(), StoreError> {
+/// The per-session state phone pushes kept: the mute flag and the debounce stamps.
+const PUSH_COLUMNS: &[&str] = &[
+    "notification_muted",
+    "last_attention_push_state",
+    "last_attention_push_at",
+    "last_attention_notification_id",
+];
+
+fn drop_columns_everywhere(tx: &Connection, columns: &[&str]) -> Result<(), StoreError> {
     let mut tables: Vec<String> = list_user_tables(tx)?.into_iter().collect();
     tables.sort();
-    let drop_set: HashSet<&str> = ["loop_mode"].into_iter().collect();
     for table in tables {
-        let cols = list_table_columns(tx, &table)?;
-        if cols.contains("loop_mode") {
-            drop_indexes_using_columns(tx, &table, &drop_set)?;
-            let quoted = quote_ident(&table);
-            tx.execute_batch(&format!("ALTER TABLE {quoted} DROP COLUMN loop_mode;"))?;
+        let present = list_table_columns(tx, &table)?;
+        for column in columns.iter().filter(|c| present.contains(**c)) {
+            drop_indexes_using_columns(tx, &table, &HashSet::from([*column]))?;
+            tx.execute_batch(&format!(
+                "ALTER TABLE {} DROP COLUMN {};",
+                quote_ident(&table),
+                quote_ident(column)
+            ))?;
         }
     }
     Ok(())
@@ -4323,6 +4184,9 @@ mod tests {
         let session_cols = list_table_columns(&conn, "sessions").unwrap();
         assert!(!session_cols.contains("user_state"));
         assert!(!session_cols.contains("last_console_result_at"));
+        for column in PUSH_COLUMNS {
+            assert!(!cat_cols.contains(*column) && !session_cols.contains(*column));
+        }
 
         let mut fence = SchemaFenceState::default();
         verify_schema_fence(&conn, &mut fence).expect("upgraded v0.1.85 passes fence");

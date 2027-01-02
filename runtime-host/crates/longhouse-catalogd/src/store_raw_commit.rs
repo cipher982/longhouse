@@ -182,7 +182,6 @@ struct LiveCatalogRow {
     launch_surface: Option<String>,
     user_hidden_from_timeline: i64,
     user_hidden_at: Option<String>,
-    notification_muted: i64,
     anchor_title: Option<String>,
     anchor_title_source: Option<String>,
     summary_title: Option<String>,
@@ -697,8 +696,7 @@ impl CatalogWriteStore {
                     "SELECT environment, project, cwd, git_repo, git_branch, origin_kind, \
                             launch_actor, launch_surface, \
                             COALESCE(user_hidden_from_timeline, 0), user_hidden_at, \
-                            COALESCE(notification_muted, 0), anchor_title, \
-                            anchor_title_source, summary_title \
+                            anchor_title, anchor_title_source, summary_title \
                      FROM live_session_catalog WHERE session_id = ?1",
                     params![session_key],
                     |r| {
@@ -713,10 +711,9 @@ impl CatalogWriteStore {
                             launch_surface: r.get(7)?,
                             user_hidden_from_timeline: r.get(8)?,
                             user_hidden_at: r.get(9)?,
-                            notification_muted: r.get(10)?,
-                            anchor_title: r.get(11)?,
-                            anchor_title_source: r.get(12)?,
-                            summary_title: r.get(13)?,
+                            anchor_title: r.get(10)?,
+                            anchor_title_source: r.get(11)?,
+                            summary_title: r.get(12)?,
                         })
                     },
                 )
@@ -1658,13 +1655,9 @@ impl CatalogWriteStore {
             let mut seeded_fork_title = false;
             let mut seeded_live_title = false;
             if existing_session.is_none() {
-                let (user_hidden, user_hidden_at, notif_muted) = match &live_catalog {
-                    Some(lc) => (
-                        lc.user_hidden_from_timeline,
-                        lc.user_hidden_at.clone(),
-                        lc.notification_muted,
-                    ),
-                    None => (0, None, 0),
+                let (user_hidden, user_hidden_at) = match &live_catalog {
+                    Some(lc) => (lc.user_hidden_from_timeline, lc.user_hidden_at.clone()),
+                    None => (0, None),
                 };
                 conn.execute(
                     "INSERT INTO sessions ( \
@@ -1674,14 +1667,14 @@ impl CatalogWriteStore {
                         hidden_from_default_timeline, launch_actor, launch_surface, \
                         raw_state, render_state, media_state, missing_media_hashes_json, \
                         transcript_revision, commit_seq, created_at, updated_at, \
-                        user_hidden_from_timeline, user_hidden_at, notification_muted, \
+                        user_hidden_from_timeline, user_hidden_at, \
                         is_subagent, subagent_parent_provider_session_id, \
                         subagent_parent_source_id, subagent_parent_session_id, \
                         subagent_parent_tool_call_id, subagent_run_id \
                      ) VALUES ( \
                         ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
                         ?17, ?18, ?19, 'durable', ?20, ?21, ?22, ?23, ?23, ?24, ?24, \
-                        ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33 \
+                        ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32 \
                      )",
                     params![
                         session_key,
@@ -1710,7 +1703,6 @@ impl CatalogWriteStore {
                         commit_ts,
                         user_hidden,
                         user_hidden_at,
-                        notif_muted,
                         s_is_subagent.unwrap_or(0),
                         s_subagent_parent_provider_session_id,
                         s_subagent_parent_source_id,

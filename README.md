@@ -190,7 +190,7 @@ The shell installer and the first `longhouse-server serve` send anonymous instal
 
 ## Status
 
-Pre-release and under active development. Providers with archive and managed control paths: Claude Code, Codex, Cursor, OpenCode, Antigravity, Pi, and OMP. Grok Build has the archive path only. The iOS client (`ios/`) handles APNs push when a session needs you; the beta is on TestFlight: <https://testflight.apple.com/join/CmEd5kY7>. Release process: [`RELEASE.md`](RELEASE.md).
+Pre-release and under active development. Providers with archive and managed control paths: Claude Code, Codex, Cursor, OpenCode, Antigravity, Pi, and OMP. Grok Build has the archive path only. The iOS client (`ios/`) watches and steers sessions; the beta is on TestFlight: <https://testflight.apple.com/join/CmEd5kY7>. Release process: [`RELEASE.md`](RELEASE.md).
 
 Built by [David W. Rose](https://drose.io/) ([cipher982](https://github.com/cipher982)). Apache-2.0. See [`EDITIONS.md`](EDITIONS.md) for the open-core boundary, [`SECURITY.md`](SECURITY.md) to report a vulnerability, and [`TRADEMARKS.md`](TRADEMARKS.md) for name use.
 

@@ -17,7 +17,7 @@ const STORAGE_SESSION_COLS: &str = "\
     title_attempt_count, title_last_attempt_at, title_retry_at, title_last_error, \
     title_dependency_incident_id, first_user_message_preview, last_visible_text_preview, \
     transcript_revision, semantic_projection_version, current_render_generation, raw_state, \
-    render_state, media_state, missing_media_hashes_json, notification_muted, origin_kind, \
+    render_state, media_state, missing_media_hashes_json, origin_kind, \
     hidden_from_default_timeline, user_hidden_from_timeline, user_hidden_at, launch_actor, \
     launch_surface, is_subagent, subagent_parent_provider_session_id, \
     subagent_parent_session_id, subagent_parent_tool_call_id, subagent_run_id, \
@@ -126,7 +126,6 @@ fn storage_session_dto(r: &Row<'_>) -> rusqlite::Result<Value> {
         "render_state": r.get::<_, String>("render_state")?,
         "media_state": r.get::<_, String>("media_state")?,
         "missing_media_hashes": missing_hashes,
-        "notification_muted": r.get::<_, Option<i64>>("notification_muted")?.unwrap_or(0) != 0,
         "origin_kind": r.get::<_, Option<String>>("origin_kind")?,
         "hidden_from_default_timeline": r.get::<_, Option<i64>>("hidden_from_default_timeline")?.unwrap_or(0) != 0,
         "user_hidden_from_timeline": r.get::<_, Option<i64>>("user_hidden_from_timeline")?.unwrap_or(0) != 0,

@@ -282,14 +282,6 @@ pub(crate) fn build_router(state: AppState, enforce_local_host: bool) -> Router 
             get(routes_storage::storage_v2_source_epoch_manifest_handler),
         )
         .route(
-            "/api/agents/machine-presence/policy",
-            get(routes_storage::machine_presence_policy_handler),
-        )
-        .route(
-            "/api/agents/machine-presence",
-            post(routes_storage::machine_presence_update_handler),
-        )
-        .route(
             "/api/agents/machine-sleeps",
             post(routes_storage::machine_sleeps_handler),
         )

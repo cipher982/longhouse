@@ -169,12 +169,12 @@ pub(crate) fn prepare_console_target(
             (session_id, provider, environment, project, device_id, device_name, cwd, git_repo, git_branch,
              started_at, last_activity_at, user_messages, assistant_messages, tool_calls, summary_title,
              anchor_title, anchor_title_source, first_user_message_preview, transcript_revision,
-             notification_muted, hidden_from_default_timeline, user_hidden_from_timeline, user_hidden_at,
+             hidden_from_default_timeline, user_hidden_from_timeline, user_hidden_at,
              origin_kind, primary_thread_id, created_at, updated_at)
          SELECT session_id, provider, environment, project, machine_id, machine_id, cwd, git_repo, git_branch,
              started_at, last_activity_at, user_messages, assistant_messages, tool_calls, summary_title,
              anchor_title, anchor_title_source, first_user_message_preview, transcript_revision,
-             notification_muted, hidden_from_default_timeline, user_hidden_from_timeline, user_hidden_at,
+             hidden_from_default_timeline, user_hidden_from_timeline, user_hidden_at,
              COALESCE(origin_kind,'shadow'), ?2, created_at, ?3 FROM sessions WHERE session_id=?1
          ON CONFLICT(session_id) DO UPDATE SET primary_thread_id=excluded.primary_thread_id",
         params![sid, tid, ts],

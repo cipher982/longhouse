@@ -221,7 +221,7 @@ fn load_catalog_map(
                     title_retry_at, title_last_error, first_user_message_preview, \
                     transcript_revision, summary_revision, last_console_result_at, \
                     last_console_result_outcome, last_read_at, done_at, last_user_input_at, \
-                    primary_thread_id, notification_muted, origin_kind, \
+                    primary_thread_id, origin_kind, \
                     hidden_from_default_timeline, user_hidden_from_timeline, user_hidden_at, \
                     launch_actor, launch_surface, permission_mode, permission_mode_source, COALESCE(updated_at, 'initial') \
              FROM live_session_catalog WHERE session_id IN ({ph})"
@@ -329,25 +329,24 @@ fn load_catalog_map(
                     encode_opt_dt(row_opt_str(r, 30)?.as_deref()),
                 );
                 m.insert("primary_thread_id".into(), json!(row_opt_str(r, 31)?));
-                m.insert("notification_muted".into(), json!(row_bool_int(r, 32)?));
-                m.insert("origin_kind".into(), json!(row_opt_str(r, 33)?));
+                m.insert("origin_kind".into(), json!(row_opt_str(r, 32)?));
                 m.insert(
                     "hidden_from_default_timeline".into(),
-                    json!(row_i64_or(r, 34, 0)?),
+                    json!(row_i64_or(r, 33, 0)?),
                 );
                 m.insert(
                     "user_hidden_from_timeline".into(),
-                    json!(row_i64_or(r, 35, 0)?),
+                    json!(row_i64_or(r, 34, 0)?),
                 );
                 m.insert(
                     "user_hidden_at".into(),
-                    encode_opt_dt(row_opt_str(r, 36)?.as_deref()),
+                    encode_opt_dt(row_opt_str(r, 35)?.as_deref()),
                 );
-                m.insert("launch_actor".into(), json!(row_opt_str(r, 37)?));
-                m.insert("launch_surface".into(), json!(row_opt_str(r, 38)?));
-                m.insert("permission_mode".into(), json!(row_opt_str(r, 39)?));
-                m.insert("permission_mode_source".into(), json!(row_opt_str(r, 40)?));
-                m.insert("preference_version".into(), json!(row_opt_str(r, 41)?));
+                m.insert("launch_actor".into(), json!(row_opt_str(r, 36)?));
+                m.insert("launch_surface".into(), json!(row_opt_str(r, 37)?));
+                m.insert("permission_mode".into(), json!(row_opt_str(r, 38)?));
+                m.insert("permission_mode_source".into(), json!(row_opt_str(r, 39)?));
+                m.insert("preference_version".into(), json!(row_opt_str(r, 40)?));
                 Ok((sid, m))
             })
             .map_err(StoreError::from)?;
@@ -386,7 +385,7 @@ fn load_storage_map(
                     CASE WHEN catalog.anchor_title IS NULL THEN s.title_retry_at END, \
                     CASE WHEN catalog.anchor_title IS NULL THEN s.title_last_error END, \
                     COALESCE(catalog.first_user_message_preview, s.first_user_message_preview), \
-                    s.transcript_revision, s.last_user_input_at, s.turn_state, s.notification_muted, \
+                    s.transcript_revision, s.last_user_input_at, s.turn_state, \
                     s.origin_kind, s.hidden_from_default_timeline, s.user_hidden_from_timeline, \
                     s.user_hidden_at, s.launch_actor, s.launch_surface, s.render_state, \
                     s.current_render_generation, COALESCE(s.commit_seq, 0) \
@@ -429,16 +428,15 @@ fn load_storage_map(
                 let transcript_revision = row_i64_or(r, 20, 0)?;
                 let last_user_input_at = encode_opt_dt(row_opt_str(r, 21)?.as_deref());
                 let turn_state = row_opt_str(r, 22)?;
-                let notification_muted = row_bool_int(r, 23)?;
-                let origin_kind = row_opt_str(r, 24)?;
-                let hidden = row_i64_or(r, 25, 0)?;
-                let user_hidden = row_i64_or(r, 26, 0)?;
-                let user_hidden_at = encode_opt_dt(row_opt_str(r, 27)?.as_deref());
-                let launch_actor = row_opt_str(r, 28)?;
-                let launch_surface = row_opt_str(r, 29)?;
-                let render_state = row_opt_str(r, 30)?;
-                let current_render_generation = row_opt_str(r, 31)?;
-                let commit_seq = r.get::<_, i64>(32)?;
+                let origin_kind = row_opt_str(r, 23)?;
+                let hidden = row_i64_or(r, 24, 0)?;
+                let user_hidden = row_i64_or(r, 25, 0)?;
+                let user_hidden_at = encode_opt_dt(row_opt_str(r, 26)?.as_deref());
+                let launch_actor = row_opt_str(r, 27)?;
+                let launch_surface = row_opt_str(r, 28)?;
+                let render_state = row_opt_str(r, 29)?;
+                let current_render_generation = row_opt_str(r, 30)?;
+                let commit_seq = r.get::<_, i64>(31)?;
 
                 let mut m = Map::new();
                 m.insert("session_id".into(), json!(sid));
@@ -486,7 +484,6 @@ fn load_storage_map(
                     opt_trunc(turn_state.as_deref(), 65_536),
                 );
                 m.insert("primary_thread_id".into(), Value::Null);
-                m.insert("notification_muted".into(), json!(notification_muted));
                 m.insert("origin_kind".into(), json!(origin_kind));
                 m.insert("hidden_from_default_timeline".into(), json!(hidden));
                 m.insert("user_hidden_from_timeline".into(), json!(user_hidden));

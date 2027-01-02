@@ -1,10 +1,9 @@
-//! Device token management, PKCE connect codes, APNs registration, and
-//! `/api/users/me*` self-service profile/notification/presence routes.
+//! Device token management, PKCE connect codes, the phone's build report, and
+//! `/api/users/me*` self-service profile routes.
 //!
 //! Parity with:
 //! - `server/zerg/routers/device_tokens.py`
 //! - `server/zerg/routers/users.py`
-//! - `server/zerg/services/notification_policy.py`
 //! - `server/zerg/services/avatar_service.py`
 //!
 //! All durable catalog reads and writes go through `state.catalog.call(...)`
@@ -21,8 +20,8 @@ use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::Utc;
-use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -86,10 +85,6 @@ fn is_valid_pkce_verifier(s: &str) -> bool {
     (43..=128).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'-'))
-}
-
-fn is_ascii_hex_token(s: &str) -> bool {
-    (16..=255).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn parse_canonical_uuid(raw: &str) -> Result<String, Response> {
@@ -312,60 +307,24 @@ pub struct ConnectCodeRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct AppInstallReport {
+    pub app_build_id: String,
+    pub delivery: AppDelivery,
+}
+
+/// How this build reached the phone. Apple's TestFlight and App Store builds
+/// are Release builds; one installed from Xcode is a Debug build.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppDelivery {
+    Testflight,
+    Direct,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct ConnectCodeRedeemRequest {
     pub code: String,
     pub code_verifier: String,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct ApnsRegisterRequest {
-    pub device_token: String,
-    #[serde(default = "default_apns_platform")]
-    pub platform: String,
-    #[serde(default)]
-    pub app_build_id: Option<String>,
-    #[serde(default = "default_push_env")]
-    pub push_environment: String,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct ApnsLiveActivityRegisterRequest {
-    pub session_id: String,
-    pub activity_id: String,
-    pub push_token: String,
-    #[serde(default)]
-    pub app_build_id: Option<String>,
-    #[serde(default = "default_push_env")]
-    pub push_environment: String,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct ApnsLiveActivityEndRequest {
-    pub activity_id: String,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct ClientPresenceHeartbeatRequest {
-    pub client_id: String,
-    #[serde(default = "default_client_type")]
-    pub client_type: String,
-    pub visible: bool,
-    #[serde(default)]
-    pub route: Option<String>,
-    #[serde(default)]
-    pub session_id: Option<String>,
-}
-
-fn default_apns_platform() -> String {
-    "ios".to_string()
-}
-
-fn default_push_env() -> String {
-    "sandbox".to_string()
-}
-
-fn default_client_type() -> String {
-    "web".to_string()
 }
 
 // ---------------------------------------------------------------------------
@@ -749,85 +708,46 @@ pub async fn redeem_connect_code_handler(
 }
 
 // ---------------------------------------------------------------------------
-// APNs registration handlers
+// Phone build report
 // ---------------------------------------------------------------------------
 
-/// `POST /api/devices/apns-register`
-pub async fn register_apns_device_handler(
+/// `POST /api/devices/app-install`
+pub async fn report_app_install_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<ApnsRegisterRequest>,
+    Json(body): Json<AppInstallReport>,
 ) -> Response {
     let caller = match authenticate_user(&headers, &state).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    if let Err(resp) = refuse_device_credential(&caller, "register an APNs push token") {
+    if let Err(resp) = refuse_device_credential(&caller, "report an app install") {
         return resp;
     }
-    if !is_ascii_hex_token(&body.device_token)
-        || !matches!(body.platform.as_str(), "ios" | "ios_widget")
-        || !matches!(body.push_environment.as_str(), "sandbox" | "production")
-        || body
-            .app_build_id
-            .as_deref()
-            .is_some_and(|s| s.chars().count() > 255)
-    {
+    let app_build_id = body.app_build_id.trim();
+    if app_build_id.is_empty() || app_build_id.chars().count() > 255 {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"detail": "Invalid APNs device registration payload"})),
+            Json(json!({"detail": "app_build_id must contain 1 to 255 characters"})),
         )
             .into_response();
     }
-
-    let normalized_token = body.device_token.trim().to_ascii_lowercase();
-    let build_id = body
-        .app_build_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let now = Utc::now();
-
-    let result = match state
+    match state
         .catalog
         .call(
-            "notification.apns.device.upsert.v2",
+            "app.install.report.v2",
             json!({
-                "registration_id": Uuid::new_v4().hyphenated().to_string(),
                 "owner_id": caller.owner_id,
-                "platform": body.platform,
-                "device_token": normalized_token,
-                "push_environment": body.push_environment,
-                "app_build_id": build_id,
-                "observed_at": now.to_rfc3339(),
+                "delivery": body.delivery,
+                "app_build_id": app_build_id,
+                "observed_at": Utc::now().to_rfc3339(),
             }),
         )
         .await
     {
-        Ok(v) => v,
-        Err(_) => return catalog_mutation_unavailable(),
-    };
-    let Some(reg) = result.get("registration").and_then(Value::as_object) else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"detail": "Catalog response is invalid"})),
-        )
-            .into_response();
-    };
-    let suffix = &normalized_token[normalized_token.len().saturating_sub(12)..];
-    (
-        StatusCode::OK,
-        Json(json!({
-            "id": reg.get("id").cloned().unwrap_or(Value::Null),
-            "platform": reg.get("platform").cloned().unwrap_or(Value::Null),
-            "device_token_suffix": suffix,
-            "push_environment": reg.get("push_environment").cloned().unwrap_or(Value::Null),
-            "app_build_id": reg.get("app_build_id").cloned().unwrap_or(Value::Null),
-            "last_seen_at": reg.get("last_seen_at").cloned().unwrap_or(Value::Null),
-        })),
-    )
-        .into_response()
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(_) => catalog_mutation_unavailable(),
+    }
 }
 
 /// `GET /api/agents/app-installs`
@@ -846,7 +766,7 @@ pub async fn agents_app_installs_handler(
     match state
         .catalog
         .call(
-            "notification.apns.device.list.v2",
+            "app.install.list.v2",
             json!({"owner_id": principal.owner_id}),
         )
         .await
@@ -858,131 +778,6 @@ pub async fn agents_app_installs_handler(
         )
             .into_response(),
     }
-}
-
-/// `POST /api/devices/apns-live-activity/register`
-pub async fn register_apns_live_activity_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(body): Json<ApnsLiveActivityRegisterRequest>,
-) -> Response {
-    let caller = match authenticate_user(&headers, &state).await {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-    if let Err(resp) = refuse_device_credential(&caller, "register an APNs Live Activity token") {
-        return resp;
-    }
-    let session_id = body.session_id.trim();
-    let activity_id = body.activity_id.trim();
-    if session_id.is_empty()
-        || session_id.len() > 64
-        || Uuid::parse_str(session_id).is_err()
-        || activity_id.is_empty()
-        || activity_id.chars().count() > 255
-        || !is_ascii_hex_token(&body.push_token)
-        || !matches!(body.push_environment.as_str(), "sandbox" | "production")
-        || body
-            .app_build_id
-            .as_deref()
-            .is_some_and(|s| s.chars().count() > 255)
-    {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"detail": "Invalid APNs Live Activity payload"})),
-        )
-            .into_response();
-    }
-
-    let normalized_token = body.push_token.trim().to_ascii_lowercase();
-    let build_id = body
-        .app_build_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let now = Utc::now();
-
-    let result = match state
-        .catalog
-        .call(
-            "notification.apns.live_activity.upsert.v2",
-            json!({
-                "registration_id": Uuid::new_v4().hyphenated().to_string(),
-                "owner_id": caller.owner_id,
-                "session_id": session_id,
-                "activity_id": activity_id,
-                "push_token": normalized_token,
-                "push_environment": body.push_environment,
-                "app_build_id": build_id,
-                "observed_at": now.to_rfc3339(),
-            }),
-        )
-        .await
-    {
-        Ok(v) => v,
-        Err(_) => return catalog_mutation_unavailable(),
-    };
-    let Some(reg) = result.get("registration").and_then(Value::as_object) else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"detail": "Catalog response is invalid"})),
-        )
-            .into_response();
-    };
-    let suffix = &normalized_token[normalized_token.len().saturating_sub(12)..];
-    (
-        StatusCode::OK,
-        Json(json!({
-            "id": reg.get("id").cloned().unwrap_or(Value::Null),
-            "session_id": reg.get("session_id").cloned().unwrap_or(Value::Null),
-            "activity_id": reg.get("activity_id").cloned().unwrap_or(Value::Null),
-            "push_token_suffix": suffix,
-            "push_environment": reg.get("push_environment").cloned().unwrap_or(Value::Null),
-            "app_build_id": reg.get("app_build_id").cloned().unwrap_or(Value::Null),
-            "last_seen_at": reg.get("last_seen_at").cloned().unwrap_or(Value::Null),
-        })),
-    )
-        .into_response()
-}
-
-/// `POST /api/devices/apns-live-activity/end`
-pub async fn end_apns_live_activity_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(body): Json<ApnsLiveActivityEndRequest>,
-) -> Response {
-    let caller = match authenticate_user(&headers, &state).await {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-    if let Err(resp) = refuse_device_credential(&caller, "end an APNs Live Activity token") {
-        return resp;
-    }
-    let activity_id = body.activity_id.trim();
-    if activity_id.is_empty() || activity_id.chars().count() > 255 {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"detail": "activity_id must contain 1 to 255 characters"})),
-        )
-            .into_response();
-    }
-    if state
-        .catalog
-        .call(
-            "notification.apns.live_activity.end.v2",
-            json!({
-                "owner_id": caller.owner_id,
-                "activity_id": activity_id,
-                "ended_at": Utc::now().to_rfc3339(),
-            }),
-        )
-        .await
-        .is_err()
-    {
-        return catalog_mutation_unavailable();
-    }
-    StatusCode::NO_CONTENT.into_response()
 }
 
 // ---------------------------------------------------------------------------
@@ -1105,248 +900,6 @@ pub async fn update_current_user_handler(
         return catalog_mutation_unavailable();
     };
     (StatusCode::OK, Json(format_user_out(updated))).into_response()
-}
-
-// ---------------------------------------------------------------------------
-// Notification preferences helpers (exact parity with notification_policy.py)
-// ---------------------------------------------------------------------------
-
-pub fn parse_hhmm(raw: &str) -> Option<String> {
-    let text = raw.trim();
-    let bytes = text.as_bytes();
-    if bytes.len() != 5 || bytes[2] != b':' {
-        return None;
-    }
-    let hour: u8 = text[0..2].parse().ok()?;
-    let minute: u8 = text[3..5].parse().ok()?;
-    if hour > 23 || minute > 59 {
-        return None;
-    }
-    Some(text.to_string())
-}
-
-// Notification preferences are deliberately thin: `apns_enabled` (global kill
-// switch), per-session mute, `time_sensitive_blocked` (default off),
-// one quiet-hours window and `notify_only_when_away` (default off). Per-channel,
-// per-provider or per-project routing and schedules beyond one window were
-// rejected for launch: each is a matrix cell to migrate later.
-fn load_notification_prefs_json(user: &Value) -> Value {
-    let prefs = user.get("prefs").and_then(Value::as_object);
-    let apns_enabled = prefs
-        .and_then(|p| p.get("apns_enabled"))
-        .filter(|v| !v.is_null())
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let notify_only_when_away = prefs
-        .and_then(|p| p.get("notify_only_when_away"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let time_sensitive_blocked = prefs
-        .and_then(|p| p.get("time_sensitive_blocked"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let quiet_hours_start = prefs
-        .and_then(|p| p.get("quiet_hours_start"))
-        .and_then(Value::as_str)
-        .and_then(parse_hhmm);
-    let quiet_hours_end = prefs
-        .and_then(|p| p.get("quiet_hours_end"))
-        .and_then(Value::as_str)
-        .and_then(parse_hhmm);
-    json!({
-        "apns_enabled": apns_enabled,
-        "notify_only_when_away": notify_only_when_away,
-        "time_sensitive_blocked": time_sensitive_blocked,
-        "quiet_hours_start": quiet_hours_start,
-        "quiet_hours_end": quiet_hours_end,
-    })
-}
-
-/// `GET /api/users/me/notifications`
-pub async fn read_current_user_notifications_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
-    let caller = match authenticate_user(&headers, &state).await {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-    (
-        StatusCode::OK,
-        Json(load_notification_prefs_json(&caller.user)),
-    )
-        .into_response()
-}
-
-/// `PATCH /api/users/me/notifications`
-pub async fn update_current_user_notifications_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(patch): Json<Value>,
-) -> Response {
-    let mut caller = match authenticate_user(&headers, &state).await {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-    let Some(obj) = patch.as_object() else {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"detail": "Request body must be a JSON object"})),
-        )
-            .into_response();
-    };
-
-    let allowed_keys = [
-        "apns_enabled",
-        "notify_only_when_away",
-        "time_sensitive_blocked",
-        "quiet_hours_start",
-        "quiet_hours_end",
-    ];
-    let has_updates = allowed_keys.iter().any(|k| obj.contains_key(*k));
-    if !has_updates {
-        return (
-            StatusCode::OK,
-            Json(load_notification_prefs_json(&caller.user)),
-        )
-            .into_response();
-    }
-
-    let mut prefs: Map<String, Value> = caller
-        .user
-        .get("prefs")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-
-    for key in [
-        "apns_enabled",
-        "notify_only_when_away",
-        "time_sensitive_blocked",
-    ] {
-        if let Some(val) = obj.get(key) {
-            let Some(b) = val.as_bool() else {
-                return (
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    Json(json!({"detail": format!("{key} must be a boolean")})),
-                )
-                    .into_response();
-            };
-            prefs.insert(key.to_string(), Value::Bool(b));
-        }
-    }
-    for key in ["quiet_hours_start", "quiet_hours_end"] {
-        if let Some(val) = obj.get(key) {
-            if val.is_null() || val.as_str() == Some("") {
-                prefs.remove(key);
-            } else if let Some(s) = val.as_str().and_then(parse_hhmm) {
-                prefs.insert(key.to_string(), Value::String(s));
-            } else {
-                return (
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    Json(json!({"detail": format!("invalid {key}")})),
-                )
-                    .into_response();
-            }
-        }
-    }
-
-    let result = match state
-        .catalog
-        .call(
-            "auth.user.update.v2",
-            json!({
-                "user_id": caller.owner_id,
-                "display_name": Value::Null,
-                "avatar_url": Value::Null,
-                "prefs": Value::Object(prefs.clone()),
-                "update_mask": ["prefs"],
-            }),
-        )
-        .await
-    {
-        Ok(v) => v,
-        Err(_) => return catalog_mutation_unavailable(),
-    };
-    if result.get("found").and_then(Value::as_bool) != Some(true) {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({"detail": "User not found"})),
-        )
-            .into_response();
-    }
-    if let Some(obj_mut) = caller.user.as_object_mut() {
-        obj_mut.insert("prefs".to_string(), Value::Object(prefs));
-    }
-    (
-        StatusCode::OK,
-        Json(load_notification_prefs_json(&caller.user)),
-    )
-        .into_response()
-}
-
-/// `POST /api/users/me/client-presence`
-pub async fn update_current_user_client_presence_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(body): Json<ClientPresenceHeartbeatRequest>,
-) -> Response {
-    let caller = match authenticate_user(&headers, &state).await {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-    let cid_len = body.client_id.chars().count();
-    if !(8..=128).contains(&cid_len)
-        || body.client_type != "web"
-        || body
-            .route
-            .as_deref()
-            .is_some_and(|s| s.chars().count() > 512)
-        || body
-            .session_id
-            .as_deref()
-            .is_some_and(|s| s.chars().count() > 80)
-    {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"detail": "Invalid client presence heartbeat"})),
-        )
-            .into_response();
-    }
-
-    let result = match state
-        .catalog
-        .call(
-            "notification.presence.upsert.v2",
-            json!({
-                "owner_id": caller.owner_id,
-                "client_id": body.client_id,
-                "client_type": body.client_type,
-                "visible": body.visible,
-                "route": body.route,
-                "session_id": body.session_id,
-                "observed_at": Utc::now().to_rfc3339(),
-            }),
-        )
-        .await
-    {
-        Ok(v) => v,
-        Err(_) => {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"detail": "Live notification presence catalog is unavailable"})),
-            )
-                .into_response();
-        }
-    };
-    let Some(presence) = result.get("presence") else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"detail": "Live notification presence catalog is unavailable"})),
-        )
-            .into_response();
-    };
-    (StatusCode::OK, Json(presence.clone())).into_response()
 }
 
 // ---------------------------------------------------------------------------
@@ -1651,16 +1204,8 @@ pub fn router() -> Router<AppState> {
             post(redeem_connect_code_handler).layer(DefaultBodyLimit::max(16 * 1024)),
         )
         .route(
-            "/api/devices/apns-register",
-            post(register_apns_device_handler),
-        )
-        .route(
-            "/api/devices/apns-live-activity/register",
-            post(register_apns_live_activity_handler),
-        )
-        .route(
-            "/api/devices/apns-live-activity/end",
-            post(end_apns_live_activity_handler),
+            "/api/devices/app-install",
+            post(report_app_install_handler),
         )
         .route("/api/agents/app-installs", get(agents_app_installs_handler))
         .route(
@@ -1675,15 +1220,6 @@ pub fn router() -> Router<AppState> {
             "/api/users/me/avatar",
             post(upload_current_user_avatar_handler)
                 .layer(DefaultBodyLimit::max(MAX_AVATAR_BYTES + 64 * 1024)),
-        )
-        .route(
-            "/api/users/me/client-presence",
-            post(update_current_user_client_presence_handler),
-        )
-        .route(
-            "/api/users/me/notifications",
-            get(read_current_user_notifications_handler)
-                .patch(update_current_user_notifications_handler),
         )
 }
 
@@ -1785,36 +1321,4 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
     }
 
-    #[test]
-    fn notification_prefs_parsing_matches_python_defaults_and_hhmm_validation() {
-        assert_eq!(parse_hhmm("22:30"), Some("22:30".into()));
-        assert_eq!(parse_hhmm("00:00"), Some("00:00".into()));
-        assert_eq!(parse_hhmm("23:59"), Some("23:59".into()));
-        assert_eq!(parse_hhmm("24:00"), None);
-        assert_eq!(parse_hhmm("12:60"), None);
-        assert_eq!(parse_hhmm("9:00"), None);
-
-        let user_empty = json!({"id": 1, "prefs": null});
-        let defaults = load_notification_prefs_json(&user_empty);
-        assert_eq!(defaults["apns_enabled"], true);
-        assert_eq!(defaults["notify_only_when_away"], false);
-        assert_eq!(defaults["time_sensitive_blocked"], false);
-        assert!(defaults["quiet_hours_start"].is_null());
-        assert!(defaults["quiet_hours_end"].is_null());
-
-        let user_custom = json!({
-            "id": 1,
-            "prefs": {
-                "apns_enabled": false,
-                "notify_only_when_away": true,
-                "quiet_hours_start": "22:00",
-                "quiet_hours_end": "invalid",
-            }
-        });
-        let custom = load_notification_prefs_json(&user_custom);
-        assert_eq!(custom["apns_enabled"], false);
-        assert_eq!(custom["notify_only_when_away"], true);
-        assert_eq!(custom["quiet_hours_start"], "22:00");
-        assert!(custom["quiet_hours_end"].is_null());
-    }
 }

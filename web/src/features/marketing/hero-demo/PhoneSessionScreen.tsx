@@ -29,7 +29,6 @@ export interface PhoneSessionScreenProps {
   working: boolean;
   machineName?: string;
   onBack?: () => void;
-  onNotifications?: () => void;
   onAttach?: () => void;
   onComposerChange?: (value: string) => void;
   onSend: () => void;
@@ -56,25 +55,6 @@ function SignalGlyphs() {
         <rect x="3" y="3" width="18" height="8" rx="2" fill="currentColor" stroke="none" />
       </svg>
     </span>
-  );
-}
-
-function WandGlyph() {
-  return (
-    <svg className="phone-session-wand" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-      <path d="m5 15 9.5-9.5" />
-      <path d="m4 4 12 12" />
-      <path d="M15.5 1.5v3M14 3h3M3 13.5v3M1.5 15h3" />
-    </svg>
-  );
-}
-
-function BellGlyph() {
-  return (
-    <svg className="phone-session-bell" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path d="M5 17h14l-1.5-2.5V10a5.5 5.5 0 0 0-11 0v4.5L5 17Z" />
-      <path d="M9.5 20h5" />
-    </svg>
   );
 }
 
@@ -115,7 +95,6 @@ export function PhoneSessionScreen({
   runtimeTone = working ? "working" : "waiting",
   sendEnabled = true,
   onBack,
-  onNotifications,
   onAttach,
   onComposerChange,
   onSend,
@@ -189,22 +168,6 @@ export function PhoneSessionScreen({
           </button>
         ) : null}
         <span className="phone-session-title">{title}</span>
-        {onNotifications ? (
-          <div className="phone-session-nav-trailing">
-            <span className="phone-session-assist">
-              <WandGlyph />
-              <span>Assist</span>
-            </span>
-            <button
-              type="button"
-              className="phone-session-bell-button"
-              aria-label="Notifications"
-              onClick={onNotifications}
-            >
-              <BellGlyph />
-            </button>
-          </div>
-        ) : null}
       </div>
 
       <section className="phone-session-bottom-card" aria-label="Session controls">

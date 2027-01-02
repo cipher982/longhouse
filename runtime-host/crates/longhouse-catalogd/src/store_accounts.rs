@@ -1,4 +1,4 @@
-//! Accounts, device tokens, sign-in sessions, notification presence, machine sleeps, and APNs store methods.
+//! Accounts, device tokens, sign-in sessions, machine sleeps, and app installs.
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use longhouse_catalog_core::time::{
@@ -270,31 +270,6 @@ impl CatalogReadStore {
         })
     }
 
-    pub fn recent_visible_web_presence(
-        &self,
-        owner_id: i64,
-        threshold: DateTime<Utc>,
-        deadline_mono_ns: Option<u128>,
-    ) -> Result<Value, StoreError> {
-        let threshold_ts = format_sqlite_naive_utc(threshold);
-        self.with_snapshot(deadline_mono_ns, |conn| {
-            let found: Option<i64> = conn
-                .query_row(
-                    "SELECT id FROM notification_client_presence \
-                     WHERE owner_id = ?1 AND client_type = 'web' AND visible = 1 AND last_seen_at >= ?2 \
-                     LIMIT 1",
-                    params![owner_id, threshold_ts],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(StoreError::from)?;
-            let cseq = CatalogWriteStore::current_commit_seq(conn)?;
-            Ok(json!({
-                "visible": found.is_some(),
-                "commit_seq": cseq.to_string(),
-            }))
-        })
-    }
 }
 
 impl CatalogWriteStore {
@@ -1175,108 +1150,6 @@ impl CatalogWriteStore {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn upsert_notification_presence(
-        &mut self,
-        owner_id: i64,
-        client_id: &str,
-        client_type: &str,
-        visible: bool,
-        route: Option<&str>,
-        session_id: Option<&str>,
-        observed_at: DateTime<Utc>,
-    ) -> Result<Value, StoreError> {
-        let obs_ts = format_sqlite_naive_utc(observed_at);
-        self.with_write_tx(|conn| {
-            let existing = conn
-                .query_row(
-                    "SELECT client_id, client_type, visible, route, session_id, last_seen_at \
-                     FROM notification_client_presence WHERE owner_id = ?1 AND client_id = ?2 LIMIT 1",
-                    params![owner_id, client_id],
-                    |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, i64>(2)? != 0,
-                            r.get::<_, Option<String>>(3)?,
-                            r.get::<_, Option<String>>(4)?,
-                            r.get::<_, Option<String>>(5)?,
-                        ))
-                    },
-                )
-                .optional()
-                .map_err(StoreError::from)?;
-
-            if let Some((ex_cid, ex_ctype, ex_vis, ex_route, ex_sid, ex_seen)) = &existing {
-                let durable_dt = ex_seen
-                    .as_deref()
-                    .and_then(parse_sqlite_utc)
-                    .unwrap_or(observed_at);
-                let same_payload = ex_ctype == client_type
-                    && *ex_vis == visible
-                    && ex_route.as_deref() == route
-                    && ex_sid.as_deref() == session_id;
-                if observed_at == durable_dt && !same_payload {
-                    let cseq = Self::current_commit_seq(conn)?;
-                    return Ok(json!({
-                        "idempotency_conflict": true,
-                        "commit_seq": cseq.to_string(),
-                    }));
-                }
-                if observed_at <= durable_dt {
-                    let cseq = Self::current_commit_seq(conn)?;
-                    return Ok(json!({
-                        "idempotency_conflict": false,
-                        "stale": observed_at < durable_dt,
-                        "presence": {
-                            "client_id": ex_cid,
-                            "client_type": ex_ctype,
-                            "visible": ex_vis,
-                            "route": ex_route,
-                            "session_id": ex_sid,
-                            "last_seen_at": format_python_utc_iso(durable_dt),
-                        },
-                        "commit_seq": cseq.to_string(),
-                    }));
-                }
-            }
-
-            if existing.is_none() {
-                conn.execute(
-                    "INSERT INTO notification_client_presence \
-                     (owner_id, client_id, client_type, visible, route, session_id, last_seen_at, created_at, updated_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?7)",
-                    params![owner_id, client_id, client_type, i64::from(visible), route, session_id, obs_ts],
-                )
-                .map_err(StoreError::from)?;
-            } else {
-                conn.execute(
-                    "UPDATE notification_client_presence \
-                     SET client_type = ?1, visible = ?2, route = ?3, session_id = ?4, \
-                         last_seen_at = ?5, updated_at = ?5 \
-                     WHERE owner_id = ?6 AND client_id = ?7",
-                    params![client_type, i64::from(visible), route, session_id, obs_ts, owner_id, client_id],
-                )
-                .map_err(StoreError::from)?;
-            }
-
-            let commit_seq = Self::advance_commit_seq(conn, observed_at)?;
-            Ok(json!({
-                "idempotency_conflict": false,
-                "stale": false,
-                "presence": {
-                    "client_id": client_id,
-                    "client_type": client_type,
-                    "visible": visible,
-                    "route": route,
-                    "session_id": session_id,
-                    "last_seen_at": format_python_utc_iso(observed_at),
-                },
-                "commit_seq": commit_seq.to_string(),
-            }))
-        })
-    }
-
     pub fn record_machine_sleeps(
         &mut self,
         owner_id: i64,
@@ -1324,152 +1197,24 @@ impl CatalogWriteStore {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn upsert_apns_device(
+    pub fn report_app_install(
         &mut self,
-        registration_id: &str,
         owner_id: i64,
-        platform: &str,
-        device_token: &str,
-        push_environment: &str,
-        app_build_id: Option<&str>,
+        delivery: &str,
+        app_build_id: &str,
         observed_at: DateTime<Utc>,
     ) -> Result<Value, StoreError> {
-        let obs_ts = format_sqlite_naive_utc(observed_at);
         self.with_write_tx(|conn| {
-            let existing: Option<String> = conn
-                .query_row(
-                    "SELECT id FROM apns_device_registrations WHERE owner_id = ?1 AND device_token = ?2 LIMIT 1",
-                    params![owner_id, device_token],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(StoreError::from)?;
-            let stored_id = existing.clone().unwrap_or_else(|| registration_id.to_string());
-            if existing.is_none() {
-                conn.execute(
-                    "INSERT INTO apns_device_registrations \
-                     (id, owner_id, platform, device_token, push_environment, app_build_id, created_at, updated_at, last_seen_at, revoked_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?7, NULL)",
-                    params![stored_id, owner_id, platform, device_token, push_environment, app_build_id, obs_ts],
-                )
-                .map_err(StoreError::from)?;
-            } else {
-                conn.execute(
-                    "UPDATE apns_device_registrations \
-                     SET platform = ?1, push_environment = ?2, app_build_id = ?3, \
-                         last_seen_at = ?4, updated_at = ?4, revoked_at = NULL \
-                     WHERE id = ?5",
-                    params![platform, push_environment, app_build_id, obs_ts, stored_id],
-                )
-                .map_err(StoreError::from)?;
-            }
-            let commit_seq = Self::advance_commit_seq(conn, observed_at)?;
-            Ok(json!({
-                "registration": {
-                    "id": stored_id,
-                    "platform": platform,
-                    "push_environment": push_environment,
-                    "app_build_id": app_build_id,
-                    "last_seen_at": format_python_utc_iso(observed_at),
-                },
-                "commit_seq": commit_seq.to_string(),
-            }))
-        })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn upsert_apns_live_activity(
-        &mut self,
-        registration_id: &str,
-        owner_id: i64,
-        session_id: &str,
-        activity_id: &str,
-        push_token: &str,
-        push_environment: &str,
-        app_build_id: Option<&str>,
-        observed_at: DateTime<Utc>,
-    ) -> Result<Value, StoreError> {
-        let obs_ts = format_sqlite_naive_utc(observed_at);
-        self.with_write_tx(|conn| {
-            let mut existing: Option<String> = conn
-                .query_row(
-                    "SELECT id FROM apns_live_activity_registrations WHERE owner_id = ?1 AND activity_id = ?2 LIMIT 1",
-                    params![owner_id, activity_id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(StoreError::from)?;
-            if existing.is_none() {
-                existing = conn
-                    .query_row(
-                        "SELECT id FROM apns_live_activity_registrations WHERE owner_id = ?1 AND push_token = ?2 LIMIT 1",
-                        params![owner_id, push_token],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(StoreError::from)?;
-            }
-            let stored_id = existing.clone().unwrap_or_else(|| registration_id.to_string());
-            if existing.is_none() {
-                conn.execute(
-                    "INSERT INTO apns_live_activity_registrations \
-                     (id, owner_id, session_id, activity_id, push_token, push_environment, app_build_id, created_at, updated_at, last_seen_at, ended_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?8, NULL)",
-                    params![stored_id, owner_id, session_id, activity_id, push_token, push_environment, app_build_id, obs_ts],
-                )
-                .map_err(StoreError::from)?;
-            } else {
-                conn.execute(
-                    "UPDATE apns_live_activity_registrations \
-                     SET session_id = ?1, activity_id = ?2, push_token = ?3, \
-                         push_environment = ?4, app_build_id = ?5, last_seen_at = ?6, \
-                         updated_at = ?6, ended_at = NULL \
-                     WHERE id = ?7",
-                    params![session_id, activity_id, push_token, push_environment, app_build_id, obs_ts, stored_id],
-                )
-                .map_err(StoreError::from)?;
-            }
-            let commit_seq = Self::advance_commit_seq(conn, observed_at)?;
-            Ok(json!({
-                "registration": {
-                    "id": stored_id,
-                    "session_id": session_id,
-                    "activity_id": activity_id,
-                    "push_environment": push_environment,
-                    "app_build_id": app_build_id,
-                    "last_seen_at": format_python_utc_iso(observed_at),
-                },
-                "commit_seq": commit_seq.to_string(),
-            }))
-        })
-    }
-
-    pub fn end_apns_live_activity(
-        &mut self,
-        owner_id: i64,
-        activity_id: &str,
-        ended_at: DateTime<Utc>,
-    ) -> Result<Value, StoreError> {
-        let ts = format_sqlite_naive_utc(ended_at);
-        self.with_write_tx(|conn| {
-            let count = conn
-                .execute(
-                    "UPDATE apns_live_activity_registrations \
-                     SET ended_at = ?1, updated_at = ?1 \
-                     WHERE owner_id = ?2 AND activity_id = ?3 AND ended_at IS NULL",
-                    params![ts, owner_id, activity_id],
-                )
-                .map_err(StoreError::from)?;
-            let cseq = if count > 0 {
-                Self::advance_commit_seq(conn, ended_at)?
-            } else {
-                Self::current_commit_seq(conn)?
-            };
-            Ok(json!({
-                "found": count > 0,
-                "commit_seq": cseq.to_string(),
-            }))
+            conn.execute(
+                "INSERT INTO app_installs (owner_id, delivery, app_build_id, last_seen_at) \
+                 VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT (owner_id, delivery) DO UPDATE \
+                 SET app_build_id = excluded.app_build_id, last_seen_at = excluded.last_seen_at",
+                params![owner_id, delivery, app_build_id, format_sqlite_naive_utc(observed_at)],
+            )
+            .map_err(StoreError::from)?;
+            // No commit_seq: no session reader has anything to reload.
+            Ok(json!({}))
         })
     }
 }

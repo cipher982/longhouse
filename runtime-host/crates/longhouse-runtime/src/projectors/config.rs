@@ -1,6 +1,5 @@
 //! Typed startup configuration for background projectors (all env reads live inside `from_env`).
 
-use std::path::PathBuf;
 
 use uuid::Uuid;
 
@@ -50,13 +49,6 @@ pub struct ProjectorsConfig {
     pub control_plane_url: Option<String>,
     pub control_plane_internal_secret: Option<String>,
 
-    pub apns_enabled: bool,
-    pub apns_key_path: Option<PathBuf>,
-    pub apns_private_key_p8: Option<String>,
-    pub apns_key_id: Option<String>,
-    pub apns_team_id: Option<String>,
-    pub apns_bundle_id: String,
-    pub apns_use_sandbox: bool,
 
     pub storage_telemetry_enabled: bool,
     pub storage_telemetry_interval_secs: u64,
@@ -108,13 +100,6 @@ impl Default for ProjectorsConfig {
             title_reconcile_idle_secs: 30,
             control_plane_url: None,
             control_plane_internal_secret: None,
-            apns_enabled: false,
-            apns_key_path: None,
-            apns_private_key_p8: None,
-            apns_key_id: None,
-            apns_team_id: None,
-            apns_bundle_id: "ai.longhouse.ios".to_string(),
-            apns_use_sandbox: true,
             storage_telemetry_enabled: false,
             storage_telemetry_interval_secs: 300,
             io_ledger_enabled: false,
@@ -141,7 +126,7 @@ fn titles_enabled(mut lookup: impl FnMut(&str) -> Option<String>) -> bool {
 }
 
 impl ProjectorsConfig {
-    /// Resolve all projector, title, APNs, telemetry, and ledger configuration
+    /// Resolve all projector, title, telemetry, and ledger configuration
     /// ONCE at process startup. Never called from background loops or handlers.
     pub fn from_env() -> Self {
         use crate::env_config::{env_is_falsey, env_is_truthy, env_nonempty, env_parse_or};
@@ -202,22 +187,6 @@ impl ProjectorsConfig {
             env_str("LONGHOUSE_TITLE_MODEL").unwrap_or_else(|| "openai/gpt-4o-mini".to_string());
         let title_timeout_secs = env_u64("LONGHOUSE_TITLE_TIMEOUT_SECS", 15).clamp(1, 60);
 
-        let apns_key_path = env_str("APNS_KEY_PATH").map(PathBuf::from);
-        let apns_private_key_p8 = env_str("APNS_PRIVATE_KEY_P8").map(|raw| {
-            if raw.contains("\\n") && !raw.contains('\n') {
-                raw.replace("\\n", "\n")
-            } else {
-                raw
-            }
-        });
-        let apns_key_id = env_str("APNS_KEY_ID");
-        let apns_team_id = env_str("APNS_TEAM_ID");
-        let apns_bundle_id = env_str("APNS_TOPIC")
-            .or_else(|| env_str("APNS_BUNDLE_ID"))
-            .unwrap_or_else(|| "ai.longhouse.ios".to_string());
-        let apns_use_sandbox = env_truthy("APNS_USE_SANDBOX");
-        let apns_enabled = env_bool("APNS_ENABLED", !testing);
-
         let storage_telemetry_enabled = env_bool("LONGHOUSE_STORAGE_TELEMETRY_ENABLED", !testing);
         let storage_telemetry_interval_secs =
             // A full physical census can touch millions of files. Ingest
@@ -274,13 +243,6 @@ impl ProjectorsConfig {
             title_reconcile_idle_secs: 30,
             control_plane_url: None,
             control_plane_internal_secret: None,
-            apns_enabled,
-            apns_key_path,
-            apns_private_key_p8,
-            apns_key_id,
-            apns_team_id,
-            apns_bundle_id,
-            apns_use_sandbox,
             storage_telemetry_enabled,
             storage_telemetry_interval_secs,
             io_ledger_enabled,
@@ -317,21 +279,6 @@ impl ProjectorsConfig {
         None
     }
 
-    pub fn apns_direct_configured(&self) -> bool {
-        self.apns_key_id.is_some()
-            && self.apns_team_id.is_some()
-            && (self.apns_private_key_p8.is_some() || self.apns_key_path.is_some())
-    }
-
-    pub fn apns_relay_configured(&self) -> bool {
-        self.control_plane_url.is_some() && self.control_plane_internal_secret.is_some()
-    }
-
-    pub fn apns_transport_ready(&self) -> bool {
-        !self.testing
-            && self.apns_enabled
-            && (self.apns_direct_configured() || self.apns_relay_configured())
-    }
 }
 
 #[cfg(test)]

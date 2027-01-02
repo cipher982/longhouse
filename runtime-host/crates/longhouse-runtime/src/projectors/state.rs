@@ -2,13 +2,13 @@
 //! ring buffers, push ring, and health/telemetry snapshots.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 use crate::speed_slos::{
@@ -16,12 +16,10 @@ use crate::speed_slos::{
     STREAM_PUSH_SECONDS,
 };
 
-use super::apns::{ApnsDeliveryOutcome, ApnsPushRequest};
 use super::config::ProjectorsConfig;
 use super::telemetry::compute_storage_totals_from_summary;
 use super::{
-    round1, round2, round3, APNS_QUEUE_CAPACITY, MAX_TITLE_QUEUE_ENTRIES, PUSH_RING_PER_SESSION,
-    PUSH_RING_SESSIONS,
+    round1, round2, round3, MAX_TITLE_QUEUE_ENTRIES, PUSH_RING_PER_SESSION, PUSH_RING_SESSIONS,
 };
 
 const TITLE_MAX_CONCURRENCY: usize = 4;
@@ -132,7 +130,7 @@ impl SpeedLedgerState {
     }
 }
 
-/// Bounded LRU-by-session ring buffer storing recent stream & APNs pushes.
+/// Bounded LRU-by-session ring buffer storing recent stream pushes.
 #[derive(Debug, Default)]
 struct SessionPushRing {
     order: VecDeque<String>,
@@ -173,12 +171,6 @@ impl SessionPushRing {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct CachedApnsToken {
-    pub(super) jwt: String,
-    pub(super) expires_at_unix: i64,
-}
-
 #[derive(Debug, Default)]
 pub(super) struct TitleRuntimeState {
     pub(super) enqueued_sessions: VecDeque<String>,
@@ -211,8 +203,8 @@ pub(super) struct IoLedgerState {
     pub(super) samples: VecDeque<Value>,
 }
 
-/// Per-tenant runtime state for all background projectors, APNs queue, speed
-/// ledger, title health, storage telemetry, and IO ledger.
+/// Per-tenant runtime state for all background projectors, speed ledger, title
+/// health, storage telemetry, and IO ledger.
 ///
 /// Contains ZERO process-global state and holds NO references back to
 /// `TenantContext`, `TenantLifecycle`, or `AppState` (guaranteeing zero `Arc`
@@ -229,19 +221,10 @@ pub struct ProjectorsRuntimeState {
     pub(super) shadow_wake: Notify,
     pub(super) storage_telemetry: Mutex<Option<StorageTelemetryState>>,
     pub(super) io_ledger: Mutex<IoLedgerState>,
-    #[allow(dead_code)] // Read by `enqueue_apns_push`.
-    apns_tx: mpsc::Sender<ApnsPushRequest>,
-    pub(super) apns_rx: Mutex<Option<mpsc::Receiver<ApnsPushRequest>>>,
-    pub(super) apns_token_cache: Mutex<Option<CachedApnsToken>>,
-    apns_sent_total: AtomicU64,
-    apns_failed_total: AtomicU64,
-    apns_dropped_full_total: AtomicU64,
-    apns_dropped_closed_total: AtomicU64,
 }
 
 impl ProjectorsRuntimeState {
     pub fn new(config: ProjectorsConfig) -> Self {
-        let (apns_tx, apns_rx) = mpsc::channel(APNS_QUEUE_CAPACITY);
         let start_id = Uuid::new_v4().simple().to_string()[..12].to_string();
         Self {
             config,
@@ -255,13 +238,6 @@ impl ProjectorsRuntimeState {
             shadow_wake: Notify::new(),
             storage_telemetry: Mutex::new(None),
             io_ledger: Mutex::new(IoLedgerState::default()),
-            apns_tx,
-            apns_rx: Mutex::new(Some(apns_rx)),
-            apns_token_cache: Mutex::new(None),
-            apns_sent_total: AtomicU64::new(0),
-            apns_failed_total: AtomicU64::new(0),
-            apns_dropped_full_total: AtomicU64::new(0),
-            apns_dropped_closed_total: AtomicU64::new(0),
         }
     }
 
@@ -401,64 +377,10 @@ impl ProjectorsRuntimeState {
         speed.slos.selfcheck(Utc::now().timestamp())
     }
 
-    pub(super) fn record_apns_push_outcome(&self, req: &ApnsPushRequest, outcome: &ApnsDeliveryOutcome) {
-        if outcome.accepted {
-            self.apns_sent_total.fetch_add(1, Ordering::Relaxed);
-        } else {
-            self.apns_failed_total.fetch_add(1, Ordering::Relaxed);
-        }
-        let Some(sid) = req.session_id.as_deref().filter(|s| !s.trim().is_empty()) else {
-            return;
-        };
-        let entry = json!({
-            "stream": format!("apns:{}", req.push_type.as_str()),
-            "environment": req.environment.as_str(),
-            "accepted": outcome.accepted,
-            "status_code": outcome.status_code,
-            "reason": outcome.reason,
-            "unregistered": outcome.unregistered,
-            "written_at_ms": Utc::now().timestamp_millis(),
-        });
-        let mut pushes = self.pushes.lock().unwrap_or_else(|e| e.into_inner());
-        pushes.push(sid, entry);
-    }
-
     /// Bounded per-tenant push log for `GET /api/agents/observability/sessions/{session_id}/pushes`.
     pub fn recent_pushes(&self, session_id: &str) -> Vec<Value> {
         let pushes = self.pushes.lock().unwrap_or_else(|e| e.into_inner());
         pushes.get(session_id)
-    }
-
-    /// Non-blocking enqueue onto the tenant's bounded APNs push queue.
-    /// Returns `false` if the queue is full (never blocks request handlers).
-    ///
-    /// Rules for whatever produces a request (the attention policy is not built
-    /// in this host yet): the server owns one attention projection and clients
-    /// never re-derive eligibility. One buzz per human decision: only when the
-    /// user can act now (blocked, needs an answer, plus one reminder after 15
-    /// minutes); `needs_user` alone is usually the provider's normal idle prompt
-    /// and is not an alerting state. Time Sensitive (`time_sensitive`) is
-    /// opt-in and reserved for blocked and needs-answer; never a critical alert.
-    /// Presence suppresses, absence only permits (never proof the user is away),
-    /// and terminal focus and iOS background presence are never inferred. Every
-    /// suppressed or queued decision writes a `notification_events` row with the
-    /// reason. Each event class has its own debounce stamp: sharing one caused
-    /// cross-suppression between blocked and long-run pushes. Session attention
-    /// and ops alerts never share a channel.
-    #[allow(dead_code)] // No producer until the attention policy is built.
-    pub fn enqueue_apns_push(&self, req: ApnsPushRequest) -> bool {
-        match self.apns_tx.try_send(req) {
-            Ok(()) => true,
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                self.apns_dropped_full_total.fetch_add(1, Ordering::Relaxed);
-                false
-            }
-            Err(mpsc::error::TrySendError::Closed(_)) => {
-                self.apns_dropped_closed_total
-                    .fetch_add(1, Ordering::Relaxed);
-                false
-            }
-        }
     }
 
     /// Record a session needing title reconciliation and wake the title loop.
@@ -938,12 +860,6 @@ impl ProjectorsRuntimeState {
             "sample_count": io.samples.len(),
             "latest": io.samples.back().cloned().unwrap_or(Value::Null),
             "samples": io.samples.iter().cloned().collect::<Vec<_>>(),
-            "apns": {
-                "sent_total": self.apns_sent_total.load(Ordering::Relaxed),
-                "failed_total": self.apns_failed_total.load(Ordering::Relaxed),
-                "dropped_full_total": self.apns_dropped_full_total.load(Ordering::Relaxed),
-                "dropped_closed_total": self.apns_dropped_closed_total.load(Ordering::Relaxed),
-            },
         })
     }
 }

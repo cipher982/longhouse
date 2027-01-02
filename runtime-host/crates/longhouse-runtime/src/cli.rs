@@ -1838,13 +1838,6 @@ pub(crate) fn redacted_config_json(
                 "openrouter_api_key": redact_opt(&tenant_cfg.projectors.openrouter_api_key),
                 "control_plane_url": redact_url_opt(&tenant_cfg.projectors.control_plane_url),
                 "control_plane_internal_secret": redact_opt(&tenant_cfg.projectors.control_plane_internal_secret),
-                "apns_enabled": tenant_cfg.projectors.apns_enabled,
-                "apns_key_path": tenant_cfg.projectors.apns_key_path,
-                "apns_private_key_p8": redact_opt(&tenant_cfg.projectors.apns_private_key_p8),
-                "apns_key_id": tenant_cfg.projectors.apns_key_id,
-                "apns_team_id": tenant_cfg.projectors.apns_team_id,
-                "apns_bundle_id": tenant_cfg.projectors.apns_bundle_id,
-                "apns_use_sandbox": tenant_cfg.projectors.apns_use_sandbox,
             },
             "utility": {
                 "environment": tenant_cfg.utility.environment,
@@ -2937,7 +2930,6 @@ mod tests {
         };
         tenant_cfg.projectors.openrouter_api_key = Some(secret_val.clone());
         tenant_cfg.projectors.control_plane_internal_secret = Some(secret_val.clone());
-        tenant_cfg.projectors.apns_private_key_p8 = Some(secret_val.clone());
         tenant_cfg.utility.canary_token = Some(secret_val.clone());
         tenant_cfg.utility.metrics_token = Some(secret_val.clone());
         tenant_cfg.projectors.control_plane_url = Some(format!(

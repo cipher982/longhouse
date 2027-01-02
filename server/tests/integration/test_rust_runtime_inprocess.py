@@ -894,7 +894,7 @@ def test_longhouse_runtime_phase3d_worklog_recall_presence_health_sse_control_ws
             assert cbody["session_id"] == sid
             assert cbody["total_events"] == 2
 
-            # 3. Storage-v2 capabilities, source resume, source-epoch manifest, machine-presence & sleeps
+            # 3. Storage-v2 capabilities, source resume, source-epoch manifest & machine sleeps
             caps = client.get("/api/agents/storage/v2/capabilities?machine_id=cinder")
             assert caps.status_code == 200, caps.text
             cjson = caps.json()
@@ -935,18 +935,6 @@ def test_longhouse_runtime_phase3d_worklog_recall_presence_health_sse_control_ws
                 ).status_code
                 == 422
             )
-
-            pol = client.get("/api/agents/machine-presence/policy")
-            assert pol.status_code == 200, pol.text
-            assert pol.json()["enabled"] is False
-            assert pol.json()["min_interval_seconds"] == 60
-
-            upd = client.post(
-                "/api/agents/machine-presence",
-                headers={"X-Longhouse-Machine-Id": "cinder"},
-                json={"state": "active", "source": "macos_iokit", "idle_seconds": 360},
-            )
-            assert upd.status_code == 403, upd.text
 
             slp = client.post(
                 "/api/agents/machine-sleeps",
@@ -1222,7 +1210,7 @@ def test_rust_server_boots_from_brand_new_empty_db_without_python_schema(tmp_pat
             h = client.get("/api/health").json()
             assert h["status"] == "healthy"
             assert h["checks"]["catalogd"]["status"] == "pass"
-            assert h["checks"]["catalogd"]["schema_version"] == 5
+            assert h["checks"]["catalogd"]["schema_version"] == 6
             assert client.get("/api/health/db").json()["status"] == "ready"
             assert client.get("/api/health/served").json()["status"] == "pass"
             tl = client.get("/api/timeline/sessions")
@@ -1389,16 +1377,15 @@ def test_app_installs_are_the_builds_the_phones_reported(tmp_path: Path):
 
             assert client.get("/api/agents/app-installs").json() == {"installs": []}
 
-            def register(token: str, environment: str, build: str, platform: str = "ios") -> None:
-                body = {"device_token": token, "platform": platform, "push_environment": environment, "app_build_id": build}
-                res = client.post("/api/devices/apns-register", json=body)
-                assert res.status_code == 200, res.text
+            def report(delivery: str, build: str) -> int:
+                body = {"delivery": delivery, "app_build_id": build}
+                return client.post("/api/devices/app-install", json=body).status_code
 
-            register("a1" * 32, "sandbox", "0.1.117-dev+9e4dd3fa")
-            register("b2" * 32, "production", "0.1.117 (9e4dd3fa)")
-            register("c3" * 32, "production", "0.1.117 (9e4dd3fa)", platform="ios_widget")
-            # An update registers again under the same push token.
-            register("b2" * 32, "production", "0.1.118 (1f6d5c51)")
+            assert report("direct", "0.1.117-dev+9e4dd3fa") == 204
+            assert report("testflight", "0.1.117 (9e4dd3fa)") == 204
+            assert report("testflight", "0.1.118 (1f6d5c51)") == 204
+            assert report("testflight", "  ") == 422
+            assert report("carrier pigeon", "0.1.119 (aaaaaaaa)") == 422
 
             res = client.get("/api/agents/app-installs")
             assert res.status_code == 200, res.text
@@ -1407,7 +1394,6 @@ def test_app_installs_are_the_builds_the_phones_reported(tmp_path: Path):
                 ("direct", "0.1.117-dev+9e4dd3fa"),
             ]
             assert all(row["last_seen_at"] for row in res.json()["installs"])
-            assert "b2b2b2" not in res.text
     finally:
         proc.terminate()
         proc.wait(timeout=10)

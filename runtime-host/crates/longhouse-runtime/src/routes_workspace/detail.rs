@@ -2232,13 +2232,8 @@ async fn patch_session_preferences_impl(
     let read_through_val = obj.get("read_through").filter(|v| !v.is_null());
     let done_through_val = obj.get("done_through").filter(|v| !v.is_null());
     let hidden = obj.get("hidden").and_then(Value::as_bool);
-    let notification_muted = obj.get("notification_muted").and_then(Value::as_bool);
 
-    if done.is_none()
-        && read_through_val.is_none()
-        && hidden.is_none()
-        && notification_muted.is_none()
-    {
+    if done.is_none() && read_through_val.is_none() && hidden.is_none() {
         return json_err(
             StatusCode::BAD_REQUEST,
             "At least one preference field must be provided",
@@ -2298,9 +2293,6 @@ async fn patch_session_preferences_impl(
     if let Some(h) = hidden {
         rpc.insert("user_hidden_from_timeline".to_string(), json!(h));
     }
-    if let Some(m) = notification_muted {
-        rpc.insert("notification_muted".to_string(), json!(m));
-    }
 
     let result = match state
         .catalog
@@ -2357,7 +2349,6 @@ async fn patch_session_preferences_impl(
             "done_at": normalize_iso_dt(prefs.get("done_at")),
             "last_read_at": normalize_iso_dt(prefs.get("last_read_at")),
             "hidden": bool_field(prefs, "user_hidden_from_timeline"),
-            "notification_muted": bool_field(prefs, "notification_muted"),
         })),
     )
         .into_response()

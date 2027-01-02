@@ -3,12 +3,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD};
-use base64::Engine as _;
 use chrono::Utc;
 use longhouse_catalog_core::render_projection::SEMANTIC_PROJECTION_VERSION;
-use ring::rand::SystemRandom;
-use ring::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -19,7 +15,6 @@ use super::*;
 use crate::auth::AuthConfig;
 use crate::context::{HostContext, TenantConfig, TenantContext};
 use crate::object_store::{compute_envelope_id, encode_raw_object_payload, EnvelopeRecord};
-use ring::signature::{KeyPair, UnparsedPublicKey, ECDSA_P256_SHA256_FIXED};
 
 struct TempDir {
     path: PathBuf,
@@ -2055,27 +2050,6 @@ fn speed_ledger_snapshot_and_bounded_rings_enforce_caps() {
     );
     assert!(route_row["error_pct"].as_f64().unwrap() > 0.0);
 
-    // Verify APNs bounded queue rejects cleanly when full without blocking.
-    let make_req = |i: usize| ApnsPushRequest {
-        session_id: Some("sess-1".to_string()),
-        owner_id: Some(1),
-        device_token: format!("tok-{i}"),
-        environment: ApnsEnvironment::Sandbox,
-        push_type: ApnsPushType::Alert,
-        payload: json!({"aps": {"alert": "hi"}}),
-        collapse_id: "lh-test".to_string(),
-        expiration_secs: 300,
-        priority: 10,
-        time_sensitive: false,
-        activity_id: None,
-    };
-    for i in 0..APNS_QUEUE_CAPACITY {
-        assert!(rt.enqueue_apns_push(make_req(i)), "slot {i} should enqueue");
-    }
-    assert!(
-        !rt.enqueue_apns_push(make_req(999)),
-        "queue beyond APNS_QUEUE_CAPACITY must return false non-blockingly"
-    );
 }
 
 #[test]
@@ -2104,54 +2078,6 @@ fn catalog_queue_waits_count_from_the_second_writer_stats_poll() {
     assert_eq!(queue_wait(&rt)["n"], 25);
 }
 
-#[test]
-fn apns_es256_jwt_generation_and_verification_with_ephemeral_key() {
-    // Generate an ephemeral P-256 PKCS#8 keypair at test runtime (zero hardcoded keys).
-    let rng = SystemRandom::new();
-    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
-    let key_pair =
-        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
-            .unwrap();
-
-    // Also exercise PEM framing -> DER loader round-trip.
-    let pem_begin = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
-    let pem_end = ["-----END ", "PRIVATE KEY-----"].concat();
-    let pem = format!(
-        "{pem_begin}\n{}\n{pem_end}\n",
-        BASE64_STD.encode(pkcs8.as_ref())
-    );
-    let decoded_der = load_pkcs8_der_from_pem(&pem).unwrap();
-    assert_eq!(decoded_der, pkcs8.as_ref());
-
-    let issued_at = 1_760_000_000i64;
-    let jwt =
-        generate_apns_es256_jwt(&decoded_der, "KEY9876543", "TEAM123456", issued_at).unwrap();
-    let parts: Vec<&str> = jwt.split('.').collect();
-    assert_eq!(parts.len(), 3, "JWT must have 3 dot-separated segments");
-
-    let header: Value =
-        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[0]).unwrap()).unwrap();
-    let claims: Value =
-        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).unwrap()).unwrap();
-    let sig_bytes = URL_SAFE_NO_PAD.decode(parts[2]).unwrap();
-
-    assert_eq!(header["alg"], "ES256");
-    assert_eq!(header["kid"], "KEY9876543");
-    assert_eq!(claims["iss"], "TEAM123456");
-    assert_eq!(claims["iat"], issued_at);
-    assert_eq!(
-        sig_bytes.len(),
-        64,
-        "ES256 IEEE P1363 signature must be exactly 64 bytes"
-    );
-
-    let signing_input = format!("{}.{}", parts[0], parts[1]);
-    let pub_key =
-        UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, key_pair.public_key().as_ref());
-    pub_key
-        .verify(signing_input.as_bytes(), &sig_bytes)
-        .expect("ES256 JWT signature must verify with the ephemeral public key");
-}
 /// Commit one byte range of a `claude` transcript with one row per record, as
 /// the machine agent does. Returns the range end for the next commit.
 #[allow(clippy::too_many_arguments)]

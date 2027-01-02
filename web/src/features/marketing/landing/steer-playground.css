@@ -288,7 +288,6 @@
   }
 
   .phone-session-back-button,
-  .phone-session-bell-button,
   .phone-session-plus,
   .phone-session-send {
     display: grid;
@@ -330,57 +329,6 @@
     text-overflow: ellipsis;
     transform: translateX(-50%);
     white-space: nowrap;
-  }
-
-  .phone-session-nav-trailing {
-    display: flex;
-    align-items: center;
-    gap: calc(7 * var(--pt));
-    margin-left: auto;
-    padding: calc(5 * var(--pt)) calc(7 * var(--pt));
-    background: rgba(37, 37, 37, 0.55);
-    border: calc(0.75 * var(--pt)) solid rgba(255, 255, 255, 0.1);
-    border-radius: 999px;
-    box-shadow: 0 calc(5 * var(--pt)) calc(16 * var(--pt)) rgba(0, 0, 0, 0.18);
-    backdrop-filter: blur(calc(18 * var(--pt))) saturate(180%);
-  }
-
-  .phone-session-assist {
-    display: flex;
-    align-items: center;
-    gap: calc(5 * var(--pt));
-    padding: calc(7 * var(--pt)) calc(10 * var(--pt));
-    color: rgba(235, 235, 245, 0.62);
-    background: rgba(118, 118, 128, 0.24);
-    border-radius: 999px;
-    font-size: calc(11 * var(--pt));
-    font-weight: 500;
-    line-height: 1;
-  }
-
-  .phone-session-wand {
-    width: calc(18 * var(--pt));
-    height: calc(18 * var(--pt));
-    stroke: currentColor;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    stroke-width: 1.5;
-  }
-
-  .phone-session-bell-button {
-    width: calc(32 * var(--pt));
-    height: calc(32 * var(--pt));
-    color: #f5f5f7;
-    background: transparent;
-  }
-
-  .phone-session-bell {
-    width: calc(23 * var(--pt));
-    height: calc(23 * var(--pt));
-    stroke: currentColor;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    stroke-width: 1.9;
   }
 
   .phone-session-bottom-card {

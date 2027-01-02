@@ -73,7 +73,6 @@ async fn handle_update_session_preferences(
         "done",
         "done_through",
         "if_preference_version",
-        "notification_muted",
         "user_hidden_from_timeline",
         "last_read_at",
         "last_user_input_at",
@@ -110,10 +109,6 @@ async fn handle_update_session_preferences(
         }
     };
     let done = match parse_opt_bool("done") {
-        Ok(v) => v,
-        Err(m) => return error_response(id, "invalid_request", m, false, None),
-    };
-    let notification_muted = match parse_opt_bool("notification_muted") {
         Ok(v) => v,
         Err(m) => return error_response(id, "invalid_request", m, false, None),
     };
@@ -165,7 +160,6 @@ async fn handle_update_session_preferences(
     };
 
     if done.is_none()
-        && notification_muted.is_none()
         && user_hidden_from_timeline.is_none()
         && last_read_at.is_none()
         && last_user_input_at.is_none()
@@ -192,7 +186,6 @@ async fn handle_update_session_preferences(
                     done,
                     done_through,
                     version.as_deref(),
-                    notification_muted,
                     user_hidden_from_timeline,
                     observed_at,
                     last_read_at,

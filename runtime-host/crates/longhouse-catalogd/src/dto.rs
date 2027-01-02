@@ -15,7 +15,7 @@ pub const STORAGE_SESSION_SELECT_COLS: &str = "\
     first_user_message_preview, last_visible_text_preview, \
     transcript_revision, semantic_projection_version, current_render_generation, \
     raw_state, render_state, media_state, missing_media_hashes_json, \
-    notification_muted, origin_kind, \
+    origin_kind, \
     hidden_from_default_timeline, user_hidden_from_timeline, user_hidden_at, \
     launch_actor, launch_surface, is_subagent, \
     subagent_parent_provider_session_id, subagent_parent_session_id, \
@@ -167,14 +167,6 @@ pub fn storage_session_dto(row: &Row<'_>) -> SqlResult<Map<String, Value>> {
         json!(row.get::<_, String>("media_state")?),
     );
     map.insert("missing_media_hashes".into(), missing_media_hashes);
-    map.insert(
-        "notification_muted".into(),
-        json!(
-            row.get::<_, Option<i64>>("notification_muted")?
-                .unwrap_or(0)
-                != 0
-        ),
-    );
     map.insert(
         "origin_kind".into(),
         json!(row.get::<_, Option<String>>("origin_kind")?),

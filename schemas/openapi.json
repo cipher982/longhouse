@@ -1,218 +1,6 @@
 {
   "components": {
     "schemas": {
-      "APNSLiveActivityEndRequest": {
-        "description": "Mark one ActivityKit registration as ended by the current user.",
-        "properties": {
-          "activity_id": {
-            "maxLength": 255,
-            "minLength": 1,
-            "title": "Activity Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "activity_id"
-        ],
-        "title": "APNSLiveActivityEndRequest",
-        "type": "object"
-      },
-      "APNSLiveActivityRegisterRequest": {
-        "description": "Register or refresh one ActivityKit push token for a watched session.",
-        "properties": {
-          "activity_id": {
-            "maxLength": 255,
-            "minLength": 1,
-            "title": "Activity Id",
-            "type": "string"
-          },
-          "app_build_id": {
-            "anyOf": [
-              {
-                "maxLength": 255,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "App Build Id"
-          },
-          "push_environment": {
-            "default": "sandbox",
-            "enum": [
-              "sandbox",
-              "production"
-            ],
-            "title": "Push Environment",
-            "type": "string"
-          },
-          "push_token": {
-            "maxLength": 255,
-            "minLength": 16,
-            "pattern": "^[A-Fa-f0-9]+$",
-            "title": "Push Token",
-            "type": "string"
-          },
-          "session_id": {
-            "maxLength": 64,
-            "minLength": 1,
-            "title": "Session Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "session_id",
-          "activity_id",
-          "push_token"
-        ],
-        "title": "APNSLiveActivityRegisterRequest",
-        "type": "object"
-      },
-      "APNSLiveActivityRegisterResponse": {
-        "description": "Response for ActivityKit push-token registration upsert.",
-        "properties": {
-          "activity_id": {
-            "title": "Activity Id",
-            "type": "string"
-          },
-          "app_build_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "App Build Id"
-          },
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "last_seen_at": {
-            "format": "date-time",
-            "title": "Last Seen At",
-            "type": "string"
-          },
-          "push_environment": {
-            "title": "Push Environment",
-            "type": "string"
-          },
-          "push_token_suffix": {
-            "title": "Push Token Suffix",
-            "type": "string"
-          },
-          "session_id": {
-            "title": "Session Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "session_id",
-          "activity_id",
-          "push_token_suffix",
-          "push_environment",
-          "last_seen_at"
-        ],
-        "title": "APNSLiveActivityRegisterResponse",
-        "type": "object"
-      },
-      "APNSRegisterRequest": {
-        "description": "Register or refresh an iOS APNs device token for the current user.",
-        "properties": {
-          "app_build_id": {
-            "anyOf": [
-              {
-                "maxLength": 255,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "App Build Id"
-          },
-          "device_token": {
-            "maxLength": 255,
-            "minLength": 16,
-            "pattern": "^[A-Fa-f0-9]+$",
-            "title": "Device Token",
-            "type": "string"
-          },
-          "platform": {
-            "default": "ios",
-            "enum": [
-              "ios",
-              "ios_widget"
-            ],
-            "title": "Platform",
-            "type": "string"
-          },
-          "push_environment": {
-            "default": "sandbox",
-            "enum": [
-              "sandbox",
-              "production"
-            ],
-            "title": "Push Environment",
-            "type": "string"
-          }
-        },
-        "required": [
-          "device_token"
-        ],
-        "title": "APNSRegisterRequest",
-        "type": "object"
-      },
-      "APNSRegisterResponse": {
-        "description": "Response for APNs device registration upsert.",
-        "properties": {
-          "app_build_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "App Build Id"
-          },
-          "device_token_suffix": {
-            "title": "Device Token Suffix",
-            "type": "string"
-          },
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "last_seen_at": {
-            "format": "date-time",
-            "title": "Last Seen At",
-            "type": "string"
-          },
-          "platform": {
-            "title": "Platform",
-            "type": "string"
-          },
-          "push_environment": {
-            "title": "Push Environment",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "platform",
-          "device_token_suffix",
-          "push_environment",
-          "last_seen_at"
-        ],
-        "title": "APNSRegisterResponse",
-        "type": "object"
-      },
       "AccountDeletionRequest": {
         "properties": {
           "confirm": {
@@ -3473,16 +3261,9 @@
       "AppInstall": {
         "properties": {
           "app_build_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
             "description": "The build's version and commit, as the app shows it in Settings.",
-            "title": "App Build Id"
+            "title": "App Build Id",
+            "type": "string"
           },
           "delivery": {
             "enum": [
@@ -3493,21 +3274,42 @@
             "type": "string"
           },
           "last_seen_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Last Seen At"
+            "title": "Last Seen At",
+            "type": "string"
           }
         },
         "required": [
-          "delivery"
+          "app_build_id",
+          "delivery",
+          "last_seen_at"
         ],
         "title": "AppInstall",
+        "type": "object"
+      },
+      "AppInstallReport": {
+        "description": "The build a phone runs, as the app itself reports it.",
+        "properties": {
+          "app_build_id": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "App Build Id",
+            "type": "string"
+          },
+          "delivery": {
+            "description": "testflight for a Release build, direct for one installed from Xcode.",
+            "enum": [
+              "testflight",
+              "direct"
+            ],
+            "title": "Delivery",
+            "type": "string"
+          }
+        },
+        "required": [
+          "app_build_id",
+          "delivery"
+        ],
+        "title": "AppInstallReport",
         "type": "object"
       },
       "AppInstallsResponse": {
@@ -4699,134 +4501,6 @@
           "device_id"
         ],
         "title": "MachineModelsResponse",
-        "type": "object"
-      },
-      "MachinePresenceIn": {
-        "properties": {
-          "idle_seconds": {
-            "anyOf": [
-              {
-                "maximum": 86400.0,
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Idle Seconds"
-          },
-          "measured_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Measured At"
-          },
-          "source": {
-            "default": "unknown",
-            "maxLength": 64,
-            "title": "Source",
-            "type": "string"
-          },
-          "state": {
-            "enum": [
-              "active",
-              "idle_5m",
-              "idle_10m",
-              "locked",
-              "unknown"
-            ],
-            "title": "State",
-            "type": "string"
-          }
-        },
-        "required": [
-          "state"
-        ],
-        "title": "MachinePresenceIn",
-        "type": "object"
-      },
-      "MachinePresencePolicyResponse": {
-        "properties": {
-          "enabled": {
-            "title": "Enabled",
-            "type": "boolean"
-          },
-          "min_interval_seconds": {
-            "default": 60,
-            "title": "Min Interval Seconds",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "enabled"
-        ],
-        "title": "MachinePresencePolicyResponse",
-        "type": "object"
-      },
-      "MachinePresenceResponse": {
-        "properties": {
-          "device_id": {
-            "title": "Device Id",
-            "type": "string"
-          },
-          "idle_seconds": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Idle Seconds"
-          },
-          "measured_at": {
-            "format": "date-time",
-            "title": "Measured At",
-            "type": "string"
-          },
-          "owner_id": {
-            "title": "Owner Id",
-            "type": "integer"
-          },
-          "received_at": {
-            "format": "date-time",
-            "title": "Received At",
-            "type": "string"
-          },
-          "source": {
-            "title": "Source",
-            "type": "string"
-          },
-          "state": {
-            "enum": [
-              "active",
-              "idle_5m",
-              "idle_10m",
-              "locked",
-              "unknown"
-            ],
-            "title": "State",
-            "type": "string"
-          }
-        },
-        "required": [
-          "owner_id",
-          "device_id",
-          "state",
-          "source",
-          "idle_seconds",
-          "measured_at",
-          "received_at"
-        ],
-        "title": "MachinePresenceResponse",
         "type": "object"
       },
       "MachineProjectCount": {
@@ -11630,7 +11304,14 @@
         "properties": {
           "preference_version": {
             "description": "Opaque session version for conditional Done and Reopen requests.",
-            "anyOf": [{"type": "string"}, {"type": "null"}]
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "done_at": {
             "anyOf": [
@@ -11660,11 +11341,6 @@
               }
             ],
             "title": "Last Read At"
-          },
-          "notification_muted": {
-            "default": false,
-            "title": "Notification Muted",
-            "type": "boolean"
           },
           "session_id": {
             "title": "Session Id",
@@ -11719,18 +11395,6 @@
             ],
             "description": "Hide or restore the session in default timeline and search.",
             "title": "Hidden"
-          },
-          "notification_muted": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "When true, suppress Tier 1/2 pushes for this session.",
-            "title": "Notification Muted"
           },
           "read_through": {
             "anyOf": [
@@ -12239,7 +11903,14 @@
         "properties": {
           "preference_version": {
             "description": "Opaque session version for conditional Done and Reopen requests.",
-            "anyOf": [{"type": "string"}, {"type": "null"}]
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "active_tool": {
             "anyOf": [
@@ -18178,216 +17849,6 @@
         "title": "UsageLatestResponse",
         "type": "object"
       },
-      "UserClientPresenceHeartbeat": {
-        "properties": {
-          "client_id": {
-            "maxLength": 128,
-            "minLength": 8,
-            "title": "Client Id",
-            "type": "string"
-          },
-          "client_type": {
-            "const": "web",
-            "default": "web",
-            "title": "Client Type",
-            "type": "string"
-          },
-          "route": {
-            "anyOf": [
-              {
-                "maxLength": 512,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Route"
-          },
-          "session_id": {
-            "anyOf": [
-              {
-                "maxLength": 80,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Session Id"
-          },
-          "visible": {
-            "title": "Visible",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "client_id",
-          "visible"
-        ],
-        "title": "UserClientPresenceHeartbeat",
-        "type": "object"
-      },
-      "UserClientPresenceResponse": {
-        "properties": {
-          "client_id": {
-            "title": "Client Id",
-            "type": "string"
-          },
-          "client_type": {
-            "const": "web",
-            "title": "Client Type",
-            "type": "string"
-          },
-          "last_seen_at": {
-            "format": "date-time",
-            "title": "Last Seen At",
-            "type": "string"
-          },
-          "route": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Route"
-          },
-          "session_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Session Id"
-          },
-          "visible": {
-            "title": "Visible",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "client_id",
-          "client_type",
-          "visible",
-          "route",
-          "session_id",
-          "last_seen_at"
-        ],
-        "title": "UserClientPresenceResponse",
-        "type": "object"
-      },
-      "UserNotificationSettingsResponse": {
-        "properties": {
-          "apns_enabled": {
-            "title": "Apns Enabled",
-            "type": "boolean"
-          },
-          "notify_only_when_away": {
-            "default": false,
-            "title": "Notify Only When Away",
-            "type": "boolean"
-          },
-          "quiet_hours_end": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Quiet Hours End"
-          },
-          "quiet_hours_start": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Quiet Hours Start"
-          },
-          "time_sensitive_blocked": {
-            "default": false,
-            "title": "Time Sensitive Blocked",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "apns_enabled"
-        ],
-        "title": "UserNotificationSettingsResponse",
-        "type": "object"
-      },
-      "UserNotificationSettingsUpdate": {
-        "properties": {
-          "apns_enabled": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Apns Enabled"
-          },
-          "notify_only_when_away": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Notify Only When Away"
-          },
-          "quiet_hours_end": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Quiet Hours End"
-          },
-          "quiet_hours_start": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Quiet Hours Start"
-          },
-          "time_sensitive_blocked": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Time Sensitive Blocked"
-          }
-        },
-        "title": "UserNotificationSettingsUpdate",
-        "type": "object"
-      },
       "UserOut": {
         "properties": {
           "avatar_url": {
@@ -19522,68 +18983,6 @@
           }
         },
         "summary": "Get Ingest Health",
-        "tags": [
-          "agents"
-        ]
-      }
-    },
-    "/api/agents/machine-presence": {
-      "post": {
-        "operationId": "update_machine_presence_agents_machine_presence_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/MachinePresenceIn"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/MachinePresenceResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Update Machine Presence",
-        "tags": [
-          "agents"
-        ]
-      }
-    },
-    "/api/agents/machine-presence/policy": {
-      "get": {
-        "operationId": "get_machine_presence_policy_agents_machine_presence_policy_get",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/MachinePresencePolicyResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          }
-        },
-        "summary": "Get Machine Presence Policy",
         "tags": [
           "agents"
         ]
@@ -22441,7 +21840,7 @@
     },
     "/api/agents/sessions/{session_id}/preferences": {
       "patch": {
-        "description": "Update user-owned session preferences (done, read_through, hidden, notification_muted).",
+        "description": "Update user-owned session preferences (done, read_through, hidden).",
         "operationId": "patch_session_preferences_agents_sessions__session_id__preferences_patch",
         "parameters": [
           {
@@ -24416,15 +23815,15 @@
         ]
       }
     },
-    "/api/devices/apns-live-activity/end": {
+    "/api/devices/app-install": {
       "post": {
-        "description": "Mark an ActivityKit update token as ended after the user stops watching.",
-        "operationId": "end_apns_live_activity_devices_apns_live_activity_end_post",
+        "description": "The phone says which build of the app it runs, once per launch.",
+        "operationId": "report_app_install_devices_app_install_post",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/APNSLiveActivityEndRequest"
+                "$ref": "#/components/schemas/AppInstallReport"
               }
             }
           },
@@ -24445,91 +23844,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "End Apns Live Activity",
-        "tags": [
-          "devices"
-        ]
-      }
-    },
-    "/api/devices/apns-live-activity/register": {
-      "post": {
-        "description": "Register or refresh an ActivityKit update token for one watched session.",
-        "operationId": "register_apns_live_activity_devices_apns_live_activity_register_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/APNSLiveActivityRegisterRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APNSLiveActivityRegisterResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Register Apns Live Activity",
-        "tags": [
-          "devices"
-        ]
-      }
-    },
-    "/api/devices/apns-register": {
-      "post": {
-        "description": "Register or refresh an APNs device token for the current browser user.",
-        "operationId": "register_apns_device_devices_apns_register_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/APNSRegisterRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APNSRegisterResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Register Apns Device",
+        "summary": "Report App Install",
         "tags": [
           "devices"
         ]
@@ -29524,110 +28839,6 @@
           }
         },
         "summary": "Upload Current User Avatar",
-        "tags": [
-          "users"
-        ]
-      }
-    },
-    "/api/users/me/client-presence": {
-      "post": {
-        "description": "Record whether a browser client is actively watching Longhouse.",
-        "operationId": "update_current_user_client_presence_users_me_client_presence_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UserClientPresenceHeartbeat"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UserClientPresenceResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Update Current User Client Presence",
-        "tags": [
-          "users"
-        ]
-      }
-    },
-    "/api/users/me/notifications": {
-      "get": {
-        "description": "Return the authenticated user's mobile notification settings.",
-        "operationId": "read_current_user_notification_settings_users_me_notifications_get",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UserNotificationSettingsResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          }
-        },
-        "summary": "Read Current User Notification Settings",
-        "tags": [
-          "users"
-        ]
-      },
-      "patch": {
-        "description": "Update mobile notification preferences for the authenticated user.",
-        "operationId": "update_current_user_notification_settings_users_me_notifications_patch",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UserNotificationSettingsUpdate"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UserNotificationSettingsResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Update Current User Notification Settings",
         "tags": [
           "users"
         ]

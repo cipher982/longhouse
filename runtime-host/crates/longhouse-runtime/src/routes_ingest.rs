@@ -4926,14 +4926,6 @@ mod tests {
                 get(crate::routes_storage::storage_v2_source_epoch_manifest_handler),
             )
             .route(
-                "/api/agents/machine-presence/policy",
-                get(crate::routes_storage::machine_presence_policy_handler),
-            )
-            .route(
-                "/api/agents/machine-presence",
-                post(crate::routes_storage::machine_presence_update_handler),
-            )
-            .route(
                 "/api/agents/machine-sleeps",
                 post(crate::routes_storage::machine_sleeps_handler),
             )

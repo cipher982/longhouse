@@ -330,7 +330,6 @@ mod tests {
                     seen,
                     None,
                     None,
-                    None,
                     at,
                     None,
                     None,
@@ -532,7 +531,7 @@ mod tests {
         let first = desk.mark_done(true);
         let version = first["preferences"]["preference_version"].as_str().unwrap();
         let reopen = |desk: &mut Desk| desk.store.update_session_preferences(
-            &desk.session, OWNER, Some(false), None, Some(version), None, None,
+            &desk.session, OWNER, Some(false), None, Some(version), None,
             Utc::now(), None, None,
         ).unwrap();
         assert_eq!(reopen(&mut desk)["updated"], true);

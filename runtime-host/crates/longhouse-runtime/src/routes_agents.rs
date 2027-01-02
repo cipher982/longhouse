@@ -765,20 +765,19 @@ mod tests {
         .unwrap();
         assert_eq!(cross_body["detail"]["code"], "session_owner_mismatch");
 
-        // 3. Machine device token refused on /api/devices/apns-register -> 403
-        let apns_resp = app
+        // 3. Machine device token refused on /api/devices/app-install -> 403
+        let install_resp = app
             .clone()
             .oneshot(
                 HttpRequest::builder()
                     .method("POST")
-                    .uri("/api/devices/apns-register")
+                    .uri("/api/devices/app-install")
                     .header(header::AUTHORIZATION, format!("Bearer {raw_token}"))
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(
                         json!({
-                            "device_token": "a".repeat(64),
-                            "platform": "ios",
-                            "push_environment": "production",
+                            "app_build_id": "0.1.118 (1f6d5c51)",
+                            "delivery": "testflight",
                         })
                         .to_string(),
                     ))
@@ -786,7 +785,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(apns_resp.status(), StatusCode::FORBIDDEN);
+        assert_eq!(install_resp.status(), StatusCode::FORBIDDEN);
 
         // 4. Oversized body (> 64 KiB) on /api/auth/password -> 413 PAYLOAD_TOO_LARGE
         let oversized = vec![b'a'; 80 * 1024];
@@ -1266,7 +1265,6 @@ mod tests {
         "/api/telemetry/",
         "/api/ops/",
         // What a machine reports about itself.
-        "/api/agents/machine-presence",
         "/api/agents/machine-sleeps",
         "/api/agents/presence",
         "/api/agents/runtime/events/batch",
