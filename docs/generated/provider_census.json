@@ -1794,6 +1794,13 @@
       ]
     },
     {
+      "path": "server/tests_lite/test_antigravity_hook.py",
+      "providers": [
+        "antigravity",
+        "claude"
+      ]
+    },
+    {
       "path": "server/tests_lite/test_live_session_toolkit.py",
       "providers": [
         "omp",
