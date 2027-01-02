@@ -18,21 +18,6 @@ struct SessionWatchAttributes: ActivityAttributes {
 }
 
 extension SessionWatchAttributes.ContentState {
-    /// The served activity state this update carries, in one vocabulary.
-    ///
-    /// The app writes `stateFacts.activityState` as is. The server's Live
-    /// Activity push (apns_sender) renames two of those states to presence
-    /// words, "running" for executing and "idle" for quiescent, and older
-    /// pushes also sent "needs_user". Both arrive in `presenceState`, so the
-    /// aliases fold back here before anything maps them.
-    var activityState: String {
-        switch presenceState {
-        case "running": return "executing"
-        case "idle", "needs_user": return "quiescent"
-        default: return presenceState
-        }
-    }
-
     /// The same signal the app's timeline row shows for this state: a pending
     /// interaction is attention, otherwise the activity state decides.
     var signal: TimelineSignal {
@@ -42,7 +27,7 @@ extension SessionWatchAttributes.ContentState {
         case "quiet": return .quiet
         case "attention": return .attention
         case "closed": return .closed
-        case nil: return TimelineSignal.forActivityState(activityState)
+        case nil: return TimelineSignal.forActivityState(presenceState)
         default: return .unknown
         }
     }
@@ -50,7 +35,7 @@ extension SessionWatchAttributes.ContentState {
     /// A word short enough for the Dynamic Island's compact trailing slot.
     var compactStateLabel: String {
         if isAttention { return "Needs you" }
-        switch activityState {
+        switch presenceState {
         case "thinking": return "Think"
         case "waiting": return "Wait"
         case "compacting": return "Compact"

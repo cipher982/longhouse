@@ -8,7 +8,6 @@ struct LonghouseApp: App {
     private let logger = Logger(subsystem: "ai.longhouse.ios", category: "Startup")
 
     @StateObject private var appState = AppState()
-    @UIApplicationDelegateAdaptor(LonghousePushAppDelegate.self) private var pushDelegate
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -24,10 +23,11 @@ struct LonghouseApp: App {
                 .onOpenURL { url in
                     _ = handleLonghouseURL(url)
                 }
-                .onReceive(NotificationCenter.default.publisher(for: .longhouseAPNSDeviceTokenUpdated).receive(on: DispatchQueue.main)) { _ in
-                    Task {
-                        await appState.syncStoredAPNSTokenIfPossible()
-                    }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in
+                    // The only termination that means the process chose to stop.
+                    // A watchdog kill, jetsam, or a force quit never reaches
+                    // here, which is exactly why the marker is useful.
+                    RunBreadcrumb.shared.markCleanExit()
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .background { ClientJourney.background() }
@@ -81,8 +81,7 @@ struct LonghouseApp: App {
         } else {
             sessionID = nil
         }
-        guard let sessionID, !sessionID.isEmpty else { return true }
-        PushNotificationStore.storePendingSessionID(sessionID)
+        appState.requestSession(sessionID)
         return true
     }
 }
@@ -156,7 +155,8 @@ final class AppState: ObservableObject {
     @Published private(set) var hasLocalSessionCandidate: Bool
     @Published var authError: String?
     @Published var hostedAuthAttemptURL: String?
-    private var apnsSyncInFlightSignature: String?
+    /// A session a link asked for. The timeline opens it, once there is one.
+    @Published var requestedSessionID: String?
     private var signedOutObserver: NSObjectProtocol?
 
     init() {
@@ -199,17 +199,21 @@ final class AppState: ObservableObject {
     /// then treats it like any other locally trusted token.
     static let headlessServerURLEnvironmentKey = "LONGHOUSE_HEADLESS_SERVER_URL"
     static let headlessAuthTokenEnvironmentKey = "LONGHOUSE_HEADLESS_AUTH_TOKEN"
-    /// A session to open once the timeline is up, through the same pending-id
-    /// path a push or deep link uses. A URL opened from outside the app would
-    /// stop at the system's "Open in Longhouse?" prompt; the environment does not.
+    /// A session to open once the timeline is up, the way a link opens one. A
+    /// URL opened from outside the app would stop at the system's "Open in
+    /// Longhouse?" prompt; the environment does not.
     static let headlessOpenSessionEnvironmentKey = "LONGHOUSE_HEADLESS_OPEN_SESSION"
+
+    func requestSession(_ id: String?) {
+        let id = id?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !id.isEmpty { requestedSessionID = id }
+    }
 
     func adoptHeadlessCredentialsIfProvided() async {
         #if DEBUG
         let environment = ProcessInfo.processInfo.environment
-        if let sessionID = environment[Self.headlessOpenSessionEnvironmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !sessionID.isEmpty {
-            PushNotificationStore.storePendingSessionID(sessionID)
+        if let sessionID = environment[Self.headlessOpenSessionEnvironmentKey] {
+            requestSession(sessionID)
             logger.info("headless open session queued session=\(sessionID, privacy: .public)")
         }
         guard let url = environment[Self.headlessServerURLEnvironmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -275,9 +279,7 @@ final class AppState: ObservableObject {
             isAuthenticated = true
             hasLocalSessionCandidate = true
             authError = nil
-            Task { [weak self] in
-                await self?.syncStoredAPNSTokenIfPossible()
-            }
+            reportInstall()
         case .indeterminate:
             // Offline or the server is down: the token may still be good, so
             // keep it and the cached shell. Never sign out on this.
@@ -315,7 +317,7 @@ final class AppState: ObservableObject {
         isAuthenticated = true
         hasLocalSessionCandidate = true
         isValidating = false
-        await syncStoredAPNSTokenIfPossible()
+        reportInstall()
         WidgetCenter.shared.reloadAllTimelines()
         return true
     }
@@ -339,7 +341,6 @@ final class AppState: ObservableObject {
         if previousURL != trimmed, !previousURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             TimelineCacheStore.clear(serverURL: previousURL)
             TranscriptSnapshotStore.shared.clear(serverURL: previousURL)
-            PushNotificationStore.clearAPNSDeviceSyncState()
             SharedAuthStore.clearSessionToken(for: previousURL)
             KeychainHelper.deleteAuthToken()
         }
@@ -439,7 +440,6 @@ final class AppState: ObservableObject {
 
         KeychainHelper.deleteAuthToken()
         KeychainHelper.deleteServerURL()
-        PushNotificationStore.clearAPNSDeviceSyncState()
         TimelineCacheStore.clear()
         TranscriptSnapshotStore.shared.clearAll()
         ReadingMemoryStore.shared.forgetAll()
@@ -478,7 +478,6 @@ final class AppState: ObservableObject {
             if previousURL != trimmed {
                 TimelineCacheStore.clear(serverURL: previousURL)
                 TranscriptSnapshotStore.shared.clear(serverURL: previousURL)
-                PushNotificationStore.clearAPNSDeviceSyncState()
                 SharedAuthStore.clearSessionToken(for: previousURL)
                 KeychainHelper.deleteAuthToken()
             }
@@ -492,58 +491,18 @@ final class AppState: ObservableObject {
         }
     }
 
-    func ensurePushRegistrationIfPossible() async {
-        guard isAuthenticated else {
-            return
-        }
-        let granted = await PushNotificationStore.ensureAuthorizedAndRegister()
-        guard granted else {
-            return
-        }
-        await syncStoredAPNSTokenIfPossible()
-    }
-
-    func syncStoredAPNSTokenIfPossible() async {
-        let startedAt = Date()
-        guard isAuthenticated, let api = LonghouseAPI(host: serverURL) else {
-            return
-        }
-        guard let deviceToken = PushNotificationStore.storedDeviceToken() else {
-            return
-        }
-        let signature = PushNotificationStore.apnsDeviceRegistrationSignature(
-            serverURL: serverURL,
-            deviceToken: deviceToken,
-            pushEnvironment: PushNotificationStore.pushEnvironment,
-            appBuildId: PushNotificationStore.currentAppBuildID,
-            platform: "ios"
-        )
-        guard apnsSyncInFlightSignature != signature else {
-            logger.debug("apns sync skipped reason=in_flight")
-            return
-        }
-        guard PushNotificationStore.shouldSyncAPNSDevice(signature: signature) else {
-            logger.debug("apns sync skipped reason=fresh")
-            return
-        }
-        apnsSyncInFlightSignature = signature
-        defer {
-            if apnsSyncInFlightSignature == signature {
-                apnsSyncInFlightSignature = nil
+    /// Tells the server which build this phone runs. TestFlight only knows that
+    /// a build is available, so `make ios-status` reads Running from this.
+    private func reportInstall() {
+        guard let build = (try? BuildIdentityLoader.loadFromMainBundle().get())?.qualifiedVersion,
+              let api = LonghouseAPI(host: serverURL)
+        else { return }
+        Task { [logger] in
+            do {
+                try await api.reportAppInstall(buildID: build)
+            } catch {
+                logger.error("install report failed error=\(error.localizedDescription, privacy: .public)")
             }
-        }
-        do {
-            try await api.registerAPNSDevice(
-                deviceToken: deviceToken,
-                pushEnvironment: PushNotificationStore.pushEnvironment,
-                appBuildId: PushNotificationStore.currentAppBuildID
-            )
-            PushNotificationStore.markAPNSDeviceSynced(signature: signature)
-            logger.debug("apns sync finished elapsed_ms=\(Int(Date().timeIntervalSince(startedAt) * 1000), privacy: .public)")
-        } catch LonghouseAPIError.notAuthenticated {
-            return
-        } catch {
-            logger.error("apns sync failed elapsed_ms=\(Int(Date().timeIntervalSince(startedAt) * 1000), privacy: .public) error=\(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -612,7 +571,6 @@ final class AppState: ObservableObject {
         WidgetCenter.shared.reloadAllTimelines()
         TimelineCacheStore.clear(serverURL: capturedServerURL)
         TranscriptSnapshotStore.shared.clear(serverURL: capturedServerURL)
-        PushNotificationStore.clearAPNSDeviceSyncState()
         KeychainHelper.deleteAuthToken()
         isAuthenticated = false
         hasLocalSessionCandidate = false

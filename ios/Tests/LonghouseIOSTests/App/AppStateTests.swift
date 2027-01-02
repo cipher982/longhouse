@@ -1,77 +1,17 @@
 import Foundation
 import Testing
-import UserNotifications
 @testable import Longhouse
 
-struct PushNotificationsTests {
-    @Test
-    func deviceTokenStorageNormalizesHexLowercase() throws {
-        let token = Data([0xAB, 0xCD, 0x01, 0xEF])
+struct AppStateTests {
+    @Test @MainActor
+    func aLinkAsksForItsSessionAndABlankOneAsksForNothing() {
+        let appState = AppState()
+        appState.requestSession("  session-123 \n")
+        #expect(appState.requestedSessionID == "session-123")
 
-        let stored = PushNotificationStore.saveDeviceToken(token)
-
-        #expect(stored == "abcd01ef")
-        #expect(PushNotificationStore.storedDeviceToken() == "abcd01ef")
-    }
-
-    @Test
-    func apnsDeviceRegistrationSkipsFreshSameSignature() throws {
-        PushNotificationStore.clearAPNSDeviceSyncState()
-        defer { PushNotificationStore.clearAPNSDeviceSyncState() }
-        let now = Date(timeIntervalSince1970: 1_000)
-        let signature = PushNotificationStore.apnsDeviceRegistrationSignature(
-            serverURL: " https://demo.longhouse.ai ",
-            deviceToken: "ABCD01EF",
-            pushEnvironment: "sandbox",
-            appBuildId: "debug+123",
-            platform: "ios"
-        )
-
-        #expect(PushNotificationStore.shouldSyncAPNSDevice(signature: signature, now: now))
-        PushNotificationStore.markAPNSDeviceSynced(signature: signature, at: now)
-
-        #expect(!PushNotificationStore.shouldSyncAPNSDevice(signature: signature, now: now.addingTimeInterval(60)))
-        #expect(PushNotificationStore.shouldSyncAPNSDevice(
-            signature: signature,
-            now: now.addingTimeInterval(PushNotificationStore.registrationRefreshInterval + 1)
-        ))
-        #expect(PushNotificationStore.shouldSyncAPNSDevice(signature: "\(signature)|changed", now: now.addingTimeInterval(60)))
-    }
-
-    @Test
-    func pendingSessionConsumptionIsOneShot() throws {
-        PushNotificationStore.storePendingSessionID("session-123")
-
-        #expect(PushNotificationStore.consumePendingSessionID() == "session-123")
-        #expect(PushNotificationStore.consumePendingSessionID() == nil)
-    }
-
-    @Test
-    func pendingSessionStorageTrimsAndIgnoresEmptyIDs() throws {
-        PushNotificationStore.storePendingSessionID("  session-trimmed \n")
-        #expect(PushNotificationStore.consumePendingSessionID() == "session-trimmed")
-
-        PushNotificationStore.storePendingSessionID("   ")
-        #expect(PushNotificationStore.consumePendingSessionID() == nil)
-    }
-
-    @Test
-    func pendingSessionCanBeClearedAfterLiveOpen() throws {
-        PushNotificationStore.storePendingSessionID("session-123")
-        PushNotificationStore.clearPendingSessionID("other-session")
-        #expect(PushNotificationStore.consumePendingSessionID() == "session-123")
-
-        PushNotificationStore.storePendingSessionID("session-456")
-        PushNotificationStore.clearPendingSessionID("session-456")
-        #expect(PushNotificationStore.consumePendingSessionID() == nil)
-    }
-
-    @Test
-    func attentionNotificationCategoryOffersOpenSessionAction() throws {
-        let categories = LonghouseNotificationCategory.allCategories()
-        let attention = try #require(categories.first { $0.identifier == LonghouseNotificationCategory.sessionAttention })
-
-        #expect(attention.actions.map(\.identifier) == [LonghouseNotificationCategory.openSessionAction])
+        appState.requestSession("   ")
+        appState.requestSession(nil)
+        #expect(appState.requestedSessionID == "session-123")
     }
 
     @Test

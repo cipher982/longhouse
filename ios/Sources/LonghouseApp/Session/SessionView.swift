@@ -730,7 +730,7 @@ struct SessionView: View {
             if let detail = viewModel.detail {
                 let isWatching = liveActivityManager.isWatching(sessionId: detail.id)
                 Button {
-                    Task { await liveActivityManager.toggle(detail: detail, appState: appState) }
+                    Task { await liveActivityManager.toggle(detail: detail) }
                 } label: {
                     Label(
                         isWatching ? "Stop Lock Screen Updates" : "Lock Screen Updates",

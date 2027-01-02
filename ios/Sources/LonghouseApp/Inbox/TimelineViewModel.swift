@@ -286,8 +286,6 @@ final class TimelineViewModel: ObservableObject {
         endResumeRevalidationWindow(revalidationGeneration)
         guard deviceId == nil else { return }
         schedulePersist(sessions: sessions, appState: appState)
-        let attentionIds = Set(sessions.filter(\.needsAttention).map(\.id))
-        PushNotificationStore.removeResolvedAttentionNotifications(activeSessionIDs: attentionIds)
         if reloadWidget { reloadWidgetTimelineIfNeeded() }
     }
 

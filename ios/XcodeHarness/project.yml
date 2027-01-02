@@ -77,18 +77,10 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_STRICT_CONCURRENCY: complete
         CODE_SIGN_ENTITLEMENTS: Longhouse.entitlements
-      configs:
-        Debug:
-          APS_ENVIRONMENT: development
-        Release:
-          APS_ENVIRONMENT: production
     info:
       path: Info.plist
       properties:
-        UIBackgroundModes:
-          - remote-notification
         NSSupportsLiveActivities: true
-        NSSupportsLiveActivitiesFrequentUpdates: true
         # HTTPS/TLS only: exempt encryption, so App Store Connect never stops
         # each build at the export-compliance question.
         ITSAppUsesNonExemptEncryption: false
@@ -138,11 +130,6 @@ targets:
         SWIFT_STRICT_CONCURRENCY: complete
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_ENTITLEMENTS: LonghouseWidget.entitlements
-      configs:
-        Debug:
-          APS_ENVIRONMENT: development
-        Release:
-          APS_ENVIRONMENT: production
     info:
       path: WidgetInfo.plist
       properties:

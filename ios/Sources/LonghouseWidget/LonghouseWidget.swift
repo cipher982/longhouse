@@ -2,11 +2,6 @@ import ActivityKit
 import SwiftUI
 import WidgetKit
 
-private enum LonghouseWidgetConstants {
-    static let sessionsKind = "LonghouseSessionsWidget"
-    static let pushSessionsKind = "LonghouseSessionsWidgetLive"
-}
-
 struct SessionEntry: TimelineEntry {
     let date: Date
     let sessions: [SessionSummary]
@@ -136,16 +131,11 @@ struct LonghouseWidgets: WidgetBundle {
     var body: some Widget {
         SessionsWidget()
         SessionWatchLiveActivityWidget()
-        #if compiler(>=6.2)
-        if #available(iOSApplicationExtension 26.0, *) {
-            PushSessionsWidget()
-        }
-        #endif
     }
 }
 
 struct SessionsWidget: Widget {
-    let kind = LonghouseWidgetConstants.sessionsKind
+    let kind = "LonghouseSessionsWidget"
 
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: kind, provider: SessionProvider()) { entry in
@@ -252,62 +242,6 @@ private func liveActivitySignalColor(_ signal: TimelineSignal) -> Color {
     case .quiet, .unknown, .closed: return Ember.uiHex(0x7C8790)
     }
 }
-
-#if compiler(>=6.2)
-// WidgetKit push APIs are introduced with the iOS 26 SDK. Runtime availability
-// alone is not enough because older CI SDKs cannot type-check these symbols.
-@available(iOSApplicationExtension 26.0, *)
-struct PushSessionsWidget: Widget {
-    let kind = LonghouseWidgetConstants.pushSessionsKind
-
-    var body: some WidgetConfiguration {
-        StaticConfiguration(kind: kind, provider: SessionProvider()) { entry in
-            SessionsWidgetView(entry: entry)
-                .environment(\.colorScheme, .dark)
-                .containerBackground(for: .widget) {
-                    // Keep the widget background on APIs available in the CI toolchain.
-                    // Restore glass-specific styling once the build fleet supports that SDK.
-                    EmberWidgetGround()
-                }
-        }
-        .configurationDisplayName("Timeline Live")
-        .description("Most recent active sessions")
-        .supportedFamilies([.systemSmall, .systemMedium])
-        .pushHandler(SessionsWidgetPushHandler.self)
-    }
-}
-
-@available(iOSApplicationExtension 26.0, *)
-struct SessionsWidgetPushHandler: WidgetPushHandler {
-    func pushTokenDidChange(_ pushInfo: WidgetPushInfo, widgets: [WidgetInfo]) {
-        guard widgets.contains(where: { $0.kind == LonghouseWidgetConstants.pushSessionsKind }) else {
-            return
-        }
-        guard let serverURL = SharedAuthStore.loadServerURL(),
-              let api = LonghouseAPI(host: serverURL, readOnly: true) else {
-            return
-        }
-
-        let token = pushInfo.token.map { String(format: "%02x", $0) }.joined()
-        Task {
-            try? await api.registerAPNSDevice(
-                deviceToken: token,
-                pushEnvironment: widgetPushEnvironment,
-                appBuildId: nil,
-                platform: "ios_widget"
-            )
-        }
-    }
-
-    private var widgetPushEnvironment: String {
-        #if DEBUG
-        return "sandbox"
-        #else
-        return "production"
-        #endif
-    }
-}
-#endif
 
 /// Widget ground: soot under the hearth light, fixed dark like the Live Activity.
 private struct EmberWidgetGround: View {

@@ -352,25 +352,10 @@ struct SessionLiveActivityModelsTests {
     ])
     func everyActivityStateMapsLikeTheApp(presence: String, signal: TimelineSignal, word: String) {
         let state = contentState(presence)
-        #expect(state.activityState == presence)
         #expect(state.signal == signal)
         #expect(state.signal == TimelineSignal.forActivityState(presence))
         #expect(state.compactStateLabel == word)
         #expect(state.compactStateLabel != "?")
-    }
-
-    /// The server's Live Activity push renames executing and quiescent to
-    /// presence words; they fold back to the same state the app writes.
-    @Test(arguments: [
-        ("running", "executing", "Run"),
-        ("idle", "quiescent", "Idle"),
-        ("needs_user", "quiescent", "Idle"),
-    ])
-    func serverPushAliasesFoldBackToActivityStates(presence: String, activity: String, word: String) {
-        let state = contentState(presence)
-        #expect(state.activityState == activity)
-        #expect(state.signal == TimelineSignal.forActivityState(activity))
-        #expect(state.compactStateLabel == word)
     }
 
     @Test

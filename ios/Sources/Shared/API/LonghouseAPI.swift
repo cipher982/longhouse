@@ -1072,14 +1072,13 @@ struct LonghouseAPI: Sendable {
         }
     }
 
-    /// Unified session preference update (Done, read acknowledgement, hide, mute).
+    /// Unified session preference update (Done, read acknowledgement, hide).
     func updateSessionPreferences(
         id: String,
         done: Bool? = nil,
         doneThrough: String? = nil,
         readThrough: String? = nil,
-        hidden: Bool? = nil,
-        notificationMuted: Bool? = nil
+        hidden: Bool? = nil
     ) async throws {
         var request = URLRequest(url: baseURL.appendingPathComponent("/api/timeline/sessions/\(id)/preferences"))
         request.httpMethod = "PATCH"
@@ -1089,7 +1088,6 @@ struct LonghouseAPI: Sendable {
         if let doneThrough { body["done_through"] = doneThrough }
         if let readThrough { body["read_through"] = readThrough }
         if let hidden { body["hidden"] = hidden }
-        if let notificationMuted { body["notification_muted"] = notificationMuted }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let (_, httpResponse) = try await data(for: request)
@@ -1319,89 +1317,16 @@ struct LonghouseAPI: Sendable {
         return try JSONDecoder.snakeCase.decode(SessionContinuation.self, from: data)
     }
 
-    func notificationSettings() async throws -> UserNotificationSettings {
-        var request = URLRequest(url: baseURL.appendingPathComponent("/api/users/me/notifications"))
-        request.addValue("application/json", forHTTPHeaderField: "Accept")
-
-        let (data, httpResponse) = try await data(for: request)
-        guard httpResponse.statusCode == 200 else {
-            throw LonghouseAPIError.from(statusCode: httpResponse.statusCode)
-        }
-        return try JSONDecoder.snakeCase.decode(UserNotificationSettings.self, from: data)
-    }
-
-    func updateNotificationSettings(apnsEnabled: Bool) async throws -> UserNotificationSettings {
-        var request = URLRequest(url: baseURL.appendingPathComponent("/api/users/me/notifications"))
-        request.httpMethod = "PATCH"
-        request.addValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: ["apns_enabled": apnsEnabled])
-
-        let (data, httpResponse) = try await data(for: request)
-        guard httpResponse.statusCode == 200 else {
-            throw LonghouseAPIError.from(statusCode: httpResponse.statusCode)
-        }
-        return try JSONDecoder.snakeCase.decode(UserNotificationSettings.self, from: data)
-    }
-
-    func registerAPNSDevice(
-        deviceToken: String,
-        pushEnvironment: String,
-        appBuildId: String?,
-        platform: String = "ios"
-    ) async throws {
-        var request = URLRequest(url: baseURL.appendingPathComponent("/api/devices/apns-register"))
+    func reportAppInstall(buildID: String) async throws {
+        #if DEBUG
+        let delivery = "direct"
+        #else
+        let delivery = "testflight"
+        #endif
+        var request = URLRequest(url: baseURL.appendingPathComponent("/api/devices/app-install"))
         request.httpMethod = "POST"
         request.addValue("application/json", forHTTPHeaderField: "Content-Type")
-
-        var body: [String: Any] = [
-            "device_token": deviceToken,
-            "platform": platform,
-            "push_environment": pushEnvironment,
-        ]
-        if let appBuildId, !appBuildId.isEmpty {
-            body["app_build_id"] = appBuildId
-        }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-        let (_, httpResponse) = try await data(for: request)
-        guard httpResponse.statusCode == 200 else {
-            throw LonghouseAPIError.from(statusCode: httpResponse.statusCode)
-        }
-    }
-
-    func registerAPNSLiveActivity(
-        sessionId: String,
-        activityId: String,
-        pushToken: String,
-        pushEnvironment: String,
-        appBuildId: String?
-    ) async throws {
-        var request = URLRequest(url: baseURL.appendingPathComponent("/api/devices/apns-live-activity/register"))
-        request.httpMethod = "POST"
-        request.addValue("application/json", forHTTPHeaderField: "Content-Type")
-
-        var body: [String: Any] = [
-            "session_id": sessionId,
-            "activity_id": activityId,
-            "push_token": pushToken,
-            "push_environment": pushEnvironment,
-        ]
-        if let appBuildId, !appBuildId.isEmpty {
-            body["app_build_id"] = appBuildId
-        }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-        let (_, httpResponse) = try await data(for: request)
-        guard httpResponse.statusCode == 200 else {
-            throw LonghouseAPIError.from(statusCode: httpResponse.statusCode)
-        }
-    }
-
-    func endAPNSLiveActivity(activityId: String) async throws {
-        var request = URLRequest(url: baseURL.appendingPathComponent("/api/devices/apns-live-activity/end"))
-        request.httpMethod = "POST"
-        request.addValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: ["activity_id": activityId])
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["app_build_id": buildID, "delivery": delivery])
 
         let (_, httpResponse) = try await data(for: request)
         guard (200..<300).contains(httpResponse.statusCode) else {
@@ -1666,7 +1591,3 @@ extension LonghouseAPI {
 }
 
 extension LonghouseAPI: SessionWorkspaceClient {}
-
-struct UserNotificationSettings: Decodable, Equatable {
-    let apnsEnabled: Bool
-}

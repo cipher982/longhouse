@@ -16,8 +16,8 @@
 # dies with the VM and counts toward Apple's cap (ten hit it on 2026-10-06 and broke archives); revoking it emails the
 # account holder on every build.
 # Why the ad-hoc signature: export takes each bundle's entitlement request from the
-# archived signature, so an unsigned archive exports without aps-environment and the app
-# group (push and the widget's shared data break silently). Both were observed 2026-10-07.
+# archived signature, so an unsigned archive exports without the app group and the widget's
+# shared data breaks silently. Observed 2026-10-07.
 #
 # Environment:
 #   ASC_API_KEY_ID, ASC_API_ISSUER_ID   API key identity (both or neither)
@@ -144,10 +144,8 @@ while IFS= read -r nested; do
 done < <(find "$app" -mindepth 1 \( -name '*.appex' -o -name '*.app' \))
 for i in "${!bundles[@]}"; do
   [ -d "${bundles[$i]}" ] || fail "listed bundle ${bundles[$i]#"$app/"} is not in the archive"
-  # App Store builds always use production push; the files leave it to a build setting.
-  sed 's/\$(APS_ENVIRONMENT)/production/' "${entitlement_files[$i]}" > "$work/entitlements.$i.plist"
-  ! grep -q '\$(' "$work/entitlements.$i.plist" || fail "${entitlement_files[$i]} has a build setting this script does not expand"
-  codesign --force --sign - --entitlements "$work/entitlements.$i.plist" "${bundles[$i]}" \
+  ! grep -q '\$(' "${entitlement_files[$i]}" || fail "${entitlement_files[$i]} has a build setting, which codesign does not expand"
+  codesign --force --sign - --entitlements "${entitlement_files[$i]}" "${bundles[$i]}" \
     || fail "could not ad-hoc sign ${bundles[$i]}"
 done
 

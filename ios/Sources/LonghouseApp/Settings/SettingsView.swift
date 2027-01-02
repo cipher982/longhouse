@@ -6,10 +6,6 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showingServerSheet = false
     @State private var showingSignOutConfirm = false
-    @State private var apnsEnabled = true
-    @State private var notificationsLoaded = false
-    @State private var notificationsError: String?
-    @State private var isSavingNotifications = false
 
     var body: some View {
         NavigationStack {
@@ -35,31 +31,6 @@ struct SettingsView: View {
                 .listRowBackground(Ember.card)
 
                 Section {
-                    Toggle("Attention alerts", isOn: Binding(
-                        get: { apnsEnabled },
-                        set: { newValue in
-                            let previousValue = apnsEnabled
-                            apnsEnabled = newValue
-                            Task { await updateNotificationPreference(newValue, previousValue: previousValue) }
-                        }
-                    ))
-                    .tint(Ember.goldFill)
-                    .disabled(!notificationsLoaded || isSavingNotifications)
-
-                    if let notificationsError {
-                        Text(notificationsError)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                } header: {
-                    Text("Notifications")
-                } footer: {
-                    Text("Alerts fire when a session is waiting for you or needs permission. The app asks for iOS notification permission the first time it opens.")
-                        .font(.caption2)
-                }
-                .listRowBackground(Ember.card)
-
-                Section {
                     Button(role: .destructive) {
                         showingSignOutConfirm = true
                     } label: {
@@ -72,7 +43,7 @@ struct SettingsView: View {
                 Section {
                     LabeledContent("Version", value: appVersion)
                 } footer: {
-                    Text("Longhouse native iOS pager")
+                    Text("Longhouse for iPhone")
                         .font(.caption2)
                 }
                 .listRowBackground(Ember.card)
@@ -96,9 +67,6 @@ struct SettingsView: View {
                 Button("Sign out", role: .destructive) { appState.signOut() }
                 Button("Cancel", role: .cancel) { }
             }
-            .task(id: appState.serverURL) {
-                await loadNotificationSettings()
-            }
         }
     }
 
@@ -117,50 +85,6 @@ struct SettingsView: View {
             return "build identity: decode failed"
         case .failure(.invalidPayload(let reason)):
             return "build identity: invalid (\(reason))"
-        }
-    }
-
-    private func loadNotificationSettings() async {
-        notificationsLoaded = false
-        notificationsError = nil
-
-        guard let api = LonghouseAPI(host: appState.serverURL) else {
-            notificationsError = "Invalid server URL"
-            return
-        }
-
-        do {
-            let settings = try await api.notificationSettings()
-            apnsEnabled = settings.apnsEnabled
-        } catch LonghouseAPIError.notAuthenticated {
-            notificationsError = "Sign in again to manage notifications."
-        } catch {
-            notificationsError = "Couldn't load notification settings."
-        }
-
-        notificationsLoaded = true
-    }
-
-    private func updateNotificationPreference(_ enabled: Bool, previousValue: Bool) async {
-        guard let api = LonghouseAPI(host: appState.serverURL) else {
-            apnsEnabled = previousValue
-            notificationsError = "Invalid server URL"
-            return
-        }
-
-        isSavingNotifications = true
-        defer { isSavingNotifications = false }
-
-        do {
-            let settings = try await api.updateNotificationSettings(apnsEnabled: enabled)
-            apnsEnabled = settings.apnsEnabled
-            notificationsError = nil
-        } catch LonghouseAPIError.notAuthenticated {
-            apnsEnabled = previousValue
-            notificationsError = "Sign in again to manage notifications."
-        } catch {
-            apnsEnabled = previousValue
-            notificationsError = "Couldn't save notification settings."
         }
     }
 }

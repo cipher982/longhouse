@@ -439,15 +439,14 @@ struct TimelineView: View {
                 await viewModel.load(using: appState)
                 // No prewarm here: WebView creation is ~0.5 s of main thread
                 // and ran before the cached timeline's first frame, ahead of
-                // the stream and a tapped push. The idle task below warms it.
+                // the stream and an opened link. The idle task below warms it.
                 // A cold scene starts inactive. Subscribe alongside the first
                 // frame. Becoming active reuses this same stream.
                 if scenePhase != .background && !Task.isCancelled {
                     viewModel.startStream(using: appState)
                 }
-                consumePendingPushIfNeeded()
-                Task {
-                    await appState.ensurePushRegistrationIfPossible()
+                if let sessionID = appState.requestedSessionID {
+                    openSession(sessionID: sessionID)
                 }
             }
             // Warm WebKit while the timeline is idle, not from the session
@@ -464,17 +463,13 @@ struct TimelineView: View {
                         if !normalizedSearch.isEmpty, viewModel.searchState != .idle {
                             viewModel.retrySearch(using: appState)
                         }
-                        consumePendingPushIfNeeded()
                     }
                 } else {
                     viewModel.didLeaveForeground()
                 }
             }
-            // Push payloads are posted from nonisolated APNs delegate code;
-            // NotificationCenter delivers on the posting thread, so hop to main
-            // before mutating SwiftUI state.
-            .onReceive(NotificationCenter.default.publisher(for: .longhouseOpenSessionFromPush).receive(on: DispatchQueue.main)) { note in
-                if let sessionID = note.object as? String {
+            .onChange(of: appState.requestedSessionID) { _, sessionID in
+                if let sessionID {
                     openSession(sessionID: sessionID)
                 }
             }
@@ -547,16 +542,8 @@ struct TimelineView: View {
         .padding()
     }
 
-    private func consumePendingPushIfNeeded() {
-        if let sessionID = PushNotificationStore.consumePendingSessionID(), !sessionID.isEmpty {
-            openSession(sessionID: sessionID)
-        }
-    }
-
     private func openSession(sessionID: String) {
-        let trimmed = sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        PushNotificationStore.clearPendingSessionID(trimmed)
-        path = [SessionRoute(sessionId: trimmed, fallbackTitle: "Session")]
+        appState.requestedSessionID = nil
+        path = [SessionRoute(sessionId: sessionID, fallbackTitle: "Session")]
     }
 }
