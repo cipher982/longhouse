@@ -30,6 +30,12 @@ def _env(root: Path, session_id: str | None = SESSION) -> dict[str, str]:
     }
 
 
+def _file(root: Path) -> Path:
+    path = root / "conversation.json"
+    path.write_text("{}", encoding="utf-8")
+    return path
+
+
 def _transcript(root: Path, conversation_id: str = CONVERSATION) -> Path:
     path = root / "brain" / conversation_id / ".system_generated" / "logs" / "transcript_full.jsonl"
     path.parent.mkdir(parents=True)
@@ -58,13 +64,13 @@ def _states(root: Path) -> dict[str, dict[str, Any]]:
 
 def test_a_hook_that_cannot_run_lets_the_provider_go_on(tmp_path: Path) -> None:
     env = _env(tmp_path) | {"LONGHOUSE_HOOK_PYTHON": str(tmp_path / "missing-python")}
-    completed = _run(tmp_path, "Stop", _transcript(tmp_path), env, fullyIdle=True)
+    completed = _run(tmp_path, "Stop", _file(tmp_path), env, fullyIdle=True)
     assert "continuing provider execution" in completed.stderr
 
 
 def test_a_stop_with_background_tasks_still_running_ends_the_turn(tmp_path: Path) -> None:
     """agy's Stop says fullyIdle false while a background shell runs; the turn is still over."""
-    _run(tmp_path, "Stop", _transcript(tmp_path), _env(tmp_path), fullyIdle=False)
+    _run(tmp_path, "Stop", _file(tmp_path), _env(tmp_path), fullyIdle=False)
     [presence] = _presence(tmp_path)
     assert presence["state"] == "idle"
     state = _states(tmp_path)[SESSION]
@@ -73,7 +79,7 @@ def test_a_stop_with_background_tasks_still_running_ends_the_turn(tmp_path: Path
 
 def test_the_engines_answer_names_the_session_not_the_environment(tmp_path: Path) -> None:
     env = _env(tmp_path)
-    _run(tmp_path, "Stop", _transcript(tmp_path), env, fullyIdle=True)
+    _run(tmp_path, "Stop", _file(tmp_path), env, fullyIdle=True)
     [presence] = _presence(tmp_path)
     assert presence["control_path"] == "managed"
     assert presence["session_id"] == SESSION != env["LONGHOUSE_MANAGED_SESSION_ID"]
@@ -82,7 +88,7 @@ def test_the_engines_answer_names_the_session_not_the_environment(tmp_path: Path
 @pytest.mark.parametrize("parent_provider", ["claude", "antigravity"])
 def test_an_inherited_identity_the_engine_does_not_confirm_is_ignored(tmp_path: Path, parent_provider: str) -> None:
     env = _env(tmp_path, None) | {"LONGHOUSE_MANAGED_PROVIDER": parent_provider}
-    _run(tmp_path, "Stop", _transcript(tmp_path), env, fullyIdle=True)
+    _run(tmp_path, "Stop", _file(tmp_path), env, fullyIdle=True)
     assert _states(tmp_path)[CONVERSATION]["session_id"] == CONVERSATION
     [presence] = _presence(tmp_path)
     assert presence["control_path"] == "unmanaged"
@@ -109,7 +115,8 @@ def test_a_stop_that_names_the_summary_file_wakes_and_binds_the_full_transcript(
             listener.bind(str(home / "agent" / "transcript-wake.sock"))
             listener.listen(1)
             listener.settimeout(2)
-            _run(home, "Stop", mirror, _env(home), fullyIdle=True)
+            env = _env(home) | {"LONGHOUSE_ANTIGRAVITY_STATE_DIR": str(home / "sessions")}
+            _run(home, "Stop", mirror, env, fullyIdle=True)
             stream, _ = listener.accept()
             with stream:
                 received = bytearray()
@@ -120,7 +127,8 @@ def test_a_stop_that_names_the_summary_file_wakes_and_binds_the_full_transcript(
         assert wake["file_len_hint"] == transcript.stat().st_size
         [presence] = _presence(home)
         assert presence["transcript_path"] == str(transcript)
-        assert _states(home)[SESSION]["transcript_path"] == str(transcript)
+        state = json.loads((home / "sessions" / f"{SESSION}.json").read_text())
+        assert state["transcript_path"] == str(transcript)
     assert mirror.read_bytes() == mirror_bytes
 
 

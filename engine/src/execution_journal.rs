@@ -258,9 +258,14 @@ pub fn save(root: &Path, mut claim: TurnClaim) -> Result<TurnClaim> {
             if *seen + 1 == revision {
                 *seen = revision;
                 let claims = Arc::make_mut(claims);
-                claims.retain(|other| other.run_id != claim.run_id);
-                let at = claims.partition_point(|other| other.claimed_at <= claim.claimed_at);
-                claims.insert(at, Arc::new(claim.clone()));
+                let saved = Arc::new(claim.clone());
+                match claims.iter_mut().find(|held| held.run_id == claim.run_id) {
+                    Some(held) => *held = saved,
+                    None => {
+                        let at = claims.partition_point(|held| held.claimed_at <= claim.claimed_at);
+                        claims.insert(at, saved);
+                    }
+                }
             }
         }
         if changed {

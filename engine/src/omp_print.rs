@@ -1129,7 +1129,7 @@ async fn settle_undelivered_start(
             return false;
         }
         ClaimLiveness::Live => {
-            if !stop_claim_processes(&claim.run_id, Some(claim)).await {
+            if !stop_claim_processes(&claim.run_id).await {
                 tracing::warn!(run_id = %claim.run_id, "Could not stop the OMP process of an undelivered start");
                 return false;
             }
@@ -1325,9 +1325,7 @@ pub async fn recover_omp_print_turns(
             Ok(sink) => sink,
             // Nobody will follow this process, so it must not go on.
             Err(why) => {
-                if liveness == ClaimLiveness::Live
-                    && !stop_claim_processes(&claim.run_id, Some(&claim)).await
-                {
+                if liveness == ClaimLiveness::Live && !stop_claim_processes(&claim.run_id).await {
                     tracing::warn!(%why, run_id = %claim.run_id, process_group_id = ?claim.process_group_id, "Could not stop an OMP process that nothing follows");
                 }
                 continue;
@@ -1341,7 +1339,7 @@ pub async fn recover_omp_print_turns(
                 // It holds the jobs the claim still names, so that the last
                 // updates OMP wrote, and its end, clear them.
                 let invocation = recovered_invocation(&registry, &claim, &stream.sink).ok();
-                follow_run(OmpProcess::Recovered(claim), stream, invocation).await;
+                follow_run(OmpProcess::Recovered(claim.leader()), stream, invocation).await;
             }
             continue;
         }
@@ -1367,7 +1365,7 @@ pub async fn recover_omp_print_turns(
         #[cfg(test)]
         let test_monitor_launch_id = invocation.launch_id.clone();
         let monitor_task = tokio::spawn(follow_run(
-            OmpProcess::Recovered(claim),
+            OmpProcess::Recovered(claim.leader()),
             stream,
             Some(invocation),
         ));
@@ -1503,7 +1501,7 @@ pub async fn interrupt_omp_print_turn(
         tokio::time::sleep(Duration::from_millis(750)).await;
         (abort_result, signal_error)
     };
-    let cleanup_verified = stop_claim_processes(run_id, None).await;
+    let cleanup_verified = stop_claim_processes(run_id).await;
     // Before its prompt is in, a start has no invocation; its delivery sees the
     // process end and settles the run itself.
     let launch = claim.launch_id.as_deref().unwrap_or_default();
@@ -1533,6 +1531,8 @@ pub async fn interrupt_omp_print_turn(
 /// The process of one run: started by this Machine Agent, or by the one before.
 enum OmpProcess {
     Child(Child),
+    /// Its claim as [`TurnClaim::leader`](crate::turn_claims::TurnClaim::leader):
+    /// a process OMP left behind says nothing more, and is stopped with the run.
     Recovered(crate::turn_claims::TurnClaim),
 }
 
@@ -1548,18 +1548,14 @@ impl OmpProcess {
                 )),
                 Err(error) => Some((error.to_string(), None)),
             },
-            // OMP itself. A process it left behind says nothing more, and is
-            // stopped with the run.
-            Self::Recovered(claim) => {
-                (crate::console_adapter::claim_process_liveness(&claim.leader())
-                    == ClaimLiveness::Gone)
-                    .then(|| {
-                        (
-                            "OMP exited before its native turn settled".to_string(),
-                            None,
-                        )
-                    })
-            }
+            Self::Recovered(leader) => (crate::console_adapter::claim_process_liveness(leader)
+                == ClaimLiveness::Gone)
+                .then(|| {
+                    (
+                        "OMP exited before its native turn settled".to_string(),
+                        None,
+                    )
+                }),
         }
     }
 
@@ -1567,7 +1563,7 @@ impl OmpProcess {
     async fn stop(&mut self, run_id: &str) -> bool {
         match self {
             Self::Child(child) => cleanup_owned_child(child, run_id).await,
-            Self::Recovered(claim) => stop_claim_processes(run_id, Some(claim)).await,
+            Self::Recovered(_) => stop_claim_processes(run_id).await,
         }
     }
 }
@@ -2820,14 +2816,11 @@ fn claim_leads_group(claim: &crate::turn_claims::TurnClaim, pgid: i32) -> bool {
 }
 
 /// Stop every process of a run: OMP's group, and the processes seen under it
-/// that have left the group. True once none is left. The claim is read again,
-/// because processes are added to it while the run goes on; `known` is used
-/// when it cannot be.
-async fn stop_claim_processes(run_id: &str, known: Option<&crate::turn_claims::TurnClaim>) -> bool {
-    let Some(claim) = crate::turn_claims::default_registry()
-        .and_then(|registry| registry.read(run_id))
-        .ok()
-        .or_else(|| known.cloned())
+/// that have left the group. True once none is left.
+async fn stop_claim_processes(run_id: &str) -> bool {
+    // Read now: processes are added to the claim while the run goes on.
+    let Ok(claim) =
+        crate::turn_claims::default_registry().and_then(|registry| registry.read(run_id))
     else {
         return false;
     };
@@ -2854,14 +2847,14 @@ async fn cleanup_owned_child(child: &mut Child, run_id: &str) -> bool {
     // Reap while the group is stopped: until its leader is reaped the group
     // still reads as present, and the stop would wait out its own zombie.
     let (_, reaped) = tokio::join!(
-        stop_claim_processes(run_id, None),
+        stop_claim_processes(run_id),
         tokio::time::timeout(Duration::from_secs(2), child.wait())
     );
     if !reaped.is_ok_and(|result| result.is_ok()) {
         let _ = child.kill().await;
         let _ = child.wait().await;
     }
-    stop_claim_processes(run_id, None).await
+    stop_claim_processes(run_id).await
 }
 
 fn refresh_owned_processes(run_id: &str) {
@@ -3962,58 +3955,6 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
-    async fn recovered_cleanup_still_consumes_owned_pids_when_group_is_untrusted() {
-        // Spawns a subprocess or reads the process table: hold the shared
-        // agent-state lock, so a concurrent test cannot empty PATH or move a
-        // global tree under it.
-        let _guard = crate::console_adapter::agent_state_guard();
-        use std::process::Command as StdCommand;
-
-        let temp = tempfile::tempdir().unwrap();
-        let registry = crate::turn_claims::TurnClaimRegistry::new(temp.path().join("claims"));
-        let run_id = Uuid::new_v4().to_string();
-        let session_id = Uuid::new_v4().to_string();
-        let thread_id = Uuid::new_v4().to_string();
-        registry
-            .claim(&run_id, &session_id, &thread_id, None, None, "omp")
-            .unwrap();
-        let current_pid = std::process::id();
-        let current_pgid = unsafe { libc::getpgid(current_pid as libc::pid_t) };
-        let mut child = StdCommand::new("sleep").arg("30").spawn().unwrap();
-        let child_pid = child.id();
-        let child_fact = crate::process_identity::try_collect_process_fact(child_pid).unwrap();
-        registry
-            .mark_spawned_invocation(
-                &run_id,
-                current_pid,
-                current_pgid,
-                Some("not-the-current-process".into()),
-                OMP_PRINT_ADAPTER,
-                "launch",
-                None,
-                "/tmp/stdout.log",
-                "/tmp/stderr.log",
-                json!({}),
-            )
-            .unwrap();
-        let claim = registry
-            .record_owned_processes(
-                &run_id,
-                vec![crate::turn_claims::OwnedProcessIdentity {
-                    pid: child_pid,
-                    process_group_id: current_pgid,
-                    process_start_time: Some(child_fact.lstart),
-                }],
-                &[],
-            )
-            .unwrap();
-        let waiter = std::thread::spawn(move || child.wait().unwrap());
-
-        assert!(!stop_claim_processes(&run_id, Some(&claim)).await);
-        assert!(!waiter.join().unwrap().success());
-    }
-
-    #[tokio::test]
     async fn live_cleanup_consumes_owned_pids_after_leader_identity_is_lost() {
         use std::process::Command as StdCommand;
 
@@ -4063,7 +4004,7 @@ for line in sys.stdin:
             .unwrap();
         let waiter = std::thread::spawn(move || child.wait().unwrap());
 
-        assert!(!stop_claim_processes(&run_id, None).await);
+        assert!(!stop_claim_processes(&run_id).await);
         assert!(!waiter.join().unwrap().success());
         match previous_home {
             Some(home) => unsafe { std::env::set_var("LONGHOUSE_HOME", home) },
