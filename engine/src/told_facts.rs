@@ -3,8 +3,9 @@
 //! The daemon describes the whole machine afresh on every pass, including
 //! thousands of sessions that ended long ago. A report carries only the facts
 //! the host does not already hold as they now stand; leaving one out takes
-//! nothing back. What was told is kept in memory, so a restarted daemon tells
-//! everything once more.
+//! nothing back. No fact is taken as held for good: the host may have had
+//! nothing to attach it to yet, such as the exit of a run it did not know. What
+//! was told is kept in memory, so a restarted daemon tells everything once more.
 
 use std::collections::HashMap;
 
@@ -19,9 +20,10 @@ use crate::heartbeat::{
 /// The rest go in the next ones.
 const MAX_FACTS: usize = 256;
 
-/// The Runtime Host offers Resume for 12 hours after it was last told the
-/// session can be resumed (`CONTINUATION_RETENTION_HOURS`).
-const RESUMABLE_HOLDS: Duration = Duration::hours(4);
+/// How long a fact that does not change is left unsaid. The Runtime Host offers
+/// Resume for 12 hours after it was last told the session can be resumed
+/// (`CONTINUATION_RETENTION_HOURS`).
+const HOLDS: Duration = Duration::hours(4);
 
 trait Fact: Serialize + Clone {
     /// What the fact is about, or None when it names no run or lease the host
@@ -32,9 +34,9 @@ trait Fact: Serialize + Clone {
     /// checks again, and that alone is not news.
     fn content(&self) -> Self;
 
-    /// How long the host goes on believing it. None: until told otherwise.
-    fn holds(&self) -> Option<Duration> {
-        None
+    /// How long it goes unsaid once told. At most `HOLDS`.
+    fn holds(&self) -> Duration {
+        HOLDS
     }
 }
 
@@ -69,8 +71,11 @@ impl Fact for ControlEvidence {
     }
 
     /// A lease is renewed a third of the way in. One that is gone stays gone.
-    fn holds(&self) -> Option<Duration> {
-        (self.state != "detached").then(|| Duration::milliseconds(self.lease_ttl_ms as i64) / 3)
+    fn holds(&self) -> Duration {
+        if self.state == "detached" {
+            return HOLDS;
+        }
+        HOLDS.min(Duration::milliseconds(self.lease_ttl_ms as i64) / 3)
     }
 }
 
@@ -98,10 +103,6 @@ impl Fact for ContinuationEvidence {
             valid_until: String::new(),
             ..self.clone()
         }
-    }
-
-    fn holds(&self) -> Option<Duration> {
-        Some(RESUMABLE_HOLDS)
     }
 }
 
@@ -134,11 +135,8 @@ impl ToldFacts {
             };
             let content = serde_json::to_string(&fact.content()).expect("a fact must serialize");
             let held = self.0.get(&subject).is_some_and(|(told, told_at)| {
-                let age = telling.at - *told_at;
                 *told == content
-                    && fact
-                        .holds()
-                        .is_none_or(|holds| (Duration::zero()..holds).contains(&age))
+                    && (Duration::zero()..fact.holds()).contains(&(telling.at - *told_at))
             });
             if !held {
                 telling.facts.push((subject, content));
@@ -156,6 +154,9 @@ impl ToldFacts {
         }
         let full = telling.facts.len() == MAX_FACTS;
         let at = telling.at;
+        // Due again whatever it says, or about something this machine no longer
+        // describes.
+        self.0.retain(|_, (_, told_at)| at - *told_at < HOLDS);
         self.0.extend(
             telling
                 .facts
@@ -276,12 +277,9 @@ mod tests {
         assert_eq!(report(2, "degraded"), live, "a change goes out at once");
         assert_eq!(report(6, "degraded"), "");
         assert_eq!(report(7, "degraded"), live, "a third of its 15 minutes");
-        assert_eq!(report(4 * 60, "degraded"), format!("{live} {old}"));
-        assert_eq!(
-            report(-60, "degraded"),
-            format!("{live} {old}"),
-            "the clock went back"
-        );
+        let all = format!("{live} {dead} run:dead {old}");
+        assert_eq!(report(4 * 60, "degraded"), all, "nothing is held for good");
+        assert_eq!(report(-60, "degraded"), all, "the clock went back");
     }
 
     #[test]
@@ -322,6 +320,18 @@ mod tests {
         assert_eq!(tell(Some("failed")), 1);
         assert_eq!(tell(Some("partial")), 1);
         assert_eq!(tell(Some("applied")), 0, "a partial answer is an answer");
+    }
+
+    #[test]
+    fn what_this_machine_no_longer_describes_is_forgotten() {
+        let mut told = ToldFacts::default();
+        for hour in 0..24 {
+            let at = DateTime::UNIX_EPOCH + Duration::hours(hour);
+            let mut evidence = machine(Vec::new(), vec![resumable(&hour.to_string())], at);
+            let telling = told.keep_untold(&mut evidence, at);
+            told.record(telling, Some("applied"));
+        }
+        assert_eq!(told.0.len(), 4);
     }
 
     #[test]
