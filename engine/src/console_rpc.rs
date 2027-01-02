@@ -1156,40 +1156,6 @@ impl ThinkingTracker {
     }
 }
 
-pub const MAX_RETAINED_RPC_STDOUT_BYTES: u64 = 4 * 1024 * 1024;
-const RETAINED_RPC_STDOUT_TAIL_BYTES: u64 = 1024 * 1024;
-
-/// Bound a finished RPC run's `stdout.log` to its trailing complete lines once
-/// the turn has closed so multi-hundred-MB token-delta logs do not accumulate.
-pub fn compact_retained_stdout_log(path: &Path) {
-    use std::io::{Seek, SeekFrom};
-    let Ok(meta) = std::fs::metadata(path) else {
-        return;
-    };
-    if meta.len() <= MAX_RETAINED_RPC_STDOUT_BYTES {
-        return;
-    }
-    let Ok(mut file) = File::open(path) else {
-        return;
-    };
-    let start = meta.len().saturating_sub(RETAINED_RPC_STDOUT_TAIL_BYTES);
-    if file.seek(SeekFrom::Start(start)).is_err() {
-        return;
-    }
-    let mut tail = Vec::new();
-    if file.read_to_end(&mut tail).is_err() {
-        return;
-    }
-    let slice = match tail.iter().position(|&b| b == b'\n') {
-        Some(pos) if pos + 1 < tail.len() => &tail[pos + 1..],
-        _ => &tail[..],
-    };
-    let temp = path.with_extension("log.compact.tmp");
-    if std::fs::write(&temp, slice).is_ok() {
-        let _ = std::fs::rename(&temp, path);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1781,22 +1747,5 @@ mod tests {
         }
         std::fs::write(&path, contents).unwrap();
         assert_eq!(find_response(&path, 0, "longhouse-steer-1"), Some(event));
-    }
-
-    #[test]
-    fn compact_retained_stdout_log_trims_oversized_logs_on_line_boundaries() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("stdout.log");
-        let line = format!("{}\n", "x".repeat(1023));
-        let count = (MAX_RETAINED_RPC_STDOUT_BYTES as usize / line.len()) + 512;
-        std::fs::write(&path, line.repeat(count)).unwrap();
-        assert!(std::fs::metadata(&path).unwrap().len() > MAX_RETAINED_RPC_STDOUT_BYTES);
-
-        compact_retained_stdout_log(&path);
-
-        let compacted = std::fs::read_to_string(&path).unwrap();
-        assert!(compacted.len() as u64 <= RETAINED_RPC_STDOUT_TAIL_BYTES);
-        assert!(compacted.starts_with('x'));
-        assert!(compacted.ends_with('\n'));
     }
 }

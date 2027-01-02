@@ -255,11 +255,7 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
                     (Some(recorded), Some(current)) if recorded != current
                 )
         }) {
-            let leader = crate::turn_claims::TurnClaim {
-                owned_processes: Vec::new(),
-                ..crate::turn_claims::TurnClaim::clone(claim)
-            };
-            match crate::console_adapter::claim_liveness(&leader, inventory.as_ref()) {
+            match crate::console_adapter::claim_liveness(&claim.leader(), inventory.as_ref()) {
                 ClaimLiveness::Gone => {}
                 ClaimLiveness::Live => anyhow::bail!(
                     "the OMP process of an earlier turn in this session (run {}) is still running",
@@ -1133,8 +1129,7 @@ async fn settle_undelivered_start(
             return false;
         }
         ClaimLiveness::Live => {
-            if !cleanup_recovered_process_group(&claim.run_id, claim, claim.process_group_id).await
-            {
+            if !stop_claim_processes(&claim.run_id, Some(claim)).await {
                 tracing::warn!(run_id = %claim.run_id, "Could not stop the OMP process of an undelivered start");
                 return false;
             }
@@ -1316,7 +1311,8 @@ pub async fn recover_omp_print_turns(
             continue;
         }
         let liveness = crate::console_adapter::claim_liveness(&claim, inventory.as_ref());
-        if liveness == ClaimLiveness::Unknown {
+        let leader = crate::console_adapter::claim_liveness(&claim.leader(), inventory.as_ref());
+        if liveness == ClaimLiveness::Unknown || leader == ClaimLiveness::Unknown {
             tracing::warn!(run_id = %claim.run_id, "Process inventory unavailable; leaving OMP Console claim untouched");
             continue;
         }
@@ -1330,12 +1326,7 @@ pub async fn recover_omp_print_turns(
             // Nobody will follow this process, so it must not go on.
             Err(why) => {
                 if liveness == ClaimLiveness::Live
-                    && !cleanup_recovered_process_group(
-                        &claim.run_id,
-                        &claim,
-                        claim.process_group_id,
-                    )
-                    .await
+                    && !stop_claim_processes(&claim.run_id, Some(&claim)).await
                 {
                     tracing::warn!(%why, run_id = %claim.run_id, process_group_id = ?claim.process_group_id, "Could not stop an OMP process that nothing follows");
                 }
@@ -1343,21 +1334,30 @@ pub async fn recover_omp_print_turns(
             }
         };
         let stream = OmpStream::resume(sink, &claim);
-        if liveness == ClaimLiveness::Gone {
+        if leader == ClaimLiveness::Gone {
             if crate::console_adapter::recovery_claim_still_unowned_for_settlement(
                 &registry, &claim,
             ) {
-                follow_run(OmpProcess::Recovered(claim), stream, None).await;
+                // It holds the jobs the claim still names, so that the last
+                // updates OMP wrote, and its end, clear them.
+                let invocation = recovered_invocation(&registry, &claim, &stream.sink).ok();
+                follow_run(OmpProcess::Recovered(claim), stream, invocation).await;
             }
             continue;
         }
-        let invocation = match adopt_live_run(
-            &registry,
-            &claim,
-            &stream.sink,
-            inventory.as_ref(),
-            local_db_path.as_deref(),
-        ) {
+        let adopted = recovered_invocation(&registry, &claim, &stream.sink).and_then(|run| {
+            crate::console_lifecycle::adopt_recovered_invocation(
+                "omp",
+                &claim,
+                stream.sink.provider_thread_id.as_deref(),
+                &run,
+                inventory.as_ref(),
+                local_db_path.as_deref(),
+                None,
+            )?;
+            Ok(run)
+        });
+        let invocation = match adopted {
             Ok(invocation) => invocation,
             Err(error) => {
                 tracing::warn!(%error, run_id = %claim.run_id, "Leaving a live OMP Console run untouched");
@@ -1380,13 +1380,11 @@ pub async fn recover_omp_print_turns(
     Ok(recovered)
 }
 
-/// Take over a run whose OMP outlived the Machine Agent that started it.
-fn adopt_live_run(
+/// The run of a claim the last Machine Agent left, with the jobs it waited for.
+fn recovered_invocation(
     registry: &crate::turn_claims::TurnClaimRegistry,
     claim: &crate::turn_claims::TurnClaim,
     sink: &OmpPrintSink,
-    inventory: Option<&std::collections::HashMap<u32, crate::process_identity::ProcessFact>>,
-    local_db_path: Option<&Path>,
 ) -> Result<Arc<ConsoleInvocation>> {
     let native_id = sink
         .provider_thread_id
@@ -1405,17 +1403,7 @@ fn adopt_live_run(
         .stdout_path
         .with_file_name(crate::console_rpc::RPC_STDIN);
     let input = Arc::new(crate::console_rpc::ConsoleRpcInput::new(fifo));
-    let invocation = Arc::new(ConsoleInvocation::from_claim(&claim, input)?);
-    crate::console_lifecycle::adopt_recovered_invocation(
-        "omp",
-        &claim,
-        Some(native_id),
-        &invocation,
-        inventory,
-        local_db_path,
-        None,
-    )?;
-    Ok(invocation)
+    Ok(Arc::new(ConsoleInvocation::from_claim(&claim, input)?))
 }
 
 /// The claim of a running OMP turn, checked against the live process so that no
@@ -1515,7 +1503,7 @@ pub async fn interrupt_omp_print_turn(
         tokio::time::sleep(Duration::from_millis(750)).await;
         (abort_result, signal_error)
     };
-    let cleanup_verified = cleanup_live_claim(run_id).await;
+    let cleanup_verified = stop_claim_processes(run_id, None).await;
     // Before its prompt is in, a start has no invocation; its delivery sees the
     // process end and settles the run itself.
     let launch = claim.launch_id.as_deref().unwrap_or_default();
@@ -1560,14 +1548,18 @@ impl OmpProcess {
                 )),
                 Err(error) => Some((error.to_string(), None)),
             },
-            Self::Recovered(claim) => (crate::console_adapter::claim_process_liveness(claim)
-                == ClaimLiveness::Gone)
-                .then(|| {
-                    (
-                        "OMP exited before its native turn settled".to_string(),
-                        None,
-                    )
-                }),
+            // OMP itself. A process it left behind says nothing more, and is
+            // stopped with the run.
+            Self::Recovered(claim) => {
+                (crate::console_adapter::claim_process_liveness(&claim.leader())
+                    == ClaimLiveness::Gone)
+                    .then(|| {
+                        (
+                            "OMP exited before its native turn settled".to_string(),
+                            None,
+                        )
+                    })
+            }
         }
     }
 
@@ -1575,9 +1567,7 @@ impl OmpProcess {
     async fn stop(&mut self, run_id: &str) -> bool {
         match self {
             Self::Child(child) => cleanup_owned_child(child, run_id).await,
-            Self::Recovered(claim) => {
-                cleanup_recovered_process_group(run_id, claim, claim.process_group_id).await
-            }
+            Self::Recovered(claim) => stop_claim_processes(run_id, Some(claim)).await,
         }
     }
 }
@@ -1817,9 +1807,7 @@ async fn follow_run(
     // Stopped first, reported second. A Machine Agent that stops right after a
     // terminal then leaves no provider holding the session, and one that stops
     // before it finds a spawned claim at its next start.
-    if process.stop(&sink.run_id).await {
-        crate::console_rpc::compact_retained_stdout_log(&sink.stdout_path);
-    } else {
+    if !process.stop(&sink.run_id).await {
         tracing::error!(
             run_id = %sink.run_id,
             process_group_id = ?sink.process_group_id,
@@ -2818,60 +2806,62 @@ async fn cleanup_process_group(process_group_id: Option<i32>) -> bool {
     gone && !crate::process_group::running_member_off_runtime(pgid).await
 }
 
-fn live_process_group_is_safe(claim: &crate::turn_claims::TurnClaim, pgid: i32) -> bool {
-    if !claim.process_group_is_from_this_boot()
-        || claim.process_group_id != Some(pgid)
-        || !claim
-            .pid
-            .zip(claim.process_start_time.as_deref())
-            .is_some_and(|(pid, expected_start)| {
-                crate::process_identity::try_collect_process_fact(pid)
-                    .is_some_and(|fact| fact.lstart == expected_start)
-            })
-    {
-        return false;
-    }
-    claim.pid.and_then(crate::process_group::leader_group_for) == Some(pgid)
-}
-
-async fn cleanup_live_claim(run_id: &str) -> bool {
-    let Ok(registry) = crate::turn_claims::default_registry() else {
+/// Whether the group is still the one this claim's OMP leads, so that a signal
+/// to it reaches nothing else.
+fn claim_leads_group(claim: &crate::turn_claims::TurnClaim, pgid: i32) -> bool {
+    let (Some(pid), Some(expected_start)) = (claim.pid, claim.process_start_time.as_deref()) else {
         return false;
     };
-    let Ok(claim) = registry.read(run_id) else {
+    claim.process_group_is_from_this_boot()
+        && claim.process_group_id == Some(pgid)
+        && crate::process_identity::try_collect_process_fact(pid)
+            .is_some_and(|fact| fact.lstart == expected_start)
+        && crate::process_group::leader_group_for(pid) == Some(pgid)
+}
+
+/// Stop every process of a run: OMP's group, and the processes seen under it
+/// that have left the group. True once none is left. The claim is read again,
+/// because processes are added to it while the run goes on; `known` is used
+/// when it cannot be.
+async fn stop_claim_processes(run_id: &str, known: Option<&crate::turn_claims::TurnClaim>) -> bool {
+    let Some(claim) = crate::turn_claims::default_registry()
+        .and_then(|registry| registry.read(run_id))
+        .ok()
+        .or_else(|| known.cloned())
+    else {
         return false;
     };
     let Some(pgid) = claim.process_group_id else {
         let _ = cleanup_recorded_processes(&claim.owned_processes).await;
         return false;
     };
-    let group_cleanup_verified = if live_process_group_is_safe(&claim, pgid) {
+    // Never signal a group its recorded leader no longer proves to be ours. The
+    // recorded processes are still stopped one by one.
+    let group_stopped = if claim_leads_group(&claim, pgid) {
         cleanup_process_group(Some(pgid)).await
     } else {
-        // Never signal a group after its recorded leader/birth identity stops
-        // proving ownership. Recorded PIDs are still cleaned up individually.
         !crate::process_group::running_member_off_runtime(pgid).await
     };
-    let recorded_cleanup_verified = cleanup_recorded_processes(&claim.owned_processes).await;
+    let recorded_stopped = cleanup_recorded_processes(&claim.owned_processes).await;
     // The OMP leader is this engine's child, reaped by its invocation loop, so
     // it can still be an unreaped zombie here; that is a stopped group (the
     // factory saw interrupts answered 502 for exactly this, 2026-10-08/09).
-    group_cleanup_verified
-        && recorded_cleanup_verified
+    group_stopped
+        && recorded_stopped
         && !crate::process_group::running_member_off_runtime(pgid).await
 }
 async fn cleanup_owned_child(child: &mut Child, run_id: &str) -> bool {
     // Reap while the group is stopped: until its leader is reaped the group
     // still reads as present, and the stop would wait out its own zombie.
     let (_, reaped) = tokio::join!(
-        cleanup_live_claim(run_id),
+        stop_claim_processes(run_id, None),
         tokio::time::timeout(Duration::from_secs(2), child.wait())
     );
     if !reaped.is_ok_and(|result| result.is_ok()) {
         let _ = child.kill().await;
         let _ = child.wait().await;
     }
-    cleanup_live_claim(run_id).await
+    stop_claim_processes(run_id, None).await
 }
 
 fn refresh_owned_processes(run_id: &str) {
@@ -3035,46 +3025,6 @@ async fn cleanup_recorded_processes(
     }
 }
 
-fn recovered_process_group_is_safe(claim: &crate::turn_claims::TurnClaim, pgid: i32) -> bool {
-    if !claim.process_group_is_from_this_boot() {
-        return false;
-    }
-    if claim.process_group_id != Some(pgid) {
-        return false;
-    }
-    let (Some(pid), Some(expected_start)) = (claim.pid, claim.process_start_time.as_deref()) else {
-        return false;
-    };
-    crate::process_identity::try_collect_process_fact(pid)
-        .is_some_and(|fact| fact.lstart == expected_start)
-        && crate::process_group::leader_group_for(pid) == Some(pgid)
-}
-
-async fn cleanup_recovered_process_group(
-    run_id: &str,
-    fallback_claim: &crate::turn_claims::TurnClaim,
-    process_group_id: Option<i32>,
-) -> bool {
-    // Descendant refreshes and terminal projection can race teardown. Always
-    // reload the claim so cleanup consumes the final owned-process inventory.
-    let claim = crate::turn_claims::default_registry()
-        .and_then(|registry| registry.read(run_id))
-        .unwrap_or_else(|_| fallback_claim.clone());
-    let Some(pgid) = claim.process_group_id.or(process_group_id) else {
-        return false;
-    };
-    let group_cleanup_verified = if recovered_process_group_is_safe(&claim, pgid) {
-        cleanup_process_group(Some(pgid)).await
-    } else {
-        !crate::process_group::running_member_off_runtime(pgid).await
-    };
-    // A dead leader or surviving old group must not short-circuit the exact
-    // PID/birth-identity cleanup for descendants that changed process group.
-    let recorded_cleanup_verified = cleanup_recorded_processes(&claim.owned_processes).await;
-    group_cleanup_verified
-        && recorded_cleanup_verified
-        && !crate::process_group::running_member_off_runtime(pgid).await
-}
 fn private_output_file(path: &Path) -> Result<File> {
     Ok(OpenOptions::new()
         .write(true)
@@ -4059,7 +4009,7 @@ for line in sys.stdin:
             .unwrap();
         let waiter = std::thread::spawn(move || child.wait().unwrap());
 
-        assert!(!cleanup_recovered_process_group(&run_id, &claim, Some(current_pgid)).await);
+        assert!(!stop_claim_processes(&run_id, Some(&claim)).await);
         assert!(!waiter.join().unwrap().success());
     }
 
@@ -4113,7 +4063,7 @@ for line in sys.stdin:
             .unwrap();
         let waiter = std::thread::spawn(move || child.wait().unwrap());
 
-        assert!(!cleanup_live_claim(&run_id).await);
+        assert!(!stop_claim_processes(&run_id, None).await);
         assert!(!waiter.join().unwrap().success());
         match previous_home {
             Some(home) => unsafe { std::env::set_var("LONGHOUSE_HOME", home) },
@@ -5820,6 +5770,58 @@ for line in sys.stdin:
             assert_eq!(claim.result.unwrap()["terminal_state"], "run_completed");
             wait_for_process_group_exit(started.process_group_id.unwrap()).await;
         });
+        restore_test_longhouse_home(previous);
+    }
+
+    /// OMP died with the Machine Agent, a job open and a process of it running on.
+    #[test]
+    fn a_restart_ends_the_run_of_an_omp_that_is_gone_with_its_jobs_and_processes() {
+        use std::os::unix::process::CommandExt;
+        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let previous = set_test_longhouse_home(temp.path().join("longhouse"));
+        let registry = crate::turn_claims::default_registry().unwrap();
+        let killed = machine_agent_runtime();
+        let (started, run_id) = killed.block_on(async {
+            let (started, run_id) =
+                start_fake_turn(temp.path(), "scenario=background-job", None).await;
+            let started = started.unwrap();
+            wait_for_progress_text(&started.session_id, &run_id, "waiting for the build").await;
+            (started, run_id)
+        });
+        drop(killed);
+        crate::console_lifecycle::unregister(&started.launch_id);
+        assert_eq!(reported_jobs().last().unwrap()["count"], 1);
+        let mut left_behind = std::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = left_behind.id();
+        let process_group_id = i32::try_from(pid).unwrap();
+        let owned = crate::turn_claims::OwnedProcessIdentity {
+            pid,
+            process_group_id,
+            process_start_time: crate::turn_claims::process_start_time_for_pid(Some(pid)),
+        };
+        registry
+            .record_owned_processes(&run_id, vec![owned], &[])
+            .unwrap();
+        stop_if_running(started.process_group_id.unwrap());
+
+        machine_agent_runtime().block_on(async {
+            crate::process_group::assert_group_gone(started.process_group_id.unwrap(), "killed")
+                .await;
+            recover_omp_print_turns("omp-recovery-test", None)
+                .await
+                .unwrap();
+            let claim = wait_for_terminal(&run_id).await;
+            assert_eq!(claim.result.unwrap()["terminal_state"], "run_failed");
+        });
+
+        assert_eq!(reported_jobs().last().unwrap()["count"], 0);
+        assert!(!stop_if_running(process_group_id), "its process runs on");
+        let _ = left_behind.wait();
         restore_test_longhouse_home(previous);
     }
 

@@ -322,6 +322,15 @@ pub struct TurnClaim {
 }
 
 impl TurnClaim {
+    /// This claim as a question about its provider process alone. A process that
+    /// one started and left behind does not make it alive.
+    pub fn leader(&self) -> Self {
+        Self {
+            owned_processes: Vec::new(),
+            ..self.clone()
+        }
+    }
+
     fn finish(&mut self, terminal_state: &str, error: Option<String>) {
         self.state = "terminal".to_string();
         self.error = error;
