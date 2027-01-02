@@ -323,12 +323,14 @@ pub struct TurnClaim {
 
 impl TurnClaim {
     /// This claim as a question about its provider process alone. A process that
-    /// one started and left behind does not make it alive.
+    /// one started and left behind does not make it alive. The provider's own
+    /// entry stays: it has the start time when the spawn could not read it.
     pub fn leader(&self) -> Self {
-        Self {
-            owned_processes: Vec::new(),
-            ..self.clone()
-        }
+        let mut leader = self.clone();
+        leader
+            .owned_processes
+            .retain(|owned| Some(owned.pid) == self.pid);
+        leader
     }
 
     fn finish(&mut self, terminal_state: &str, error: Option<String>) {

@@ -1310,12 +1310,6 @@ pub async fn recover_omp_print_turns(
             }
             continue;
         }
-        let liveness = crate::console_adapter::claim_liveness(&claim, inventory.as_ref());
-        let leader = crate::console_adapter::claim_liveness(&claim.leader(), inventory.as_ref());
-        if liveness == ClaimLiveness::Unknown || leader == ClaimLiveness::Unknown {
-            tracing::warn!(run_id = %claim.run_id, "Process inventory unavailable; leaving OMP Console claim untouched");
-            continue;
-        }
         let sink = if claim.state == "spawned" {
             sink_for_claim(&claim, machine_name, local_db_path.clone())
         } else {
@@ -1325,21 +1319,30 @@ pub async fn recover_omp_print_turns(
             Ok(sink) => sink,
             // Nobody will follow this process, so it must not go on.
             Err(why) => {
-                if liveness == ClaimLiveness::Live && !stop_claim_processes(&claim.run_id).await {
+                if crate::console_adapter::claim_liveness(&claim, inventory.as_ref())
+                    == ClaimLiveness::Live
+                    && !stop_claim_processes(&claim.run_id).await
+                {
                     tracing::warn!(%why, run_id = %claim.run_id, process_group_id = ?claim.process_group_id, "Could not stop an OMP process that nothing follows");
                 }
                 continue;
             }
         };
+        let leader = claim.leader();
+        let liveness = crate::console_adapter::claim_liveness(&leader, inventory.as_ref());
+        if liveness == ClaimLiveness::Unknown {
+            tracing::warn!(run_id = %claim.run_id, "Cannot tell whether OMP still runs; leaving its Console claim untouched");
+            continue;
+        }
         let stream = OmpStream::resume(sink, &claim);
-        if leader == ClaimLiveness::Gone {
+        if liveness == ClaimLiveness::Gone {
             if crate::console_adapter::recovery_claim_still_unowned_for_settlement(
                 &registry, &claim,
             ) {
                 // It holds the jobs the claim still names, so that the last
                 // updates OMP wrote, and its end, clear them.
                 let invocation = recovered_invocation(&registry, &claim, &stream.sink).ok();
-                follow_run(OmpProcess::Recovered(claim.leader()), stream, invocation).await;
+                follow_run(OmpProcess::Recovered(leader), stream, invocation).await;
             }
             continue;
         }
@@ -1365,7 +1368,7 @@ pub async fn recover_omp_print_turns(
         #[cfg(test)]
         let test_monitor_launch_id = invocation.launch_id.clone();
         let monitor_task = tokio::spawn(follow_run(
-            OmpProcess::Recovered(claim.leader()),
+            OmpProcess::Recovered(leader),
             stream,
             Some(invocation),
         ));
@@ -2809,7 +2812,6 @@ fn claim_leads_group(claim: &crate::turn_claims::TurnClaim, pgid: i32) -> bool {
         return false;
     };
     claim.process_group_is_from_this_boot()
-        && claim.process_group_id == Some(pgid)
         && crate::process_identity::try_collect_process_fact(pid)
             .is_some_and(|fact| fact.lstart == expected_start)
         && crate::process_group::leader_group_for(pid) == Some(pgid)
@@ -2830,18 +2832,14 @@ async fn stop_claim_processes(run_id: &str) -> bool {
     };
     // Never signal a group its recorded leader no longer proves to be ours. The
     // recorded processes are still stopped one by one.
-    let group_stopped = if claim_leads_group(&claim, pgid) {
-        cleanup_process_group(Some(pgid)).await
-    } else {
-        !crate::process_group::running_member_off_runtime(pgid).await
-    };
+    if claim_leads_group(&claim, pgid) {
+        let _ = cleanup_process_group(Some(pgid)).await;
+    }
     let recorded_stopped = cleanup_recorded_processes(&claim.owned_processes).await;
     // The OMP leader is this engine's child, reaped by its invocation loop, so
     // it can still be an unreaped zombie here; that is a stopped group (the
     // factory saw interrupts answered 502 for exactly this, 2026-10-08/09).
-    group_stopped
-        && recorded_stopped
-        && !crate::process_group::running_member_off_runtime(pgid).await
+    recorded_stopped && !crate::process_group::running_member_off_runtime(pgid).await
 }
 async fn cleanup_owned_child(child: &mut Child, run_id: &str) -> bool {
     // Reap while the group is stopped: until its leader is reaped the group
@@ -5733,36 +5731,75 @@ for line in sys.stdin:
         drop(killed);
         crate::console_lifecycle::unregister(&started.launch_id);
         assert_eq!(reported_jobs().last().unwrap()["count"], 1);
+        let (pid, process_group_id) = (started.pid.unwrap(), started.process_group_id.unwrap());
         let mut left_behind = std::process::Command::new("sleep")
             .arg("30")
-            .process_group(0)
+            .process_group(process_group_id)
             .spawn()
             .unwrap();
-        let pid = left_behind.id();
-        let process_group_id = i32::try_from(pid).unwrap();
         let owned = crate::turn_claims::OwnedProcessIdentity {
-            pid,
+            pid: left_behind.id(),
             process_group_id,
-            process_start_time: crate::turn_claims::process_start_time_for_pid(Some(pid)),
+            process_start_time: crate::turn_claims::process_start_time_for_pid(Some(
+                left_behind.id(),
+            )),
         };
         registry
             .record_owned_processes(&run_id, vec![owned], &[])
             .unwrap();
-        stop_if_running(started.process_group_id.unwrap());
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGKILL);
+            libc::waitpid(pid as libc::pid_t, std::ptr::null_mut(), 0);
+        }
 
         machine_agent_runtime().block_on(async {
-            crate::process_group::assert_group_gone(started.process_group_id.unwrap(), "killed")
-                .await;
             recover_omp_print_turns("omp-recovery-test", None)
                 .await
                 .unwrap();
             let claim = wait_for_terminal(&run_id).await;
             assert_eq!(claim.result.unwrap()["terminal_state"], "run_failed");
+            // Nothing about a cleanup that could not be verified.
+            assert_eq!(
+                claim.error.as_deref(),
+                Some("OMP exited before its native turn settled")
+            );
         });
 
         assert_eq!(reported_jobs().last().unwrap()["count"], 0);
         assert!(!stop_if_running(process_group_id), "its process runs on");
         let _ = left_behind.wait();
+        restore_test_longhouse_home(previous);
+    }
+
+    /// The start time could not be read when OMP was spawned. The next look at
+    /// its processes recorded it, and that is enough to go on with the run.
+    #[test]
+    fn a_restart_goes_on_with_an_omp_whose_start_time_was_read_late() {
+        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let previous = set_test_longhouse_home(temp.path().join("longhouse"));
+        let registry = crate::turn_claims::default_registry().unwrap();
+        let killed = machine_agent_runtime();
+        let (started, run_id) = killed.block_on(async {
+            let (started, run_id) = start_fake_turn(temp.path(), "scenario=responding", None).await;
+            let started = started.unwrap();
+            wait_for_active_response(&started).await;
+            refresh_owned_processes(&run_id);
+            (started, run_id)
+        });
+        drop(killed);
+        crate::console_lifecycle::unregister(&started.launch_id);
+        let mut claim = registry.read(&run_id).unwrap();
+        claim.process_start_time = None;
+        let root = crate::config::get_agent_dir().unwrap().join("turn-claims");
+        crate::execution_journal::save(&root, claim).unwrap();
+
+        let recovered = machine_agent_runtime()
+            .block_on(recover_omp_print_turns("omp-recovery-test", None))
+            .unwrap();
+
+        assert_eq!(recovered, 1);
+        assert!(stop_if_running(started.process_group_id.unwrap()));
         restore_test_longhouse_home(previous);
     }
 

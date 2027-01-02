@@ -47,8 +47,9 @@ def _run(root: Path, event: str, transcript: Path, env: dict[str, str], conversa
     script = root / "hook.sh"
     script.write_text(_ANTIGRAVITY_HOOK_SCRIPT.replace("__LONGHOUSE_HOME__", str(root)), encoding="utf-8")
     script.chmod(0o755)
-    payload |= {"conversationId": conversation_id, "transcriptPath": str(transcript), "workspacePaths": [str(root)]}
-    completed = subprocess.run([str(script), event], input=json.dumps(payload), text=True, capture_output=True, env=env, check=False)
+    payload = {"conversationId": conversation_id, "transcriptPath": str(transcript), "workspacePaths": [str(root)]} | payload
+    stdin = json.dumps({key: value for key, value in payload.items() if value is not None})
+    completed = subprocess.run([str(script), event], input=stdin, text=True, capture_output=True, env=env, check=False)
     assert completed.returncode == 0, completed.stderr
     return completed
 
@@ -116,7 +117,8 @@ def test_a_stop_that_names_the_summary_file_wakes_and_binds_the_full_transcript(
             listener.listen(1)
             listener.settimeout(2)
             env = _env(home) | {"LONGHOUSE_ANTIGRAVITY_STATE_DIR": str(home / "sessions")}
-            _run(home, "Stop", mirror, env, fullyIdle=True)
+            # The home the hook was installed for is another one, and agy names no workspace.
+            _run(tmp_path, "Stop", mirror, env, fullyIdle=True, workspacePaths=None)
             stream, _ = listener.accept()
             with stream:
                 received = bytearray()

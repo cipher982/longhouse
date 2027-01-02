@@ -857,7 +857,6 @@ fn bind_discovered_source_with_state(
     conn: &rusqlite::Connection,
     path: &Path,
     header: &OmpSessionHeader,
-    claims: &[impl std::borrow::Borrow<crate::turn_claims::TurnClaim>],
     cached_state_ownership: Option<SourceOwnership>,
 ) -> Result<(SourceOwnership, Option<SourceOwnership>)> {
     let path = normalized_source_path(path)?;
@@ -909,10 +908,10 @@ fn bind_discovered_source_with_state(
     let mut provider_ids = Vec::new();
     let mut pending = false;
 
-    for claim in claims
+    for claim in crate::turn_claims::default_registry()?
+        .list_all_shared()?
         .iter()
-        .map(std::borrow::Borrow::borrow)
-        .filter(|claim: &&crate::turn_claims::TurnClaim| claim.provider.eq_ignore_ascii_case("omp"))
+        .filter(|claim| claim.provider.eq_ignore_ascii_case("omp"))
     {
         let Some(session_id) = normalized_uuid(&claim.session_id) else {
             continue;
@@ -987,19 +986,13 @@ pub(crate) fn bind_discovered_source(
         return Ok(SourceOwnership::Pending);
     };
     let generation = discovered_source_cache::generation();
-    let claims = crate::turn_claims::default_registry()?.list_all_shared()?;
     if let Some(metadata) = metadata.as_ref() {
         if let Some(state_ownership) =
             discovered_source_cache::lookup(path, metadata, &header, generation)
         {
             if discovered_source_cache::generation() == generation {
-                let cached = bind_discovered_source_with_state(
-                    conn,
-                    path,
-                    &header,
-                    &claims,
-                    Some(state_ownership),
-                );
+                let cached =
+                    bind_discovered_source_with_state(conn, path, &header, Some(state_ownership));
                 if discovered_source_cache::generation() == generation {
                     return cached.map(|(ownership, _)| ownership);
                 }
@@ -1008,7 +1001,7 @@ pub(crate) fn bind_discovered_source(
     }
 
     let (ownership, state_ownership) =
-        bind_discovered_source_with_state(conn, path, &header, &claims, None)?;
+        bind_discovered_source_with_state(conn, path, &header, None)?;
     if let (Some(metadata), Some(state_ownership)) = (metadata.as_ref(), state_ownership.as_ref()) {
         discovered_source_cache::store(path, metadata, header, generation, state_ownership);
     }
