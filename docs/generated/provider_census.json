@@ -1063,16 +1063,6 @@
       ]
     },
     {
-      "path": "runtime-host/crates/longhouse-catalog-core/src/lib.rs",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "omp",
-        "pi"
-      ]
-    },
-    {
       "path": "runtime-host/crates/longhouse-catalog-core/src/models.rs",
       "providers": [
         "antigravity",
